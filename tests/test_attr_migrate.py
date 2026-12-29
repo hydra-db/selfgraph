@@ -1,3 +1,5 @@
+import logging
+
 import pytest
 from helpers import as_read, cli, fresh_graph, make_store, mcp_session, run
 
@@ -17,7 +19,7 @@ def test_migrate_attributes_preserves_values_clashes_scope_and_idempotence():
     args = {"from_key": "old", "to_key": "new"}
     before = run(g.entities.get("person:a"))
     plan = run(g.maintenance.migrate_attributes("person", "rename", **args))
-    assert plan.model_dump() == {"dry_run": True, "entities": 1, "conflicts": ["person:b"]}
+    assert plan.model_dump() == {"dry_run": True, "entities": 1, "conflicts": ["person:b"], "warnings": []}
     assert run(g.entities.get("person:a")) == before
     with pytest.raises(
         ConflictError, match="^cannot rename property 'old' to 'new': entity 'person:b' already has 'new'$"
@@ -78,6 +80,24 @@ def test_migrate_attributes_validates_arguments_and_schema_aliases():
     assert run(g.entities.get("person:a")).properties == {"x": False}
 
 
+def test_migrate_attributes_names_the_closest_type_when_none_is_stored():
+    g = fresh_graph("attr")
+    run(g.entities.create("A", "Person", properties={"old": 1}))
+    plan = run(g.maintenance.migrate_attributes("Persn", "drop", key="old"))
+    assert (plan.entities, [(w.code, w.message) for w in plan.warnings]) == (
+        0,
+        [("type_not_stored", "no stored entity has type 'Persn'; did you mean 'Person'?")],
+    )
+    assert run(g.maintenance.migrate_attributes("person", "drop", key="missing")).warnings == []
+    typed = fresh_graph("attr", schema={"entities": [{"name": "Person"}]}, schema_mode="warn")
+    with pytest.raises(ValidationError) as err:
+        run(typed.maintenance.migrate_attributes("Persn", "drop", key="old"))
+    assert (str(err.value), err.value.code) == (
+        "entity type 'persn' is not in the schema; did you mean 'Person'?",
+        "schema_violation",
+    )
+
+
 def test_migrate_attributes_cli_and_mcp_default_to_dry_run(capsys):
     g = fresh_graph("attr")
     run(g.entities.create("A", "Person", properties={"old": 0}))
@@ -110,3 +130,19 @@ def test_migrate_attributes_cli_and_mcp_default_to_dry_run(capsys):
         assert run(srv.get_entity("person:a"))["properties"] == {"old": 0}
         assert run(srv.maintenance_migrate_attributes("Person", "drop", key="old", dry_run=False))["entities"] == 1
         assert run(srv.get_entity("person:a"))["properties"] == {}
+
+
+def test_decay_and_migrate_attributes_log_what_they_wrote(caplog):
+    g = fresh_graph("maintenance-log")
+    run(g.entities.create("Ann", "Person", properties={"old": 1}))
+    run(g.entities.create("Bob", "Person"))
+    run(g.relations.create("person:ann", "KNOWS", "person:bob"))
+    with caplog.at_level(logging.INFO, logger="selfgraph"):
+        for dry_run in (True, False):
+            run(g.maintenance.decay(dry_run=dry_run))
+            run(g.maintenance.migrate_attributes("Person", "rename", from_key="old", to_key="new", dry_run=dry_run))
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.INFO] == [
+        f"scored relevance on 2 entities and 1 relations in namespace {g.namespace!r}",
+        f"migrated attributes of 1 entities of type 'person' in namespace {g.namespace!r} "
+        "(action='rename', from_key='old', to_key='new', key=None)",
+    ]

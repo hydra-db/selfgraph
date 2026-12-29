@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.util
+import ipaddress
 import json
 import logging
 import math
@@ -20,7 +21,7 @@ from typing import Any, TypeVar, cast, overload
 
 from pydantic import BaseModel
 
-from ._cypher_guard import blank_lexical_tokens
+from ._cypher_guard import blank_lexical_tokens, referenced_params
 from ._glob import ANY, DIRS, NAME_STAR, PATH_STAR, Glob, Token
 from ._glob import literal as glob_literal
 from ._human import write_note
@@ -69,16 +70,19 @@ from .extraction.prompts import check_prompts
 from .ids import (
     _MAX_JSON_DEPTH,
     MAX_SAFE_INTEGER,
+    _fold_name,
     _has_control,
     _is_blank,
     _require_clean_json,
     _require_namespace,
     _unstorable,
+    type_name,
 )
 from .llm.tasks import LLMTasks, check_llm_tasks
 from .models import (
     _SECRET_MASK,
     LLM_CONCURRENCY,
+    LLM_MAX_RETRIES,
     LLM_TIMEOUT,
     CodeIndexResult,
     CypherResult,
@@ -88,6 +92,7 @@ from .models import (
     InsertWarning,
     LLMConfig,
     PruneResult,
+    Readiness,
     Relation,
     SnapshotRow,
     SyncResult,
@@ -102,7 +107,7 @@ from .resolution import require_resolver
 from .retrieval import _fold
 from .schema import Schema, as_schema, require_contradiction_mode, require_schema_mode
 from .stores._cypher import parse_auth
-from .tiers import PRESETS, clamp, require_level
+from .tiers import PRESETS, ExtractionTier, clamp, require_level, require_tier
 
 __all__ = [
     "SETTING_KEYS",
@@ -135,7 +140,7 @@ __all__ = [
     "migrate_graph",
 ]
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 
 _FILE_STORES = ("kuzu", "ladybug", "sqlite")
 STORES = ("neo4j", "cypher", "memgraph", "hydradb", "hydradb-cloud", "falkordb", "postgres", *_FILE_STORES)
@@ -146,15 +151,14 @@ _IGNORED_BY_STORE = {
     "memgraph": _TENANT_SETTINGS,
     "hydradb-cloud": _TENANT_SETTINGS,
     "falkordb": _TENANT_SETTINGS,
-    "kuzu": ("auth", "database", "sqlite_busy_timeout", *_TENANT_SETTINGS),
-    "ladybug": ("auth", "database", "sqlite_busy_timeout", *_TENANT_SETTINGS),
-    "sqlite": ("auth", "database", *_TENANT_SETTINGS),
-    "postgres": ("auth", "sqlite_busy_timeout", *_TENANT_SETTINGS),
+    "kuzu": ("auth", "auth_env", "database", "sqlite_busy_timeout", *_TENANT_SETTINGS),
+    "ladybug": ("auth", "auth_env", "database", "sqlite_busy_timeout", *_TENANT_SETTINGS),
+    "sqlite": ("auth", "auth_env", "database", *_TENANT_SETTINGS),
+    "postgres": ("auth", "auth_env", "sqlite_busy_timeout", *_TENANT_SETTINGS),
 }
 _POSTGRES_SCHEMES = ("postgres", "postgresql")
 _FALKOR_SCHEMES = ("redis", "rediss", "falkor", "falkors")
 _FALKOR_ADDRESS = "host:port or a redis://, rediss://, falkor://, or falkors:// URL"
-_PARAM_REF = re.compile(r"\$(\w+)")
 _READ_ONLY_WORDS = {
     **dict.fromkeys(("1", "true", "yes", "on"), True),
     **dict.fromkeys(("", "0", "false", "no", "off"), False),
@@ -172,6 +176,7 @@ class GraphSettings:
     store: str | None = None
     uri: str | None = None
     auth: str | tuple[str, str] | None = None
+    auth_env: str | None = None
     database: str | None = None
     tenant: str | None = None
     sub_tenant: str | None = None
@@ -186,12 +191,15 @@ class GraphSettings:
     llm_timeout: float | str | None = None
     llm_concurrency: int | str | None = None
     llm_max_tokens: int | str | None = None
+    llm_max_retries: int | str | None = None
+    llm_requests_per_minute: int | str | None = None
     schema: str | Schema | Mapping[str, Any] | None = None
     instructions: str | ExtractionInstructions | Mapping[str, Any] | None = None
     prompts: str | ExtractionPrompts | Mapping[str, Any] | None = None
     schema_mode: str | None = None
     resolver: str | None = None
     contradiction: str | None = None
+    extraction: str | None = None
     level: str | None = None
     max_tier: str | None = None
     read_only: bool | str | None = None
@@ -225,22 +233,22 @@ class GraphSettings:
 
 SETTING_KEYS = tuple(f.name for f in fields(GraphSettings))
 _ENV_KEYS = (*SETTING_KEYS, "mcp_token", "mcp_allowed_hosts", "maintenance_every", "maintenance_prune", "output")
-_KEY_SETTINGS = ("llm_api_key", "llm_api_key_env")
+_KEY_SETTINGS = (("auth", "auth_env"), ("llm_api_key", "llm_api_key_env"))
 
 
 def settings_from_env(**overrides: object) -> GraphSettings:
-    """Read GraphSettings from SELFGRAPH_* env vars; overrides win when set, a given LLM key skips both key vars, and an
-    empty variable other than SELFGRAPH_URI and SELFGRAPH_NAMESPACE counts as unset.
+    """Read GraphSettings from SELFGRAPH_* env vars; overrides win when set, a given key or login skips both of its
+    vars, and an empty variable other than SELFGRAPH_URI and SELFGRAPH_NAMESPACE counts as unset.
 
     @param overrides (object): field values that take precedence over the environment.
     @return (GraphSettings): the resolved settings.
     """
     check_options("settings_from_env", overrides, SETTING_KEYS)
-    keyed = any(overrides.get(key) is not None for key in _KEY_SETTINGS)
+    keyed = {key for pair in _KEY_SETTINGS if any(overrides.get(k) is not None for k in pair) for key in pair}
     values: dict[str, Any] = {}
     for key in SETTING_KEYS:
         value = overrides.get(key)
-        if value is None and not (keyed and key in _KEY_SETTINGS):
+        if value is None and key not in keyed:
             value = os.environ.get(f"SELFGRAPH_{key.upper()}")
             if value == "" and key not in ("uri", "namespace"):
                 value = None
@@ -250,17 +258,20 @@ def settings_from_env(**overrides: object) -> GraphSettings:
     return GraphSettings(**values)
 
 
-def misspelt_env(key_env: str | None = None, env: Mapping[str, str] | None = None) -> list[tuple[str, str]]:
+def misspelt_env(
+    key_env: str | None = None, env: Mapping[str, str] | None = None, auth_env: str | None = None
+) -> list[tuple[str, str]]:
     """Find SELFGRAPH_* variables that are not settings but are spelt close to one.
 
     @param key_env (str | None): the variable llm_api_key_env names, which is never reported.
     @param env (Mapping[str, str] | None): the environment to read, defaulting to os.environ.
+    @param auth_env (str | None): the variable auth_env names, which is never reported.
     @return (list[tuple[str, str]]): each misspelt name and the variable it most likely meant, sorted by name.
     """
     found = []
     for name in sorted(os.environ if env is None else env):
         key = name[len("SELFGRAPH_") :].lower()
-        if name.startswith("SELFGRAPH_") and name != key_env and key not in _ENV_KEYS:
+        if name.startswith("SELFGRAPH_") and name not in (key_env, auth_env) and key not in _ENV_KEYS:
             guess = suggest_key(key, list(_ENV_KEYS))
             if guess is not None:
                 found.append((name, f"SELFGRAPH_{guess.upper()}"))
@@ -570,11 +581,7 @@ def bind_params(query: str, params: Mapping[str, Any] | None) -> dict[str, Any]:
     @return (dict[str, Any]): the supplied parameters the query references.
     """
     given = dict(params or {})
-    referenced = list(dict.fromkeys(_PARAM_REF.findall(blank_lexical_tokens(query))))
-    missing = [name for name in referenced if name not in given]
-    if missing:
-        noun = "parameter" if len(missing) == 1 else "parameters"
-        raise ValidationError(f"missing {noun} {', '.join(f'${name}' for name in missing)}")
+    referenced = referenced_params(query, given)
     return {key: value for key, value in given.items() if key in referenced}
 
 
@@ -637,6 +644,13 @@ def store_kind(settings: GraphSettings) -> str:
     @param settings (GraphSettings): the resolved store configuration.
     @return (str): the lowercase store name.
     """
+    if settings.store is not None and not isinstance(settings.store, str):
+        raise ValidationError(
+            f"store takes a store name such as 'sqlite', got {type_name(settings.store)}; pass a store object to "
+            "SelfGraph(...) instead",
+            code="invalid_setting",
+            field="store",
+        )
     return (settings.store or "hydradb").lower()
 
 
@@ -907,6 +921,55 @@ def _require_store_file(path: str, read_only: bool) -> None:
         raise missing_store(f"no store exists at {os.path.abspath(path)!r}", "uri")
 
 
+def absent_store(settings: GraphSettings) -> Readiness | None:
+    """Report an embedded store file that does not exist as unreachable, since opening it to read it would create it.
+
+    @param settings (GraphSettings): the checked settings.
+    @return (Readiness | None): a not ready report whose error names the missing file and whose tiers are left to the
+        caller, or None for a store that has its file, keeps none, or sits below a file, which opening reports.
+    """
+    kind = store_kind(settings)
+    if kind not in _FILE_STORES:
+        return None
+    path = os.path.expanduser(settings.uri or (_kuzu_file() if kind == "kuzu" else _default_store_path(kind)))
+    if path == ":memory:" or split_scheme(path)[0] or os.path.exists(path):
+        return None
+    folder = os.path.dirname(os.path.abspath(path))
+    while not os.path.exists(folder):
+        folder = os.path.dirname(folder)
+    if not os.path.isdir(folder):
+        return None
+    return Readiness(
+        ready=False,
+        store={"kuzu": "KuzuStore", "ladybug": "LadybugStore", "sqlite": "SQLiteStore"}[kind],
+        namespace=_active_namespace(settings),
+        reachable=False,
+        error=(
+            f"no store exists at {os.path.abspath(path)!r}; the first save creates it, so check the path if it should "
+            "hold data"
+        ),
+        error_code="database_not_found",
+        has_schema=settings.schema is not None,
+        tiers={},
+    )
+
+
+def is_loopback(name: str | None) -> bool:
+    """Whether a host name or address names this machine: localhost, an address in 127.0.0.0/8, or ::1.
+
+    @param name (str | None): the name, with or without IPv6 brackets.
+    @return (bool): True for a loopback name.
+    """
+    name = (name or "").lower().removeprefix("[").removesuffix("]")
+    if name == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return str(address) == "::1" or (address.version == 4 and address.is_loopback)
+
+
 def _private_default(path: str, kind: str) -> None:
     """Create the missing folders from ~/.selfgraph down to a default store 0700, and a new default SQLite file 0600.
 
@@ -931,6 +994,7 @@ def _private_default(path: str, kind: str) -> None:
 
 
 def _build_store(settings: GraphSettings) -> GraphStore:
+    settings = _store_login(settings)
     kind = store_kind(settings)
     for key in ignored_settings(settings):
         _log.warning("%s is ignored by store %s", key, resolved_kind(settings))
@@ -1030,12 +1094,14 @@ def _local_store(settings: GraphSettings, read_only: bool) -> GraphStore:
     _require_store_file(folder, read_only)
     if not read_only:
         _private_default(folder, "hydradb")
+    start = _start_local(settings.start_local)
     local = LocalHydraDBStore(
         folder,
         database=settings.database,
         tenant=settings.tenant,
         sub_tenant=settings.sub_tenant,
-        start=_start_local(settings.start_local),
+        start=start,
+        setup=not read_only or bool(start),
     )
     if not settings.store and not read_only:
         opened = local.initialize
@@ -1182,6 +1248,21 @@ async def _read_apart(path: str, options: dict[str, Any]) -> AsyncIterator[_Read
         await child.wait()
 
 
+@asynccontextmanager
+async def _held(store: GraphStore, options: dict[str, Any]) -> AsyncIterator[SelfGraph]:
+    """Hold a store through a graph that is closed even when nothing ever opened it.
+
+    @param store (GraphStore): the store to hold.
+    @param options (dict[str, Any]): the telemetry options of the graph.
+    @return (AsyncIterator[SelfGraph]): the graph, not yet initialized.
+    """
+    graph = SelfGraph(store=store, **options)
+    try:
+        yield graph
+    finally:
+        await graph.close()
+
+
 async def _copy_graph(
     source: GraphStore | str,
     target: GraphStore,
@@ -1204,7 +1285,8 @@ async def _copy_graph(
     """
     options = options or {}
     reading = _read_apart(source, options) if isinstance(source, str) else _read_store(source, options)
-    async with reading as (names, skipped, export), SelfGraph(store=target, **options) as writer:
+    async with _held(target, options) as writer, reading as (names, skipped, export):
+        await writer.initialize()
         if only is not None:
             if only not in names and only not in skipped:
                 raise ValidationError(
@@ -1360,6 +1442,23 @@ async def migrate_graph(
     return {"from": source, "to": target, "namespaces": copied}
 
 
+async def migrate(source: GraphStore, target: GraphStore) -> list[dict[str, Any]]:
+    """Copy every namespace of one store, history included, into another store that holds none of those namespaces.
+
+    Each namespace goes through export_snapshot and import_snapshot. A failure removes the rows already copied
+    that nothing changed since. Both stores are closed afterwards unless an open SelfGraph still holds them.
+
+    Args:
+        source: the store to copy from.
+        target: the store to copy into; a namespace it already holds data in fails before anything is written.
+
+    Returns:
+        the namespace and the nodes and edges written, for each namespace copied.
+    """
+    hint = "drop each there first, or copy into another store"
+    return await _copy_graph(source, target, type(target).__name__, hint, shared=True)
+
+
 _LLM_TIMEOUT_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _SQLITE_BUSY_TIMEOUT_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 _LLM_CONCURRENCY_NUMBER = re.compile(r"\+?([0-9]+)")
@@ -1389,11 +1488,12 @@ def _llm_timeout(value: float | str | None) -> float:
     return seconds
 
 
-def _positive_integer(value: int | str | None, field: str) -> int | None:
+def _positive_integer(value: int | str | None, field: str, least: int = 1) -> int | None:
     """Parse a positive integer setting such as llm_concurrency.
 
     @param value (int | str | None): the setting, or None or empty when unset.
     @param field (str): the setting's name for the error.
+    @param least (int): the smallest value allowed, 1, or 0 for a non-negative setting.
     @return (int | None): the integer, or None when unset.
     """
     if value is None or value == "":
@@ -1403,8 +1503,9 @@ def _positive_integer(value: int | str | None, field: str) -> int | None:
         match = _LLM_CONCURRENCY_NUMBER.fullmatch(text)
         digits = match[1].lstrip("0") if match else None
         text = int(digits or "0") if digits is not None and len(digits) <= len(str(MAX_SAFE_INTEGER)) else None
-    if type(text) is not int or not 1 <= text <= MAX_SAFE_INTEGER:
-        raise ValidationError(f"{field} must be a positive integer, got {value!r}", code="invalid_setting", field=field)
+    if type(text) is not int or not least <= text <= MAX_SAFE_INTEGER:
+        kind = "positive" if least else "non-negative"
+        raise ValidationError(f"{field} must be a {kind} integer, got {value!r}", code="invalid_setting", field=field)
     return text
 
 
@@ -1449,6 +1550,25 @@ def _llm_max_tokens(value: int | str | None) -> int | None:
     @return (int | None): the limit, or None for the default.
     """
     return _positive_integer(value, "llm_max_tokens")
+
+
+def _llm_max_retries(value: int | str | None) -> int:
+    """Parse the LLM max_retries setting: how many times a failed call is retried, a non-negative integer, default 3.
+
+    @param value (int | str | None): the setting, or None for the default.
+    @return (int): the number of retries.
+    """
+    parsed = _positive_integer(value, "llm_max_retries", 0)
+    return LLM_MAX_RETRIES if parsed is None else parsed
+
+
+def _llm_requests_per_minute(value: int | str | None) -> int | None:
+    """Parse the LLM requests_per_minute setting: the most requests to start in a minute, a positive integer.
+
+    @param value (int | str | None): the setting, or None when unset.
+    @return (int | None): the limit, or None for no limit.
+    """
+    return _positive_integer(value, "llm_requests_per_minute")
 
 
 def _redact_setting(value: bool | str | Sequence[str] | None) -> bool | list[str]:
@@ -1543,14 +1663,44 @@ def _tool_profile(value: str | None) -> str:
     return text
 
 
-def _build_llm(settings: GraphSettings) -> LLMConfig | None:
-    if settings.llm_api_key_env is not None and (
-        not isinstance(settings.llm_api_key_env, str)
-        or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", settings.llm_api_key_env)
-    ):
-        raise ValidationError(
-            "llm_api_key_env must be an environment variable name", code="invalid_setting", field="llm_api_key_env"
+def _require_env_name(value: object, field: str) -> None:
+    """Check that a setting naming an environment variable holds a valid name.
+
+    @param value (object): the setting, or None when unset.
+    @param field (str): the setting's name.
+    @return (None): nothing; raises ValidationError when the name is not valid.
+    """
+    if value is not None and (not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", value)):
+        raise ValidationError(f"{field} must be an environment variable name", code="invalid_setting", field=field)
+
+
+def _store_login(settings: GraphSettings) -> GraphSettings:
+    """Fill auth from the variable auth_env names, failing when it is unset, empty or blank.
+
+    @param settings (GraphSettings): the resolved settings.
+    @return (GraphSettings): the settings, with auth read from the environment when auth_env is set.
+    """
+    name = settings.auth_env
+    if not name or "auth_env" in ignored_settings(settings):
+        return settings
+    value = os.environ.get(name) or ""
+    if not value.strip():
+        raise StoreError(
+            f"no store login: {name}, named by {setting_hint('auth_env')}, is unset, empty or blank; "
+            f"set {name} to the login",
+            code="store_auth_failed",
+            field="auth_env",
         )
+    return replace(settings, auth=value)
+
+
+def _build_llm(settings: GraphSettings) -> LLMConfig | None:
+    """Build the LLM config the settings name.
+
+    @param settings (GraphSettings): the resolved LLM settings.
+    @return (LLMConfig | None): the config, or None when no LLM is set.
+    """
+    _require_env_name(settings.llm_api_key_env, "llm_api_key_env")
     if not settings.llm_provider and not settings.llm_model:
         return None
     provider = settings.llm_provider
@@ -1580,6 +1730,8 @@ def _build_llm(settings: GraphSettings) -> LLMConfig | None:
     timeout = _llm_timeout(settings.llm_timeout)
     concurrency = _llm_concurrency(settings.llm_concurrency)
     max_tokens = _llm_max_tokens(settings.llm_max_tokens)
+    max_retries = _llm_max_retries(settings.llm_max_retries)
+    requests_per_minute = _llm_requests_per_minute(settings.llm_requests_per_minute)
     try:
         return LLMConfig(
             provider=provider,
@@ -1589,6 +1741,8 @@ def _build_llm(settings: GraphSettings) -> LLMConfig | None:
             timeout=timeout,
             concurrency=concurrency,
             max_tokens=max_tokens,
+            max_retries=max_retries,
+            requests_per_minute=requests_per_minute,
         )
     except ValidationError as exc:
         named = "model" if exc.field == "provider" and not settings.llm_provider else exc.field
@@ -1659,8 +1813,9 @@ def _check_settings(settings: GraphSettings) -> GraphSettings:
             code="invalid_setting",
             field="store",
         )
+    _require_env_name(settings.auth_env, "auth_env")
     if kind == "hydradb-cloud":
-        _cloud_store(settings)
+        _cloud_store(replace(settings, auth=settings.auth_env) if settings.auth_env else settings)
     elif kind not in _FILE_STORES and (settings.uri or kind != "hydradb"):
         if not settings.uri:
             address = {"falkordb": _FALKOR_ADDRESS, "postgres": "a postgresql:// URI"}.get(kind, "a Bolt URI")
@@ -1683,9 +1838,13 @@ def _check_settings(settings: GraphSettings) -> GraphSettings:
         require_contradiction_mode(settings.contradiction)
     if settings.resolver is not None:
         require_resolver(settings.resolver)
+    if settings.extraction is not None:
+        require_tier("extraction", settings.extraction)
     _llm_timeout(settings.llm_timeout)
     _llm_concurrency(settings.llm_concurrency)
     _llm_max_tokens(settings.llm_max_tokens)
+    _llm_max_retries(settings.llm_max_retries)
+    _llm_requests_per_minute(settings.llm_requests_per_minute)
     _sqlite_busy_timeout(settings.sqlite_busy_timeout)
     read_only = _switch(settings.read_only)
     pin_namespace = _pinned_namespace(settings)
@@ -1709,6 +1868,8 @@ def _check_settings(settings: GraphSettings) -> GraphSettings:
             raise needs_llm("resolver 'llm'")
         if clamp("contradiction", settings.contradiction or preset["contradiction"], cap) == "llm":
             raise needs_llm("contradiction 'llm'")
+        if settings.extraction is not None and clamp("extraction", settings.extraction, cap) == "llm":
+            raise needs_llm("extraction 'llm'")
     with naming_variable(given, "schema"):
         schema = as_schema(cast(Schema | None, _json_setting(settings.schema, "schema")))
     with naming_variable(given, "instructions"):
@@ -1763,6 +1924,7 @@ def build_graph(settings: GraphSettings, store: GraphStore | None = None) -> Sel
             schema_mode=settings.schema_mode or "warn",
             resolver=settings.resolver,
             contradiction=settings.contradiction,
+            extraction=cast(ExtractionTier | None, settings.extraction),
             level=settings.level or "balanced",
             max_tier=settings.max_tier or "max",
             redact=_redact_setting(settings.redact),
@@ -1870,7 +2032,8 @@ def code_roots(paths: list[str] | None, tool: str = "index_code", allow_remote: 
 
 
 def code_summary(result: CodeIndexResult) -> dict[str, Any]:
-    """Shorten a code index result for an agent: counts by status, the files that changed, and every skip and notice.
+    """Shorten a code index result for an agent: counts by status, calls, the files that changed, and every skip and
+    notice.
 
     @param result (CodeIndexResult): the result.
     @return (dict[str, Any]): the summary.
@@ -1878,6 +2041,7 @@ def code_summary(result: CodeIndexResult) -> dict[str, Any]:
     return {
         "roots": result.roots,
         "counts": result.totals.files,
+        "calls": result.totals.calls,
         "changed": [
             {"path": f.path, "status": f.status, "entities": f.entities, "relations": f.relations}
             for f in result.files
@@ -1935,8 +2099,33 @@ def _could_sync(name: str, path: str, is_dir: bool, globs: list[Glob]) -> bool:
     return not name.startswith(".") if is_dir else any(glob.fullmatch(path) for glob in globs)
 
 
+def _repeats(folder: Path, links: list[str], found: Collection[str]) -> list[str]:
+    """List the links whose target is a file the scan also found, whatever letter case the link spells it in.
+
+    @param folder (Path): the scanned folder.
+    @param links (list[str]): the relative paths of the found links.
+    @param found (Collection[str]): the relative path of every found file.
+    @return (list[str]): the links to leave out.
+    """
+    files: dict[str, list[str]] = {}
+    for path in set(found).difference(links):
+        files.setdefault(_fold_name(path), []).append(path)
+    real = os.path.realpath(folder)
+    out = []
+    for path in links:
+        try:
+            target = os.path.realpath(folder / path)
+            spelled = files.get(_fold_name(os.path.relpath(target, real).replace(os.sep, "/")), [])
+            if any(os.path.samefile(target, folder / file) for file in spelled):
+                out.append(path)
+        except (OSError, ValueError):
+            continue
+    return out
+
+
 def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
-    """Find the files under a folder whose relative path matches a glob, skipping hidden, ignored, and unreadable ones.
+    """Find the files under a folder whose relative path matches a glob, skipping hidden, ignored, and unreadable ones
+    and links to a file it also finds.
 
     @param folder (Path): the folder.
     @param globs (list[Glob]): the compiled globs.
@@ -1948,13 +2137,16 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
     """
     scan = FolderScan()
     lead, outer, excluded, unread, _depends = outer_rules(str(folder))
-    scan.unreadable += [("", f"{name} above it is a link, over 64 KiB, or cannot be read") for name in unread]
+    for name in unread:
+        limit = "4 MiB" if name.endswith("config file") else "64 KiB"
+        scan.unreadable.append(("", f"{name} above it is a link, over {limit}, or cannot be read"))
     if excluded and not unread:
         scan.unreadable.append(("", "an ignore rule above it excludes it"))
     if excluded or unread:
         return scan
     at = lead + "/" if lead else ""
     masked = False
+    links: list[str] = []
     pending: list[tuple[Path, str, list[Rule]]] = [(folder, "", outer)]
     while pending:
         directory, prefix, rules = pending.pop()
@@ -1994,11 +2186,29 @@ def scan_folder(folder: Path, globs: list[Glob]) -> FolderScan:
                     scan.failed.append(path)
             if info is not None and stat.S_ISREG(info.st_mode):
                 scan.found[path] = (info.st_mtime_ns, info.st_size)
+                if entry.is_symlink():
+                    links.append(path)
             else:
                 scan.kept.add(path)
+    for path in _repeats(folder, links, scan.found) if links else ():
+        del scan.found[path]
     if masked and not scan.found and not scan.failed and not scan.unreadable and not scan.named:
         scan.unreadable.append(("", "an ignore rule excludes every file it would sync"))
     return scan
+
+
+def _disk_name(real: str) -> str:
+    """Get the name of a real directory as its parent lists it, which differs in letter case on some file systems.
+
+    @param real (str): the real path.
+    @return (str): the name as stored on disk.
+    """
+    parent, name = os.path.split(real)
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return name
+    return name if name in names else next((n for n in names if n.casefold() == name.casefold()), name)
 
 
 def _shown_name(path: str) -> str:
@@ -2105,7 +2315,7 @@ async def sync_files(
     if scan.unreadable:
         given["remove_missing"] = False
     real = os.path.realpath(folder)
-    name = os.path.basename(real)
+    name = _disk_name(real)
     prefix = f"{name}/" if name else ""
     kept = scan.kept if given.get("remove_missing") is True else ()
     sources: dict[str, str | None] = dict.fromkeys(prefix + p for p in kept if not _is_blank(p) and not _has_control(p))

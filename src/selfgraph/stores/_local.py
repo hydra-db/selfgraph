@@ -203,7 +203,16 @@ def node_token(folder: str) -> str:
         with contextlib.suppress(FileExistsError):
             os.link(draft, path)
         os.remove(draft)
-    with open(path, encoding="utf-8") as token:
+    return _read_token(folder)
+
+
+def _read_token(folder: str) -> str:
+    """Read the project's node token, creating nothing.
+
+    @param folder (str): the project's HydraDB folder.
+    @return (str): the token the node checks.
+    """
+    with open(os.path.join(folder, "auth-token"), encoding="utf-8") as token:
         return token.read().strip()
 
 
@@ -793,8 +802,9 @@ def ensure_node(folder: str, port: int, start: bool = False) -> tuple[bool, int]
         if gone is None:
             raise StoreError(
                 f"no HydraDB node is running for this project at bolt://127.0.0.1:{port}, and neither graph-node nor "
-                f"docker is on PATH to start one; install Docker (https://docs.docker.com/get-docker/) and retry, or "
-                f"use a SQLite file instead: {STORE_SQLITE_HINT}",
+                f"docker is on PATH to start one (the PATH this process started with, which an agent may set shorter "
+                f"than your shell's); if one is installed, add its folder to that PATH, else install Docker "
+                f"(https://docs.docker.com/get-docker/) and retry, or use a SQLite file instead: {STORE_SQLITE_HINT}",
                 code="store_not_started",
                 field="store",
             )
@@ -821,6 +831,7 @@ class LocalHydraDBStore(HydraDBStore):
         tenant: str | None = None,
         sub_tenant: str | None = None,
         start: bool | str = False,
+        setup: bool = True,
     ) -> None:
         """A HydraDB store on this project's local node, which initialize finds, or starts when allowed.
 
@@ -830,10 +841,12 @@ class LocalHydraDBStore(HydraDBStore):
         @param sub_tenant (str | None): the sub-tenant within the tenant, or None for none.
         @param start (bool | str): start a missing node with graph-node or Docker, or "volume" to start it with
             Docker and keep a new store in a Docker volume.
+        @param setup (bool): create the folder's missing parts; False only reads a folder that has its token.
         """
         self.folder, self.start = folder, bool(start)
         self._scope: dict[str, Any] = {"database": database, "tenant": tenant, "sub_tenant": sub_tenant}
-        node_token(folder)
+        if setup or not os.path.exists(os.path.join(folder, "auth-token")):
+            node_token(folder)
         if start == "volume":
             _choose_volume(folder)
         self._connect(node_port(folder))
@@ -849,7 +862,7 @@ class LocalHydraDBStore(HydraDBStore):
         self.port = port
         super().__init__(
             f"bolt://127.0.0.1:{port}",
-            auth=node_token(self.folder),
+            auth=_read_token(self.folder),
             **self._scope,
             encrypted=True,
             trusted_certificates=TrustCustomCAs(node_cert(self.folder)),

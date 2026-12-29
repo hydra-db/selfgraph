@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from ..models import CodeNotice
+
+if TYPE_CHECKING:
+    from ._go import GoFile
 
 __all__ = [
     "Span",
@@ -41,6 +45,8 @@ class Declaration:
     signature: str
     excerpt: str
     stub: bool = False
+    exported: bool = False
+    visible: bool = False
     id: str = ""
 
 
@@ -62,6 +68,7 @@ class CallSite:
     excerpt: str
     id: str = ""
     args: int = -1
+    label: str = ""
 
 
 @dataclass(eq=False)
@@ -88,6 +95,8 @@ class Route:
 class Request:
     method: str
     path: str
+    client: str
+    host: bool
     at: int
     span: Span
     excerpt: str
@@ -125,6 +134,7 @@ class FileModel:
     requests: list[Request] = field(default_factory=list)
     references: list[Reference] = field(default_factory=list)
     notices: list[CodeNotice] = field(default_factory=list)
+    go: GoFile | None = None
     id: str = ""
 
 

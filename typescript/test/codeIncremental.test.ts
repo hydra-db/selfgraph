@@ -1,4 +1,13 @@
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,9 +18,9 @@ import type { GraphAccess } from "../src/access.js";
 import { watchCode } from "../src/cli.js";
 import * as files from "../src/code/files.js";
 import { available } from "../src/code/parse.js";
-import type { CodeIndexResult, SelfGraph } from "../src/index.js";
+import type { CodeFile, CodeIndexResult, SelfGraph } from "../src/index.js";
 import { epochMicros } from "../src/internal/time.js";
-import { callTool, close, configure } from "../src/mcp.js";
+import { boundedCodeIndex, callTool, close, configure } from "../src/mcp.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
 import { buildCli, cliError, freshGraphs, KUZU_SPEC, runCli, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
 
@@ -61,6 +70,35 @@ describe.skipIf(!available("python"))("incremental code index", () => {
   afterAll(close);
   beforeAll(buildCli);
 
+  it.skipIf(!available("go"))("follows the methods in other files for a Go interface link", async () => {
+    const saved = "package p\n\nfunc (d *Disk) Save() error { return nil }\n";
+    const types = "package p\n\ntype Store interface{ Save() error }\n\ntype Disk struct{}\n";
+    const root = tree(join(dir, "go-methods"), { "a.go": types, "b.go": saved });
+    const g = open();
+    await g.code.index(root);
+    const link = "struct:a.go:disk -> interface:a.go:store";
+    const [rel] = (await g.relations.list({ type: "IMPLEMENTS" })).items;
+    const quoted = (await g.relations.evidence(rel!.id)).items;
+    expect(rel!.properties).toEqual({ lines: [5], resolution: "methods" });
+    expect(quoted.map((e) => [e.source_id, e.quote])).toEqual([["a.go", "Disk struct{}"]]);
+    expect(types.slice(quoted[0]!.start_offset!, quoted[0]!.end_offset!)).toBe("Disk struct{}");
+    expect(await current(g, "IMPLEMENTS")).toEqual([link]);
+    expect(statuses(await g.code.index(root))).toEqual({});
+    const before = new Date().toISOString();
+    await new Promise((done) => setTimeout(done, 5));
+    writeFileSync(join(root, "b.go"), saved.replace("Save()", "Save(all bool)"));
+    expect(statuses(await g.code.index(root))).toEqual({ "a.go": "updated", "b.go": "updated" });
+    expect(await current(g, "IMPLEMENTS")).toEqual([]);
+    const then = (await g.relations.list({ type: "IMPLEMENTS", as_of: before })).items;
+    expect(then.map((r) => `${r.from_entity} -> ${r.to_entity}`)).toEqual([link]);
+    writeFileSync(join(root, "b.go"), saved);
+    await g.code.index(root);
+    expect(await current(g, "IMPLEMENTS")).toEqual([link]);
+    rmSync(join(root, "b.go"));
+    await g.code.index(root);
+    expect(await current(g, "IMPLEMENTS")).toEqual([]);
+  });
+
   it("writes nothing on a second run over unchanged files", async () => {
     const g = open();
     await g.code.index(FIXTURE);
@@ -92,6 +130,54 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     expect(await current(g, "CALLS")).toEqual([]);
     expect(await current(g, "CONTAINS")).toHaveLength(2);
     expect(statuses(await g.code.index(root))).toEqual({});
+  });
+
+  it("skips a file with merge conflict markers and keeps its last index", async () => {
+    const root = tree(join(dir, "conflict"), { "a.py": "def f():\n    return 1\n" });
+    const g = open();
+    await g.code.index(root);
+    const conflict = "<<<<<<< HEAD\ndef f():\n    return 1\n=======\ndef f():\n    return 2\n>>>>>>> other\n";
+    writeFileSync(join(root, "a.py"), `x = 1\n${conflict}`);
+    const result = await g.code.index(root);
+    const skip = ["a.py", "merge_conflict", "line 2 starts a merge conflict; resolve it and index again"];
+    expect([result.skipped.map((s) => [s.path, s.reason, s.message]), statuses(result), result.notices]).toEqual([
+      [skip],
+      {},
+      [],
+    ]);
+    expect(await current(g, "CONTAINS")).toEqual(["file:a.py -> function:a.py:f"]);
+  });
+
+  it("keeps the ids of a conflicted file from a path that differs only in case", async (ctx) => {
+    const root = tree(join(dir, "twin"), { "Util.py": "def f():\n    return 1\n" });
+    if (existsSync(join(root, "util.py"))) ctx.skip();
+    writeFileSync(join(root, "util.py"), "def f():\n    return 2\n");
+    const g = open();
+    await g.code.index(root);
+    const held = ["file:util.py -> function:util.py:f", "file:util.py#2 -> function:util.py#2:f"];
+    expect(await current(g, "CONTAINS")).toEqual(held);
+    writeFileSync(join(root, "Util.py"), "<<<<<<< HEAD\n=======\n>>>>>>> other\n");
+    writeFileSync(join(root, "util.py"), "\n\ndef f():\n    return 3\n");
+    expect(statuses(await g.code.index(root))).toEqual({ "util.py": "updated" });
+    expect(await current(g, "CONTAINS")).toEqual(held);
+    const places = await Promise.all(["util.py", "util.py#2"].map((path) => g.entities.get(`function:${path}:f`)));
+    expect(places.map((e) => [e!.properties.path, e!.properties.line])).toEqual([
+      ["Util.py", 1],
+      ["util.py", 3],
+    ]);
+  });
+
+  it("warns when a run retires every file an earlier root indexed", async () => {
+    const root = tree(join(dir, "app"), { "a.py": "x = 1\n", "src/b.py": "y = 2\n" });
+    const g = open();
+    expect((await g.code.index(root)).warnings.map((w) => w.code)).not.toContain("code_root_changed");
+    const narrowed = await g.code.index(join(root, "src"));
+    expect(statuses(narrowed)).toEqual({ "a.py": "removed", "b.py": "added", "src/b.py": "removed" });
+    expect(narrowed.warnings.filter((w) => w.code === "code_root_changed").map((w) => w.message)).toEqual([
+      "every file an earlier run indexed is retired, 2 in all, as when a subfolder or a file:// URL of the same " +
+        "code is indexed; index the earlier root to keep them",
+    ]);
+    expect((await g.code.index(join(root, "src"))).warnings.map((w) => w.code)).not.toContain("code_root_changed");
   });
 
   it("never retires a source another insert stored under a code path", async () => {
@@ -254,6 +340,12 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     );
   });
 
+  it("counts a conflict marker only after a newline", async () => {
+    const marks = "x = 'a\u2028<<<<<<< HEAD'\ny = '\u2028=======\u2028'\nz = '\u2029>>>>>>> feat'\n";
+    const result = await open().code.index(tree(join(dir, "separators"), { "a.py": marks }));
+    expect([result.skipped, statuses(result)]).toEqual([[], { "a.py": "added" }]);
+  });
+
   it("warns once per file that retired relations and totals the run", async () => {
     const root = tree(join(dir, "retired"), {
       "a.py": "def f():\n    pass\n\n\ndef g():\n    f()\n\n\ndef h():\n    g()\n",
@@ -280,10 +372,79 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     expect(result.totals).toEqual({
       files: { added: 1, updated: 1, unchanged: 0, removed: 1 },
       skipped: 0,
+      skipped_by_reason: {},
+      calls: { resolved: 0, unresolved: 0 },
       entities: 4,
       relations: 2,
       retired: 7,
     });
+  });
+
+  it("totals skips by reason and resolved calls", async () => {
+    const a = "def used():\n    pass\n\n\ndef go(service):\n    used()\n    service.save()\n";
+    const root = tree(join(dir, "totals"), { "a.py": a, "Page.vue": "<template/>\n", "big.py": "x = 1\n".repeat(50) });
+    const result = await open().code.index(root, { limits: { file_bytes: 100 } });
+    expect([result.totals.skipped_by_reason, result.totals.calls]).toEqual([
+      { too_large: 1, unsupported: 1 },
+      { resolved: 1, unresolved: 1 },
+    ]);
+  });
+
+  it("clears a property that no longer applies on the next run", async () => {
+    const app = "def go():\n    save()\n";
+    const root = tree(join(dir, "lapsed"), {
+      "a.py": app,
+      "b.py": "class Store:\n    def save(self):\n        pass\n",
+      "r.js": 'export function setup(app) {\n  app.get("/x", setup);\n}\n',
+    });
+    const g = open();
+    await g.code.index(root);
+    const stated = async (type: string) =>
+      (await g.relations.list({ type, limit: 10 })).items
+        .filter((rel) => ["callsite:a.py:save", "endpoint:get-/x"].includes(rel.to_entity))
+        .map((rel) => rel.properties);
+    const codes = async () => (await g.code.impact("method:b.py:store.save")).notices.map((n) => n.code);
+    expect(await stated("CALL_SITE")).toEqual([{ lines: [2], unresolved: 1 }]);
+    expect([await stated("EXPOSES"), await codes()]).toEqual([
+      [{ lines: [2], resolution: "scope" }],
+      ["unresolved_calls"],
+    ]);
+    writeFileSync(join(root, "a.py"), `${app}\n\ndef save():\n    pass\n`);
+    writeFileSync(join(root, "r.js"), 'export function setup(app) {\n  app.get("/x", () => 1);\n}\n');
+    await g.code.index(root);
+    expect(await stated("CALL_SITE")).toEqual([{ lines: [2] }]);
+    expect([await stated("EXPOSES"), await codes()]).toEqual([[{ lines: [2] }], []]);
+    expect((await g.code.index(root)).totals.files.unchanged).toBe(3);
+  });
+
+  it("notes each file's notices and the unparsed source files, once and on every watched run", async () => {
+    const root = tree(join(dir, "notes"), {
+      "a.py": "def broken(:\n",
+      "b.ipynb": "{}\n",
+      "c.swift": "func c() {}\n",
+      "d.png": "",
+    });
+    const kuzu = ["--store", "kuzu", "--uri", join(dir, "notes.kuzu"), "--namespace", "cli_notes", "--output", "text"];
+    const once = runCli([...kuzu, "code", "index", root], { env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined } });
+    expect((once.out as string).trimEnd().split("\n").pop()).toMatch(
+      /^1 file: 1 added, 3 skipped \(2 unsupported, 1 no_grammar\);/,
+    );
+    const notes = once.err.split("\n").filter((line) => line.startsWith("note: "));
+    expect([notes[0]!.split(": line")[0], ...notes.slice(1)]).toEqual([
+      "note: a.py: 1 notice",
+      "note: 2 source files not indexed, as no parser reads them: .ipynb 1, .swift 1",
+    ]);
+    const runs: CodeIndexResult[] = [];
+    const lines = watchCode(open(), [root], { language: [], ignore: [], watch: true }, (r) => {
+      runs.push(r);
+      return r;
+    });
+    try {
+      expect((await lines.next()).value).toMatch(/^added a\.py/);
+    } finally {
+      await lines.return(undefined);
+    }
+    expect(runs.map((r) => r.notices.map((n) => n.path))).toEqual([["a.py"]]);
   });
 
   it("rejects a linked watch root before reading its ignore rules", async () => {
@@ -306,6 +467,7 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     const env = { env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined } };
     const once = runCli([...kuzu, "code", "index", root, "--language", "python"], env);
     expect([once.code, (once.out as CodeIndexResult).files.map((f) => f.status)]).toEqual([0, ["added", "added"]]);
+    expect((once.out as { truncated: boolean }).truncated).toBe(false);
     const lines = watchCode(open(), [root], { language: [], ignore: [], watch: true, watchInterval: 0.01 });
     try {
       expect([(await lines.next()).value, (await lines.next()).value]).toEqual([
@@ -323,6 +485,36 @@ describe.skipIf(!available("python"))("incremental code index", () => {
       cliError("invalid_argument", "--limit-files expects an integer, got 'x'", "selfgraph code index", "limit_files"),
     ]);
   });
+  it("bounds a code index result to one page, changed files first, unless full", () => {
+    const file = (i: number, status: string) => ({
+      path: `m${String(i).padStart(2, "0")}.py`,
+      status,
+      source_diff: null,
+    });
+    const result = () => ({
+      files: [...Array.from({ length: 60 }, (_, i) => file(i, "unchanged")), file(60, "updated")],
+      skipped: [],
+      notices: [],
+      warnings: [],
+    });
+    const out = boundedCodeIndex(result()) as { files: CodeFile[]; counts: { files: number }; truncated: boolean };
+    expect([out.files.length, out.files[0]!.path, out.counts.files, out.truncated]).toEqual([50, "m60.py", 61, true]);
+    expect(boundedCodeIndex(result(), true)).toEqual(result());
+  });
+
+  it("cuts only the JSON and lists every changed file in text output", () => {
+    const paths = Array.from({ length: 60 }, (_, i) => `m${String(i).padStart(2, "0")}.py`);
+    const root = tree(join(dir, "text"), Object.fromEntries(paths.map((path) => [path, "x = 1\n"])));
+    for (const flags of [[], ["-q"]]) {
+      const db = ["--store", "kuzu", "--uri", join(dir, `text${flags.length}.kuzu`), "--output", "text", ...flags];
+      const lines = (runCli([...db, "code", "index", root]).out as string).trimEnd().split("\n");
+      expect(lines.slice(0, 60).map((line) => line.replace(/^added /, "").split(" (")[0])).toEqual(paths);
+      expect(lines.slice(60)).toEqual(flags.length ? [] : ["60 files: 60 added; 60 entities, 0 relations"]);
+    }
+    const json = runCli(["--store", "kuzu", "--uri", join(dir, "json.kuzu"), "code", "index", root]);
+    expect((json.out as CodeIndexResult).files.map((f) => f.path)).toEqual(paths.slice(0, 50));
+  });
+
   it("reads only inside the MCP server's working directory", async () => {
     const root = realpathSync(tree(join(dir, "project"), { "src/a.py": "def a():\n    pass\n" }));
     await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_code") });

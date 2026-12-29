@@ -58,6 +58,24 @@ it("a malformed escape in a uri password keeps errors coded", () => {
   expect([rejected.code, rejected.message]).toEqual(["store_auth_failed", "Postgres rejected the login: password ***"]);
 });
 
+it("seedCandidates reads an Arabic word once with and without the article", async () => {
+  const store = new PgHydraDBStore("postgresql://h/db", { graph: "work" });
+  const asked: string[] = [];
+  Object.assign(store, {
+    named: async (_ns: string, patterns: string[]) => {
+      asked.push(...patterns);
+      return [];
+    },
+  });
+  const words = Array.from({ length: 12 }, (_, i) => `\u0645\u062f\u0631${String.fromCharCode(0x628 + i)}`);
+  const prefixes = ["", "\u0627\u0644", "\u0628\u0627\u0644", "\u0648\u0627\u0644", "\u0644\u0644"];
+  await store.seedCandidates(
+    "default",
+    prefixes.flatMap((p) => words.map((w) => p + w)),
+  );
+  expect(asked).toEqual(words.map((w) => `%${w}%`));
+});
+
 it("a seed limit below one is refused with its field", () => {
   for (const seedLimit of [0, -1, 1.5]) {
     expect(() => new PgHydraDBStore("postgresql://reader:pw@h/db", { graph: "work", seedLimit })).toThrow(
@@ -253,6 +271,7 @@ it("readiness lints each display column without a trigram index with the index t
   expect(ready.lint).toEqual([
     {
       code: "missing_trgm_index",
+      severity: "info",
       count: 2,
       sample: [
         'CREATE INDEX "Odd ""T""_say ""hi""_trgm" ON "s"."Odd ""T""" USING gin ("say ""hi""" gin_trgm_ops);',
@@ -407,7 +426,7 @@ describe.skipIf(!OWNER_URI)("PgHydraDBStore", () => {
     );
     const ready = await g.readiness();
     expect([ready.ready, ready.reachable]).toEqual([true, true]);
-    expect(ready.lint).toEqual([{ code: "missing_trgm_index", count: 3, sample: statements }]);
+    expect(ready.lint).toEqual([{ code: "missing_trgm_index", severity: "info", count: 3, sample: statements }]);
     await owner(`CREATE EXTENSION IF NOT EXISTS pg_trgm; ${statements[1]}`);
     expect((await g.readiness()).lint[0]!.sample).toEqual([statements[0], statements[2]]);
   });

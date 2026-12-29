@@ -28,7 +28,7 @@ from .models import (
 if TYPE_CHECKING:
     from .schema import PropertySpec, Schema
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 
 OSSIE_VERSION = "0.3.0.dev0"
 _OSSIE_TYPES = {
@@ -304,6 +304,7 @@ def facts_document(
     evidence: Mapping[str, list[Evidence]],
     preferences: list[Preference],
     decisions: list[DecisionTrace],
+    exported_at: datetime,
 ) -> ExportFacts:
     """Render a graph's current state as facts that insert.facts reads back, each list ordered by id.
 
@@ -316,6 +317,7 @@ def facts_document(
     @param evidence (Mapping[str, list[Evidence]]): each target id's evidence records, in stored order.
     @param preferences (list[Preference]): the current preferences.
     @param decisions (list[DecisionTrace]): the decisions.
+    @param exported_at (datetime): the time the reads began.
     @return (ExportFacts): the facts, with only the fields each record sets.
     """
     current = {r.id for r in relations}
@@ -405,4 +407,5 @@ def facts_document(
             )
             for d in sorted(decisions, key=lambda d: d.id)
         ],
+        exported_at=_utc(exported_at),
     )

@@ -740,7 +740,7 @@ def test_catalog_skips_malformed_and_non_string_types(tmp_path):
     raw.execute("UPDATE nodes SET doc = '{' WHERE id = 'person:bo'")
     raw.commit()
     raw.close()
-    assert run(g.store.catalog("sq")) == (["Drink"], [])
+    assert run(g.store.catalog("sq")) == ({"Drink": 1}, {})
     run(g.close())
 
 
@@ -845,3 +845,11 @@ def test_sqlite_retired_check_reads_each_evidence_record_once_and_stops_at_a_liv
     assert len(seen) == len(set(seen))
     assert 302 <= len(seen) < 302 + 300
     run(g.close())
+
+
+def test_read_only_store_on_a_missing_file_is_database_not_found(tmp_path):
+    path = tmp_path / "none.sqlite"
+    with pytest.raises(StoreError) as raised:
+        SQLiteStore(str(path), read_only=True)
+    assert (raised.value.code, raised.value.field) == ("database_not_found", "uri")
+    assert not path.exists()

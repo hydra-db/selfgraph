@@ -34,7 +34,7 @@ from ..errors import (
 )
 from ..ids import normalize_rel_type, number_text, slug
 from ..models import as_input
-from ..retrieval import mark_partial
+from ..retrieval import bare_arabic, mark_partial
 from ..schema import Schema
 
 __all__ = ["PgHydraDBStore"]
@@ -515,10 +515,12 @@ class PgHydraDBStore:
         """Read the rows whose display name holds a query word, a bounded lookup per table and word.
 
         @param ns (str): namespace.
-        @param terms (Iterable[str]): the query words.
+        @param terms (Iterable[str]): the query words; an Arabic one is dropped when its bare form is there.
         @return (list[dict]): the matching entities, as stored properties.
         """
-        return await self._named(ns, [f"%{_like(t)}%" for t in sorted(set(terms))[:_SEED_TERMS]])
+        words = set(terms)
+        words = sorted(t for t in words if (bare := bare_arabic(t)) == t or bare not in words)
+        return await self._named(ns, [f"%{_like(t)}%" for t in words[:_SEED_TERMS]])
 
     async def entities_matching(self, ns: str, keys: Iterable[str]) -> list[dict]:
         """Read the rows whose display name holds the words of a folded-name match key, for entity lookups.
