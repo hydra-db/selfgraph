@@ -423,3 +423,42 @@ def test_same_day_competing_decisions_sort_newest_first_by_timestamp():
         ("decision:z", "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01"),
         ("decision:a", "Decision: Use Postgres; outcome Postgres; since 2026-12-01"),
     ]
+
+
+def test_decisions_linked_only_by_rival_relation_steps_show_dates_newest_first():
+    graph = fresh_graph("context-step-decisions")
+    entities = [
+        {"type": "Service", "name": "Billing"},
+        {"type": "Database", "name": "Postgres"},
+        {"type": "Database", "name": "CockroachDB"},
+    ]
+    run(graph.insert.facts({"entities": entities}))
+    old_rel = run(
+        graph.relations.create("service:billing", "RUNS_ON", "database:postgres", event_time="2026-11-01T00:00:00Z")
+    )
+    new_rel = run(
+        graph.relations.create("service:billing", "RUNS_ON", "database:cockroachdb", event_time="2026-12-01T00:00:00Z")
+    )
+    run(
+        graph.decisions.create(
+            "Use Postgres",
+            id="decision:old",
+            outcome_entity="database:postgres",
+            steps=[old_rel.id],
+            event_time="2026-11-01T00:00:00Z",
+        )
+    )
+    run(
+        graph.decisions.create(
+            "Move to CockroachDB",
+            id="decision:new",
+            outcome_entity="database:cockroachdb",
+            steps=[new_rel.id],
+            event_time="2026-12-01T00:00:00Z",
+        )
+    )
+    res = run(graph.retrieve("what database does Billing run on"))
+    assert [(r.id, r.text) for r in res.context_records if r.kind == "decision"] == [
+        ("decision:new", "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01"),
+        ("decision:old", "Decision: Use Postgres; outcome Postgres; since 2026-11-01"),
+    ]

@@ -2147,10 +2147,16 @@ def _dated_relations(relations: Iterable[Relation], conflicted: Collection[str])
     return dated
 
 
-def _dated_decisions(decisions: Iterable[DecisionTrace]) -> set[str]:
-    """Find non-reversed decisions competing on an actor's outcome or naming another decision's outcome as alternative.
+def _dated_decisions(
+    decisions: Iterable[DecisionTrace],
+    relations: Iterable[Relation] = (),
+    dated_relations: Collection[str] = (),
+) -> set[str]:
+    """Find non-reversed decisions competing on outcomes, alternatives, or steps through rival relations.
 
     @param decisions (Iterable[DecisionTrace]): the collected decisions.
+    @param relations (Iterable[Relation]): the collected relations, for matching decision steps.
+    @param dated_relations (Collection[str]): relation ids marked as dated rivals or conflicts.
     @return (set[str]): decision ids whose prompt line includes their effective date.
     """
     active = [d for d in decisions if d.status != "reversed"]
@@ -2172,6 +2178,16 @@ def _dated_decisions(decisions: Iterable[DecisionTrace]) -> set[str]:
             if alt != d.outcome_entity and alt in by_outcome:
                 dated.add(d.id)
                 dated.update(by_outcome[alt])
+    if dated_relations:
+        rel_group = {r.id: (r.from_entity, r.type) for r in relations if r.id in dated_relations}
+        by_step_group: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        for d in active:
+            for step in d.steps:
+                if (group := rel_group.get(step.relation_id)) is not None:
+                    by_step_group.setdefault(group, []).append((d.id, step.relation_id))
+        for hits in by_step_group.values():
+            if len({did for did, _ in hits}) > 1 and len({rid for _, rid in hits}) > 1:
+                dated.update(did for did, _ in hits)
     return dated
 
 
@@ -3111,7 +3127,7 @@ async def _assemble(
             )
         )
 
-    dated_decisions = _dated_decisions(decisions)
+    dated_decisions = _dated_decisions(decisions, relations, dated_relations)
 
     def decision_rank(d: DecisionTrace) -> tuple[int, bool, bool, float]:
         marked = d.id in dated_decisions

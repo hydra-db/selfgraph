@@ -242,9 +242,10 @@ Even without a schema `max_count`, collected relations with the same
 `from_entity` and type, different targets, and different effective times show
 `(since YYYY-MM-DD)` and sort newest first by effective time, without adding
 `[conflict]`. Conflicted relations always show `(since YYYY-MM-DD)`. Current
-(non-reversed) decisions with the same actor and different outcomes, or where
-one decision's outcome is another's alternative, also show `; since YYYY-MM-DD`
-and sort newest first by effective time.
+(non-reversed) decisions with the same actor and different outcomes, where
+one decision's outcome is another's alternative, or whose steps follow
+different rival or conflicted relations sharing the same source and type, also
+show `; since YYYY-MM-DD` and sort newest first by effective time.
 
 `conflicts` is sorted by endpoint, type, then side, and each `relations` list
 by id. Nothing is stored, so a later `supersede` write, a delete, or a source

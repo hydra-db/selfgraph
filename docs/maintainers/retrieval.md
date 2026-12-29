@@ -87,7 +87,8 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
    a query word, then the newest by effective time. Conflicted relations and
    same-source, same-type relations with different targets and effective times
    show `(since YYYY-MM-DD)`. Current (non-reversed) decisions with the same
-   actor and different outcomes, or an outcome-as-alternative, show
+   actor and different outcomes, an outcome-as-alternative, or steps through
+   different rival/conflicted relations sharing a source and type, show
    `; since YYYY-MM-DD` and sort newest first by effective time.
 
 **Cost.** Seeding scores every entity, with no cap. The first query reads every

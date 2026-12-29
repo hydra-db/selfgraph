@@ -451,6 +451,40 @@ await forEachStore("context formats", (spec) => {
       ["decision:a", "Decision: Use Postgres; outcome Postgres; since 2026-12-01"],
     ]);
   });
+
+  it("shows dates newest first on decisions linked only by rival relation steps", async () => {
+    const graph = open();
+    await graph.insert.facts({
+      entities: [
+        { type: "Service", name: "Billing" },
+        { type: "Database", name: "Postgres" },
+        { type: "Database", name: "CockroachDB" },
+      ],
+    });
+    const oldRel = await graph.relations.create("service:billing", "RUNS_ON", "database:postgres", {
+      event_time: "2026-11-01T00:00:00Z",
+    });
+    const newRel = await graph.relations.create("service:billing", "RUNS_ON", "database:cockroachdb", {
+      event_time: "2026-12-01T00:00:00Z",
+    });
+    await graph.decisions.create("Use Postgres", {
+      id: "decision:old",
+      outcome_entity: "database:postgres",
+      steps: [oldRel.id],
+      event_time: "2026-11-01T00:00:00Z",
+    });
+    await graph.decisions.create("Move to CockroachDB", {
+      id: "decision:new",
+      outcome_entity: "database:cockroachdb",
+      steps: [newRel.id],
+      event_time: "2026-12-01T00:00:00Z",
+    });
+    const res = await graph.retrieve("what database does Billing run on");
+    expect(res.context_records.filter((r) => r.kind === "decision").map((r) => [r.id, r.text])).toEqual([
+      ["decision:new", "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01"],
+      ["decision:old", "Decision: Use Postgres; outcome Postgres; since 2026-11-01"],
+    ]);
+  });
 });
 
 beforeAll(buildCli);

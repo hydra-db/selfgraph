@@ -1862,12 +1862,18 @@ function datedRelationIds(relations: readonly Relation[], conflicted: ReadonlySe
 }
 
 /**
- * Find non-reversed decisions competing on an actor's outcome or naming another decision's outcome as alternative.
+ * Find non-reversed decisions competing on outcomes, alternatives, or steps through rival relations.
  *
  * @param decisions (readonly DecisionTrace[]): the collected decisions.
+ * @param relations (readonly Relation[]): the collected relations, for matching decision steps.
+ * @param datedRelations (ReadonlySet<string>): relation ids marked as dated rivals or conflicts.
  * @return (Set<string>): decision ids whose prompt line includes their effective date.
  */
-function datedDecisionIds(decisions: readonly DecisionTrace[]): Set<string> {
+function datedDecisionIds(
+  decisions: readonly DecisionTrace[],
+  relations: readonly Relation[] = [],
+  datedRelations: ReadonlySet<string> = new Set(),
+): Set<string> {
   const active = decisions.filter((d) => d.status !== "reversed");
   if (active.length < 2) return new Set();
   const byActor = new Map<string, DecisionTrace[]>();
@@ -1896,6 +1902,28 @@ function datedDecisionIds(decisions: readonly DecisionTrace[]): Set<string> {
       if (alt !== d.outcome_entity && matched !== undefined) {
         dated.add(d.id);
         for (const id of matched) dated.add(id);
+      }
+    }
+  }
+  if (datedRelations.size) {
+    const relGroup = new Map<string, string>();
+    for (const r of relations) {
+      if (datedRelations.has(r.id)) relGroup.set(r.id, JSON.stringify([r.from_entity, r.type]));
+    }
+    const byStepGroup = new Map<string, Array<[string, string]>>();
+    for (const d of active) {
+      for (const step of d.steps) {
+        const group = relGroup.get(step.relation_id);
+        if (group !== undefined) {
+          const hits = byStepGroup.get(group);
+          if (hits === undefined) byStepGroup.set(group, [[d.id, step.relation_id]]);
+          else hits.push([d.id, step.relation_id]);
+        }
+      }
+    }
+    for (const hits of byStepGroup.values()) {
+      if (new Set(hits.map(([did]) => did)).size > 1 && new Set(hits.map(([, rid]) => rid)).size > 1) {
+        for (const [did] of hits) dated.add(did);
       }
     }
   }
@@ -3478,7 +3506,7 @@ async function assemble(
     (late.has(p.subject_entity) ? last : records).push(record("preference", p.id, line, labels));
   }
 
-  const datedDecisions = datedDecisionIds(decisions);
+  const datedDecisions = datedDecisionIds(decisions, relations, datedRelations);
   const unmarkedDecision = (d: DecisionTrace): number => (datedDecisions.has(d.id) ? 0 : 1);
   const newestDecision = (d: DecisionTrace): number =>
     datedDecisions.has(d.id) ? -epochMicros(ops.effectiveTime(d)) : 0;
