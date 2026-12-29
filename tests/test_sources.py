@@ -621,6 +621,25 @@ def test_2128_sources_erase_tells_an_earlier_value_from_the_same_one_written_lat
     assert kept[: len(left)] == left
 
 
+@pytest.mark.parametrize("deleted", [False, True])
+def test_2128_sources_erase_leaves_no_value_once_every_source_that_stated_it_is_erased(deleted):
+    g = fresh_graph(f"sources-erase-in-turn-{deleted}")
+    for source, desk in (("wiki", "2"), ("sap", "S8"), ("sap", "S9"), ("crm", "S8")):
+        run(g.insert.text(f"Ann has desk {desk}.", source_id=source, facts=_stated(desk=desk)))
+    if deleted:
+        run(g.relations.delete(KNOWS_ID))
+    for source, left in (("crm", ["2", "S8", "S9", "S9"]), ("sap", ["2"] * 4)):
+        run(g.sources.erase(source))
+        if deleted:
+            [tombstone] = run(g.store.match_nodes(g.namespace, "Tombstone"))
+            found = [json.loads(v["properties_json"])["desk"] for v in json.loads(tombstone["versions_json"])]
+        else:
+            found = [v.properties["desk"] for v in run(g.relations.versions(KNOWS_ID))][::-1]
+        assert found == left
+        assert run(g.entities.get("person:ann")).properties["desk"] == left[-1]
+    assert not [row for row in run(g.export_snapshot()) if '"S8' in row.model_dump_json().replace("\\", "")]
+
+
 def test_2128_sources_erase_takes_back_a_changed_value_from_a_merged_entity():
     g = fresh_graph("sources-erase-later-merged")
     for name in ("Ann", "Annie"):

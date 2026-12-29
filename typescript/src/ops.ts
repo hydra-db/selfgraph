@@ -3473,57 +3473,57 @@ async function interrupted(
 type StatedUntil = Map<string, { until: Map<string, number>; back: JsonObject[string]; last: number }>;
 
 /**
- * The values an erased source stated of one target, by property key, its records taken as one.
+ * The values each source stated of one target, by property key, a source's records taken as one.
  *
  * Records that a merge or a dedupe moved have no known order, so with one of those they stay apart.
  *
- * @param rows (Iterable<Props>): the source's evidence rows of the target.
- * @return (Array): property keys with some values, each under its jsonKey, the newest last.
+ * @param rows (Iterable<Props>): the target's evidence rows.
+ * @return (Array): property keys with some values, each under its jsonKey, the newest last, and those stated last at
+ *     the end.
  */
 function statedInTurn(rows: Iterable<Props>): Array<[key: string, stated: Map<string, JsonObject[string]>]> {
-  type Said = {
-    apart: boolean;
-    records: Array<{ at: string; stated: Map<string, JsonObject[string]> }>;
-  };
-  const said = new Map<string, Said>();
+  type Stated = { at: string; key: string; stated: Map<string, JsonObject[string]> };
+  const said = new Map<string, { apart: boolean; records: Stated[] }>();
   for (const row of [...rows].sort(evidenceOrder)) {
     const values = evidenceValues(row);
     const again = new Map(Object.entries(values.again ?? {}));
     for (const [key, stated] of valuesByKey(values)) {
-      const source = said.get(key) ?? { apart: false, records: [] };
-      said.set(key, source);
-      source.records.push({ at: again.get(key) ?? (row.created_at as string | null) ?? "", stated });
+      const id = JSON.stringify([key, row.source_id ?? null]);
+      const source = said.get(id) ?? { apart: false, records: [] };
+      said.set(id, source);
+      source.records.push({ at: again.get(key) ?? (row.created_at as string | null) ?? "", key, stated });
       source.apart ||= values.moved === true;
     }
   }
-  return [...said].flatMap(([key, { apart, records }]) => {
-    if (apart) return records.map(({ stated }): [string, typeof stated] => [key, stated]);
-    const turns = new Map<string, JsonObject[string]>();
-    for (const { stated } of records.sort((a, b) => comparePy(a.at, b.at))) {
+  const out = [...said.values()].flatMap(({ apart, records }) => {
+    if (apart) return records;
+    const turns: Stated["stated"] = new Map();
+    records.sort((a, b) => comparePy(a.at, b.at));
+    for (const { stated } of records) {
       for (const [index, value] of stated) {
         turns.delete(index);
         turns.set(index, value);
       }
     }
-    return [[key, turns]];
+    return [{ ...records.at(-1)!, stated: turns }];
   });
+  return out.sort((a, b) => comparePy(a.at, b.at)).map(({ key, stated }) => [key, stated]);
 }
 
 /**
  * How long the values some evidence rows state of one target count as theirs, over the property sets it held.
  *
  * A value a source changed was stated before the target last held the source's newest one, so a later set with the
- * changed value got it from someone else. Each record of a source that stays counts on its own.
+ * changed value got it from someone else. An erased source and one that stays count alike, so that erasing both leaves
+ * no value of theirs.
  *
  * @param rows (Iterable<Props>): the target's evidence rows.
  * @param sets (readonly JsonObject[]): the property sets the target held, oldest first.
- * @param erased (boolean): the rows are those of the erased source.
  * @return (StatedUntil): the last set each value counts in, and the newest value of the record whose newest value the
  *     target held last.
  */
-function statedUntil(rows: Iterable<Props>, sets: readonly JsonObject[], erased = false): StatedUntil {
-  const apart = [...rows].sort(evidenceOrder);
-  const said = erased ? statedInTurn(apart) : apart.flatMap((row) => [...valuesByKey(evidenceValues(row))]);
+function statedUntil(rows: Iterable<Props>, sets: readonly JsonObject[]): StatedUntil {
+  const said = statedInTurn(rows);
   const held = new Map(said.map(([key]) => [key, new Map<string, number>()]));
   for (const [at, properties] of sets.entries()) {
     for (const [key, value] of Object.entries(properties)) held.get(key)?.set(jsonKey(value), at);
@@ -8914,7 +8914,7 @@ async function unstate(
   for (const [rid, found] of await relationVersions(runner, ns, rids)) {
     const versions = [...found].sort((a, b) => revisionOf(a) - revisionOf(b));
     const sets = versions.map((edge) => loadsStored<JsonObject>(edge.props, "properties_json", {}, "object"));
-    const [values, also] = [statedUntil(gone.get(rid)!, sets, true), statedUntil(kept.get(rid) ?? [], sets)];
+    const [values, also] = [statedUntil(gone.get(rid)!, sets), statedUntil(kept.get(rid) ?? [], sets)];
     for (const [i, edge] of versions.entries()) {
       const old = sets[i]!;
       const fresh = unstated(old, i, values, also, true);
@@ -8933,7 +8933,7 @@ async function unstate(
     const old = loadsStored<JsonObject>(node, "properties_json", {}, "object");
     const history = loadsStored<PropertyVersion[]>(node, "history_json", [], "array");
     const sets = [...history.map((h) => h.properties), old];
-    const [values, also] = [statedUntil(said, sets, true), statedUntil(stay, sets)];
+    const [values, also] = [statedUntil(said, sets), statedUntil(stay, sets)];
     const props: Props = {
       ...node,
       aliases: ((node.aliases as string[] | null) ?? []).filter((a) => !dropped.has(casefold(cleanText(a)))),
@@ -8974,7 +8974,6 @@ async function unstateDeleted(runner: Runner, ns: string, sourceId: string): Pro
       const gone = statedUntil(
         stated.filter((r) => r.source_id === sourceId),
         sets,
-        true,
       );
       const kept = statedUntil(others, sets);
       const versions = held.map((v, i) => ({
@@ -9162,13 +9161,7 @@ async function unstateRewrites(
       0,
       sets.findLastIndex((properties) => deepEqual(properties, old)),
     );
-    const left = unstated(
-      old,
-      at,
-      statedUntil(gone.get(rid)!, sets, true),
-      statedUntil(kept.get(rid) ?? [], sets),
-      true,
-    );
+    const left = unstated(old, at, statedUntil(gone.get(rid)!, sets), statedUntil(kept.get(rid) ?? [], sets), true);
     if (deepEqual(left, old)) continue;
     const value = { ...rewrite, rewritten: { ...written, properties: left } };
     changed.push([idOf(row), { ...row, value_json: dumps(value) }]);
