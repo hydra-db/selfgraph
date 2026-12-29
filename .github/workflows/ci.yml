@@ -20,8 +20,29 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  sandboxed-sync:
+  changes:
     if: github.event_name != 'push'
+    runs-on: ubuntu-slim
+    outputs:
+      postgres: ${{ steps.files.outputs.postgres }}
+      system: ${{ steps.files.outputs.system }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: files
+        run: |
+          files="$([ -z "$BASE" ] || { git fetch -q --depth=1 origin "$BASE" && git diff --name-only "$BASE" HEAD; })"
+          matches() { [ -z "$BASE" ] || grep -qE "$1|^\.github/|pyproject\.toml|package.*\.json" <<< "$files"; }
+          matches '/stores/|protocols|[pP]g_?[hH]ydradb' && echo "postgres=true" >> "$GITHUB_OUTPUT"
+          matches '[sS]ync|install|runtime|filePath|_files|files\.ts|_glob|_ignore|ignore\.ts' && echo "system=true" >> "$GITHUB_OUTPUT"
+          true
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+
+  sandboxed-sync:
+    needs: changes
+    if: needs.changes.outputs.system == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -388,6 +409,8 @@ jobs:
           done
 
   postgres:
+    needs: changes
+    if: always() && (github.event_name == 'push' || needs.changes.outputs.postgres == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -443,12 +466,13 @@ jobs:
   ci:
     if: always() && github.event_name != 'push'
     needs:
-      [sandboxed-sync, lint, wheel, pytest-tests, typescript-tests, conformance-tests, backends-python, backends-typescript, postgres]
+      [changes, sandboxed-sync, lint, wheel, pytest-tests, typescript-tests, conformance-tests, backends-python, backends-typescript, postgres]
     runs-on: ubuntu-slim
     steps:
       - run: |
           echo "$RESULTS"
-          test -z "$(jq -r '.[] | select(.result != "success") | .result' <<< "$RESULTS")"
+          test -z "$(jq -r 'to_entries[] | select(.value.result != "success")
+            | select((.value.result == "skipped" and (.key == "postgres" or .key == "sandboxed-sync")) | not) | .key' <<< "$RESULTS")"
         env:
           RESULTS: ${{ toJSON(needs) }}
 
