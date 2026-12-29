@@ -114,3 +114,14 @@ def test_include_invalidated_keeps_retired_relations_to_what_known_at_knew():
     assert held(known_at=learned) == [("company:acme", True)]
     assert sorted(held()) == [("company:acme", False), ("company:globex", True)]
     assert run(g.relations.get(acme.id)) is None
+
+
+def test_a_list_cursor_carries_as_of_and_known_at():
+    g = staffed("list-as-of")
+    first = run(g.relations.list(limit=1, as_of="2024-09-01"))
+    rest = run(g.relations.list(limit=1, cursor=first.next_cursor, as_of="2024-09-01"))
+    assert sorted(r.from_entity for r in [*first.items, *rest.items]) == ["person:ann", "person:bob"]
+    for other in ({}, {"as_of": "2024-12-01"}, {"as_of": "2024-09-01", "known_at": "2024-09-01"}):
+        with pytest.raises(ValidationError) as err:
+            run(g.relations.list(limit=1, cursor=first.next_cursor, **other))
+        assert err.value.code == "invalid_cursor"

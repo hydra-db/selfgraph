@@ -9,6 +9,7 @@ from selfgraph import ValidationError, _ops
 from selfgraph._ops import parse_as_of, parse_time
 from selfgraph._serde import from_iso
 from selfgraph.cli import build_parser, main
+from selfgraph.extraction.extractor import _lenient_event_time
 
 
 def ann_graph():
@@ -87,6 +88,30 @@ def test_one_call_reads_since_and_until_against_one_now(monkeypatch):
     stepping_clock(monkeypatch)
     want = _ops.AsOf(AT - timedelta(days=1), AT - timedelta(days=2), scheduled=None)
     assert parse_as_of("1d", "2d") == want
+
+
+def test_event_time_and_as_of_take_relative_times_while_facts_items_stay_iso():
+    g = ann_graph()
+    before = instant()
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="3d"))
+    after = instant()
+    assert before - timedelta(days=3) <= acme.event_time <= after - timedelta(days=3)
+    run(g.relations.create("person:ann", "KNOWS", "company:globex"))
+    facts = {"relations": [{"from_entity": "person:ann", "type": "VISITED", "to_entity": "company:globex"}]}
+    marked = instant()
+    visited = run(g.insert.facts(facts, event_time="2w")).relations[0]
+    assert marked - timedelta(weeks=2) <= visited.event_time <= instant() - timedelta(weeks=2)
+    assert {r.id for r in run(g.retrieve("Ann", as_of="1d")).subgraph.relations} == {acme.id, visited.id}
+    assert {r.id for r in run(g.neighbors("person:ann", as_of="1d")).relations} == {acme.id, visited.id}
+    assert run(g.retrieve("Ann", known_at="1d")).subgraph.relations == []
+    relation = {"from_entity": "person:ann", "type": "VISITED", "to_entity": "company:acme", "event_time": "7d"}
+    with pytest.raises(ValidationError, match='invalid ISO 8601 string: "7d"'):
+        run(g.insert.facts({"relations": [relation]}))
+    schema = {"entities": [{"name": "Company", "properties": [{"name": "founded", "type": "datetime"}]}]}
+    strict = fresh_graph("relative", schema=schema, schema_mode="strict")
+    with pytest.raises(ValidationError):
+        run(strict.entities.create("Initech", "Company", properties={"founded": "7d"}))
+    assert _lenient_event_time("7d") is None
 
 
 def test_cli_time_flags_take_relative_times_and_say_so(capsys):

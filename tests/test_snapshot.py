@@ -901,6 +901,23 @@ def test_snapshot_keeps_real_target_labels_when_ids_repeat_across_labels():
     assert edge_rows == [("KNOWS", "Profile"), ("CITES", "Source")]
 
 
+def test_export_snapshot_pages_nodes_by_keyset_not_offset(monkeypatch):
+    g = fresh_graph("snapshotpaging")
+    run(g.insert.facts({"entities": [{"type": "Person", "name": f"P{i}"} for i in range(600)]}))
+    skips = []
+    real = g.store.match_nodes
+
+    async def counting(ns, label, **kwargs):
+        if kwargs.get("skip"):
+            skips.append(label)
+        return await real(ns, label, **kwargs)
+
+    monkeypatch.setattr(g.store, "match_nodes", counting)
+    rows = run(g.export_snapshot())
+    assert skips == []
+    assert rows[-1].kind == "end" and rows[-1].nodes >= 600
+
+
 def test_migrate_closes_an_open_target_when_the_source_cannot_be_read(monkeypatch, tmp_path):
     from selfgraph import StoreError, migrate
 
