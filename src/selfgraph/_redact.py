@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import re
+from collections import deque
 from collections.abc import Iterator, Sequence
-from itertools import groupby
+from itertools import groupby, zip_longest
 from typing import TypeVar
 
 from .errors import ErrorCode, ValidationError
@@ -18,12 +19,7 @@ _NAME = r"""\b[A-Za-z0-9_.-]{0,40}(?:key|secret|token|password|passwd|pwd)(?![A-
 _QUOTED = r'"[^"\r\n]+"|' + r"'[^'\r\n]+'"
 _VALUE = r"""[^ \t\r\n"'`,;&()]"""
 PATTERNS: tuple[tuple[str, str, str], ...] = (
-    (
-        "",
-        r"(?!(?<=(?<!`)`)<private>`(?!`)|(?<=(?<!`)``)<private>``(?!`))<private>[\s\S]*?(?:</private>|(?![\s\S]))"
-        r"|<private>(?:(?!<private>)[\s\S])*?</private>",
-        "[private]",
-    ),
+    ("", r"<private>[\s\S]*?(?:</private>|(?![\s\S]))", "[private]"),
     (
         "",
         r"-----BEGIN[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?"
@@ -92,6 +88,8 @@ PATTERNS: tuple[tuple[str, str, str], ...] = (
     (_NAME + r":[ \t]*", _QUOTED + rf"|(?={_VALUE}*[0-9]){_VALUE}{{8,}}", "[redacted]"),
 )
 _FLAGS = re.ASCII | re.IGNORECASE
+_TAG = re.compile("</?private>", _FLAGS)
+_FENCE = re.compile(r"[ \t>]*(?:(?:[-*+]|[0-9]+[.)])[ \t]+)*(`{3,}|~{3,})([^\r\n]*)")
 
 
 def _branches() -> list[tuple[str, str, str]]:
@@ -127,6 +125,61 @@ def _next(pattern: re.Pattern[str], text: str, pos: int) -> re.Match[str] | None
     return None
 
 
+def _in_fence(text: str, places: list[int]) -> set[int]:
+    """Find the places that stand in fenced code, where backticks make no inline code span.
+
+    @param text (str): the text.
+    @param places (list[int]): positions in it, in ascending order.
+    @return (set[int]): those on a line of a fenced block, one that is never closed included.
+    """
+    found, fence, start, left = set(), "", 0, deque(places)
+    while left:
+        stop = text.find("\n", start) + 1 or len(text) + 1
+        match = _FENCE.match(text, start, stop)
+        mark, rest = (match[1], match[2]) if match else ("", "")
+        opens = not fence and bool(mark) and not (mark[0] == "`" and "`" in rest)
+        while left and left[0] < stop:
+            place = left.popleft()
+            if fence or opens:
+                found.add(place)
+        if opens:
+            fence = mark
+        elif fence and mark.startswith(fence) and not rest.strip():
+            fence = ""
+        start = stop
+    return found
+
+
+def _without_mentions(text: str) -> str:
+    """Blank the private tags that a text only names, so that no block starts there.
+
+    An opening tag is a mention when it is all there is in an inline code span and no closing tag follows it before the
+    next opening one.
+
+    @param text (str): the text.
+    @return (str): the text at the same length, with the first character of each such tag replaced.
+    """
+    tags = list(_TAG.finditer(text))
+    named = []
+    for tag, after in zip_longest(tags, tags[1:]):
+        if tag[0][1] == "/" or (after is not None and after[0][1] == "/"):
+            continue
+        before, end = tag.start(), tag.end()
+        while before and text[before - 1] == "`":
+            before -= 1
+        while end < len(text) and text[end] == "`":
+            end += 1
+        if tag.start() - before == end - tag.end() > 0:
+            named.append(tag.start())
+    fenced = _in_fence(text, named) if named else set()
+    out, pos = [], 0
+    for place in named:
+        if place not in fenced:
+            out += [text[pos:place], "\0"]
+            pos = place + 1
+    return "".join([*out, text[pos:]])
+
+
 class Redactor:
     def __init__(self, extra: Sequence[str] = ()) -> None:
         """Compile the shared patterns into one scan and each extra pattern on its own, so its groups stay local.
@@ -142,12 +195,13 @@ class Redactor:
         @param text (str): the text.
         @return (Iterator[tuple[int, re.Match[str]]]): the place of the pattern and the match, in text order.
         """
-        found = [_next(pattern, text, 0) for pattern in self._patterns]
+        texts = [_without_mentions(text), *([text] * (len(self._patterns) - 1))]
+        found = [_next(pattern, given, 0) for pattern, given in zip(self._patterns, texts, strict=True)]
         pos = 0
         while True:
             for index, match in enumerate(found):
                 if match is not None and match.start() < pos:
-                    found[index] = _next(self._patterns[index], text, pos)
+                    found[index] = _next(self._patterns[index], texts[index], pos)
             live = [(match.start(), index, match) for index, match in enumerate(found) if match is not None]
             if not live:
                 return

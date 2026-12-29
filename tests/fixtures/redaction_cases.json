@@ -1,6 +1,6 @@
 {
   "patterns": [
-    ["", "(?!(?<=(?<!`)`)<private>`(?!`)|(?<=(?<!`)``)<private>``(?!`))<private>[\\s\\S]*?(?:</private>|(?![\\s\\S]))|<private>(?:(?!<private>)[\\s\\S])*?</private>", "[private]"],
+    ["", "<private>[\\s\\S]*?(?:</private>|(?![\\s\\S]))", "[private]"],
     ["", "-----BEGIN[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\\s\\S]*?(?:-----END[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|(?![\\s\\S]))", "[redacted]"],
     ["\\b[a-z][a-z0-9+.-]{0,30}://[^ \\t\\r\\n:/?#@]{0,128}:", "[^ \\t\\r\\n/?#\\[\\]]+(?=@)", "[redacted]"],
     ["\\bBearer[ \\t]+", "(?=[A-Za-z._~+/=-]*[0-9])[A-Za-z0-9._~+/=-]{16,}", "[redacted]"],
@@ -63,7 +63,11 @@
     {"name": "a private tag with uneven backticks runs to the end", "text": "Write ``<private>` there.\nend", "redacted": "Write ``[private]", "secrets": 0, "private": 1},
     {"name": "a private tag with a backtick on one side runs to the end", "text": "Write `<private> there.\nend", "redacted": "Write `[private]", "secrets": 0, "private": 1},
     {"name": "an unclosed private tag in fenced code runs to the end", "text": "```\n<private>\nElm Street\n```\nend", "redacted": "```\n[private]", "secrets": 0, "private": 1},
-    {"name": "a private tag between code fences runs to the end", "text": "```<private>```\nend", "redacted": "```[private]", "secrets": 0, "private": 1},
+    {"name": "a private tag alone in a longer code span opens nothing", "text": "Write ```<private>``` there.\nend", "redacted": "Write ```<private>``` there.\nend", "secrets": 0, "private": 0},
+    {"name": "a private tag in backticks inside fenced code runs to the end", "text": "```\n`<private>` Elm Street\n```\nend", "redacted": "```\n`[private]", "secrets": 0, "private": 1},
+    {"name": "a private tag in backticks inside a tilde fence in a list runs to the end", "text": "- ~~~ text\n  `<private>` Elm Street\n  ~~~\nend", "redacted": "- ~~~ text\n  `[private]", "secrets": 0, "private": 1},
+    {"name": "a private tag in backticks in a fence that is never closed runs to the end", "text": "```sh\necho\n`<private>` Elm Street\nend", "redacted": "```sh\necho\n`[private]", "secrets": 0, "private": 1},
+    {"name": "a private tag named after a closed fence opens nothing", "text": "```\nport\n```\nUse `<private>` there.\nend", "redacted": "```\nport\n```\nUse `<private>` there.\nend", "secrets": 0, "private": 0},
     {"name": "anthropic key", "text": "key sk-ant-api03-FAKEFAKEFAKEFAKEFAKE00 here", "redacted": "key [redacted] here", "secrets": 1, "private": 0},
     {"name": "short sk- word is kept", "text": "the sk-learn library and task-runner", "redacted": "the sk-learn library and task-runner", "secrets": 0, "private": 0},
     {"name": "github tokens", "text": "ghp_FAKEfakeFAKEfake0123456789abcdefABCD and github_pat_11FAKE0000_fakefakefakefake", "redacted": "[redacted] and [redacted]", "secrets": 2, "private": 0},

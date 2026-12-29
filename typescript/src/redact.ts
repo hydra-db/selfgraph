@@ -10,12 +10,7 @@ const NAME = String.raw`\b[A-Za-z0-9_.-]{0,40}(?:key|secret|token|password|passw
 const QUOTED = String.raw`"[^"\r\n]+"|'[^'\r\n]+'`;
 const VALUE = String.raw`[^ \t\r\n"'${"`"},;&()]`;
 export const PATTERNS: ReadonlyArray<readonly [string, string, string]> = [
-  [
-    "",
-    "(?!(?<=(?<!`)`)<private>`(?!`)|(?<=(?<!`)``)<private>``(?!`))<private>[\\s\\S]*?(?:</private>|(?![\\s\\S]))" +
-      "|<private>(?:(?!<private>)[\\s\\S])*?</private>",
-    "[private]",
-  ],
+  ["", String.raw`<private>[\s\S]*?(?:</private>|(?![\s\S]))`, "[private]"],
   [
     "",
     String.raw`-----BEGIN[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END[A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|(?![\s\S]))`,
@@ -146,6 +141,66 @@ function replacement(match: RegExpExecArray, index: number, counts: number[]): s
   return "[redacted]";
 }
 
+const TAG = /<\/?private>/gi;
+const FENCE = /[ \t>]*(?:(?:[-*+]|[0-9]+[.)])[ \t]+)*(`{3,}|~{3,})([^\r\n]*)/y;
+
+/**
+ * Find the places that stand in fenced code, where backticks make no inline code span.
+ *
+ * @param text (string): the text.
+ * @param places (readonly number[]): positions in it, in ascending order.
+ * @return (Set<number>): those on a line of a fenced block, one that is never closed included.
+ */
+function inFence(text: string, places: readonly number[]): Set<number> {
+  const found = new Set<number>();
+  let fence = "";
+  let at = 0;
+  for (let start = 0; at < places.length; ) {
+    const stop = text.indexOf("\n", start) + 1 || text.length + 1;
+    FENCE.lastIndex = start;
+    const match = FENCE.exec(text);
+    const [mark, rest] = match && match.index + match[0].length < stop ? [match[1]!, match[2]!] : ["", ""];
+    const opens = !fence && mark !== "" && !(mark[0] === "`" && rest.includes("`"));
+    for (; at < places.length && places[at]! < stop; at++) if (fence || opens) found.add(places[at]!);
+    if (opens) fence = mark;
+    else if (fence && mark.startsWith(fence) && !rest.trim()) fence = "";
+    start = stop;
+  }
+  return found;
+}
+
+/**
+ * Blank the private tags that a text only names, so that no block starts there.
+ *
+ * An opening tag is a mention when it is all there is in an inline code span and no closing tag follows it before the
+ * next opening one.
+ *
+ * @param text (string): the text.
+ * @return (string): the text at the same length, with the first character of each such tag replaced.
+ */
+function withoutMentions(text: string): string {
+  const tags = [...text.matchAll(TAG)];
+  const named: number[] = [];
+  for (const [i, tag] of tags.entries()) {
+    if (tag[0][1] === "/" || tags[i + 1]?.[0][1] === "/") continue;
+    let before = tag.index;
+    let end = tag.index + tag[0].length;
+    while (text[before - 1] === "`") before--;
+    while (text[end] === "`") end++;
+    const ticks = tag.index - before;
+    if (ticks > 0 && ticks === end - tag.index - tag[0].length) named.push(tag.index);
+  }
+  const fenced = named.length ? inFence(text, named) : new Set<number>();
+  const out: string[] = [];
+  let pos = 0;
+  for (const place of named) {
+    if (fenced.has(place)) continue;
+    out.push(text.slice(pos, place), "\0");
+    pos = place + 1;
+  }
+  return [...out, text.slice(pos)].join("");
+}
+
 export class Redactor {
   private readonly patterns: RegExp[];
 
@@ -166,14 +221,15 @@ export class Redactor {
    * @return (Generator<[number, RegExpExecArray]>): the place of the pattern and the match, in text order.
    */
   private *matches(text: string): Generator<[number, RegExpExecArray]> {
-    const found = this.patterns.map((pattern) => nextMatch(pattern, text, 0));
+    const texts = this.patterns.map((_, i) => (i ? text : withoutMentions(text)));
+    const found = this.patterns.map((pattern, i) => nextMatch(pattern, texts[i]!, 0));
     let pos = 0;
     for (;;) {
       let best = -1;
       for (const [index, pattern] of this.patterns.entries()) {
         let match = found[index] ?? null;
         if (match && match.index < pos) {
-          match = nextMatch(pattern, text, pos);
+          match = nextMatch(pattern, texts[index]!, pos);
           found[index] = match;
         }
         if (match && (best < 0 || match.index < found[best]!.index)) best = index;
