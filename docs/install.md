@@ -59,6 +59,9 @@ back to the regex pass. Install one:
 python -m spacy download en_core_web_sm
 ```
 
+For text in another language, install that language's model and name it in
+`SELFGRAPH_SPACY_MODEL`, such as `SELFGRAPH_SPACY_MODEL=de_core_news_sm`.
+
 An entry with no store and no URI uses the project's local HydraDB node, which
 needs no token setting. For an entry with a HydraDB URI, set `SELFGRAPH_AUTH` in
 the environment of the process that launches the MCP server. If you keep the token in a private file, export

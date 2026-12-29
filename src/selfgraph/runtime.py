@@ -102,7 +102,7 @@ from .resolution import require_resolver
 from .retrieval import _fold
 from .schema import Schema, as_schema, require_contradiction_mode, require_schema_mode
 from .stores._cypher import parse_auth
-from .tiers import PRESETS, clamp, require_level
+from .tiers import PRESETS, ExtractionTier, clamp, require_level, require_tier
 
 __all__ = [
     "SETTING_KEYS",
@@ -192,6 +192,7 @@ class GraphSettings:
     schema_mode: str | None = None
     resolver: str | None = None
     contradiction: str | None = None
+    extraction: str | None = None
     level: str | None = None
     max_tier: str | None = None
     read_only: bool | str | None = None
@@ -1716,6 +1717,8 @@ def _check_settings(settings: GraphSettings) -> GraphSettings:
         require_contradiction_mode(settings.contradiction)
     if settings.resolver is not None:
         require_resolver(settings.resolver)
+    if settings.extraction is not None:
+        require_tier("extraction", settings.extraction)
     _llm_timeout(settings.llm_timeout)
     _llm_concurrency(settings.llm_concurrency)
     _llm_max_tokens(settings.llm_max_tokens)
@@ -1742,6 +1745,8 @@ def _check_settings(settings: GraphSettings) -> GraphSettings:
             raise needs_llm("resolver 'llm'")
         if clamp("contradiction", settings.contradiction or preset["contradiction"], cap) == "llm":
             raise needs_llm("contradiction 'llm'")
+        if settings.extraction is not None and clamp("extraction", settings.extraction, cap) == "llm":
+            raise needs_llm("extraction 'llm'")
     with naming_variable(given, "schema"):
         schema = as_schema(cast(Schema | None, _json_setting(settings.schema, "schema")))
     with naming_variable(given, "instructions"):
@@ -1796,6 +1801,7 @@ def build_graph(settings: GraphSettings, store: GraphStore | None = None) -> Sel
             schema_mode=settings.schema_mode or "warn",
             resolver=settings.resolver,
             contradiction=settings.contradiction,
+            extraction=cast(ExtractionTier | None, settings.extraction),
             level=settings.level or "balanced",
             max_tier=settings.max_tier or "max",
             redact=_redact_setting(settings.redact),

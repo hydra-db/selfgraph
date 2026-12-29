@@ -62,6 +62,7 @@ result = await graph.insert.text(
 | `source_id` | Records where the text came from and stores it as chunks. [Retrieval](retrieval.md) returns these as passages. |
 | `event_time` | The default time for the extracted facts. |
 | `metadata` | Fields attached to the source. |
+| `extraction` | `"off"`, `"regex"`, `"spacy"`, or `"llm"` for this call, as on the graph. |
 | `replace_source` | The text is the new content of `source_id`. See [Replacing a source](#replacing-a-source). |
 | `chunking` | `"tokens"` (default) or `"markdown"`. See [Chunking](#chunking). |
 | `chunk_size`, `chunk_overlap` | Tokens per chunk and tokens consecutive chunks share, 512 and `min(64, chunk_size // 4)` by default. See [Chunk size](#chunk-size). |
@@ -84,7 +85,8 @@ Which extractor runs depends on what you configure:
 | Neither, with spaCy and a model installed (Python only) | spaCy. See [Without an LLM](#without-an-llm). |
 | Neither | The built-in regex pass. |
 
-`extraction=` on the graph pins the choice: `"regex"` or `"spacy"` keeps the LLM
+`extraction=` on the graph, or on one `insert.text` or `insert.sync` call, pins the
+choice: `"regex"` or `"spacy"` keeps the LLM
 out of extraction even when `llm=` is set, `"llm"` requires one, and `"off"`
 [extracts nothing](#without-extraction). The result's
 `tiers["extraction"]` names the engine that ran. See [tiers](tiers.md).
@@ -659,7 +661,7 @@ graph.insert.text("Jane works at Acme.", source_id="note")
 The graph then holds no entities or relations from the text, so
 `entities.find`, `neighbors`, `find_path`, and the facts in `retrieve` have
 nothing to read. Facts passed with `facts=` are stored as always. To extract
-later, sync the same sources from a graph with another `extraction`: the
+later, sync the same sources with another `extraction`: the
 settings changed, so each text is extracted. The other way round, a sync with
 `"off"` retires the facts that only those texts gave.
 
@@ -668,6 +670,13 @@ settings changed, so each text is extracted. The other way round, a sync with
 With no `llm`, `insert.text` uses spaCy when the `ner` extra and a model are
 [installed](install.md#extras) (Python only). Otherwise it uses a built-in regex
 pass. `result.warnings` says which ran (`ner_extraction` or `basic_extraction`).
+spaCy loads `en_core_web_sm`, or the model `SELFGRAPH_SPACY_MODEL` names, such as
+`zh_core_web_sm` for Chinese. A sync after the model changes extracts its texts
+again. Relations need a model with the dependency labels `nsubj` and `dobj`, as
+the English and Chinese ones have. Other models can give entities only.
+
+Both read plain text or Markdown. They read HTML, PDF, and other formats as
+prose, markup and all, so convert such files to text first.
 
 - spaCy maps its labels to types such as `Person`, `Organization`, and `Place`,
   and can mislabel them. It types relations with the uppercased lemma of the
@@ -675,13 +684,24 @@ pass. `result.warnings` says which ran (`ner_extraction` or `basic_extraction`).
 - The regex pass types every entity `Thing` and links neighbouring names in a
   sentence with `RELATED_TO`. A name is a run of words that start with a capital
   letter, then the numbers after it, so `Apollo 13` and `Apollo 17`, and `C++`,
-  `C#`, and `C`, stay separate entities. It finds no names in scripts without
-  capital letters (Chinese, Japanese, Arabic, Hindi, and others) and adds a
+  `C#`, and `C`, stay separate entities. Names joined by `of` are one name
+  (`University of Paris`), except after an opener or a word such as `One` or
+  `Most` (`One of Acme's engineers` gives `Acme`). A leading article
+  (`The`, `La`, `Los`, `Die`, and a few more) is dropped when the text also has the name without it, so
+  `The Stripe team` and `Stripe` give one entity while `The Hague` stays whole.
+  A line break also ends a sentence unless the line before it ends with a
+  lowercase word or the next line starts with one, as in wrapped prose. A blank
+  line, a list item, a `key: value` line, a line with a `|` or a tab
+  between cells, and a CSV row with no space after a comma always start a new
+  sentence, so list items, rows, and front matter fields are not linked to each
+  other. It finds no names in scripts without capital letters (Chinese, Japanese, Arabic, Hindi, and others) and adds a
   `caseless_script` warning when the text holds one. A capitalised opener such
   as `However`, `Today`, `In`, or `Then` is dropped from the start of a run, so
   `Yesterday Evan Hall` stores `Evan Hall`, and a weekday, a month, or a
-  pronoun on its own is not a name (`June Carter` still is). Any other
-  capitalised word that starts a sentence is still stored as a name.
+  pronoun on its own is not a name (`June Carter` still is). The openers include
+  words that start meeting notes, such as `Met`, `Discussed`, `Attendees`, and
+  `Agenda`. Any other capitalised word that starts a sentence is still stored
+  as a name.
 
 Both can link the wrong pair. Use an LLM when the graph matters, or extract the
 facts yourself and pass them with the text, as [facts with their text](#facts-with-their-text)

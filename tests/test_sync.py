@@ -421,7 +421,7 @@ def test_hosts_with_different_extraction_settings_warn_once_per_sync():
     back = run(custom.insert.sync(sources))
     assert [w.message for w in back.warnings if w.code == "extraction_settings_changed"] == [
         "extracted 2 source(s) with unchanged text again because they were last extracted with tier 'regex' or other "
-        "chunking or LLM settings and this sync runs tier 'custom'; hosts that sync one graph with different "
+        "chunking, spaCy model, or LLM settings and this sync runs tier 'custom'; hosts that sync one graph with different "
         "extraction settings extract it all again on every sync"
     ]
 

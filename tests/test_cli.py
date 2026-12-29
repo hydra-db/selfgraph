@@ -297,6 +297,7 @@ def _subcommands(parser):
         (["--uri", ""], {}, "uri cannot be empty"),
         ([], {"SELFGRAPH_URI": ""}, "uri cannot be empty"),
         ([], {"SELFGRAPH_RESOLVER": "bogus"}, "resolver must be one of"),
+        ([], {"SELFGRAPH_EXTRACTION": "bogus"}, "got 'bogus' (from SELFGRAPH_EXTRACTION)"),
         ([], {"SELFGRAPH_SCHEMA_MODE": "bogus"}, "schema_mode must be one of"),
         (["--schema", '{"nodes": []}'], {}, "unknown key 'nodes' in schema"),
         (["--prompts", "/nonexistent/prompts.json"], {}, "cannot read '/nonexistent/prompts.json'"),

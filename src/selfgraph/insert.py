@@ -42,6 +42,7 @@ from .models import (
 from .provenance import applied_fields, check_quotes, version_fields
 from .resolution import EntityResolver, ResolverMode
 from .schema import ContradictionMode, Schema, SchemaMode, as_schema, require_schema_for_mode
+from .tiers import ExtractionTier
 
 if TYPE_CHECKING:
     from .client import SelfGraph
@@ -77,6 +78,7 @@ class Insert:
         schema_mode: SchemaMode | None = None,
         resolver: EntityResolver | ResolverMode | None = None,
         contradiction: ContradictionMode | None = None,
+        extraction: ExtractionTier | None = None,
         replace_source: bool = False,
         chunking: Chunking = "tokens",
         chunk_size: int | None = None,
@@ -108,6 +110,7 @@ class Insert:
             schema_mode: How to handle facts outside the schema, defaulting to the graph's mode.
             resolver: Entity matching policy, defaulting to the graph's policy.
             contradiction: Conflict handling policy, defaulting to the graph's policy.
+            extraction: "off", "regex", "spacy", or "llm" for this call, defaulting to the graph's tier.
             replace_source: treat the text as a replacement of source_id's earlier versions.
             chunking: "tokens", or "markdown" to split on headings and keep each chunk's section.
             chunk_size: the maximum tokens per chunk, None for 512. A size other than the default makes the text a
@@ -141,6 +144,7 @@ class Insert:
                 "schema_mode",
                 "resolver",
                 "contradiction",
+                "extraction",
                 "replace_source",
                 "chunking",
                 "chunk_size",
@@ -164,6 +168,7 @@ class Insert:
                 schema_mode=schema_mode,
                 resolver=resolver,
                 contradiction=contradiction,
+                extraction=extraction,
                 replace_source=replace_source,
                 chunking=chunking,
                 facts=facts,
@@ -196,6 +201,7 @@ class Insert:
         schema_mode: SchemaMode | None = None,
         resolver: EntityResolver | ResolverMode | None = None,
         contradiction: ContradictionMode | None = None,
+        extraction: ExtractionTier | None = None,
         replace_source: bool = False,
         chunking: Chunking = "tokens",
         facts: Extraction | Mapping[str, Any] | None = None,
@@ -216,6 +222,8 @@ class Insert:
         """
         if resolver is not None:
             self._c._resolver_for(resolver)
+        if extraction is not None:
+            self._c._extraction_passes(extraction)
         if not isinstance(text, str):
             raise ValidationError(f"text must be a string, got {type_name(text)}")
         if _unstorable(text):
@@ -262,7 +270,13 @@ class Insert:
             tier = fingerprint = None
             if given.extraction_fingerprint is not None:
                 extractor = await self._c._build_extractor(
-                    None, None, schema=active_schema, source_id=source_id, chunking=chunking, sizes=sizes
+                    None,
+                    None,
+                    schema=active_schema,
+                    source_id=source_id,
+                    chunking=chunking,
+                    sizes=sizes,
+                    extraction=extraction,
                 )
                 tier = self._tier(extractor)
                 fingerprint = _fingerprint(extractor, tier, chunking, sizes)
@@ -289,7 +303,13 @@ class Insert:
                 sizes=sizes,
             )
         extractor = await self._c._build_extractor(
-            instructions, prompts, schema=active_schema, source_id=source_id, chunking=chunking, sizes=sizes
+            instructions,
+            prompts,
+            schema=active_schema,
+            source_id=source_id,
+            chunking=chunking,
+            sizes=sizes,
+            extraction=extraction,
         )
         tier = self._tier(extractor)
         fingerprint = _fingerprint(extractor, tier, chunking, sizes)
@@ -404,6 +424,7 @@ class Insert:
         schema_mode: SchemaMode | None = None,
         resolver: EntityResolver | ResolverMode | None = None,
         contradiction: ContradictionMode | None = None,
+        extraction: ExtractionTier | None = None,
         chunking: Chunking = "tokens",
         chunk_size: int | None = None,
         chunk_overlap: int | None = None,
@@ -443,6 +464,7 @@ class Insert:
             schema_mode: How to handle facts outside the schema, defaulting to the graph's mode.
             resolver: Entity matching policy, defaulting to the graph's policy.
             contradiction: Conflict handling policy, defaulting to the graph's policy.
+            extraction: "off", "regex", "spacy", or "llm" for this call, defaulting to the graph's tier.
             chunking: how a changed source is chunked, as insert.text takes it.
             chunk_size: the maximum tokens per chunk of a changed source, as insert.text takes it.
             chunk_overlap: the tokens consecutive chunks share, as insert.text takes it.
@@ -468,6 +490,7 @@ class Insert:
                 "schema_mode",
                 "resolver",
                 "contradiction",
+                "extraction",
                 "chunking",
                 "chunk_size",
                 "chunk_overlap",
@@ -503,7 +526,7 @@ class Insert:
         active = as_schema(schema)
         async with self._c._writing(checks=True):
             extractor = await self._c._build_extractor(
-                instructions, prompts, schema=active, chunking=chunking, sizes=sizes
+                instructions, prompts, schema=active, chunking=chunking, sizes=sizes, extraction=extraction
             )
             tier = self._tier(extractor)
             fingerprint = _fingerprint(extractor, tier, chunking, sizes)
@@ -556,6 +579,7 @@ class Insert:
                         schema_mode=schema_mode,
                         resolver=resolver,
                         contradiction=contradiction,
+                        extraction=extraction,
                         replace_source=True,
                         chunking=chunking,
                         restated=same,
@@ -588,7 +612,7 @@ class Insert:
                 if same and not force and not stored.get("incomplete") and before and before != fingerprint:
                     changed.append(before)
             if changed:
-                warnings.append(_settings_changed(changed, tier, chunking, sizes))
+                warnings.append(_settings_changed(changed, extractor, tier, chunking, sizes))
             key = folder or ""
             kept = [s.source_id for s in synced if s.status != "removed"]
             reader = await self._c._reader()
@@ -832,6 +856,16 @@ class Insert:
     upsert_facts = facts
 
 
+def _other_model(extractor: object, tier: str) -> str | None:
+    """Name the spaCy model an insert runs when it is not the default one.
+
+    @param extractor (object): the extractor of the insert.
+    @param tier (str): the extraction tier it runs.
+    @return (str | None): the model name, or None for the default model and every other tier.
+    """
+    return getattr(extractor, "model", None) if tier == "spacy" else None
+
+
 def _fingerprint(extractor: object, tier: str, chunking: Chunking, sizes: tuple[int, int] | None = None) -> str:
     """Digest the extraction settings that decide what a source yields, so a change to them reads as a change.
 
@@ -846,6 +880,8 @@ def _fingerprint(extractor: object, tier: str, chunking: Chunking, sizes: tuple[
         settings["chunk_size"], settings["chunk_overlap"] = sizes
     if isinstance(extractor, LLMExtractor):
         settings["passes"] = extractor.settings()
+    if (model := _other_model(extractor, tier)) is not None:
+        settings["spacy_model"] = model
     return content_hash(json.dumps(settings, sort_keys=True).encode("utf-8"))
 
 
@@ -878,23 +914,26 @@ def _unchanged(source_id: str, version: str, diff: SourceDiff | None) -> InsertR
 
 
 def _settings_changed(
-    stored: list[str], tier: str, chunking: Chunking, sizes: tuple[int, int] | None = None
+    stored: list[str], extractor: object, tier: str, chunking: Chunking, sizes: tuple[int, int] | None = None
 ) -> InsertWarning:
     """Warn that sources with unchanged text were extracted again only because the extraction settings changed.
 
     @param stored (list[str]): the fingerprint each such source was last extracted with.
-    @param tier (str): the extraction tier this sync runs.
+    @param extractor (object): the extractor of this sync.
+    @param tier (str): the extraction tier it runs.
     @param chunking (Chunking): how this sync chunks the text.
     @param sizes (tuple[int, int] | None): the chunk size and overlap this sync uses, or None for the defaults.
     @return (InsertWarning): the extraction_settings_changed warning.
     """
     named = {t: _fingerprint(None, t, chunking, sizes) for t in ("custom", "off", "regex", "spacy")}
     known = sorted(t for t, digest in named.items() if digest in stored)
-    other = ["other chunking or LLM settings"] if set(stored) - set(named.values()) else []
+    other = ["other chunking, spaCy model, or LLM settings"] if set(stored) - set(named.values()) else []
     was = [f"tier {t!r}" for t in known] + other
+    model = _other_model(extractor, tier)
+    runs = f"tier {tier!r}" if model is None else f"tier {tier!r} with model {model!r}"
     message = (
         f"extracted {len(stored)} source(s) with unchanged text again because they were last extracted with "
-        f"{' or '.join(was)} and this sync runs tier {tier!r}; hosts that sync one graph with different extraction "
+        f"{' or '.join(was)} and this sync runs {runs}; hosts that sync one graph with different extraction "
         "settings extract it all again on every sync"
     )
     return InsertWarning(code="extraction_settings_changed", message=message)

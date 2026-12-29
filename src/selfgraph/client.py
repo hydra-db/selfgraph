@@ -372,6 +372,7 @@ class _ConnectionOptions(TypedDict, total=False):
     schema_mode: SchemaMode | None
     resolver: ResolverMode | None
     contradiction: ContradictionMode | None
+    extraction: tiers.ExtractionTier | None
     level: tiers.Level | None
     max_tier: tiers.Level | None
     read_only: bool | str | None
@@ -588,8 +589,9 @@ class SelfGraph:
         self._extraction = None if extraction is None else tiers.clamp("extraction", extraction, max_tier)
         self._extraction_logged: set[str] = set()
         self._llm = default_llm
+        self._llm_arg = llm
         extracts = self._extraction == "llm" and extractor is None
-        self._passes = resolved_passes(tasks, default_llm, llm) if extracts else {}
+        self._passes: LLMTasks = resolved_passes(tasks, default_llm, llm) if extracts else {}
         if self._extraction == "llm" and extractor is not None and default_llm is None and not tasks:
             raise needs_llm("extraction 'llm'")
 
@@ -747,6 +749,18 @@ class SelfGraph:
             tier = self._task_tier("resolution", resolver)
             return tier, as_resolver(tier, self._resolver_llm)
         return "custom", as_resolver(resolver, self._resolver_llm)
+
+    def _extraction_passes(self, extraction: object) -> tuple[str, LLMTasks]:
+        """Validate a per-call extraction tier, lower it to the cost cap, and resolve the LLM passes it runs.
+
+        @param extraction (object): "off", "regex", "spacy", or "llm".
+        @return (tuple[str, LLMTasks]): the tier and its passes; raises ValidationError for llm without an LLM.
+        """
+        tiers.require_tier("extraction", extraction)
+        tier = tiers.clamp("extraction", str(extraction), self._max_tier)
+        if tier != "llm" or self._passes or self._extractor is not None:
+            return tier, self._passes
+        return tier, resolved_passes(self._llm_tasks, self._llm, self._llm_arg)
 
     def _contradiction_tier(self, mode: object) -> ContradictionMode:
         """Validate a contradiction mode and lower it to the cost cap.
@@ -1913,6 +1927,7 @@ class SelfGraph:
         source_id: str | None = None,
         chunking: Chunking = "tokens",
         sizes: tuple[int, int] | None = None,
+        extraction: object = None,
     ) -> Extractor:
         """Choose the extractor for one insert: custom, then the one of the extraction tier, then the fallback.
 
@@ -1922,21 +1937,23 @@ class SelfGraph:
         @param source_id (str | None): the source id the warnings belong to.
         @param chunking (Chunking): how the LLM extractor splits the text, the same way the source is stored.
         @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
+        @param extraction (object): the per-call extraction tier, or None for the graph's.
         @return (Extractor): the extractor.
         """
         if self._extractor is not None:
             return self._extractor
-        if self._extraction != "llm":
+        tier, passes = (self._extraction, self._passes) if extraction is None else self._extraction_passes(extraction)
+        if tier != "llm":
             from .extraction.basic import NERExtractor, NoExtractor, load_spacy
 
-            if self._extraction == "off":
+            if tier == "off":
                 return NoExtractor()
-            if self._extraction != "regex":
+            if tier != "regex":
                 await load_spacy()
-            return NERExtractor(engine=self._extraction or "spacy", logged=self._extraction_logged)
+            return NERExtractor(engine=tier or "spacy", logged=self._extraction_logged)
         return LLMExtractor(
             self._llm,
-            llm_tasks=self._passes,
+            llm_tasks=passes,
             prompts=self._prompts,
             instructions=self._instructions,
             call_prompts=call_prompts,

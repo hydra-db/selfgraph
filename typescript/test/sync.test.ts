@@ -500,7 +500,7 @@ function suite(spec: StoreSpec): void {
     await upgraded.insert.sync({ "a.md": "ann KNOWS bob" });
     const back = await custom.insert.sync(sources);
     expect(settingsChanged(back).map((w) => w.message)).toEqual([
-      "extracted 2 source(s) with unchanged text again because they were last extracted with tier 'regex' or other chunking or LLM settings and this sync runs tier 'custom'; hosts that sync one graph with different extraction settings extract it all again on every sync",
+      "extracted 2 source(s) with unchanged text again because they were last extracted with tier 'regex' or other chunking, spaCy model, or LLM settings and this sync runs tier 'custom'; hosts that sync one graph with different extraction settings extract it all again on every sync",
     ]);
   });
 
