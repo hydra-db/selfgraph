@@ -3259,52 +3259,51 @@ Until = tuple[dict[Hashable, float], Any]
 
 
 def _stated_in_turn(rows: Iterable[dict]) -> list[tuple[str, dict[Hashable, Any]]]:
-    """The values an erased source stated of one target, by property key, its records taken as one.
+    """The values each source stated of one target, by property key, a source's records taken as one.
 
     Records that a merge or a dedupe moved have no known order, so with one of those they stay apart.
 
-    @param rows (Iterable[dict]): the source's evidence rows of the target.
-    @return (list[tuple[str, dict[Hashable, Any]]]): property keys with some values, as _values_by_key gives them.
+    @param rows (Iterable[dict]): the target's evidence rows.
+    @return (list[tuple[str, dict[Hashable, Any]]]): property keys with some values, as _values_by_key gives them, those
+        stated last at the end.
     """
-    said: dict[str, list[tuple[str, dict[Hashable, Any]]]] = {}
+    said: dict[tuple[str, Any], list[tuple[str, dict[Hashable, Any]]]] = {}
     apart = set()
     for row in sorted(rows, key=_evidence_order):
         values = evidence_values(row)
         for key, stated in _values_by_key(values).items():
             at = values.get("again", {}).get(key) or row.get("created_at") or ""
-            said.setdefault(key, []).append((at, stated))
+            said.setdefault((key, row.get("source_id")), []).append((at, stated))
             if values.get("moved"):
-                apart.add(key)
-    out: list[tuple[str, dict[Hashable, Any]]] = []
-    for key, records in said.items():
-        if key in apart:
-            out += [(key, stated) for _, stated in records]
+                apart.add((key, row.get("source_id")))
+    out: list[tuple[str, str, dict[Hashable, Any]]] = []
+    for (key, source), records in said.items():
+        if (key, source) in apart:
+            out += [(at, key, stated) for at, stated in records]
             continue
         turns: dict[Hashable, Any] = {}
-        for _, stated in sorted(records, key=lambda record: record[0]):
+        records.sort(key=lambda record: record[0])
+        for _, stated in records:
             for index, value in stated.items():
                 turns.pop(index, None)
                 turns[index] = value
-        out.append((key, turns))
-    return out
+        out.append((records[-1][0], key, turns))
+    return [(key, stated) for _, key, stated in sorted(out, key=lambda one: one[0])]
 
 
-def _stated_until(rows: Iterable[dict], sets: Iterable[Mapping[str, Any]], erased: bool = False) -> dict[str, Until]:
+def _stated_until(rows: Iterable[dict], sets: Iterable[Mapping[str, Any]]) -> dict[str, Until]:
     """How long the values some evidence rows state of one target count as theirs, over the property sets it held.
 
     A value a source changed was stated before the target last held the source's newest one, so a later set with the
-    changed value got it from someone else. Each record of a source that stays counts on its own.
+    changed value got it from someone else. An erased source and one that stays count alike, so that erasing both leaves
+    no value of theirs.
 
     @param rows (Iterable[dict]): the target's evidence rows.
     @param sets (Iterable[Mapping[str, Any]]): the property sets the target held, oldest first.
-    @param erased (bool): the rows are those of the erased source.
     @return (dict[str, Until]): by property key, the last set each value counts in, under its _json_key, and the newest
         value of the record whose newest value the target held last.
     """
-    apart = sorted(rows, key=_evidence_order)
-    said = (
-        _stated_in_turn(apart) if erased else [kv for r in apart for kv in _values_by_key(evidence_values(r)).items()]
-    )
+    said = _stated_in_turn(rows)
     keys = {key for key, _ in said}
     held = {(k, _json_key(v)): at for at, properties in enumerate(sets) for k, v in properties.items() if k in keys}
     out: dict[str, Until] = {}
@@ -8184,7 +8183,7 @@ async def _unstate(
     for rid, edges in (await _relation_versions(runner, ns, rids)).items():
         edges = sorted(edges, key=_revision)
         sets = [_stored_json(edge["props"], "properties_json", {}, dict) for edge in edges]
-        values, also = _stated_until(gone[rid], sets, True), _stated_until(kept.get(rid, []), sets)
+        values, also = _stated_until(gone[rid], sets), _stated_until(kept.get(rid, []), sets)
         for at, (edge, old) in enumerate(zip(edges, sets, strict=True)):
             new = _unstated(old, at, values, also, True)
             if not _json_equal(new, old):
@@ -8199,7 +8198,7 @@ async def _unstate(
         old = _stored_json(node, "properties_json", {}, dict)
         history = _stored_json(node, "history_json", [], list)
         sets = [*(h["properties"] for h in history), old]
-        values, also = _stated_until(gone[eid], sets, True), _stated_until(kept.get(eid, []), sets)
+        values, also = _stated_until(gone[eid], sets), _stated_until(kept.get(eid, []), sets)
         props = {
             **node,
             "aliases": [a for a in node.get("aliases") or [] if casefold(_clean_text(a)) not in dropped],
@@ -8234,7 +8233,7 @@ async def _unstate_deleted(runner: GraphPrimitives, ns: str, source_id: str) -> 
                 continue
             versions = _stored_json(row, "versions_json", [], list)
             sets = [_loads(v["properties_json"], {}) for v in versions]
-            gone = _stated_until((r for r in stated if r["source_id"] == source_id), sets, True)
+            gone = _stated_until((r for r in stated if r["source_id"] == source_id), sets)
             kept = _stated_until(others, sets)
             versions = [
                 {**v, "properties_json": _dumps(_unstated(old, i, gone, kept, True))}

@@ -497,6 +497,35 @@ function suite(spec: StoreSpec): void {
     },
   );
 
+  it.each([false, true])(
+    "leaves no value once every source that stated it is erased, deleted: %s (#2128)",
+    async (deleted) => {
+      const g = open();
+      const said = [
+        ["wiki", "2"],
+        ["sap", "S8"],
+        ["sap", "S9"],
+        ["crm", "S8"],
+      ] as const;
+      for (const [source_id, desk] of said) {
+        await g.insert.text(`Ann has desk ${desk}.`, { source_id, facts: stated({ desk }) });
+      }
+      if (deleted) await g.relations.delete(knowsId);
+      for (const [source, left] of Object.entries({ crm: ["2", "S8", "S9", "S9"], sap: ["2", "2", "2", "2"] })) {
+        await g.sources.erase(source);
+        let found: unknown[];
+        if (deleted) {
+          const [tombstone] = await g.store.matchNodes(g.namespace, "Tombstone");
+          const versions = JSON.parse(tombstone!.versions_json as string) as Array<{ properties_json: string }>;
+          found = versions.map((v) => JSON.parse(v.properties_json).desk);
+        } else found = (await g.relations.versions(knowsId)).map((v) => v.properties.desk).reverse();
+        expect(found).toEqual(left);
+        expect((await g.entities.get("person:ann"))!.properties.desk).toBe(left.at(-1));
+      }
+      expect(JSON.stringify(await g.exportSnapshot()).replaceAll("\\", "")).not.toContain('"S8');
+    },
+  );
+
   it("takes back a changed value from a merged entity (#2128)", async () => {
     const g = open();
     for (const name of ["Ann", "Annie"]) {
