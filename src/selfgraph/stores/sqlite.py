@@ -973,14 +973,15 @@ class SQLiteStore(AutoCommitStore):
             with self._snapshot():
                 kept = self._passages if self._passages is not None and self._passages[0] == self._state(ns) else None
                 numbers = self._word_numbers({w for name in names for w in name})
-                held = {word: self._execute(counted, (no,)).fetchone()[0] for word, no in numbers.items()}
+                paired = {word for name in names if len(name) > 1 for word in name}
+                held = {w: self._execute(counted, (no,)).fetchone()[0] for w, no in numbers.items() if w in paired}
                 found: list[set[int]] = []
                 for name in names:
                     chunks: set[int] = set()
                     found.append(chunks)
                     if not numbers.keys() >= set(name):
                         continue
-                    words = [numbers[word] for word in sorted(name, key=lambda word: (held[word], word))]
+                    words = [numbers[word] for word in sorted(name, key=lambda word: (held.get(word, 0), word))]
                     sql = f"{holding}{also * (len(words) - 1)}"
                     rows = self._execute(sql, words) if kept else self._execute(sql + current, [*words, ns])
                     for (no,) in rows:
