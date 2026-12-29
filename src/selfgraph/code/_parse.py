@@ -45,6 +45,7 @@ _CHAIN_VERBS = ("get", "post", "put", "patch", "delete")
 _ORIGIN = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^/?#]*")
 _UNTIL_QUERY = re.compile(r"[^?#]*")
 _CLOSER = re.compile(r"(?<=[^\s{;])(?<!->)(?<!\*/)[ \t](?=\})")
+_HOLDERS = {"pair": "key", "variable_declarator": "name", "assignment_expression": "left"}
 _DIRECTIVE = re.compile(r"[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)(?![A-Za-z0-9_])")
 _USING = re.compile(
     r"using[ \t\r\n]+((?:[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*::[ \t\r\n]*)+([A-Za-z_][A-Za-z0-9_]*))[ \t\r\n]*;"
@@ -288,6 +289,46 @@ def _owner_type(language: str, node: Node, text: _Text) -> str | None:
                 found = _last_segment(text.node(child))
                 break
     return found or None
+
+
+def _spelled(node: Node, text: _Text) -> str:
+    """The text of a name on one line, without its comments and the space around its dots.
+
+    @param node (Node): the name's node, such as a member expression.
+    @param text (_Text): the file text.
+    @return (str): the name.
+    """
+    data, at, parts, pending = text.data, node.start_byte, [], [node]
+    while pending:
+        current = pending.pop()
+        if current.type == "comment":
+            parts.append(data[at : current.start_byte])
+            at = current.end_byte
+        else:
+            pending.extend(reversed(current.children))
+    name = b" ".join([*parts, data[at : node.end_byte]]).decode("utf-8")
+    return re.sub(r"[ \t\r\n\f\v]+", " ", re.sub(r"[ \t\r\n\f\v]*(\??\.)[ \t\r\n\f\v]*", r"\1", name))
+
+
+def _holder(node: Node, text: _Text) -> str:
+    """The dotted name of the variable, assignment, or keys that hold the object literal a method is written in.
+
+    @param node (Node): the method node.
+    @param text (_Text): the file text.
+    @return (str): the name, such as "a" for const a = { act() {} }, or "" when nothing names the object.
+    """
+    parts: list[str] = []
+    current = node.parent
+    while current is not None and current.type == "object" and current.parent is not None:
+        holder = current.parent
+        key = holder.child_by_field_name(_HOLDERS[holder.type]) if holder.type in _HOLDERS else None
+        if key is None:
+            return ""
+        parts.append(_spelled(key, text))
+        if holder.type != "pair":
+            return ".".join(reversed(parts))
+        current = holder.parent
+    return ""
 
 
 def _definition_head(t: dict[str, Any], rule: dict[str, Any], node: Node) -> tuple[Any, Any] | None:
@@ -777,6 +818,28 @@ def _import_nodes(rule: dict[str, Any], node: Node) -> list[Any]:
             n = (n.child_by_field_name(field) if field is not None else n.named_child(0)) or n
         out.append(n)
     return out
+
+
+def _listed(node: Node, text: _Text, head: str = "") -> list[str]:
+    """Spell out each path a grouped import names, such as a::b and a::c for Rust's use a::{b, c}.
+
+    @param node (Node): the specifier node.
+    @param text (_Text): the file text.
+    @param head (str): the paths of the groups it is nested in, each followed by "::".
+    @return (list[str]): the paths, in order.
+    """
+    if node.type == "use_as_clause":
+        node = node.child_by_field_name("path") or node
+    if node.type == "self" and head:
+        return [head[:-2]]
+    if node.type in ("scoped_use_list", "use_list"):
+        path = node.child_by_field_name("path")
+        group = node.child_by_field_name("list") if node.type == "scoped_use_list" else node
+        inner = head + (text.node(path) + "::" if path is not None else "")
+        if group is not None:
+            items = [child for child in group.named_children if not child.type.endswith("comment")]
+            return [found for child in items for found in _listed(child, text, inner)]
+    return [head + text.node(node)]
 
 
 def _errors(root: Node, path: str) -> list[CodeNotice]:
@@ -1753,7 +1816,9 @@ def parse_file(source: SourceFile) -> FileModel:
             owner = model.declarations[parent] if parent is not None and name else None
             owned = kind in ("function", "method") or source.language in ("c", "cpp", "rust")
             owner_type = _owner_type(source.language, node, text) if name and owned else None
-            prefix = ".".join(part for part in (owner.qualified if owner is not None else "", owner_type) if part)
+            held = _holder(node, text) if name and node.type == "method_definition" else ""
+            parts = (owner.qualified if owner is not None else "", held, owner_type)
+            prefix = ".".join(part for part in parts if part)
             if name and _has_control(prefix + name):
                 line = node.start_point[0] + 1
                 message = f"line {line} declares a name with a control character; the declaration is skipped"
@@ -1817,7 +1882,7 @@ def parse_file(source: SourceFile) -> FileModel:
             if rule.get("rest"):
                 raws = [text.data[node.children[0].end_byte : node.end_byte].decode("utf-8").rstrip(";")]
             else:
-                raws = [text.node(name_node) for name_node in _import_nodes(rule, node)]
+                raws = [raw for name_node in _import_nodes(rule, node) for raw in _listed(name_node, text)]
             for raw in raws:
                 module(raw, bool(relative and relative.search(raw.strip())), node)
     _resolution(source.language, t, root, text, model, called)

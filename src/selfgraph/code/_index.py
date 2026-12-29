@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -24,6 +25,7 @@ from ..models import (
     CodeFile,
     CodeIndexResult,
     CodeLimits,
+    CodeNotice,
     CodeSkip,
     CodeTotals,
     EndpointsResult,
@@ -42,7 +44,7 @@ from ..models import (
     suggest_key,
 )
 from ..protocols import GraphPrimitives
-from ..retrieval import followed
+from ..retrieval import _neighbors, followed
 from ..retrieval import impact as _impact
 from ._changes import change_impact as _change_impact
 from ._changes import read_changes
@@ -54,15 +56,16 @@ from ._commits import (
     read_commits,
     read_pull_request,
 )
-from ._facts import assign_ids, file_facts
+from ._facts import CALL_EDGES, assign_ids, file_facts
 from ._files import check_limits, check_roots, walk
 from ._git import COMMIT_SOURCE, user_config, work_tree_commit
 from ._ignore import ignored, parse_rules
-from ._languages import CONSTRUCTION, LANGUAGES, in_tests, language_for
+from ._languages import CONSTRUCTION, DATA, LANGUAGES, in_tests, language_for
 from ._model import FileModel, ProjectModel, ResolvedEdge, SourceFile
 from ._parse import available, parse_file
 from ._remote import prepared_roots
 from ._resolve import resolve
+from ._unused import _plain_name, _unresolved
 from ._unused import endpoints as _endpoints
 from ._unused import unused as _unused
 
@@ -73,8 +76,11 @@ __all__ = ["Code", "PARSE_WORKERS"]
 
 PARSE_WORKERS = max(1, min(4, os.cpu_count() or 1))
 IMPACT_TYPES = ("CALLS", "CONSTRUCTS", "REFERENCES")
+_DECLARATIONS = frozenset(DATA["types"].values())
 _LAPSING = {"CALL_SITE": "unresolved", "EXPOSES": "resolution"}
-_KEPT_SKIPS = frozenset({"not_selected", "no_grammar", "grammar_missing", "unreadable", "source_taken"})
+_KEPT_SKIPS = frozenset(
+    {"not_selected", "no_grammar", "grammar_missing", "unreadable", "source_taken", "merge_conflict"}
+)
 
 
 def _retired(path: str, warnings: list[InsertWarning], retired: int, reason: str) -> list[InsertWarning]:
@@ -94,11 +100,13 @@ def _retired(path: str, warnings: list[InsertWarning], retired: int, reason: str
     return kept
 
 
-def _totals(files: list[CodeFile], skipped: list[CodeSkip]) -> CodeTotals:
-    """Count a code index run: files by status, skipped files, stated entities and relations, and retirements.
+def _totals(files: list[CodeFile], skipped: list[CodeSkip], calls: dict[str, int]) -> CodeTotals:
+    """Count a code index run: files by status, skipped files by reason, calls, stated entities and relations, and
+    retirements.
 
     @param files (list[CodeFile]): each file's status.
     @param skipped (list[CodeSkip]): the skipped files.
+    @param calls (dict[str, int]): the resolved and unresolved calls of the indexed files.
     @return (CodeTotals): the totals.
     """
     statuses = dict.fromkeys(("added", "updated", "unchanged", "removed"), 0)
@@ -107,10 +115,63 @@ def _totals(files: list[CodeFile], skipped: list[CodeSkip]) -> CodeTotals:
     return CodeTotals(
         files=statuses,
         skipped=len(skipped),
+        skipped_by_reason=dict(sorted(Counter(s.reason for s in skipped).items())),
+        calls=calls,
         entities=sum(f.entities for f in files),
         relations=sum(f.relations for f in files),
         retired=sum(len(f.source_diff.retired) for f in files if f.source_diff is not None),
     )
+
+
+async def _impact_notices(
+    graph: SelfGraph, result: ImpactResult, direction: str, types: frozenset[str], as_of: _ops.AsOf | None, tests: bool
+) -> list[CodeNotice]:
+    """Say why an impact may miss callers: its start is a file or not code, or left the code, or calls named like it
+    were not resolved.
+
+    @param graph (SelfGraph): the open graph.
+    @param result (ImpactResult): the impact.
+    @param direction (str): "in" or "out".
+    @param types (frozenset[str]): the relation types followed.
+    @param as_of (_ops.AsOf | None): the time the graph was read at.
+    @param tests (bool): whether only test code was listed.
+    @return (list[CodeNotice]): the notices.
+    """
+    start = result.start
+    path = start.properties.get("path")
+    path = path if isinstance(path, str) else ""
+    shown = repr(start.id)
+    if start.type == "File":
+        if result.reached or "IMPORTS" in types or tests:
+            return []
+        message = f"{shown} is a file, and impact found no calls to follow from it; add IMPORTS to the relation types, "
+        return [CodeNotice(path=path, code="file_start", message=message + "or start from a declaration in it")]
+    if start.type not in _DECLARATIONS:
+        message = f"{shown} is a {start.type}, not a declaration or a file, so impact found no calls to follow from it"
+        return [] if result.reached else [CodeNotice(path=path, code="not_code", message=message)]
+    ns = graph.namespace
+    if not path:
+        parts = start.id.split(":")[1:]
+        files = [f"file:{':'.join(parts[:end])}" for end in range(1, len(parts))]
+        held = await _ops._nodes_by_id(await graph._reader(), ns, L_ENTITY, files)
+        if not held:
+            return []
+        path = held[max(held, key=len)]["name"]
+    if not any(r.type == "CONTAINS" for r in (await _neighbors(graph, ns, [start.id], as_of, "in"))[start.id]):
+        message = f"{shown} is no longer in the code: the last index of {path} does not declare it"
+        return [CodeNotice(path=path, code="not_in_code", message=message)]
+    if direction != "in" or not types & CALL_EDGES:
+        return []
+    tail = _plain_name(start)
+    count = (await _unresolved(graph, {tail}, as_of))[tail]
+    if not count:
+        return []
+    calls = "1 call" if count == 1 else f"{count} calls"
+    they = "it" if count == 1 else "they"
+    message = (
+        f"{calls} named {tail!r} could not be resolved, so {they} may also reach {shown}; impact does not follow them"
+    )
+    return [CodeNotice(path=path, code="unresolved_calls", message=message)]
 
 
 def _strings(name: str, value: object) -> list[str] | None:
@@ -345,20 +406,9 @@ class Code:
         for model in selected_models:
             model.source.context = model.source.source_id in taken
         project = ProjectModel(roots=real, names=prefixes, files=models, configs=found.configs)
-        assign_ids(project)
-        edges: dict[str, list[ResolvedEdge]] = {}
-        for edge in await self._stored_edges(models, await asyncio.to_thread(resolve, project)):
-            edges.setdefault(edge.source_id, []).append(edge)
-        models = [model for model in models if not model.source.context]
-        notices.extend(notice for model in models for notice in model.notices)
-        facts = [(model, file_facts(model, edges.get(model.source.source_id, []))) for model in models]
-        for kind, bound in (("entities", bounds.entities), ("relations", bounds.relations)):
-            if sum(len(f[kind]) for _, f in facts) > bound:
-                raise ValidationError(
-                    f"code index exceeds {bound} {kind}; index a narrower folder or raise the {kind} limit"
-                )
-        commits = await asyncio.to_thread(_work_tree_commits, real)
-        kept = {model.source.source_id for model in models} | {s.path for s in skipped if s.reason in _KEPT_SKIPS}
+        kept = {model.source.source_id for model in selected_models if not model.source.context} | {
+            s.path for s in skipped if s.reason in _KEPT_SKIPS
+        }
         unreadable = [n.path for n in notices if n.code == "unreadable_directory"]
         unreadable.extend(s.path for s in skipped if s.reason == "unreadable")
         unreadable_dirs = tuple(path if not path or path.endswith("/") else f"{path}/" for path in unreadable)
@@ -367,23 +417,46 @@ class Code:
             for eid, path in indexed.items()
             if path not in kept and not any(d == "" or path.startswith(d) for d in unreadable_dirs)
         }
+        parsed_paths = {model.source.source_id for model in models}
+        assign_ids(project, {eid for eid, path in indexed.items() if eid not in gone and path not in parsed_paths})
+        edges: dict[str, list[ResolvedEdge]] = {}
+        for edge in await self._stored_edges(models, await asyncio.to_thread(resolve, project)):
+            edges.setdefault(edge.source_id, []).append(edge)
+        models = [model for model in models if not model.source.context]
+        notices.extend(notice for model in models for notice in model.notices)
+        facts = [(model, file_facts(model, edges.get(model.source.source_id, []))) for model in models]
+        missed = sum(r["properties"].get("unresolved", 0) for _, f in facts for r in f["relations"])
+        calls = {"resolved": sum(len(m.calls) for m in models) - missed, "unresolved": missed}
+        for kind, bound in (("entities", bounds.entities), ("relations", bounds.relations)):
+            if sum(len(f[kind]) for _, f in facts) > bound:
+                raise ValidationError(
+                    f"code index exceeds {bound} {kind}; index a narrower folder or raise the {kind} limit"
+                )
+        commits = await asyncio.to_thread(_work_tree_commits, real)
         files: list[CodeFile] = []
         warnings: list[InsertWarning] = []
         out = (files, warnings, skipped)
+        if remove_missing and selected_models and indexed and set(indexed.values()) <= set(gone.values()):
+            message = (
+                f"every file an earlier run indexed is retired, {len(set(indexed.values()))} in all, as when a "
+                "subfolder or a file:// URL of the same code is indexed; index the earlier root to keep them"
+            )
+            warnings.append(InsertWarning(code="code_root_changed", message=message))
         await self._write(facts, gone, out)
         if remove_missing:
             await self._remove(list(dict.fromkeys(gone.values())), out)
         await self._mark(selected_models, commits, patterns)
-        missing = sorted(
-            {language_for(s.path.rpartition("/")[2])["name"] for s in skipped if s.reason == "grammar_missing"}
+        missing = Counter(
+            language_for(s.path.rpartition("/")[2])["name"] for s in skipped if s.reason == "grammar_missing"
         )
-        if missing and not selected_models:
+        if missing:
+            named = ", ".join(f"{name} ({n} file{'' if n == 1 else 's'})" for name, n in sorted(missing.items()))
             warnings.append(
                 InsertWarning(
                     code="grammar_missing",
-                    message=f"no file was parsed because no grammar is installed for {', '.join(missing)}; install "
-                    f"them with {install_command('code')} in Python, or npm install web-tree-sitter and the "
-                    "grammar packages of your languages in TypeScript",
+                    message=f"no grammar is installed for {named}, so these files were not parsed; install them with "
+                    f"{install_command('code')} in Python, or npm install web-tree-sitter and the grammar packages "
+                    "of your languages in TypeScript",
                 )
             )
         return CodeIndexResult(
@@ -393,7 +466,7 @@ class Code:
             notices=sorted(notices, key=lambda n: (n.path, n.line or 0)),
             ignored=found.ignored,
             warnings=warnings,
-            totals=_totals(files, skipped),
+            totals=_totals(files, skipped, calls),
         )
 
     @counted("code.commits")
@@ -578,7 +651,9 @@ class Code:
         @param tests (bool): list only the entities reached that are in test code, by file path or Rust test module, and
             count only them toward limit.
         @return (ImpactResult): the start, each entity reached with its distance and the relation that first reached
-            it, and whether limit cut the list; raises NotFoundError when the entity does not exist.
+            it, a notice when the start is a file or not code with nothing reached, when it is no longer in the code,
+            or when calls named like it were not resolved, and whether limit cut the list; raises NotFoundError when
+            the entity does not exist.
         """
         check_options(
             "code.impact",
@@ -588,7 +663,7 @@ class Code:
         entity_id = canonical_entity_id(entity_id)
         follow = await self._follow(direction, types, max_depth, limit, tests)
         at = await self._c._read_at(as_of, known_at, at_commit=at_commit)
-        return await _impact(
+        result = await _impact(
             self._c,
             entity_id,
             direction=direction,
@@ -599,6 +674,8 @@ class Code:
             bridge=CONSTRUCTION if "CONSTRUCTS" in follow else None,
             keep=in_tests if tests else None,
         )
+        result.notices = await _impact_notices(self._c, result, direction, follow, at, tests)
+        return result
 
     @_store_call
     @counted("code.change_impact")

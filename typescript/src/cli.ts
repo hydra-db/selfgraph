@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, normalize, resolve } from "node:path";
+import { basename, dirname, extname, join, normalize, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import type { Command, OptionValues } from "@commander-js/extra-typings";
@@ -115,7 +115,7 @@ import {
 } from "./models.js";
 import { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
 import { DECISION_CLEARABLE, missingEntity, PREFERENCE_CLEARABLE, requireChanges, VALID_MODES } from "./ops.js";
-import { COLORS, colorOn, dumps, OUTPUTS, outputMode, paint, summary, toJsonable } from "./output.js";
+import { COLORS, colorOn, count, dumps, OUTPUTS, outputMode, paint, summary, toJsonable } from "./output.js";
 import { type GraphStore, STORE_METHODS } from "./protocols.js";
 import { RESOLVER_MODES, type ResolverMode } from "./resolution.js";
 import { DEFAULT_PAGE_LIMIT, type GetOptions, MAX_PAGE_LIMIT, pageOf } from "./resources/common.js";
@@ -192,6 +192,7 @@ const JSON_VALUE =
 const ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d";
 const EXPLAIN = "give each score its parts: word match, substring, phrase, embedding, and rerank";
 const AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor";
+const MERMAID_EDGES = 500;
 const NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA";
 const STDIO_NOTE =
   "selfgraph mcp: serving MCP over stdio, waiting for a client on stdin; run `selfgraph install` to set up an agent " +
@@ -222,6 +223,18 @@ const USAGE_CODES: ReadonlySet<string> = new Set([
   "invalid_prompt_template",
 ]);
 const NEO4J_KEYS = ["node_types", "relationship_types", "patterns", "constraints", "nodeTypes", "relationshipTypes"];
+const SOURCE_EXTENSIONS = new Set([
+  ".astro",
+  ".clj",
+  ".erl",
+  ".groovy",
+  ".hs",
+  ".ipynb",
+  ".ml",
+  ".svelte",
+  ".vue",
+  ".zig",
+]);
 const LOGGED_WARNINGS = ["basic_extraction", "ner_extraction", "caseless_script", "extraction_partial_failure"];
 let holdLogged = false;
 const QUERY_EXAMPLES = `
@@ -314,15 +327,41 @@ class Text {
 }
 
 /**
+ * Note on stderr when a Mermaid diagram holds more edges than Mermaid draws by default.
+ *
+ * @param cmd (Command): the command being run.
+ * @param text (string): the flowchart text.
+ * @param flag (string): the flag that bounds the diagram.
+ * @return (string): the text.
+ */
+function mermaidNote(cmd: { optsWithGlobals(): GlobalOptions }, text: string, flag: string): string {
+  const edges = text.split(" -->|").length - 1;
+  if (edges > MERMAID_EDGES) {
+    note(
+      cmd,
+      `the diagram has ${edges} edges and Mermaid draws at most ${MERMAID_EDGES} by default; ` +
+        `use --format dot or a lower ${flag}`,
+    );
+  }
+  return text;
+}
+
+/**
  * Render a neighbors or path walk as --format asks: the result as JSON, or a diagram's text.
  *
  * @param result (NeighborsResult | PathResult): the walk.
  * @param format (DiagramFormat): json, mermaid, or dot.
+ * @param cmd (Command): the command being run.
  * @return (NeighborsResult | PathResult | Text): the result, or its diagram.
  */
-function drawn(result: NeighborsResult | PathResult, format: DiagramFormat): NeighborsResult | PathResult | Text {
+function drawn(
+  result: NeighborsResult | PathResult,
+  format: DiagramFormat,
+  cmd: { optsWithGlobals(): GlobalOptions },
+): NeighborsResult | PathResult | Text {
   if (format === "json") return result;
-  return new Text(format === "mermaid" ? neighborsMermaid(result) : neighborsDot(result));
+  if (format === "mermaid") return new Text(mermaidNote(cmd, neighborsMermaid(result), "--limit"));
+  return new Text(neighborsDot(result));
 }
 
 /**
@@ -1312,6 +1351,42 @@ function joined(results: InsertResult[]): InsertResult {
   } as InsertResult;
 }
 
+/**
+ * Log a code index run's warnings, then note on stderr each file's notices and the source files no parser reads.
+ *
+ * @param cmd (Command): the command being run.
+ * @param result (CodeIndexResult): the run's result.
+ * @return (CodeIndexResult): the same result, its warnings worded for the CLI.
+ */
+function codeReported(cmd: { optsWithGlobals(): GlobalOptions }, result: CodeIndexResult): CodeIndexResult {
+  inserted(result);
+  const found = new Map<string, string[]>();
+  for (const n of result.notices) found.set(n.path, [...(found.get(n.path) ?? []), n.message]);
+  for (const [path, messages] of found) {
+    const more = messages.length > 1 ? `, and ${messages.length - 1} more` : "";
+    note(cmd, `${path || "./"}: ${count(messages.length, "notice")}: ${messages[0]}${more}`);
+  }
+  const extensions = new Map<string, number>();
+  for (const s of result.skipped) {
+    const ext = extname(s.path).toLowerCase();
+    if (ext && (s.reason === "no_grammar" || (s.reason === "unsupported" && SOURCE_EXTENSIONS.has(ext)))) {
+      extensions.set(ext, (extensions.get(ext) ?? 0) + 1);
+    }
+  }
+  if (extensions.size) {
+    const counts = [...extensions]
+      .sort(([a], [b]) => comparePy(a, b))
+      .map(([ext, n]) => `${ext} ${n}`)
+      .join(", ");
+    const total = count(
+      [...extensions.values()].reduce((a, b) => a + b, 0),
+      "source file",
+    );
+    note(cmd, `${total} not indexed, as no parser reads them: ${counts}`);
+  }
+  return result;
+}
+
 type PruneFlags = {
   minRelevance?: number;
   olderThan?: string;
@@ -1823,16 +1898,22 @@ export function codeStamps(roots: string[], patterns: string[]): Map<string, str
  * @param graph (SelfGraph): the open graph.
  * @param directories (string[]): the roots.
  * @param o (CodeFlags): the command's flags; watchInterval holds the seconds between polls, or undefined for 2.
+ * @param report ((result: CodeIndexResult) => CodeIndexResult): prints each run's warnings and notes.
  * @return (AsyncGenerator<string>): one line per file each run added, updated, or removed.
  */
-export async function* watchCode(graph: SelfGraph, directories: string[], o: CodeFlags): AsyncGenerator<string> {
+export async function* watchCode(
+  graph: SelfGraph,
+  directories: string[],
+  o: CodeFlags,
+  report: (result: CodeIndexResult) => CodeIndexResult = inserted,
+): AsyncGenerator<string> {
   const seconds = o.watchInterval ?? 2;
   let seen: Map<string, string> | null = null;
   for (;;) {
     const [real] = await checkRoots(directories);
     const found = codeStamps(real, o.ignore);
     if (seen === null || seen.size !== found.size || [...found].some(([path, stamp]) => seen!.get(path) !== stamp)) {
-      for (const entry of inserted(await graph.code.index(directories, codeOptions(o))).files) {
+      for (const entry of report(await graph.code.index(directories, codeOptions(o))).files) {
         if (entry.status !== "unchanged") yield changedLine(entry.status, entry.path, entry.source_diff);
       }
       seen = found;
@@ -1855,14 +1936,14 @@ async function codeCommand(cmd: { optsWithGlobals(): GlobalOptions }, directorie
   }
   if (o.watch === undefined) {
     return emit(cmd, async (g) => {
-      const result = inserted(await g.code.index(directories, codeOptions(o)));
+      const result = codeReported(cmd, await g.code.index(directories, codeOptions(o)));
       if (!result.files.length) note(cmd, "code index found no file it can index");
       return boundedCodeIndex(toJsonable(result) as Record<string, unknown>, o.fullResult === true || inText(cmd));
     });
   }
   const graph = SelfGraph.connect(connectSettings(cmd));
   try {
-    for await (const line of watchCode(graph, directories, o)) await writeOut(`${line}\n`);
+    for await (const line of watchCode(graph, directories, o, (r) => codeReported(cmd, r))) await writeOut(`${line}\n`);
   } finally {
     await graph.close();
   }
@@ -3087,7 +3168,8 @@ export function buildParser(): Command<[], GlobalOptions> {
                     max_nodes: o.maxNodes,
                   })
                 ).subgraph;
-          const text = format === "mermaid" ? subgraphMermaid(subgraph) : subgraphDot(subgraph);
+          const text =
+            format === "mermaid" ? mermaidNote(cmd, subgraphMermaid(subgraph), "--max-nodes") : subgraphDot(subgraph);
           if (file === undefined || file === "-") return new Text(text);
           writeCliFile(file, `${text}\n`, "diagram", "file");
           return { file, entities: subgraph.entities.length, relations: subgraph.relations.length };
@@ -3424,6 +3506,7 @@ export function buildParser(): Command<[], GlobalOptions> {
             at_commit: o.atCommit,
           }),
           o.format,
+          cmd,
         ),
       ),
     );
@@ -3448,6 +3531,7 @@ export function buildParser(): Command<[], GlobalOptions> {
             known_at: o.knownAt,
           }),
           o.format,
+          cmd,
         ),
       ),
     );
@@ -3682,12 +3766,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         };
         if (id !== undefined) {
           const result = await g.code.impact(id, options);
-          if (options.types === null && !options.tests && result.start.type === "File" && !result.reached.length) {
-            note(
-              cmd,
-              `${pyRepr(result.start.id)} is a file, and impact found no calls to follow from it; pass --relation-type IMPORTS, or the id of a declaration in it`,
-            );
-          }
+          for (const n of result.notices) note(cmd, n.message);
           return boundedImpact(toJsonable(result) as Record<string, unknown>, o.fullResult === true);
         }
         const range = o.diff === true ? "HEAD" : o.diff!;

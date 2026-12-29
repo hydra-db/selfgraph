@@ -27,7 +27,7 @@ from . import _ops
 from ._context import CONTEXT_FORMATS
 from ._diagram import DIAGRAM_FORMATS, graph_html, neighbors_dot, neighbors_mermaid, subgraph_dot, subgraph_mermaid
 from ._diff import _field, timeline_view
-from ._human import COLORS, OUTPUTS, color_on, output_mode, paint, summary, write_note
+from ._human import COLORS, OUTPUTS, _count, color_on, output_mode, paint, summary, write_note
 from ._install import (
     _ARG_SETTINGS,
     AGENTS,
@@ -150,6 +150,7 @@ _JSON_VALUE = (
 _ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d"
 _EXPLAIN = "give each score its parts: word match, substring, phrase, embedding, and rerank"
 _AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor"
+_MERMAID_EDGES = 500
 _QUERY_EXAMPLES = """examples, scoped to one namespace (stored property names differ per backend):
   Neo4j, Memgraph, FalkorDB:
     selfgraph query 'MATCH (n:Entity {ns: $ns}) RETURN n.id, n.name LIMIT 5' --param ns=default
@@ -203,6 +204,7 @@ _OBJECT_TYPES = {
 _CONTRADICTION_HELP = "how to handle a contradicting relation; llm also judges with no max_count (default warn)"
 _RETIRED_HINT = "use relation versions or relation list --include-invalidated"
 _NEO4J_KEYS = ("node_types", "relationship_types", "patterns", "constraints", "nodeTypes", "relationshipTypes")
+_SOURCE_EXTENSIONS = frozenset({".astro", ".clj", ".erl", ".groovy", ".hs", ".ipynb", ".ml", ".svelte", ".vue", ".zig"})
 _LOGGED_WARNINGS = ("basic_extraction", "ner_extraction", "caseless_script", "extraction_partial_failure")
 _HOLD_LOGGED: ContextVar[bool] = ContextVar("selfgraph_hold_logged", default=False)
 _SCHEMA_HELP = """schema: print the active schema (--schema FILE), or null
@@ -595,17 +597,37 @@ async def _retrieve(graph, args):
     return _Text(result.context) if args.context_only else result
 
 
-async def _drawn(walk, fmt: str):
+def _mermaid_note(args: argparse.Namespace, text: str, flag: str) -> str:
+    """Note on stderr when a Mermaid diagram holds more edges than Mermaid draws by default.
+
+    @param args (argparse.Namespace): the parsed command.
+    @param text (str): the flowchart text.
+    @param flag (str): the flag that bounds the diagram.
+    @return (str): the text.
+    """
+    edges = text.count(" -->|")
+    if edges > _MERMAID_EDGES:
+        _note(
+            args,
+            f"the diagram has {edges} edges and Mermaid draws at most {_MERMAID_EDGES} by default; "
+            f"use --format dot or a lower {flag}",
+        )
+    return text
+
+
+async def _drawn(walk, args: argparse.Namespace):
     """Await a neighbors or path walk and render it as --format asks: the result as JSON, or a diagram's text.
 
     @param walk (Awaitable[NeighborsResult | PathResult]): the walk.
-    @param fmt (str): json, mermaid, or dot.
+    @param args (argparse.Namespace): the parsed command, whose format is json, mermaid, or dot.
     @return (NeighborsResult | PathResult | _Text): the result, or its diagram.
     """
     result = await walk
-    if fmt == "json":
+    if args.format == "json":
         return result
-    return _Text(neighbors_mermaid(result) if fmt == "mermaid" else neighbors_dot(result))
+    if args.format == "mermaid":
+        return _Text(_mermaid_note(args, neighbors_mermaid(result), "--limit"))
+    return _Text(neighbors_dot(result))
 
 
 def _timeline_line(event: TimelineEvent) -> str:
@@ -894,6 +916,33 @@ def _inserted(result: _Logged) -> _Logged:
     return result
 
 
+def _code_reported(args: argparse.Namespace, result: CodeIndexResult) -> CodeIndexResult:
+    """Log a code index run's warnings, then note on stderr each file's notices and the source files no parser reads.
+
+    @param args (argparse.Namespace): the parsed code index command.
+    @param result (CodeIndexResult): the run's result.
+    @return (CodeIndexResult): the same result, its warnings worded for the CLI.
+    """
+    _inserted(result)
+    found: dict[str, list[str]] = {}
+    for notice in result.notices:
+        found.setdefault(notice.path, []).append(notice.message)
+    for path, messages in found.items():
+        more = f", and {len(messages) - 1} more" if len(messages) > 1 else ""
+        _note(args, f"{path or './'}: {_count(len(messages), 'notice')}: {messages[0]}{more}")
+    extensions = Counter(
+        ext
+        for s in result.skipped
+        if (ext := os.path.splitext(s.path)[1].lower())
+        and (s.reason == "no_grammar" or (s.reason == "unsupported" and ext in _SOURCE_EXTENSIONS))
+    )
+    if extensions:
+        counts = ", ".join(f"{ext} {n}" for ext, n in sorted(extensions.items()))
+        total = _count(sum(extensions.values()), "source file")
+        _note(args, f"{total} not indexed, as no parser reads them: {counts}")
+    return result
+
+
 async def _schema_codegen(graph, args):
     source = generate_schema_types(cast(dict[str, Any], read_json(args.path, "path")))
     if args.check is None:
@@ -1078,7 +1127,11 @@ async def _diagram_export(graph, args):
             )
         ).subgraph
     )
-    text = subgraph_mermaid(subgraph) if args.format == "mermaid" else subgraph_dot(subgraph)
+    text = (
+        _mermaid_note(args, subgraph_mermaid(subgraph), "--max-nodes")
+        if args.format == "mermaid"
+        else subgraph_dot(subgraph)
+    )
     if args.file in (None, "-"):
         return _Text(text)
     _write_cli_file(args.file, text + "\n", "diagram", "file")
@@ -1557,7 +1610,7 @@ async def _code_watch(graph, args) -> AsyncIterator[str]:
     while True:
         found = _code_stamps(args.directories, args.ignore or [])
         if found != seen:
-            for entry in _inserted(await graph.code.index(args.directories, **_code_options(args))).files:
+            for entry in _code_reported(args, await graph.code.index(args.directories, **_code_options(args))).files:
                 if entry.status != "unchanged":
                     yield _changed_line(entry.status, entry.path, entry.source_diff)
             seen = found
@@ -1586,12 +1639,8 @@ async def _code_impact(graph, args):
     }
     if args.id is not None:
         result = await graph.code.impact(args.id, **options)
-        if options["types"] is None and not args.tests and result.start.type == "File" and not result.reached:
-            _note(
-                args,
-                f"{result.start.id!r} is a file, and impact found no calls to follow from it; pass --relation-type "
-                "IMPORTS, or the id of a declaration in it",
-            )
+        for notice in result.notices:
+            _note(args, notice.message)
         return bounded_impact(to_jsonable(result), args.full_result)
     revisions, field = (args.diff, "diff") if args.since is None else (f"{args.since}...HEAD", "since")
     diff = git_diff(revisions, field)
@@ -1628,7 +1677,7 @@ async def _code_index(graph, args):
     if args.watch and any(remote_name(root) is not None for root in args.directories):
         raise ValidationError("watch requires local code roots", field="watch")
     if not args.watch:
-        result = _inserted(await graph.code.index(args.directories, **_code_options(args)))
+        result = _code_reported(args, await graph.code.index(args.directories, **_code_options(args)))
         if not result.files:
             _note(args, "code index found no file it can index")
         full = args.full_result or getattr(args, "output", "json") == "text"
@@ -2324,7 +2373,7 @@ def build_parser() -> argparse.ArgumentParser:
                 **_window(a),
                 at_commit=a.at_commit,
             ),
-            a.format,
+            a,
         )
     )
     pt = sub.add_parser("path", help="find one shortest path between two entities")
@@ -2345,7 +2394,7 @@ def build_parser() -> argparse.ArgumentParser:
                 as_of=a.as_of,
                 known_at=a.known_at,
             ),
-            a.format,
+            a,
         )
     )
 
