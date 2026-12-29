@@ -897,15 +897,16 @@ export class Insert {
             ] as const,
         ),
       );
+      const stating = baseEvidence.length ? [...baseEvidence] : [ops.HAND];
       let entities = await ops.upsertEntities(
         tx,
         ns,
         resolved.entities,
-        [...baseEvidence],
+        stating,
         createdAt,
         new Set(activeSchema?.entities.map((t) => t.name) ?? []),
         resolution?.entity_via
-          ? new Map([...resolution.entity_via].map(([eid, s]) => [eid, baseEvidence.map(() => s)]))
+          ? new Map([...resolution.entity_via].map(([eid, s]) => [eid, stating.map(() => s)]))
           : null,
         null,
         false,
@@ -916,9 +917,10 @@ export class Insert {
       if (missing?.length) {
         found.push(...(await ops.upsertPlaceholders(tx, ns, missing, createdAt)).map(ops.placeholderWarning));
       }
-      const items = resolved.relations.map(
-        (rel) => [rel, ops.relationEvidence(rel.evidence, baseEvidence, source.source_id, sourceVersion)] as const,
-      );
+      const items = resolved.relations.map((rel) => {
+        const evidence = ops.relationEvidence(rel.evidence, baseEvidence, source.source_id, sourceVersion);
+        return [rel, evidence.length ? evidence : [ops.HAND]] as const;
+      });
       const via = resolution && items.map(([rel, ev]) => ev.map(() => statementsOf(resolution, rel)));
       let relations = await ops.upsertRelations(tx, ns, items, start, createdAt, {
         contradiction: conflicts,
@@ -983,7 +985,7 @@ export class Insert {
 
       report(3);
       const stated = new Set([...preferences.map((p) => p.id), ...decisions.map((d) => d.id)]);
-      if (baseEvidence.length) await ops.recordEvidence(tx, ns, stated, baseEvidence, createdAt);
+      await ops.recordEvidence(tx, ns, stated, baseEvidence, createdAt);
 
       const merges =
         resolution === null

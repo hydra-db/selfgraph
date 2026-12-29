@@ -57,6 +57,7 @@ under Unreleased here.
 ### Fixed
 
 - A text that only names the `<private>` tag in inline code keeps what comes after it. Before, everything after the tag was masked. The `redacted` warning also says how much of the text the private blocks hide (#2237).
+- A relation, preference, or decision also written without a source stays when a source that states it is edited, retired, or erased, whichever of the two came first; `sources.erase` also keeps the entities and the values that write gave (#1843).
 - `check_citations` reads a number with a superscript, subscript, or fraction as one number: `10²` is held by `10²`, and not by `102` or by a `10` and a `2` apart, and `1½` not by `11/2` (#1864).
 - `code.index` finishes a file whose earlier run was stopped part way, instead of reporting it `unchanged` or skipping it as `source_taken`. (#2136).
 - `retrieve` quotes different passages: the best three for the query, then the next best mixed with passages that share a rare name with one of the best. After the best three, each source is quoted once before any is quoted again. `max_passages` is 20 by default instead of 6, within the same share of `budget_tokens` (#2053).
