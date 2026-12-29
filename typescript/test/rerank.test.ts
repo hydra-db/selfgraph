@@ -293,6 +293,95 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("quotes a current passage below many superseded ones first", async () => {
+    const g = open(MOVES);
+    for (let i = 0; i < 45; i++) {
+      await g.insert.text(`ann live home ${i}`, { source_id: `old${i}`, facts: lives(`City ${i}`, 1950 + i) });
+    }
+    const late = "after many years by the sea, she and her two dogs left; ann has found a home in the hills at last.";
+    await g.insert.text(late, { source_id: "now", facts: lives("Munich", 2012) });
+    for (const options of [{}, { max_passages: 3 }, { rerank: "lexical" }] as const) {
+      expect((await quoted(g, "ann live home", options))[0]).toEqual(["now", []]);
+    }
+    expect(await quoted(g, "ann live home")).toHaveLength(20);
+  });
+
+  it("lets a current copy under another section stand for a superseded passage", async () => {
+    const g = open(MOVES);
+    const long = "The house by the harbour has a small garden and a view of the ships. ".repeat(3);
+    const options = { chunking: "markdown", chunk_size: 60, chunk_overlap: 0 } as const;
+    const textOf = (name: string) => `# ${name}\n\n${long}\n\nAnn lives in Hamburg, near the old fish market.`;
+    for (const source_id of ["One", "Two"]) {
+      const facts = { entities: [{ type: "Person", name: "Ann" }] };
+      await g.insert.text(textOf(source_id), { source_id, facts, ...options });
+    }
+    const chunks = await g.store.matchNodes(g.namespace, "Chunk", { limit: 1000 });
+    const copies = chunks
+      .filter((c) => (c.text as string).trim().startsWith("Ann lives"))
+      .map((c) => [c.id as string, c.section as string] as const)
+      .sort(([a], [b]) => (a < b ? -1 : 1));
+    expect(copies.map(([, section]) => section).sort()).toEqual(["One", "Two"]);
+    const [home, source_id] = copies[0]!;
+    const facts = lives("Hamburg", 2010, { evidence: [{ source_id, chunk_id: home }] });
+    await g.insert.text(textOf(source_id), { source_id, facts, ...options });
+    await g.insert.facts(lives("Munich", 2012));
+    const { context_records: records } = await g.retrieve(WHERE);
+    const found = records.filter((r) => r.text.includes("fish market")).map((r) => [r.id, r.labels]);
+    expect(found).toEqual([[copies[1]![0], []]]);
+  });
+
+  const STATUS =
+    "Status: on leave until further notice, so please ask the team lead about open work and send no new tasks here.";
+  const HEATER =
+    "The office heater is broken. The heater in the office stays cold, and a broken office heater is for the landlord.";
+  const splitSources = async (g: SelfGraph, names: string[], line: string): Promise<void> => {
+    const about =
+      "The unit is on the second floor of the north building and has twelve desks, two meeting rooms and a kitchen.";
+    const options = { chunking: "markdown", chunk_size: 40, chunk_overlap: 0, facts: {} } as const;
+    for (const source_id of names) {
+      await g.insert.text(`# ${source_id}\n\n${about}\n\n${line}`, { source_id, ...options });
+    }
+    const chunks = await g.store.matchNodes(g.namespace, "Chunk", { limit: 1000 });
+    expect(chunks.filter((c) => (c.text as string).trim() === line)).toHaveLength(names.length);
+  };
+
+  it("quotes the same text under other sections, the section asked about first", async () => {
+    const g = open();
+    const people = ["Alice", "Bob", "Cy", "Dee", "Eva", "Finn", "Gus", "Hal"];
+    await splitSources(g, people, STATUS);
+    for (const name of people) {
+      const { context_records: records } = await g.retrieve(`is ${name} on leave`);
+      const found = records.filter((r) => r.text.includes("further notice")).map((r) => r.source_id);
+      expect(found[0]).toBe(name);
+      expect([...found].sort()).toEqual(people);
+    }
+  });
+
+  it("gives a text repeated under many sections only the places other texts leave", async () => {
+    const g = open();
+    const units = Array.from({ length: 60 }, (_, i) => `Unit ${i}`);
+    await splitSources(g, units, HEATER);
+    const memos = ["memo0", "memo1", "memo2", "memo3"];
+    for (const [i, source_id] of memos.entries()) {
+      await g.insert.text(`Memo ${i} asks who repairs the office heater.`, { source_id, facts: {} });
+    }
+    for (const options of [
+      {},
+      { rerank: "lexical" },
+      { diversity: 0.5 },
+      { rerank: "lexical", diversity: 0.5 },
+    ] as const) {
+      for (const budget_tokens of [400, 3000]) {
+        const found = await g.retrieve("is the office heater broken", { budget_tokens, ...options });
+        const passages = found.context_records.filter((r) => r.kind === "passage");
+        expect(passages.slice(0, 5).map((r) => r.source_id)).toEqual(expect.arrayContaining(memos));
+        const repeated = passages.filter((r) => r.text.includes("stays cold"));
+        expect(repeated).toHaveLength(passages.length - 4);
+        expect(repeated.length).toBeGreaterThan(1);
+      }
+    }
+  });
+
   it("reads the evidence and facts of a long superseded source once", async () => {
     const g = open(MOVES);
     const text = Array.from({ length: 80 }, (_, i) => `# Home ${i}\n\nAnn lives in Hamburg ${i}.`).join("\n\n");
@@ -312,7 +401,7 @@ function suite(spec: StoreSpec): void {
       return match(ns, label, options);
     });
     try {
-      expect((await quoted(g)).map(([, labels]) => labels)).toEqual(Array(6).fill(["superseded"]));
+      expect((await quoted(g)).map(([, labels]) => labels)).toEqual(Array(20).fill(["superseded"]));
     } finally {
       spy.mockRestore();
     }
@@ -321,11 +410,15 @@ function suite(spec: StoreSpec): void {
   });
 
   it("does not let superseded passages take the places of current ones", async () => {
-    const found = await quoted(
-      await moves("Hamburg", "Berlin", "Paris", "Oslo", "Rome", "Madrid", "Lisbon", "Vienna", "Munich"),
-    );
-    expect(found[0]).toEqual(["Munich", []]);
-    expect(found.slice(1).map(([, labels]) => labels)).toEqual(Array(5).fill(["superseded"]));
+    const g = await moves("Hamburg", "Berlin", "Paris", "Oslo", "Rome", "Madrid", "Lisbon", "Vienna", "Munich");
+    for (const [limit, options] of [
+      [6, { max_passages: 6 }],
+      [9, {}],
+    ] as const) {
+      const found = await quoted(g, WHERE, options);
+      expect(found[0]).toEqual(["Munich", []]);
+      expect(found.slice(1).map(([, labels]) => labels)).toEqual(Array(limit - 1).fill(["superseded"]));
+    }
   });
 
   it("does not mark a passage that backs anything current", async () => {

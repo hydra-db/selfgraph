@@ -236,6 +236,9 @@ point it at one this release has written to
 - `retrieve` shows at most 200 characters of a property value in a context line. Before: one long
   value could fill the budget and leave no facts. After: the line ends in `...`, and `subgraph`
   keeps the whole value.
+- `retrieve` quotes up to 20 passages: the best three for the query, then the next best mixed with
+  passages that share a rare name with one of the best. Before: the best 6. After: `context` is longer
+  within the same `budget_tokens`, and the passages differ. Pass `max_passages=6` to get as few as before.
 - Without the `tokenizer` extra, `retrieve` counts tokens more strictly, so the same
   `budget_tokens` holds fewer records. Raise the budget, or install the extra for exact counts.
 - A decision's outcome cannot also be an alternative. Before: `decisions.create` stored both.

@@ -77,8 +77,10 @@ the MCP tool. The CLI flag is `--context-format`. Four names are available.
 
 Records are selected by the prompt token budget, after reranking and numbering.
 Every built-in format then stays within `budget_tokens`: `compact`, `markdown`,
-and `json` keep the longest prefix of those records whose rendering fits, so a
-larger format holds fewer records. `context_records` and `evidence` list only the
+and `json` leave out records whose rendering does not fit, so a larger format
+holds fewer. The last passages go first, down to 60% of the budget, so they do not
+push out the graph records. Then the last records go, and numbered ones are
+numbered again without a gap. `context_records` and `evidence` list only the
 records the context holds. The prompt may fall back to a truncated line when no
 whole record fits. In that case `context_records` is empty and the JSON format
 emits `[]`. A custom renderer receives the prompt's records and is not trimmed.
@@ -189,7 +191,7 @@ push out the facts behind it. `subgraph` keeps the whole value.
 A passage is superseded when it backs at least one relation or preference and
 none of them is current any more, such as `Ann lives in Hamburg.` after a newer
 fact [retired](schema.md#contradictions) that relation. It comes after every
-other passage, also after reranking, and takes one of the six passage places
+other passage, also after reranking, and takes one of the `max_passages` places
 only when another passage does not need it. It carries the `superseded` label and
 the `SOURCE [superseded] | ` header. With `as_of` or `known_at`, a passage is
 judged by the facts that held then.
@@ -282,7 +284,7 @@ await graph.retrieve(
     rerank=None,         # "off", "lexical", or "embeddings"; default by level
     diversity=0.0,       # 0 to 1: move records that repeat a higher one down
     explain=False,       # give each seed the parts of its score
-    max_passages=6,      # source passages to quote, 0 for graph records only
+    max_passages=20,     # source passages to quote, 0 for graph records only
     types=None,          # keep only entities of these types
     relation_types=None, # walk and keep only these relation types
     source_ids=None,     # keep only what these sources support
@@ -568,6 +570,8 @@ await graph.retrieve("where does Ann live", rerank="lexical")
   reordered among themselves, and relations, preferences, decisions, and
   entities among themselves. Ties keep their current order.
 - `subgraph` and `seeds` do not change. `result.tiers["rerank"]` names the tier.
+- A passage that repeats the text of an earlier one under another section comes
+  after the other passages, so a repeated line cannot push them out.
 - With `numbered=True`, records are numbered after reranking, so the numbers
   and `evidence` follow the reranked order.
 - With `entity_ids`, the names and aliases of those entities are the query.
@@ -901,7 +905,11 @@ cursor carries the range as given, so pass the same range on every page.
    reach come after all the others in the context. PageRank ranking gives them
    almost no restart weight.
 3. **Assemble.** Order source passages by relevance, superseded ones last, and
-   graph records by distance from the seeds or by rank.
+   graph records by distance from the seeds or by rank. Passages that share a
+   rare name with one of the most relevant are quoted too. The three best come
+   first; after them, each source is quoted once before any is quoted again. A text
+   that several sections repeat is quoted under the best of them, and the repeats
+   come last.
    Among equally close relations, those of the best-ranked seed come
    first, then certified ones, then sourced ones, then those whose type a
    query word names, then the newest. The token

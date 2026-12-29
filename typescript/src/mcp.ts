@@ -1584,7 +1584,7 @@ export const TOOLS: Tool[] = [
       "records that repeat the words of a higher one down before the budget. hubs lists entities with 50 or more " +
       "relations the walk reached; context lines through one are marked (via hub), as weak links. skip_hubs stops the " +
       "walk at hubs. Pass entity_ids (from find_entities) instead of query to start from those entities as the seeds. " +
-      "max_passages (default 6, 0 for none) caps the quoted source passages. types keeps only entities of those types " +
+      "max_passages (default 20, 0 for none) caps the quoted source passages. types keeps only entities of those types " +
       "and the relations among them, relation_types walks and keeps only those relations, and source_ids keeps only " +
       "the passages of those sources and the facts and entities they support. " +
       "context_format can be prompt (default), compact, markdown, or json. " +

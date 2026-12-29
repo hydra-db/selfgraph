@@ -48,11 +48,12 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
 3. **Assemble.** Passages, relations, preferences, decisions, and entities are
    written nearest or highest-ranked first. A decision is as near as the
    nearest of its actor, outcome, alternatives, and step endpoints, ties going
-   to those not reversed, then to the lower id. Passages are scored across every
-   source behind the collected entities: a chunk ranks by BM25 over its text
-   and section, ignoring a plain plural ending and splitting code words, then
-   by the nearest entity that cites its
-   source and the chunk id. Passages that share the same section and text count
+   to those not reversed, then to the lower id. With a query, every quotable
+   chunk of the namespace is scored, as `search` scores passages: a chunk ranks
+   by BM25 over its text and section, ignoring a plain plural ending and
+   splitting code words, then by the chunk id. With `entity_ids`, only the
+   sources behind the collected entities and facts are scored, by the entities'
+   names, ties going to the source of the nearest one. Passages that share the same section and text count
    once in the corpus; the same text under a different section counts separately.
    A passage score also adds a phrase bonus: for each pair of query words next
    to each other in the query that are also next to each other in the passage,
@@ -65,13 +66,21 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
    add this bonus.
    A query's camelCase words also count as their parts for passage scores, as
    `search` reads them.
-   With a query, every quotable chunk in the namespace is also scored by BM25,
-   as `search` scores passages, and its best six are fused with the six behind
-   the collected entities by reciprocal rank (`k=60`), ties going to the
-   collected ones. This quotes a fact held only in passage text.
-   The best six distinct chunks are kept, and take at most 60% of the budget.
-   Both lists and the fused one take a superseded chunk, whose facts were all
-   retired by the time read, only when fewer than six others are left. After the
+   With a query, the best 40 passages are considered.
+   The first three of these stay first. Then the names in the best eight (runs
+   of capitalized words, as extraction without an LLM reads them, at most 30 per
+   passage) are looked up in the other chunks. A name that 2 to 60 chunks hold
+   links them, a rarer one more strongly, and the linked chunks alternate with
+   the rest of the ranking. So an answer spread over two sources is found even
+   when the second shares no word with the query. A name made only of query
+   words links nothing, and text without capital letters has no links.
+   The three best stay first even when they share a source. After them, a
+   source's first passage goes before any source's second. At most `max_passages`
+   (20) are kept. They take at most 60% of the budget,
+   counted again in the rendered format when that is over the budget.
+   A superseded chunk, whose facts were all retired by the time read, is taken
+   only when too few others are left; another copy of its text that is not
+   superseded stands for it. After the
    rerank tier and diversity, superseded chunks move behind the other passages
    and reversed decisions behind the others at the same distance, and neither
    counts as a repeat that moves another record down.
@@ -108,15 +117,15 @@ statistics and once to score, and keep only the best `k` in memory. A raw Cypher
 write from another process does not change the token, so a graph that already holds
 the index keeps it until the next SDK write. Scoring from the index still grows
 linearly with the graph, but costs far less than reading and tokenizing it.
-Passages read the chunks of every source behind the collected entities twice,
-a batch of source versions per query, once for corpus statistics and once to
-score. They retain one digest per distinct passage for the statistics. That cost
-grows linearly with the number of those sources. The evidence of the best six
-passages of each list, and every version of the facts it backs that the walk did not
-collect, are read to find the superseded ones; more passages are read only while
-fewer than six are current. A query also reads every
-source version and its chunks once, as `search` does, so that cost grows
-linearly with the stored text.
+With a query, passages read every quotable source version and its chunks once, a
+page of versions at a time, and score them from their word counts, so that cost
+grows linearly with the stored text. `SQLiteStore` reads the query's words and
+the linked names' words from its word index instead, without `as_of` or
+`source_ids`. With `entity_ids`, the chunks of every source behind the collected
+entities and facts are read, a batch of source versions per query. The evidence
+of the best `max_passages` passages, and every version of the facts it backs that
+the walk did not collect, are read to find the superseded ones; more passages are
+judged only while too few are current.
 
 **Seeding limits.**
 

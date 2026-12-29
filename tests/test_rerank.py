@@ -261,9 +261,10 @@ def test_a_passage_is_judged_at_the_time_read():
 
 def test_superseded_passages_do_not_take_the_places_of_current_ones():
     g = moves("Hamburg", "Berlin", "Paris", "Oslo", "Rome", "Madrid", "Lisbon", "Vienna", "Munich")
-    found = quoted(g)
-    assert found[0] == ("Munich", [])
-    assert [labels for _, labels in found[1:]] == [["superseded"]] * 5
+    for limit, options in ((6, {"max_passages": 6}), (9, {})):
+        found = quoted(g, **options)
+        assert found[0] == ("Munich", [])
+        assert [labels for _, labels in found[1:]] == [["superseded"]] * (limit - 1)
 
 
 def test_a_passage_that_backs_anything_current_is_not_superseded():
@@ -307,10 +308,84 @@ def test_a_current_copy_of_a_superseded_passage_stands_for_it():
     entities = lives("Hamburg", 2010)["entities"]
     run(g.insert.text(text, source_id="Zcopy", facts={"entities": entities, "relations": [likes]}))
     assert dict(quoted(g)) == {"Munich": [], "Zcopy": []}
-    assert dict(quoted(g, "Hamburg")) == {"Zcopy": []}
+    assert quoted(g, "Hamburg") == [("Zcopy", []), ("Munich", [])]
     g = moves("Hamburg", "Munich")
     run(g.insert.text(text, source_id="Zcopy", facts={"entities": [], "relations": []}))
     assert dict(quoted(g)) == {"Munich": [], "Zcopy": []}
+
+
+def test_a_current_passage_below_many_superseded_ones_is_still_quoted_first():
+    g = fresh_graph("moves", schema={"relations": [LIVES_IN]}, contradiction="supersede")
+    for i in range(45):
+        run(g.insert.text(f"ann live home {i}", source_id=f"old{i}", facts=lives(f"City {i}", 1950 + i)))
+    late = "after many years by the sea, she and her two dogs left; ann has found a home in the hills at last."
+    run(g.insert.text(late, source_id="now", facts=lives("Munich", 2012)))
+    for options in ({}, {"max_passages": 3}, {"rerank": "lexical"}):
+        assert quoted(g, "ann live home", **options)[0] == ("now", []), options
+    assert len(quoted(g, "ann live home")) == 20
+
+
+def test_a_current_copy_under_another_section_stands_for_a_superseded_passage():
+    g = fresh_graph("moves", schema={"relations": [LIVES_IN]}, contradiction="supersede")
+    long = "The house by the harbour has a small garden and a view of the ships. " * 3
+    options = {"chunking": "markdown", "chunk_size": 60, "chunk_overlap": 0}
+    ann = {"entities": [{"type": "Person", "name": "Ann"}]}
+    texts = {name: f"# {name}\n\n{long}\n\nAnn lives in Hamburg, near the old fish market." for name in ("One", "Two")}
+    versions = {n: run(g.insert.text(t, source_id=n, facts=ann, **options)).source_version for n, t in texts.items()}
+    chunks = run(g.store.match_nodes(g.namespace, "Chunk", limit=1000))
+    copies = sorted((c["id"], c["section"]) for c in chunks if c["text"].strip().startswith("Ann lives"))
+    assert [section for _, section in copies] in (["One", "Two"], ["Two", "One"])
+    home, name = copies[0]
+    assert home.startswith(versions[name])
+    stale = lives("Hamburg", 2010, evidence=[{"source_id": name, "chunk_id": home}])
+    run(g.insert.text(texts[name], source_id=name, facts=stale, **options))
+    run(g.insert.facts(lives("Munich", 2012)))
+    records = run(g.retrieve("Where does Ann live?")).context_records
+    assert [(r.id, r.labels) for r in records if "fish market" in r.text] == [(copies[1][0], [])]
+
+
+STATUS = (
+    "Status: on leave until further notice, so please ask the team lead about open work and send no new tasks here."
+)
+HEATER = (
+    "The office heater is broken. The heater in the office stays cold, and a broken office heater is for the landlord."
+)
+
+
+def split_sources(g, names, line):
+    about = (
+        "The unit is on the second floor of the north building and has twelve desks, two meeting rooms and a kitchen."
+    )
+    options = {"chunking": "markdown", "chunk_size": 40, "chunk_overlap": 0}
+    for name in names:
+        text = f"# {name}\n\n{about}\n\n{line}"
+        run(g.insert.text(text, source_id=name, facts={"entities": [], "relations": []}, **options))
+    chunks = run(g.store.match_nodes(g.namespace, "Chunk", limit=1000))
+    assert sum(c["text"].strip() == line for c in chunks) == len(names)
+
+
+def test_the_same_text_under_other_sections_is_quoted_with_the_section_asked_about_first():
+    g = fresh_graph("status")
+    people = ["Alice", "Bob", "Cy", "Dee", "Eva", "Finn", "Gus", "Hal"]
+    split_sources(g, people, STATUS)
+    for name in people:
+        records = run(g.retrieve(f"is {name} on leave")).context_records
+        found = [r.source_id for r in records if "further notice" in r.text]
+        assert (found[0], sorted(found)) == (name, people)
+
+
+def test_a_text_repeated_under_many_sections_takes_only_the_places_other_texts_leave():
+    g = fresh_graph("heater")
+    split_sources(g, [f"Unit {i}" for i in range(60)], HEATER)
+    memos = [f"memo{i}" for i in range(4)]
+    for i, name in enumerate(memos):
+        run(g.insert.text(f"Memo {i} asks who repairs the office heater.", source_id=name))
+    for options in ({}, {"rerank": "lexical"}, {"diversity": 0.5}, {"rerank": "lexical", "diversity": 0.5}):
+        for budget in (400, 3000):
+            records = run(g.retrieve("is the office heater broken", budget_tokens=budget, **options)).context_records
+            passages = [r for r in records if r.kind == "passage"]
+            assert {r.source_id for r in passages[:5]} > set(memos), options
+            assert sum("stays cold" in r.text for r in passages) == len(passages) - 4 > 1, options
 
 
 def test_a_long_superseded_source_reads_its_evidence_and_facts_once(monkeypatch):
@@ -335,7 +410,7 @@ def test_a_long_superseded_source_reads_its_evidence_and_facts_once(monkeypatch)
 
     monkeypatch.setattr(_ops, "superseded_facts", facts)
     monkeypatch.setattr(type(g.store), "match_nodes", matched)
-    assert [labels for _, labels in quoted(g)] == [["superseded"]] * 6
+    assert [labels for _, labels in quoted(g)] == [["superseded"]] * 20
     assert len(judged) == 1 and len(set(reads)) == len(reads) >= 1
 
 

@@ -2428,7 +2428,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--k", type=int, default=20, help="seed count (default 20)")
     rt.add_argument("--max-nodes", type=int, default=200, help="entity cap (default 200)")
     rt.add_argument("--budget-tokens", type=int, default=3000, help="context budget (default 3000)")
-    rt.add_argument("--max-passages", type=int, default=6, help="most source passages, 0 for none (default 6)")
+    rt.add_argument("--max-passages", type=int, default=20, help="most source passages, 0 for none (default 20)")
     rt.add_argument("--type", action="append", help="keep only entities of this type and its subtypes (repeatable)")
     rt.add_argument("--relation-type", action="append", help="walk and keep only this relation type (repeatable)")
     rt.add_argument("--source-id", action="append", help="keep only what this source supports (repeatable)")

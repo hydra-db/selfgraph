@@ -1168,7 +1168,7 @@ def test_check_answerable_reports_a_hub_only_pair():
     assert report.hub_only == [["leaf0", "leaf1"]]
 
 
-def test_collect_passages_reads_each_version_batch_once(monkeypatch):
+def test_retrieve_reads_each_version_batch_once(monkeypatch):
     from selfgraph import retrieval
 
     g = fresh_graph("collectpassages")
@@ -1177,7 +1177,6 @@ def test_collect_passages_reads_each_version_batch_once(monkeypatch):
         for i in range(400)
     )
     run(g.insert.text(text, source_id="doc"))
-    entity = run(g.entities.list(name="Person150")).items[0]
     calls = []
     real = retrieval._chunk_texts
 
@@ -1186,9 +1185,10 @@ def test_collect_passages_reads_each_version_batch_once(monkeypatch):
         return await real(graph, ns, versions, **kwargs)
 
     monkeypatch.setattr(retrieval, "_chunk_texts", counting)
-    passages = run(retrieval._collect_passages(g, g.namespace, [entity], {entity.id: 0}, {"person150"}))
+    g.store.passage_index = None
+    found = run(g.retrieve("Person150 Company150"))
     assert calls == [1]
-    assert passages
+    assert "Person150" in found.context
     run(g.close())
 
 
