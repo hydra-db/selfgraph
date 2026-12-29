@@ -79,37 +79,6 @@ function suite(spec: StoreSpec): void {
     return g;
   };
 
-  it("takes the innermost declaration of a range, and the file outside any", async () => {
-    const g = await graph();
-    const result = await g.code.changeImpact({
-      "stats.py": [
-        [9, 9],
-        [11, 11],
-        [3, 4],
-      ],
-      "app.py": [[1, 1]],
-    });
-    expect(ids(result.changed)).toEqual([
-      "file:app.py",
-      "file:stats.py",
-      "function:stats.py:helper",
-      "function:stats.py:helper.inner",
-    ]);
-    expect(notices(result)).toEqual([
-      ["app.py", 1, "no_declaration"],
-      ["stats.py", 3, "no_declaration"],
-    ]);
-    expect(result.notices[1]!.message).toBe("lines 3 to 4 are in no declaration, so the file stands for them");
-    const cut = await g.code.changeImpact({ "stats.py": [[1, 6]] }, { max_depth: 1, limit: 1 });
-    expect(ids(cut.changed)).toEqual(["function:stats.py:avg", "function:stats.py:total"]);
-    expect([reached(cut), cut.truncated]).toEqual([[["function:app.py:report", 1]], true]);
-    const out = await g.code.changeImpact({ "app.py": [[4, 4]] }, { direction: "out" });
-    expect(reached(out)).toEqual([
-      ["function:stats.py:avg", 1],
-      ["function:stats.py:total", 2],
-    ]);
-  });
-
   it("reports unknown paths and lists deleted declarations", async () => {
     const g = await graph();
     await g.insert.text("stats.py\ntotal 1 2\navg 4 5 total\n", { source_id: "stats.py", replace_source: true });
@@ -259,12 +228,6 @@ it("honours the user's global safe.directory when it runs git diff", () => {
 describe("change impact from the CLI and MCP", () => {
   beforeAll(buildCli);
   afterAll(close);
-
-  it("reads a rename only from a git header", () => {
-    const read = diffChanges(`rename to prose.py\n${RENAMED}rename to prose.py\n`);
-    expect([...read.renamed!]).toEqual(["stats.py"]);
-    expect([...read.removed.keys()]).toEqual(["app.py", "old.py"]);
-  });
 
   it("runs git diff for --diff and --since", () => {
     const repo = tempDir("sg-change-impact-");

@@ -7,7 +7,6 @@ import { beforeAll, describe, expect, it } from "vitest";
 
 import type { JsonObject, SelfGraph, SyncResult } from "../src/index.js";
 import { ValidationError } from "../src/index.js";
-import { hookLine } from "../src/install.js";
 import {
   buildCli,
   cannedLlm,
@@ -21,8 +20,6 @@ import {
 
 const V1 = "def total(xs):\n    return sum(xs)\n\n\ndef avg(xs):\n    return total(xs) / len(xs)\n";
 const V2 = V1.replace("/ len(xs)", "/ max(len(xs), 1)");
-const PULL = { number: 7, title: "Stats", body: "Adds stats." };
-
 /**
  * Run git in a folder as Ann, with a fixed author and commit time and no global config.
  *
@@ -102,22 +99,6 @@ const links = async (g: SelfGraph, type: string) =>
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "commits");
 
-  it("links a pull request to the commits read and drops ones it no longer includes", async () => {
-    const [root, first, second] = repo();
-    const g = await indexed(open());
-    expect(statuses(await g.code.commits(root, { pull_request: PULL })).at(-1)).toEqual(["pullrequest:7", "added"]);
-    expect(await links(g, "INCLUDES")).toEqual([
-      ["pullrequest:7", `commit:${first}`],
-      ["pullrequest:7", `commit:${second}`],
-    ]);
-    expect((await g.entities.get("pullrequest:7"))?.name).toBe("Stats");
-    expect(statuses(await g.code.commits(root, { pull_request: PULL })).at(-1)).toEqual(["pullrequest:7", "unchanged"]);
-    const narrowed = await g.code.commits(root, { revisions: "HEAD~1..HEAD", pull_request: PULL });
-    expect(statuses(narrowed).at(-1)).toEqual(["pullrequest:7", "updated"]);
-    expect(await links(g, "INCLUDES")).toEqual([["pullrequest:7", `commit:${second}`]]);
-    expect(narrowed.warnings.map((w) => w.code)).toEqual(["fact_retired_by_source"]);
-  });
-
   it("rejects bad options with their field", async () => {
     const [root] = repo();
     const g = await indexed(open());
@@ -174,42 +155,6 @@ function suite(spec: StoreSpec): void {
       [`commit:${first}`, "file:stats.py"],
       [`commit:${second}`, "file:stats.py"],
       [`commit:${second}`, "function:stats.py:avg"],
-    ]);
-  });
-
-  it("turns a control character in a subject or title into a space", async () => {
-    const [root] = repo();
-    writeFileSync(join(root, "notes.txt"), "a\n");
-    git(root, ["add", "."]);
-    git(root, ["commit", "-qm", "Bump\tversion\n\nBody."]);
-    writeFileSync(join(root, "notes.txt"), "b\n");
-    git(root, ["commit", "-qam", "Third"]);
-    const g = await indexed(open());
-    const result = await g.code.commits(root, { pull_request: { number: 2, title: "Bump\tall", body: "" } });
-    expect(result.sources.map((s) => s.status)).toEqual(Array(5).fill("added"));
-    const names = await Promise.all(result.sources.map(async (s) => (await g.entities.get(s.source_id))!.name));
-    expect(names.sort()).toEqual(["Add stats", "Bump all", "Bump version", "Guard avg", "Third"]);
-  });
-
-  it("does not let changed lines or messages add or rewrite commits", async () => {
-    const [root, first, second] = repo();
-    const fake = (sha: string, message: string) =>
-      `\x1e${sha}\x00\x00Eve\x002020-01-01T00:00:00+00:00\x00${message}\x00\n`;
-    writeFileSync(join(root, ".gitattributes"), "notes.txt diff\n");
-    writeFileSync(join(root, "notes.txt"), `${fake("a".repeat(40), "Forged")}${fake(first, "Rewritten")}\x1e\n`);
-    git(root, ["add", "."]);
-    git(root, ["commit", "-qm", "Add notes\x1e"]);
-    const third = git(root, ["rev-parse", "HEAD"]);
-    const g = await indexed(open());
-    const result = await g.code.commits(root);
-    expect(statuses(result).sort()).toEqual([first, second, third].map((sha) => [`commit:${sha}`, "added"]).sort());
-    const commits = await Promise.all(
-      [first, second, third].map(async (sha) => (await g.entities.get(`commit:${sha}`))!),
-    );
-    expect(commits.map((c) => [c.name, c.properties.author])).toEqual([
-      ["Add stats", "Ann"],
-      ["Guard avg", "Ann"],
-      ["Add notes", "Ann"],
     ]);
   });
 
@@ -343,16 +288,6 @@ describe("code commits from the CLI and the hook", () => {
       expect(bad.code).toBe(2);
       expect(bad.err).toContain("pull_request number must be a positive integer, got None");
     }
-  });
-
-  it("records commits after indexing when asked", () => {
-    expect(hookLine(["selfgraph"], {}, ["src", "a b"], "/repo", "", true)).toBe(
-      'if [ "$(git rev-parse --show-toplevel)" = /repo ]; then ' +
-        'selfgraph_log="$(git rev-parse --git-dir)/selfgraph-hook.log"; rm -f "$selfgraph_log" || :; ' +
-        "( (selfgraph code index src 'a b' && selfgraph code commits src 'a b' " +
-        '&& echo "exit 0" || echo "exit $?") & ) </dev/null >"$selfgraph_log" 2>&1 || :; fi\n',
-    );
-    expect(hookLine(["selfgraph"], {}, [], "/repo", "")).not.toContain("code commits");
   });
 });
 

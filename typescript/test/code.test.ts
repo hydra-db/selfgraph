@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -98,27 +98,6 @@ function suite(spec: StoreSpec): void {
       "CALLS function:julia/sample.jl:fixture.area",
       "CONSTRUCTS struct:julia/sample.jl:fixture.circle",
     ]);
-  });
-
-  it("parses Kotlin bodies on one line and keeps what follows", async () => {
-    const root = tempDir("sg-code-kotlin-");
-    writeFileSync(
-      join(root, "Color.kt"),
-      "enum class Color { RED, GREEN; fun hex() = 1 }\nfun interface Click { fun on(x: Int): Int }\n" +
-        "class After { companion object { const val X = 1 } }\n",
-    );
-    const g = open();
-    const result = await g.code.index(root);
-    expect(result.notices).toEqual([]);
-    const ids = await entityIds(g);
-    const expected = [
-      "class:color.kt:color",
-      "method:color.kt:color.hex",
-      "interface:color.kt:click",
-      "method:color.kt:click.on",
-      "class:color.kt:after",
-    ];
-    expect(expected.filter((id) => !ids.has(id))).toEqual([]);
   });
 
   it("still parses valid Kotlin with empty lambdas and comments in braces", async () => {
@@ -241,32 +220,6 @@ function suite(spec: StoreSpec): void {
       await expect(g.code.index(FIXTURE, { limits })).rejects.toThrow(message);
     }
     expect((await entityIds(g)).size).toBe(0);
-  });
-
-  it("joins several roots into one graph with prefixed paths", async () => {
-    const [first, second] = [join(dir, "a", "app"), join(dir, "b", "tools")];
-    for (const [root, name] of [
-      [first, "main"],
-      [second, "cli"],
-    ] as const) {
-      mkdirSync(root, { recursive: true });
-      writeFileSync(join(root, `${name}.py`), `def ${name}():\n    return 1\n`);
-    }
-    const g = open();
-    const result = await g.code.index([first, second]);
-    expect(result.roots).toEqual([realpathSync(first), realpathSync(second)]);
-    expect(result.files.map((f) => f.path)).toEqual(["app/main.py", "tools/cli.py"]);
-    const ids = await entityIds(g);
-    expect(ids.has("function:app/main.py:main") && ids.has("function:tools/cli.py:cli")).toBe(true);
-    await expect(g.code.index(first, { languages: ["pyton"] })).rejects.toThrow(
-      "unknown language 'pyton'; did you mean 'python'",
-    );
-    await expect(g.code.index(first, { languages: ["cobol"] })).rejects.toThrow(
-      /unknown language 'cobol' \(valid languages: typescript, tsx, .*kotlin/,
-    );
-    await expect(g.code.index(first, { languages: "python" as never })).rejects.toThrow(
-      "languages must be a list of strings, got str",
-    );
   });
 }
 

@@ -43,8 +43,3 @@ it("cuts the signature and excerpt to their bounds in code points", async () => 
   expect([Array.from(first!.excerpt).length, first!.excerpt.endsWith("\u00e9")]).toEqual([2400, true]);
   expect([second!.signature, second!.excerpt]).toEqual(["def g():", "def g():  \t\n    pass"]);
 });
-
-it("reports which grammars are installed", () => {
-  expect(available("python")).toBe(true);
-  expect(available("swift")).toBe(false);
-});

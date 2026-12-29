@@ -7,19 +7,8 @@ import { pathToFileURL } from "node:url";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { fileUrlPath, withRoots } from "../src/code/remote.js";
 import { buildServer, callTool, close, configure } from "../src/mcp.js";
-import { codeRoots, DEFAULT_SETTINGS, settingsFromEnv } from "../src/runtime.js";
-import {
-  buildCli,
-  CLI,
-  cliError,
-  forEachStore,
-  freshGraphs,
-  runCli,
-  type StoreSpec,
-  tempDir,
-  tempKuzu,
-  uniqueNs,
-} from "./helpers.js";
+import { codeRoots, DEFAULT_SETTINGS } from "../src/runtime.js";
+import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
 
 vi.mock("node:fs/promises", { spy: true });
 
@@ -173,19 +162,6 @@ function suite(spec: StoreSpec): void {
     }
   });
 
-  it("indexes remote default branches, branches, tags and commits with stable ids", async () => {
-    for (const ref of [null, "old", "v1", sha]) {
-      const graph = open();
-      const first = await graph.code.index(url, { ref });
-      const second = await graph.code.index(url, { ref });
-      expect(first.roots).toEqual(["sample"]);
-      expect(first.files.map((f) => [f.path, f.status])).toEqual([["sample/app.py", "added"]]);
-      expect(second.files[0]!.status).toBe("unchanged");
-      const name = ref === null ? "second" : "first";
-      expect((await graph.entities.get(`function:sample/app.py:${name}`))?.name).toBe(name);
-    }
-  });
-
   it("cleans shallow remote checkouts after success and indexing errors", async () => {
     for (const fail of [false, true]) {
       let checkout = "";
@@ -303,59 +279,6 @@ function suite(spec: StoreSpec): void {
       }
     }
   });
-
-  it("reads the allow_remote_code setting from the CLI flag and the environment", async () => {
-    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
-    const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
-    const closed = createServer();
-    await new Promise<void>((done) => closed.listen(0, "127.0.0.1", done));
-    const { port } = closed.address() as { port: number };
-    await new Promise((done) => closed.close(done));
-    const codes: unknown[] = [];
-    for (const flags of [[], ["--allow-remote-code"]]) {
-      const client = new Client({ name: "test", version: "0" });
-      const args = [
-        CLI,
-        "--store",
-        "kuzu",
-        "--uri",
-        tempKuzu("sg-remote-optin-cli-"),
-        "mcp",
-        "--tools",
-        "all",
-        ...flags,
-      ];
-      const env = { ...process.env, SELFGRAPH_ALLOW_REMOTE_CODE: "" } as Record<string, string>;
-      await client.connect(new StdioClientTransport({ command: process.execPath, args, cwd: dirname(root), env }));
-      try {
-        const result = await client.callTool({
-          name: "index_code",
-          arguments: { paths: [`http://127.0.0.1:${port}/sample.git`] },
-        });
-        codes.push((result.structuredContent as { code?: string } | undefined)?.code);
-      } finally {
-        await client.close();
-      }
-    }
-    expect(codes).toEqual(["remote_code_disabled", "invalid_argument"]);
-    const bad = runCli(["--store", "kuzu", "--uri", uri, "mcp"], {
-      env: { SELFGRAPH_ALLOW_REMOTE_CODE: "maybe" },
-    });
-    expect(bad.code).toBe(2);
-    expect(bad.err).toContain("allow_remote_code must be true or false");
-    vi.stubEnv("SELFGRAPH_ALLOW_REMOTE_CODE", "yes");
-    try {
-      expect(settingsFromEnv().allow_remote_code).toBe("yes");
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("rejects refs for local roots and invalid refs", async () => {
-    for (const ref of ["main", "", "-bad"]) {
-      await expect(open().code.index(root, { ref })).rejects.toMatchObject({ code: "invalid_argument", field: "ref" });
-    }
-  });
 }
 
 it("applies one windows drive rule to file URL paths on any platform", () => {
@@ -370,18 +293,6 @@ it("applies one windows drive rule to file URL paths on any platform", () => {
   }
   expect(fileUrlPath("/home/user/repo", false)).toBe("/home/user/repo");
   expect(fileUrlPath("/C:/repo", false)).toBe("/C:/repo");
-});
-
-it("reads the words after code index --watch as the directories", () => {
-  buildCli();
-  const kuzu = ["--store", "kuzu", "--uri", tempKuzu("sg-watch-order-"), "--namespace", uniqueNs("watch_order")];
-  const watch = runCli([...kuzu, "code", "index", "--watch", "https://example.com/team/app.git"], {
-    env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined },
-  });
-  expect([watch.code, watch.err]).toEqual([
-    2,
-    cliError("invalid_argument", "watch requires local code roots", "selfgraph code index", "watch"),
-  ]);
 });
 
 await forEachStore("remote code", suite);

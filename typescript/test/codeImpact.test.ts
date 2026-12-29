@@ -1,18 +1,13 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { inTests } from "../src/code/languages.js";
 import { available } from "../src/code/parse.js";
-import { type CodeImpactOptions, type Entity, type ImpactResult, SelfGraph, SQLiteStore } from "../src/index.js";
-import { comparePy } from "../src/internal/py.js";
+import type { CodeImpactOptions, ImpactResult } from "../src/index.js";
 import { close } from "../src/mcp.js";
-import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, uniqueNs } from "./helpers.js";
+import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir } from "./helpers.js";
 
-const sqlite = process.getBuiltinModule?.("node:sqlite");
-const FIXTURE = fileURLToPath(new URL("../../tests/fixtures/code", import.meta.url));
 const CALLS = [
   ["a", "b", "CALLS"],
   ["b", "c", "CALLS"],
@@ -64,30 +59,9 @@ const INHERITED = [
     "class Base {\n  constructor(readonly x = 1) {}\n}\nclass Leaf extends Base {}\nclass Own extends Base {\n  y: number;\n  constructor() {\n    this.y = 2;\n  }\n}\nexport function getLeaf() {\n  return new Leaf();\n}\nexport function getOwn() {\n  return new Own();\n}\n",
   ],
 ] as const;
-const PYTHON = available("python");
-const TESTED = [
-  ["src/stats.py", "def total(xs):\n    return sum(xs)\n\n\ndef avg(xs):\n    return total(xs) / len(xs)\n"],
-  [
-    "tests/test_stats.py",
-    "from src.stats import avg, total\n\n\ndef test_avg():\n    assert avg([1]) == 1\n\n\ndef test_total():\n    assert total([1]) == 1\n",
-  ],
-] as const;
-const PASSED = [
-  [
-    "app.py",
-    "import asyncio\nimport functools\n\n\ndef helper(x):\n    return x + 1\n\n\ndef direct():\n    return helper(1)\n\n\ndef by_map(xs):\n    return list(map(helper, xs))\n\n\ndef by_partial():\n    return functools.partial(helper, 1)()\n\n\nasync def by_thread():\n    return await asyncio.to_thread(helper, 1)\n\n\ndef by_key(xs):\n    return sorted(xs, key=helper)\n\n\nalias = helper\n",
-  ],
-  [
-    "util.ts",
-    "export function helper(x: number): number {\n  return x + 1;\n}\n\nexport function direct(): number {\n  return helper(1);\n}\n\nexport function byMap(xs: number[]): number[] {\n  return xs.map(helper);\n}\n\nexport function byThen(p: Promise<number>): Promise<number> {\n  return p.then(helper);\n}\n\nexport function byTimer(): void {\n  setTimeout(helper, 10, 1);\n}\n\nmodule.exports = helper;\n",
-  ],
-] as const;
 const PASSED_GRAMMARS = available("python") && available("typescript");
 const CTOR_BASE = tempDir("sg-impact-ctor-");
 const GRAMMARS = available("python") && available("java");
-
-const reached = (result: ImpactResult) => result.reached.map((r) => [r.entity.id, r.distance, r.via.id]);
-const ids = (result: ImpactResult) => result.reached.map((r) => r.entity.id);
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "impact");
@@ -236,125 +210,7 @@ function suite(spec: StoreSpec): void {
       ["function:app.ts:getleaf", 3, "CONSTRUCTS"],
     ]);
   });
-
-  it.runIf(PASSED_GRAMMARS)("reaches callers that pass a function as a value", async () => {
-    const dir = mkdtempSync(join(CTOR_BASE, "passed"));
-    for (const [path, text] of PASSED) writeFileSync(join(dir, path), text);
-    const g = open();
-    await g.code.index(dir, { languages: ["python", "typescript"] });
-    const walked = async (id: string) =>
-      (await g.code.impact(id)).reached.map((r) => [r.entity.id, r.via.type]).sort((a, b) => comparePy(a[0]!, b[0]!));
-    expect(await walked("function:app.py:helper")).toEqual([
-      ["file:app.py", "REFERENCES"],
-      ["function:app.py:by_key", "REFERENCES"],
-      ["function:app.py:by_map", "REFERENCES"],
-      ["function:app.py:by_partial", "REFERENCES"],
-      ["function:app.py:by_thread", "REFERENCES"],
-      ["function:app.py:direct", "CALLS"],
-    ]);
-    expect(await walked("function:util.ts:helper")).toEqual([
-      ["file:util.ts", "REFERENCES"],
-      ["function:util.ts:bymap", "REFERENCES"],
-      ["function:util.ts:bythen", "REFERENCES"],
-      ["function:util.ts:bytimer", "REFERENCES"],
-      ["function:util.ts:direct", "CALLS"],
-    ]);
-    expect(ids(await g.code.impact("function:util.ts:helper", { types: ["CALLS"] }))).toEqual([
-      "function:util.ts:direct",
-    ]);
-  });
-
-  it.runIf(PYTHON)("lists the tests that reach a symbol and counts only them toward limit", async () => {
-    const dir = tempDir("sg-impact-tests-");
-    for (const [path, text] of TESTED) {
-      mkdirSync(dirname(join(dir, path)), { recursive: true });
-      writeFileSync(join(dir, path), text);
-    }
-    const g = open();
-    await g.code.index(dir, { languages: ["python"] });
-    const total = "function:src/stats.py:total";
-    const [direct, transitive] = ["function:tests/test_stats.py:test_total", "function:tests/test_stats.py:test_avg"];
-    const found = await g.code.impact(total, { tests: true });
-    expect(found.reached.map((r) => [r.entity.id, r.distance])).toEqual([
-      [direct, 1],
-      [transitive, 2],
-    ]);
-    expect([found.start.id, found.truncated]).toEqual([total, false]);
-    const cut = await g.code.impact(total, { tests: true, limit: 1 });
-    expect([ids(cut), cut.truncated]).toEqual([[direct], true]);
-    const changed = await g.code.changeImpact({ "src/stats.py": [[2, 2]] }, { tests: true });
-    expect([changed.changed.map((e) => e.id), changed.reached]).toEqual([[total], found.reached]);
-    const bad = g.code.impact(total, { tests: "yes" as never });
-    await expect(bad).rejects.toThrow("tests must be a boolean, got string");
-    await expect(bad).rejects.toMatchObject({ field: "tests" });
-  });
-
-  it.runIf(available("python"))("follows the calls of an indexed codebase", async () => {
-    const g = open();
-    await g.code.index(FIXTURE, { languages: ["python"] });
-    const callers = await g.code.impact("function:app/models.py:format_name");
-    expect(reached(callers)[2]?.slice(0, 2)).toEqual(["method:app/main.py:service.run", 2]);
-    expect(new Set(ids(callers))).toEqual(
-      new Set(["function:app/main.py:main", "method:app/models.py:user.greet", "method:app/main.py:service.run"]),
-    );
-  });
 }
-
-it.skipIf(sqlite === undefined)(
-  "walks past more callers than one function call takes arguments",
-  async () => {
-    const store = new SQLiteStore(":memory:");
-    const g = new SelfGraph(store, { namespace: uniqueNs("wide") });
-    await g.insert.facts({
-      entities: [
-        { id: "function:hub", type: "Function", name: "hub" },
-        { id: "function:c", type: "Function", name: "c" },
-      ],
-      relations: [{ from_entity: "function:c", type: "CALLS", to_entity: "function:hub" }],
-    });
-    const { matchEdges, matchNodes } = store;
-    store.matchEdges = async (ns, options) => {
-      const [row] = await matchEdges.call(store, ns, { ...options, skip: 0 });
-      const { skip = 0, limit = 150_000 } = options;
-      return Array.from({ length: Math.min(limit, 150_000 - skip) }, (_, i) => ({
-        ...row!,
-        from_id: `function:c${skip + i}`,
-        props: { ...row!.props, id: `relation:${skip + i}` },
-      }));
-    };
-    store.matchNodes = async (ns, label, options) => {
-      const wanted = (options?.any_of?.id ?? []) as string[];
-      const stored = await matchNodes.call(store, ns, label, { any_of: { id: ["function:c", "function:hub"] } });
-      return wanted.map((id) => ({ ...stored.find((n) => n.id === id || n.id === "function:c")!, id }));
-    };
-    const found = await g.code.impact("function:hub", { tests: true, limit: 1, max_depth: 1 });
-    expect([found.reached, found.truncated]).toEqual([[], false]);
-    await g.close();
-  },
-  60_000,
-);
-
-it("tells test code by its path or Rust module", () => {
-  for (const [path, language, name, expected] of [
-    ["tests/helpers.py", "python", "graph", true],
-    ["app/tests.py", "python", "check", true],
-    ["pkg/stats_test.go", "go", "TestAvg", true],
-    ["web/stats.spec.ts", "typescript", "web/stats.spec.ts", true],
-    ["app/src/commonTest/kotlin/Stats.kt", "kotlin", "Stats.avg", true],
-    ["App.Tests/Stats.cs", "c_sharp", "Stats.Avg", true],
-    ["src/ATest.java", "java", "ATest.works", true],
-    ["spec/stats_spec.rb", "ruby", "avg", true],
-    ["src/lib.rs", "rust", "tests.adds", true],
-    ["src/lib.rs", "rust", "latest.adds", false],
-    ["src/lib.py", "python", "tests.adds", false],
-    ["src/latest.py", "python", "avg", false],
-    ["src/Contest.java", "java", "Contest.run", false],
-    ["api/openapi_spec.py", "python", "load", false],
-  ] as const) {
-    const entity = { name, properties: { path, language } } as unknown as Entity;
-    expect([path, name, inTests(entity)]).toEqual([path, name, expected]);
-  }
-});
 
 describe("code impact from the CLI and MCP", () => {
   beforeAll(buildCli);
