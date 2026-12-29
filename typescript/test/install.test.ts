@@ -1865,6 +1865,24 @@ describe("selfgraph install", () => {
     }
   });
 
+  it("follows a link whose target goes up from another link as the file system does", () => {
+    for (const flags of [[], ["--force"]]) {
+      const where = dirs();
+      const outer = join(dirname(where.home), "work");
+      for (const folder of [join(outer, "sub"), join(outer, "notes"), join(where.project, "notes")])
+        mkdirSync(folder, { recursive: true });
+      for (const folder of [outer, where.project]) writeFileSync(join(folder, "notes/SKILL.md"), "mine\n");
+      symlinkSync(join(outer, "sub"), join(where.project, "mid"));
+      mkdirSync(join(where.project, ".claude/skills"), { recursive: true });
+      symlinkSync("../../mid/../notes", join(where.project, ".claude/skills/selfgraph"));
+      const res = install(where, ["claude", ...flags]);
+      expect(res.code).toBe(2);
+      expect(res.err.join("")).toContain("a symlink leads to another file");
+      for (const folder of [outer, where.project])
+        expect(readFileSync(join(folder, "notes/SKILL.md"), "utf8")).toBe("mine\n");
+    }
+  });
+
   it("never overwrites with --force a file it did not write through a linked folder", () => {
     for (const record of [null, "not json", "[]", "{}", '{"other.md": "1"}', '{"SKILL.md": "1"}']) {
       const where = dirs();

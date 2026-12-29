@@ -1659,6 +1659,25 @@ def test_never_overwrites_a_file_a_link_in_the_project_leads_to(capsys, dirs, tm
     assert snapshot(project, home, tmp_path) == before
 
 
+@pytest.mark.parametrize("flags", [(), ("--force",)])
+def test_a_link_whose_target_goes_up_from_another_link_is_followed_as_the_file_system_does(
+    capsys, dirs, tmp_path, flags
+):
+    project, _ = dirs
+    outer = tmp_path / "work"
+    (outer / "sub").mkdir(parents=True)
+    for folder in (outer, project):
+        (folder / "notes").mkdir()
+        (folder / "notes/SKILL.md").write_text("mine\n")
+    (project / "mid").symlink_to(outer / "sub")
+    (project / ".claude/skills").mkdir(parents=True)
+    (project / ".claude/skills/selfgraph").symlink_to("../../mid/../notes")
+    before = snapshot(tmp_path)
+    code, _, err = install(capsys, "claude", *flags)
+    assert code == 2 and "a symlink leads to another file" in "".join(err)
+    assert snapshot(tmp_path) == before
+
+
 @pytest.mark.parametrize("record", [None, "not json", "[]", "{}", '{"other.md": "1"}', '{"SKILL.md": "1"}'])
 def test_force_never_overwrites_a_file_install_did_not_write_through_a_linked_folder(capsys, dirs, tmp_path, record):
     project, _ = dirs

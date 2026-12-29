@@ -1720,7 +1720,7 @@ function refuseLinkedSkill(
   if (!project) return;
   const outside = (path: string): boolean => {
     if (!existsSync(path)) return false;
-    const way = relative(realpathSync(root), realpathSync(path));
+    const way = relative(realpathSync.native(root), realpathSync.native(path));
     return way === ".." || way.startsWith(`..${sep}`) || isAbsolute(way);
   };
   const record = recordedSkill(folder, shown) ?? {};
