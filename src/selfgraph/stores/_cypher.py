@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
+import sys
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -10,8 +12,6 @@ from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, TypeVar, cast
-
-from neo4j.graph import Node, Path, Relationship
 
 from .._cypher_guard import check_run_limits
 from .._ops import _batches
@@ -39,6 +39,7 @@ from ._plans import render_plan
 
 if TYPE_CHECKING:
     from neo4j import AsyncDriver, Auth
+    from neo4j.graph import Node, Path, Relationship
 
 
 CONNECT_TIMEOUT = 10.0
@@ -193,6 +194,25 @@ def check_read_timeout(value: object) -> float | None:
     return float(value)  # type: ignore[arg-type]
 
 
+def check_busy_timeout(value: object) -> float:
+    """Check a store's busy_timeout: seconds to wait for a lock another process holds; 0 waits not at all.
+
+    @param value (object): the option value.
+    @return (float): the seconds.
+    """
+    try:
+        seconds = float(value) if isinstance(value, int | float) and not isinstance(value, bool) else math.nan
+    except OverflowError:
+        seconds = math.inf
+    if not 0 <= seconds < math.inf:
+        raise StoreError(
+            f"busy_timeout must be a non-negative number of seconds, got {value!r}",
+            code="invalid_setting",
+            field="busy_timeout",
+        )
+    return seconds
+
+
 async def within(work: Awaitable[_T], seconds: float | None, server: str, where: str = "") -> _T:
     """Await one exchange with a server, failing with store_unreachable when no reply comes in time.
 
@@ -332,20 +352,19 @@ def graph_properties(items: Iterable[tuple[str, Any]], convert: Callable[[Any], 
 
 
 def _to_json(value: object) -> object:
-    """Convert Bolt graph types to plain JSON.
+    """Convert Bolt graph types to plain JSON; a Bolt value exists only once the driver is loaded, so it is not loaded.
 
     @param value (object): the value to convert.
     @return (object): the plain-JSON equivalent.
     """
     if value is None or type(value) in (str, int, float, bool):
         return value
-    if isinstance(value, Node | Relationship):
-        return graph_properties(value.items(), _to_json)
-    if isinstance(value, Path):
-        return {
-            "nodes": [_to_json(n) for n in value.nodes],
-            "relationships": [_to_json(r) for r in value.relationships],
-        }
+    graph = sys.modules.get("neo4j.graph")
+    if graph is not None and isinstance(value, graph.Node | graph.Relationship):
+        return graph_properties(cast("Node | Relationship", value).items(), _to_json)
+    if graph is not None and isinstance(value, graph.Path):
+        path = cast("Path", value)
+        return {"nodes": [_to_json(n) for n in path.nodes], "relationships": [_to_json(r) for r in path.relationships]}
     if isinstance(value, bytes | bytearray):
         return value.hex()
     iso = getattr(value, "isoformat", None)

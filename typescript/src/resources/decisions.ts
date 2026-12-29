@@ -1,6 +1,7 @@
 import { ValidationError } from "../errors.js";
 import { canonicalId } from "../ids.js";
 import { countMethods } from "../internal/telemetry.js";
+import { traceMethods } from "../internal/tracing.js";
 import {
   type DateTimeInput,
   DEFAULT_STATUS,
@@ -156,6 +157,7 @@ export class Decisions extends Resource {
   async update(id: string, fields: DecisionUpdateFields): Promise<DecisionTrace> {
     checkOptions("decisions.update", fields, UPDATE_KEYS);
     ops.validateOwnId("decision", id);
+    ops.requireNonNull(fields, null, ops.DECISION_CLEARABLE);
     const out: ops.UpdateTraceFields = {};
     for (const [key, value] of Object.entries(fields)) {
       if (value === undefined) continue;
@@ -190,4 +192,5 @@ export class Decisions extends Resource {
   }
 }
 
+traceMethods(Decisions, "decisions", ["create", "list", "update", "delete"]);
 countMethods(Decisions, "decisions");
