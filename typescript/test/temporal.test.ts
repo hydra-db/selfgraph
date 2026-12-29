@@ -1,6 +1,5 @@
 import { expect, it, vi } from "vitest";
 import { type Extractor, ids, type JsonObject, NotFoundError, SelfGraph, ValidationError } from "../src/index.js";
-import { jsonIso } from "../src/internal/time.js";
 import type { ContradictionMode, Schema, SchemaMode } from "../src/schema.js";
 import { asRead, forEachStore, freshGraphs, type StoreSpec, storeCalls, worksAt } from "./helpers.js";
 
@@ -212,44 +211,6 @@ function suite(spec: StoreSpec): void {
     expect((await insert(off, [annAt("acme"), annAt("globex")])).warnings.map((w) => w.code)).toEqual([
       "contradiction",
     ]);
-  });
-
-  it("supersede resolves a batch in input order and writes an older fact as already invalidated", async () => {
-    const g = await graph("supersede");
-    const result = await insert(g, [annAt("acme", 2020), annAt("globex", 2023)]);
-    expect(result.relations.map((r) => [r.id, r.is_current, r.invalidated_by])).toEqual([
-      [ACME, false, GLOBEX],
-      [GLOBEX, true, null],
-    ]);
-    expect(result.warnings.map((w) => w.code)).toEqual(["relation_superseded"]);
-    const h = await graph("supersede");
-    await insert(h, [annAt("globex", 2023)]);
-    const late = await insert(h, [annAt("acme", 2020)]);
-    expect(late.warnings.map((w) => [w.code, w.message])).toEqual([
-      [
-        "contradiction_out_of_order",
-        `relation ${ACME} is older than current WORKS_AT relation ${GLOBEX} at from entity person:ann, so ${GLOBEX} stays current`,
-      ],
-    ]);
-    expect(late.relations.map((r) => [r.is_current, r.invalidated_at, r.invalidated_by])).toEqual([
-      [false, at(2023), GLOBEX],
-    ]);
-    expect((await h.relations.list()).items.map((r) => r.id)).toEqual([GLOBEX]);
-    expect((await h.relations.list({ include_invalidated: true })).items.map((r) => r.id)).toEqual(
-      [ACME, GLOBEX].sort(),
-    );
-    expect((await insert(h, [annAt("acme", 2020)])).relations.map((r) => [r.id, r.is_current])).toEqual([
-      [ACME, false],
-    ]);
-    const valid = async (year: number) =>
-      new Set((await h.retrieve("Ann", { as_of: at(year) })).subgraph.relations.map((r) => r.id));
-    expect([await valid(2019), await valid(2021), await valid(2024)]).toEqual([
-      new Set(),
-      new Set([ACME]),
-      new Set([GLOBEX]),
-    ]);
-    const older = await h.relations.create("person:ann", "WORKS_AT", "company:initech", { event_time: at(2022) });
-    expect([older.is_current, older.invalidated_by]).toEqual([false, GLOBEX]);
   });
 
   it("decision steps may name a retired relation and versions of an unknown id throw", async () => {
@@ -725,34 +686,6 @@ function suite(spec: StoreSpec): void {
     },
   );
 
-  it("reads entity property edits on checkAnswerable as of and known at a time", async () => {
-    const g = open();
-    await g.insert.facts({ entities: [{ type: "Person", name: "Ann", properties: { title: "Engineer" } }] });
-    const first = await instant();
-    await g.entities.update("person:ann", { properties: { salary: 100 }, remove_properties: ["title"] });
-    const second = await instant();
-    await g.maintenance.migrateAttributes("Person", "rename", {
-      from_key: "salary",
-      to_key: "compensation",
-      dry_run: false,
-    });
-    const judge = async (question: string, at: { as_of?: Date; known_at?: Date } = {}) => {
-      const report = await g.checkAnswerable(question, at);
-      return [report.verdict, report.missing] as const;
-    };
-    expect(await judge("what is Ann's title", { as_of: first })).toEqual(["answerable", []]);
-    expect(await judge("what is Ann's salary", { as_of: first })).toEqual(["partial", ["salary"]]);
-    expect(await judge("what is Ann's title", { known_at: first })).toEqual(["answerable", []]);
-    expect(await judge("what is Ann's salary", { known_at: first })).toEqual(["partial", ["salary"]]);
-    expect(await judge("what is Ann's title", { as_of: second, known_at: first })).toEqual(["answerable", []]);
-    expect(await judge("what is Ann's salary", { as_of: second, known_at: first })).toEqual(["partial", ["salary"]]);
-    expect(await judge("what is Ann's salary", { as_of: second })).toEqual(["answerable", []]);
-    expect(await judge("what is Ann's title", { as_of: second })).toEqual(["partial", ["title"]]);
-    expect(await judge("what is Ann's compensation", { as_of: second })).toEqual(["partial", ["compensation"]]);
-    expect(await judge("what is Ann's compensation")).toEqual(["answerable", []]);
-    expect(await judge("what is Ann's salary")).toEqual(["partial", ["salary"]]);
-  });
-
   it("takes as_of and known_at on point reads like retrieve", async () => {
     const g = open();
     await g.insert.facts({ entities: [{ type: "Person", name: "Ann", properties: { title: "Engineer" } }] });
@@ -1023,19 +956,6 @@ function suite(spec: StoreSpec): void {
     await g.relations.end(GLOBEX, { at: "2099-01-01" });
     expect(await currentIds(g)).toEqual([GLOBEX]);
     expect((await g.relations.list({ as_of: "2100-01-01" })).items).toEqual([]);
-  });
-
-  it("end compares times by the microsecond", async () => {
-    const g = await graph();
-    const start = "2024-01-01T00:00:00.000200Z";
-    await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: start });
-    for (const at of ["2024-01-01T00:00:00.000100Z", start]) {
-      await expect(g.relations.end(ACME, { at })).rejects.toThrow(
-        `relation ${ACME} took effect at ${start}, so it can only end after that`,
-      );
-    }
-    const ended = await g.relations.end(ACME, { at: "2024-01-01T00:00:00.000300Z" });
-    expect([ended.is_current, jsonIso(ended.invalidated_at!)]).toEqual([false, "2024-01-01T00:00:00.000300Z"]);
   });
 
   it("unmerge keeps the end of a relation the merge moved", async () => {

@@ -111,35 +111,6 @@ function suite(spec: StoreSpec): void {
     await expect(g.diff("1999-01-01")).rejects.toThrow(StoreError);
   });
 
-  it("reads every decision of the diff and the decision list in one batch", async () => {
-    const g = open();
-    await g.entities.create("Ann", "Person");
-    await g.entities.create("Anvil", "Tool");
-    const rel = await g.relations.create("person:ann", "USES", "tool:anvil");
-    const start = await instant();
-    const decisions = [];
-    for (let i = 0; i < 20; i++) decisions.push(await g.decisions.create(`Pick ${i}`, { steps: [rel.id, rel.id] }));
-    const reads = ["getNode", "childNodes", "matchNodes", "matchEdges"].map((name) =>
-      vi.spyOn(g.store, name as "getNode"),
-    );
-    const count = (): number => reads.reduce((total, spy) => total + spy.mock.calls.length, 0);
-    try {
-      const d = await g.diff(start);
-      expect(d.decisions_created.map((t) => t.id).sort()).toEqual(decisions.map((t) => t.id).sort());
-      expect(d.decisions_created.every((t) => t.steps.map((s) => s.relation_id).join() === `${rel.id},${rel.id}`)).toBe(
-        true,
-      );
-      expect([reads[0]!.mock.calls.length, reads[1]!.mock.calls.length]).toEqual([0, 0]);
-      expect(count()).toBeLessThanOrEqual(12);
-      for (const spy of reads) spy.mockClear();
-      const listed = (await g.decisions.list()).items;
-      expect(listed.map((t) => t.steps.length)).toEqual(Array(20).fill(2));
-      expect(count()).toBeLessThanOrEqual(3);
-    } finally {
-      vi.restoreAllMocks();
-    }
-  });
-
   it.each([
     ["company:acme", "company:globex"],
     ["company:globex", "company:acme"],

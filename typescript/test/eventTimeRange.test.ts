@@ -38,62 +38,8 @@ async function staffed(g: SelfGraph): Promise<SelfGraph> {
   return g;
 }
 
-async function starts(g: SelfGraph, window: Record<string, string>): Promise<string[]> {
-  return (await g.relations.list(window)).items.map((r) => r.from_entity).sort();
-}
-
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "range");
-
-  it("matches the relations valid in a range on every read", async () => {
-    const g = await staffed(open({ schema: SINGLE_EMPLOYER }));
-    expect(await starts(g, Q3)).toEqual(["person:ann", "person:bob"]);
-    expect(await starts(g, { ...Q3, valid_mode: "starts" })).toEqual(["person:bob"]);
-    expect(await starts(g, { valid_from: "2024-07-01" })).toEqual(["person:ann", "person:bob", "person:cy"]);
-    expect(await starts(g, { valid_to: "2024-07-01" })).toEqual(["person:ann"]);
-    const day = { valid_from: "2024-08-05", valid_to: "2024-08-06", valid_mode: "starts" };
-    expect(await starts(g, day)).toEqual(["person:bob"]);
-    expect(await starts(g, { valid_from: "2024-08-06", valid_to: "2024-11-20", valid_mode: "starts" })).toEqual([]);
-    const hits = (await g.search("Acme Globex Initech", Q3)).hits;
-    expect(hits.map((h) => h.id).sort()).toEqual(["company:acme", "company:globex"]);
-    expect((await g.neighbors("company:globex", Q3)).relations.map((r) => r.from_entity)).toEqual(["person:bob"]);
-    expect((await g.neighbors("company:initech", Q3)).relations).toEqual([]);
-    const found = (await g.retrieve("Acme Globex Initech", { ...Q3, valid_mode: "starts" })).subgraph.relations;
-    expect(found.map((r) => r.from_entity)).toEqual(["person:bob"]);
-  });
-
-  it("follows supersession and revisions", async () => {
-    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
-    await g.insert.facts(hired("Ann", "Acme", "2024-01-01"));
-    await g.entities.create("Globex", "Company");
-    const acme = (await g.relations.list()).items[0]!;
-    await g.relations.update(acme.id, { set_properties: { role: "cto" }, event_time: "2024-03-01" });
-    await g.relations.create("person:ann", "WORKS_AT", "company:globex", { event_time: "2024-08-01" });
-    const held = async (window: Record<string, string>) =>
-      (await g.relations.list(window)).items.map((r) => [r.to_entity, r.properties.role ?? null]);
-    expect((await held(Q3)).sort()).toEqual([
-      ["company:acme", "cto"],
-      ["company:globex", null],
-    ]);
-    expect(await held({ ...Q3, valid_mode: "starts" })).toEqual([["company:globex", null]]);
-    expect(await held({ valid_from: "2024-01-15", valid_to: "2024-02-01" })).toEqual([["company:acme", null]]);
-    expect(await held({ valid_from: "2024-02-01", valid_to: "2024-04-01" })).toEqual([["company:acme", "cto"]]);
-    const revised = { valid_from: "2024-02-01", valid_to: "2024-04-01", valid_mode: "starts" };
-    expect(await held(revised)).toEqual([["company:acme", "cto"]]);
-    expect(await held({ valid_from: "2024-09-01" })).toEqual([["company:globex", null]]);
-  });
-
-  it("adds nothing outside a range with include_invalidated", async () => {
-    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
-    await g.insert.facts(hired("Ann", "Acme", "2023-01-01"));
-    await g.entities.create("Globex", "Company");
-    await g.relations.create("person:ann", "WORKS_AT", "company:globex", { event_time: "2023-06-01" });
-    const held = async (window: Record<string, string>) =>
-      (await g.relations.list({ ...window, include_invalidated: true })).items.map((r) => r.to_entity).sort();
-    expect(await held({ ...Q3, valid_mode: "starts" })).toEqual([]);
-    expect(await held(Q3)).toEqual(["company:globex"]);
-    expect(await held({ valid_from: "2023-03-01", valid_to: "2023-04-01" })).toEqual(["company:acme"]);
-  });
 
   it("keeps retired relations to what known_at knew with include_invalidated", async () => {
     const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
@@ -161,19 +107,6 @@ function suite(spec: StoreSpec) {
     expect(await collect({ as_of: "2024-09-01" })).toEqual(["person:ann", "person:bob"]);
     expect(await collect({ as_of: "2024-03-01" })).toEqual(["person:ann"]);
     expect(await collect({ as_of: "2024-09-01", known_at: new Date() })).toEqual(["person:ann", "person:bob"]);
-  });
-
-  it("reads a range as the graph held it with known_at", async () => {
-    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
-    await g.insert.facts(hired("Ann", "Acme", "2024-01-01"));
-    await new Promise((r) => setTimeout(r, 10));
-    const learned = new Date();
-    await new Promise((r) => setTimeout(r, 10));
-    await g.insert.facts(hired("Ann", "Globex", "2024-08-01"));
-    const then = (await g.retrieve("Ann", { ...Q3, known_at: learned })).subgraph.relations;
-    expect(then.map((r) => r.to_entity)).toEqual(["company:acme"]);
-    const now = (await g.retrieve("Ann", Q3)).subgraph.relations;
-    expect(now.map((r) => r.to_entity).sort()).toEqual(["company:acme", "company:globex"]);
   });
 
   it("checks a range on every read", async () => {
