@@ -425,47 +425,42 @@ function suite(spec: StoreSpec): void {
     expect(versions.map((v) => JSON.parse(v.properties_json).desk)).toEqual(["1", "2", "3", "3"]);
   });
 
-  it.each([
-    [
-      "written later by hand",
-      [
-        ["crm", "1"],
-        ["crm", "2"],
-        [null, "1"],
-      ],
-      [undefined, undefined, undefined, "1"],
-    ],
-    [
-      "stated later by the erased source",
-      [
-        ["wiki", "1"],
-        ["wiki", "2"],
-        ["crm", "1"],
-      ],
-      [undefined, "1", "2", "2"],
-    ],
-  ] as const)("tells an earlier value from the same one %s (#2128)", async (_, writes, left) => {
-    const [live, deleted] = [open(), open()];
-    for (const g of [live, deleted]) {
-      await g.insert.facts(stated({}), { source_id: "base" });
-      for (const [source_id, desk] of writes) {
-        if (source_id) await g.insert.facts(stated({ desk }), { source_id });
-        else {
-          await g.entities.update("person:ann", { properties: { desk } });
-          await g.relations.update(knowsId, { set_properties: { desk } });
+  const later = {
+    "crm=1 crm=2 hand=1": [undefined, undefined, undefined, "1"],
+    "wiki=1 wiki=2 crm=1": [undefined, "1", "2", "2"],
+    "wiki=3 crm=1 crm=2 crm=1": [undefined, "3", "3", "3", "3"],
+  };
+  const cases = Object.entries(later).flatMap(([writes, left]) => [
+    [writes, "facts", left] as const,
+    [writes, "texts", left] as const,
+  ]);
+  it.each(cases)(
+    "tells an earlier value from the same one written later: %s as %s (#2128)",
+    async (writes, how, left) => {
+      const [live, deleted] = [open(), open()];
+      for (const g of [live, deleted]) {
+        await g.insert.facts(stated({}), { source_id: "base" });
+        for (const [source_id, desk] of writes.split(" ").map((write) => write.split("=") as [string, string])) {
+          const facts = stated({ desk });
+          if (source_id === "hand") {
+            await g.entities.update("person:ann", { properties: { desk } });
+            await g.relations.update(knowsId, { set_properties: { desk } });
+          } else if (how === "texts" && source_id === "crm")
+            await g.insert.text(`Ann has desk ${desk}.`, { source_id, facts });
+          else await g.insert.facts(facts, { source_id });
         }
       }
-    }
-    await live.sources.erase("crm");
-    const found = await live.relations.versions(knowsId);
-    expect(found.map((v) => v.properties.desk).reverse()).toEqual(left);
-    expect((await live.entities.get("person:ann"))!.properties.desk).toBe(left[3]);
-    await deleted.relations.delete(knowsId);
-    await deleted.sources.erase("crm");
-    const [tombstone] = await deleted.store.matchNodes(deleted.namespace, "Tombstone");
-    const versions = JSON.parse(tombstone!.versions_json as string) as Array<{ properties_json: string }>;
-    expect(versions.map((v) => JSON.parse(v.properties_json).desk).slice(0, 4)).toEqual(left);
-  });
+      await live.sources.erase("crm");
+      const found = await live.relations.versions(knowsId);
+      expect(found.map((v) => v.properties.desk).reverse()).toEqual(left);
+      expect((await live.entities.get("person:ann"))!.properties.desk).toBe(left.at(-1));
+      await deleted.relations.delete(knowsId);
+      await deleted.sources.erase("crm");
+      const [tombstone] = await deleted.store.matchNodes(deleted.namespace, "Tombstone");
+      const versions = JSON.parse(tombstone!.versions_json as string) as Array<{ properties_json: string }>;
+      expect(versions.map((v) => JSON.parse(v.properties_json).desk).slice(0, left.length)).toEqual(left);
+    },
+  );
 
   it("takes back a changed value from a merged entity (#2128)", async () => {
     const g = open();
