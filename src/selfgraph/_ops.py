@@ -8192,7 +8192,7 @@ async def _unstate_undone(runner: GraphPrimitives, ns: str, source_id: str, undo
             else h
             for i, (start, h) in enumerate(zip(starts, history, strict=False))
         ]
-        if left != history:
+        if not _json_equal(left, history):
             props = {**node, "history_json": _dumps(left)}
             await runner.upsert_nodes(ns, L_ENTITY, [(survivor, props)], extra_label=node["type"])
 
@@ -8222,7 +8222,7 @@ async def _unstate_rewrites(runner: GraphPrimitives, ns: str, erased: list[dict]
         old = written.get("properties", {})
         at = max((i for i, properties in enumerate(sets) if _json_equal(properties, old)), default=0)
         left = _unstated(old, at, _stated_until(gone[rid], sets, True), _stated_until(kept.get(rid, []), sets), True)
-        if left != old:
+        if not _json_equal(left, old):
             rewrite["rewritten"] = {**written, "properties": left}
             changed.append((row["id"], {**row, "value_json": _dumps(rewrite)}))
     for batch in _batches(changed):
