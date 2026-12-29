@@ -4,7 +4,7 @@ Build a graph, read an entity back, iterate a type, and retrieve context. This
 uses the embedded SQLite store, so there is no server to start, no
 extra to install, and no LLM to configure. Use Python 3.10 or newer, in a
 virtual environment ([install](install.md)). Upgrading from 0.3? See
-[upgrading from 0.3](../README.md#upgrading-from-03).
+[upgrading from 0.3](upgrading.md#upgrade-steps).
 
 ```bash
 pip install selfgraph
@@ -72,6 +72,8 @@ These entities derive the ids `person:jane-doe` and `company:acme` from their
   the store when the last of them closes.
   `await graph.namespaces()` lists the ones that hold data, with entity and
   relation counts.
+  For one graph per user or request, see
+  [many users in one app](production.md#many-users-in-one-app).
 
 `SyncSelfGraph` has the same API without `await`. Each method, including those
 under `graph.entities` and the other resources, takes the same parameters and
@@ -83,6 +85,19 @@ from selfgraph import SQLiteStore, SyncSelfGraph
 with SyncSelfGraph(store=SQLiteStore(":memory:")) as graph:
     graph.entities.create("Acme", "Company")
 ```
+
+Each call blocks until it ends. Called from async code, it blocks that event
+loop for the whole call, so async code should use `SelfGraph`. One lock runs
+calls from several threads one at a time.
+
+To use one graph from both sides, wrap it with `SyncSelfGraph.from_graph(graph)`,
+or read `sync_graph.graph` for the `SelfGraph` behind a `SyncSelfGraph`. Blocking
+calls run on the wrapper's own event loop, and closing either one closes the
+graph. Await the calls still running on your event loop before you close the
+wrapper there, since closing it blocks that loop while it waits for them. On
+SQLite, Kuzu and LadybugDB both sides can be used. On a server store (Neo4j,
+Memgraph, FalkorDB, HydraDB), use the graph from one side only, because its
+connections belong to the event loop that opened them.
 
 To build the store and LLM config from settings or environment variables, use
 `SelfGraph.connect(store=..., uri=..., auth=...)` or `SelfGraph.from_env()`. See

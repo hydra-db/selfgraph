@@ -54,7 +54,7 @@ const kuzu = mod.default ?? mod;
 const db = new kuzu.Database(process.env.KUZU_HOLD, 0, true, process.env.KUZU_HOLD_READ_ONLY === "1");
 await new kuzu.Connection(db).init();
 console.log("ready");
-setInterval(() => {}, 1000);
+setInterval(() => db, 1000);
 `;
 
 /**
@@ -407,7 +407,7 @@ export async function interruptWrite(
   const spy = vi.spyOn(store, method).mockImplementation(async (...args: unknown[]) => {
     if (spy.mock.calls.length > 1) return original(...args);
     if (method === "createEdges") {
-      const rows = args.at(-1) as Array<readonly [string, string, string, Record<string, unknown>]>;
+      const rows = args.at(-1) as Array<readonly [string, string, string, JsonObject]>;
       await original(
         ...args.slice(0, -1),
         rows.filter((row) => row[3].is_current === false),
@@ -474,20 +474,65 @@ export async function countStoreWrites(g: SelfGraph, cut: number | null, body: (
 }
 
 /**
+ * Run some work and record each store method it calls, but the lock of one node, which embedded stores skip.
+ *
+ * @param g (SelfGraph): the graph.
+ * @param work (() => Promise<unknown>): the work.
+ * @return (Promise<Array<[string, unknown]>>): the method and result of each call, on the store and its transactions.
+ */
+export async function storeCalls(g: SelfGraph, work: () => Promise<unknown>): Promise<Array<[string, unknown]>> {
+  const calls: Array<[string, unknown]> = [];
+  const names = [...STORE_METHODS, "edgeVersions", "nodesExist", "lockNodes"].filter(
+    (name) => !["initialize", "transaction", "lockNode"].includes(name),
+  );
+  const undo: Array<() => void> = [];
+  const patched = new Set<object>();
+  const patch = (target: object) => {
+    if (patched.has(target)) return;
+    patched.add(target);
+    const methods = target as Record<string, (...args: unknown[]) => Promise<unknown>>;
+    for (const name of names.filter((n) => typeof methods[n] === "function")) {
+      const original = methods[name]!.bind(target);
+      methods[name] = async (...args) => {
+        const result = await original(...args);
+        calls.push([name, result]);
+        return result;
+      };
+      undo.push(() => void delete methods[name]);
+    }
+  };
+  const begin = g.store.transaction.bind(g.store);
+  const opened = vi.spyOn(g.store, "transaction").mockImplementation((body) =>
+    begin((tx) => {
+      patch(tx);
+      return body(tx);
+    }),
+  );
+  patch(g.store);
+  try {
+    await work();
+  } finally {
+    opened.mockRestore();
+    for (const restore of undo) restore();
+  }
+  return calls;
+}
+
+/**
  * Build a WORKS_AT relation input, dated to January 1 of a year when one is given.
  *
  * @param from (string): the person id.
  * @param to (string): the company id.
  * @param year (number | undefined): the event year.
- * @param properties (Record<string, unknown> | undefined): the relation properties.
- * @return ({ from_entity: string; type: string; to_entity: string; event_time?: string; properties?: Record<string, unknown> }): the relation input.
+ * @param properties (JsonObject | undefined): the relation properties.
+ * @return ({ from_entity: string; type: string; to_entity: string; event_time?: string; properties?: JsonObject }): the relation input.
  */
 export function worksAt(
   from: string,
   to: string,
   year?: number,
-  properties?: Record<string, unknown>,
-): { from_entity: string; type: string; to_entity: string; event_time?: string; properties?: Record<string, unknown> } {
+  properties?: JsonObject,
+): { from_entity: string; type: string; to_entity: string; event_time?: string; properties?: JsonObject } {
   return {
     from_entity: from,
     type: "WORKS_AT",

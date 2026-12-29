@@ -277,17 +277,37 @@ def check_snapshot(rows: object) -> list[dict[str, Any]]:
     if not isinstance(rows, list | tuple):
         raise ValidationError(f"snapshot must be a list of rows, got {type_name(rows)}", field="snapshot")
     rows = [row.model_dump() if isinstance(row, BaseModel) else row for row in rows]
-    head = rows[0] if rows and isinstance(rows[0], dict) else {}
-    version = head.get("version")
-    if head.get("kind") != "snapshot" or isinstance(version, bool) or version != SNAPSHOT_VERSION:
+    if not rows:
         raise ValidationError(
-            f"snapshot row 0 must be a header with kind 'snapshot' and version {SNAPSHOT_VERSION}", field="snapshot"
+            f"snapshot is empty; it starts with a header row with kind 'snapshot' and version {SNAPSHOT_VERSION}",
+            field="snapshot",
+        )
+    head = rows[0] if isinstance(rows[0], dict) else {}
+    version = head.get("version")
+    if head.get("kind") != "snapshot":
+        raise ValidationError(
+            f"snapshot row 0 is not a header; a snapshot starts with a row with kind 'snapshot' and version "
+            f"{SNAPSHOT_VERSION}",
+            field="snapshot",
+        )
+    if isinstance(version, bool) or version != SNAPSHOT_VERSION:
+        raise ValidationError(
+            f"snapshot version {version!r} is not supported; this release reads version {SNAPSHOT_VERSION}",
+            field="snapshot",
         )
     _check_end(rows)
     for i, row in enumerate(rows[1:-1], 1):
         if not _valid_row(row):
             raise ValidationError(f"snapshot row {i} is not a valid node or edge row", field="snapshot")
-    held = {(row["label"], row["props"]["id"]) for row in rows[1:-1] if row["kind"] == "node"}
+    held: set[tuple[str, str]] = set()
+    for i, row in enumerate(rows[1:-1], 1):
+        if row["kind"] != "node":
+            continue
+        if (row["label"], row["props"]["id"]) in held:
+            raise ValidationError(
+                f"snapshot row {i} repeats the {row['label']} node {row['props']['id']!r}", field="snapshot"
+            )
+        held.add((row["label"], row["props"]["id"]))
     for i, row in enumerate(rows[1:-1], 1):
         for end in ("from", "to") if row["kind"] == "edge" else ():
             label, node_id = row[f"{end}_label"], row[f"{end}_id"]
@@ -382,7 +402,8 @@ async def restore_rows(runner: GraphPrimitives, ns: str, rows: list[dict[str, An
     """
     if await holds_rows(runner, ns):
         raise ValidationError(
-            f"cannot import a snapshot into namespace {ns!r}: it already holds data; import into an empty namespace",
+            f"cannot import a snapshot into namespace {ns!r}: it already holds data; import into another namespace "
+            "(--namespace in the CLI), pass replace to swap its data (--replace), or drop it with drop-namespace first",
             field="namespace",
         )
     nodes: dict[tuple[str, str | None], list[tuple[str, dict]]] = {}

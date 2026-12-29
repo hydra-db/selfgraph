@@ -25,7 +25,8 @@ import { constants as osConstants } from "node:os";
 import { delimiter, join } from "node:path";
 import { connect as connectTls } from "node:tls";
 import { STORE_SQLITE_HINT, StoreError, settingHint, TransientError, ValidationError } from "../errors.js";
-import { pyRepr, pySplit, pyStrip, shellQuote } from "../internal/py.js";
+import { realTarget } from "../internal/filePath.js";
+import { commandLine, pyRepr, pySplit, pyStrip } from "../internal/py.js";
 import { SecretStr } from "../models.js";
 import { handshakeLength, hiddenDriver } from "./bolt.js";
 import { noReply } from "./cypherPrimitives.js";
@@ -144,7 +145,7 @@ function recordedPort(folder: string): number | null {
 }
 
 /**
- * The Bolt port of a project's local HydraDB node: the one node.json holds, else derived from its folder.
+ * The Bolt port of a project's local HydraDB node: the one node.json holds, else derived from its real path.
  *
  * @param folder (string): the project's HydraDB folder.
  * @return (number): a port from 21000 to 29999.
@@ -152,7 +153,8 @@ function recordedPort(folder: string): number | null {
 export function nodePort(folder: string): number {
   return (
     recordedPort(folder) ??
-    PORT_MIN + (Number.parseInt(createHash("sha256").update(folder).digest("hex").slice(0, 8), 16) % PORT_COUNT)
+    PORT_MIN +
+      (Number.parseInt(createHash("sha256").update(realTarget(folder)).digest("hex").slice(0, 8), 16) % PORT_COUNT)
   );
 }
 
@@ -217,7 +219,17 @@ export function nodeToken(folder: string): string {
     }
     unlinkSync(draft);
   }
-  return pyStrip(readFileSync(path, "utf8"));
+  return readToken(folder);
+}
+
+/**
+ * Read the project's node token, creating nothing.
+ *
+ * @param folder (string): the project's HydraDB folder.
+ * @return (string): the token the node checks.
+ */
+function readToken(folder: string): string {
+  return pyStrip(readFileSync(join(folder, "auth-token"), "utf8"));
 }
 
 /**
@@ -238,7 +250,8 @@ export function startCommand(folder: string, port: number): string[] {
     GRAPH_TLS_CERTIFICATE: "/data/tls/node.crt",
     GRAPH_TLS_PRIVATE_KEY: "/data/tls/node.key",
   };
-  const mount = `type=bind,"src=${folder.replaceAll('"', '""')}",dst=/data`;
+  const src = `src=${folder}`;
+  const mount = `type=bind,${/[",\r\n]/.test(src) ? `"${src.replaceAll('"', '""')}"` : src},dst=/data`;
   const ports = ["-p", `127.0.0.1:${port}:7687`, "--mount", mount];
   if (usesVolume(folder)) {
     Object.assign(env, { LOCAL_PATH: "/vol/store", GRAPH_DATA_CACHE_DIR: "/vol/cache" });
@@ -264,14 +277,14 @@ export function startCommand(folder: string, port: number): string[] {
 }
 
 /**
- * The Docker command that starts the project's node, quoted for a POSIX shell.
+ * The Docker command that starts the project's node, quoted for this system's shell.
  *
  * @param folder (string): the project's HydraDB folder.
  * @param port (number): the node's Bolt port.
  * @return (string): the command line.
  */
 export function startLine(folder: string, port: number): string {
-  return startCommand(folder, port).map(shellQuote).join(" ");
+  return commandLine(startCommand(folder, port));
 }
 
 /**
@@ -324,7 +337,7 @@ function makeCert(folder: string, openssl: string): void {
  * @return (Promise<boolean>): true once the node replies with its Bolt version, false while nothing completes a TLS
  *   handshake; throws StoreError with code store_not_started when a server answers without the certificate.
  */
-async function listening(port: number, folder: string): Promise<boolean> {
+export async function listening(port: number, folder: string): Promise<boolean> {
   const cert = nodeCert(folder);
   const known = existsSync(cert);
   const answer = await new Promise<boolean | null>((done) => {
@@ -776,10 +789,7 @@ async function containerExit(docker: string, folder: string, port: number): Prom
   await new Promise<void>((done) => child.once("close", () => done()).once("error", () => done()));
   clearTimeout(timer);
   if (late || pyStrip(Buffer.concat(output).toString("utf8")) === "true") return null;
-  const foreground = startCommand(folder, port)
-    .filter((part) => part !== "-d")
-    .map(shellQuote)
-    .join(" ");
+  const foreground = commandLine(startCommand(folder, port).filter((part) => part !== "-d"));
   return (
     `the docker container ${name} exited before the HydraDB node for this project listened at ` +
     `bolt://127.0.0.1:${port}, and docker removed it with its output; run it in the foreground to see why: ` +
@@ -922,8 +932,9 @@ async function startHeld(folder: string, given: number): Promise<[boolean, numbe
   if (gone === null) {
     throw new StoreError(
       `no HydraDB node is running for this project at bolt://127.0.0.1:${port}, and neither graph-node nor docker ` +
-        "is on PATH to start one; install Docker (https://docs.docker.com/get-docker/) and retry, or use a SQLite " +
-        `file instead: ${STORE_SQLITE_HINT}`,
+        "is on PATH to start one (the PATH this process started with, which an agent may set shorter than your " +
+        "shell's); if one is installed, add its folder to that PATH, else install Docker " +
+        `(https://docs.docker.com/get-docker/) and retry, or use a SQLite file instead: ${STORE_SQLITE_HINT}`,
       { code: "store_not_started", field: "store" },
     );
   }
@@ -1005,6 +1016,7 @@ export class LocalHydraDBStore extends HydraDBStore {
    *   Docker and keep a new store in a Docker volume.
    * @param tenant (string | null): the HydraDB tenant that scopes the database, or null for none.
    * @param sub_tenant (string | null): the sub-tenant within the tenant, or null for none.
+   * @param setup (boolean): create the folder's missing parts; false only reads a folder that has its token.
    */
   constructor(
     folder: string,
@@ -1012,9 +1024,10 @@ export class LocalHydraDBStore extends HydraDBStore {
     start: boolean | "volume" = false,
     tenant: string | null = null,
     sub_tenant: string | null = null,
+    setup = true,
   ) {
     const port = nodePort(folder);
-    const auth = nodeToken(folder);
+    const auth = setup || !existsSync(join(folder, "auth-token")) ? nodeToken(folder) : readToken(folder);
     if (start === "volume") chooseVolume(folder);
     super(`bolt://127.0.0.1:${port}`, {
       auth,
@@ -1167,7 +1180,7 @@ export class LocalHydraDBStore extends HydraDBStore {
     try {
       const relay = await openRelay(this.port, this.folder);
       const direct = this.driver;
-      this.driver = hiddenDriver(this, `bolt://127.0.0.1:${relay.port}`, nodeToken(this.folder), {});
+      this.driver = hiddenDriver(this, `bolt://127.0.0.1:${relay.port}`, readToken(this.folder), {});
       await direct.close();
       return relay;
     } catch (exc) {

@@ -36,11 +36,11 @@ def test_a_node_more_than_one_chunk_returns_is_read_once(monkeypatch):
         execute = AsyncMock(return_value=CypherResult(rows=rows))
         monkeypatch.setattr(store, "_exec", execute)
         try:
-            found = await store.match_nodes("seek", "Source", any_of={"flag": list(range(9))})
+            found = await store.match_nodes("seek", "Source", any_of={"flag": list(range(33))})
         finally:
             await store.close()
         assert [doc["id"] for doc in found] == ["x:a", "x:b"]
-        assert [call.args[1]["in0"] for call in execute.await_args_list] == [list(range(8)), [8]]
+        assert [call.args[1]["in0"] for call in execute.await_args_list] == [list(range(32)), [32]]
 
     asyncio.run(go())
 
@@ -92,6 +92,7 @@ def test_namespaces_pages_the_edge_count_on_a_server_that_times_out_a_full_edge_
         "Entity": ["a", "b", "a", "a", "b", "a", "a"],
         "Source": ["c", "a"],
         "DecisionTrace": [],
+        "Chunk": [],
     }
     edges = [
         ("a", 8, "Entity", "Entity", True),
@@ -125,4 +126,5 @@ def test_namespaces_pages_the_edge_count_on_a_server_that_times_out_a_full_edge_
             await store.close()
 
     listed = asyncio.run(go())
-    assert [(n.namespace, n.entities, n.relations) for n in listed] == [("a", 5, 3), ("b", 2, 1), ("c", 0, 0)]
+    counts = [(n.namespace, n.entities, n.relations, n.relation_history, n.sources) for n in listed]
+    assert counts == [("a", 5, 3, 1, 1), ("b", 2, 1, 0, 0), ("c", 0, 0, 0, 1)]

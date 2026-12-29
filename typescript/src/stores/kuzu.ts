@@ -8,6 +8,7 @@ import {
   maskUri,
   SelfGraphError,
   StoreError,
+  selfgraphCommand,
   splitScheme,
   ValidationError,
 } from "../errors.js";
@@ -17,6 +18,7 @@ import {
   type CypherLimits,
   cypherRowsError,
   cypherTimeoutError,
+  referencedParams,
   timeoutMs,
 } from "../internal/cypherGuard.js";
 import { activeStores } from "../internal/execution.js";
@@ -44,6 +46,7 @@ import {
 import { checkOptions, keysOf } from "../validate.js";
 import {
   AutoCommitStore,
+  checkBusyTimeout,
   countsByNs,
   entityKeys,
   quoteLabel,
@@ -51,6 +54,7 @@ import {
   requireKeys,
   sortedEntries,
   toCount,
+  typeCounts,
   whereAfter,
   writeBatches,
 } from "./cypherPrimitives.js";
@@ -103,11 +107,13 @@ export interface KuzuConnection {
 
 export interface KuzuStoreOptions {
   /** Buffer pool size in bytes; 0 lets Kuzu pick. */
-  buffer_pool_size?: number;
+  buffer_pool_size?: number | undefined;
   /** Largest size the database may grow to in bytes; set it to open many databases at once, since each reserves this much virtual memory (8 TB by default). */
-  max_db_size?: number;
-  compression?: boolean;
-  read_only?: boolean;
+  max_db_size?: number | undefined;
+  compression?: boolean | undefined;
+  read_only?: boolean | undefined;
+  /** Seconds to wait for another process to close the file before store_locked; 0 waits not at all. Default 0. A file others only read opens read-only once the wait ends. */
+  busyTimeout?: number | undefined;
 }
 
 const OPTION_KEYS = keysOf<KuzuStoreOptions>({
@@ -115,6 +121,7 @@ const OPTION_KEYS = keysOf<KuzuStoreOptions>({
   max_db_size: true,
   compression: true,
   read_only: true,
+  busyTimeout: true,
 });
 
 interface KuzuDatabase {
@@ -324,11 +331,14 @@ function requireTypedParams(params: Record<string, unknown> | null | undefined, 
  */
 export function databasePath(path: string): string {
   if (path === "" || path === ":memory:") return path;
-  return resolve(
-    path === "~" || path.startsWith("~/") || (process.platform === "win32" && path.startsWith("~\\"))
-      ? join(homedir(), path.slice(1))
-      : path,
-  );
+  const home = path === "~" || path.startsWith("~/") || (process.platform === "win32" && path.startsWith("~\\"));
+  if (!home && path.startsWith("~")) {
+    throw new ValidationError(
+      `cannot open ${pyRepr(path)}: a path starting with ~user is not expanded, so it would make a folder named after it here; write the full path`,
+      { code: "invalid_setting", field: "uri" },
+    );
+  }
+  return resolve(home ? join(homedir(), path.slice(1)) : path);
 }
 
 /**
@@ -480,7 +490,9 @@ const KUZU_PACKAGE: EnginePackage = {
   engine: "Kuzu",
   module: "kuzu",
   minimum: [0, 11, 3],
-  missing: "the 'kuzu' package is required for KuzuStore; npm install kuzu, or rerun selfgraph install",
+  missing:
+    `the 'kuzu' package is required for KuzuStore; npm install kuzu, or rerun ${selfgraphCommand()} install. Bun and ` +
+    "pnpm block its install script by default: allow it with bun pm trust kuzu, or pnpm approve-builds",
   upgrade: "npm install kuzu@^0.11.3",
 };
 
@@ -628,7 +640,20 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   override readonly isolatesProcesses = true;
   private readonly path: string;
   private readonly cacheKey: string | symbol;
+  private readonly busyMs: number;
   private readonly conn = new Lazy<KuzuConnection>(async () => {
+    const deadline = performance.now() + this.busyMs;
+    for (;;) {
+      const last = this.closed || performance.now() >= deadline;
+      try {
+        return await this.open(last);
+      } catch (exc) {
+        if (last || (exc as StoreError).code !== "store_locked") throw exc;
+      }
+      await new Promise((resolve) => setTimeout(resolve, CLOCK_TICK_MS));
+    }
+  });
+  private readonly open = async (fallback: boolean): Promise<KuzuConnection> => {
     const pkg = this.package;
     const mod = await loadOptional<KuzuModule & { default?: KuzuModule }>(pkg.module, pkg.missing, StoreError);
     const kuzu = mod.default ?? mod;
@@ -716,9 +741,9 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       return conn;
     };
     const connected = init().catch(async (exc: StoreError) => {
-      if (o.read_only !== undefined || exc.code !== "store_locked") throw exc;
+      if (!fallback || o.read_only !== undefined || exc.code !== "store_locked") throw exc;
       if (created) {
-        await KuzuStore.closeCachedDatabase(this.cacheKey).catch(() => undefined);
+        await KuzuStore.closeCachedDatabase(this.cacheKey, true).catch(() => undefined);
         options.read_only = true;
         db = openDatabase();
       } else {
@@ -734,12 +759,12 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     try {
       return await connected;
     } catch (exc) {
-      await this.releaseStore().catch(() => undefined);
+      await this.releaseStore(true).catch(() => undefined);
       throw exc;
     } finally {
       if (OPENING.get(this.cacheKey) === settled) OPENING.delete(this.cacheKey);
     }
-  });
+  };
   private connect!: () => KuzuConnection;
 
   /** The package this store loads. */
@@ -808,6 +833,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     super();
     const pkg = this.package;
     checkOptions(pkg.store, options, OPTION_KEYS);
+    this.busyMs = checkBusyTimeout(options.busyTimeout === undefined ? 0 : options.busyTimeout) * 1000;
     const size = options.max_db_size;
     if (size !== undefined && (typeof size !== "number" || !Number.isSafeInteger(size) || size < 1)) {
       throw new ValidationError(`max_db_size must be a positive integer of bytes, got ${pyRepr(size)}`);
@@ -984,6 +1010,7 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     limits: CypherLimits = {},
   ): Promise<CypherResult> {
     if (nonEmptyStatements(query) > 1) throw new StoreError(MULTI_STATEMENT(this.package.engine));
+    referencedParams(query, params);
     requireTypedParams(params, this.package.engine);
     await this.flushWrites();
     return this.executeQuery(query, params, true, limits);
@@ -1227,23 +1254,38 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     await KuzuStore.closeCachedDatabase(realDatabasePath(path));
   }
 
-  private static async closeCachedDatabase(key: string | symbol): Promise<void> {
+  /**
+   * Close the cached database for a key and forget it.
+   *
+   * @param key (string | symbol): the cache key.
+   * @param queued (boolean): keep the queues, since the caller failed to open the database while others wait in them.
+   * @return (Promise<void>): resolves once closed.
+   */
+  private static async closeCachedDatabase(key: string | symbol, queued = false): Promise<void> {
     const db = DATABASES.get(key);
     DATABASES.delete(key);
     DATABASE_OPTIONS.delete(key);
     HOLDS.delete(key);
     SAVERS.delete(key);
-    WRITE_QUEUES.delete(key);
-    PATH_QUEUES.delete(key);
+    if (!queued) {
+      WRITE_QUEUES.delete(key);
+      PATH_QUEUES.delete(key);
+    }
     await db?.close?.();
   }
 
-  private async releaseStore(): Promise<void> {
+  /**
+   * Drop this store from its database, and close the database once no other store holds it.
+   *
+   * @param queued (boolean): keep the queues, as for closeCachedDatabase.
+   * @return (Promise<void>): resolves once released.
+   */
+  private async releaseStore(queued = false): Promise<void> {
     const open = OPEN_STORES.get(this.cacheKey);
     open?.delete(this);
     if (open?.size) return;
     OPEN_STORES.delete(this.cacheKey);
-    await KuzuStore.closeCachedDatabase(this.cacheKey);
+    await KuzuStore.closeCachedDatabase(this.cacheKey, queued);
   }
 
   /** Close the connection, and the database once no other store in this process holds it. */
@@ -1500,29 +1542,29 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Read the distinct entity types and current relation types of a namespace, in the database.
+   * Count a namespace's entities by stored type and its current relations between entities by type, in the database.
    *
    * @param ns (string): namespace.
-   * @return ([string[], string[]]): the entity types, and the current relation types between entities.
+   * @return ([Map<string, number>, Map<string, number>]): the count of each entity type, and of each relation type.
    */
-  async catalog(ns: string): Promise<[string[], string[]]> {
+  async catalog(ns: string): Promise<[Map<string, number>, Map<string, number>]> {
     const entities = await this._run(
       "MATCH (n:N) WHERE n.ns = $ns AND n.label = $label AND json_valid(n.doc) " +
-        "RETURN DISTINCT CAST(json_extract(n.doc, 'type') AS STRING) AS t",
+        "RETURN CAST(json_extract(n.doc, 'type') AS STRING) AS t, count(*) AS n",
       { ns, label: L_ENTITY },
     );
     const relations = await this._run(
       "MATCH (a:N)-[r:R]->(b:N) WHERE a.ns = $ns AND b.ns = $ns AND a.label = $label AND b.label = $label " +
-        "AND r.is_current = true RETURN DISTINCT r.etype AS t",
+        "AND r.is_current = true RETURN r.etype AS t, count(*) AS n",
       { ns, label: L_ENTITY },
     );
-    const types = entities.rows.flatMap((row) => {
-      const value = row.t;
-      if (typeof value !== "string" || !value.startsWith('"')) return [];
-      const unquoted = value.slice(1, -1);
-      return unquoted ? [unquoted] : [];
-    });
-    return [types, relations.rows.flatMap((row) => (typeof row.t === "string" ? [row.t] : []))];
+    const types = typeCounts(
+      entities.rows.flatMap((row) => {
+        const value = row.t;
+        return typeof value === "string" && value.startsWith('"') ? [{ t: value.slice(1, -1), n: row.n }] : [];
+      }),
+    );
+    return [types, typeCounts(relations.rows)];
   }
 
   async countNodesByNs(label: string): Promise<Map<string, number>> {

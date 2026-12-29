@@ -122,14 +122,28 @@ function extra(data: Obj, known: string[], where: string, dropped: string[]): vo
  */
 function importType(raw: unknown, where: string, dropped: string[]): TypeBody {
   const data = mapping(typeof raw === "string" ? { label: raw } : raw, where);
+  if (Array.isArray(data.label)) {
+    throw new ValidationError(
+      `${where}.label must be one label, got ${pyRepr(data.label)}; a node type has one label, ` +
+        "and multi-label nodes are not supported",
+    );
+  }
   const label = text(data.label, `${where}.label`);
   extra(data, TYPE_KEYS, `${label}.`, dropped);
   const properties = items(data, "properties", label).map((rawProp, i) => {
     const prop = mapping(rawProp, `${label}.properties[${i}]`);
     const name = text(prop.name, `${label}.properties[${i}].name`);
     extra(prop, PROPERTY_KEYS, `${label}.${name}.`, dropped);
-    const neoType = prop.type === undefined ? "STRING" : prop.type;
-    let mapped = typeof neoType === "string" && Object.hasOwn(IMPORT_TYPES, neoType) ? IMPORT_TYPES[neoType] : null;
+    if (prop.required !== undefined && typeof prop.required !== "boolean") {
+      throw new ValidationError(
+        `${label}.properties[${i}].required must be true or false, got ${pyRepr(prop.required)}`,
+        { field: "required" },
+      );
+    }
+    if (prop.type == null) log(`neo4j ontology: ${label}.${name} has no type and is read as STRING`);
+    const neoType = prop.type == null ? "STRING" : prop.type;
+    const upper = typeof neoType === "string" ? neoType.toUpperCase() : "";
+    let mapped = Object.hasOwn(IMPORT_TYPES, upper) ? IMPORT_TYPES[upper] : null;
     if (mapped === null) {
       log(`neo4j ontology: ${label}.${name} type ${String(neoType)} maps to json`);
       mapped = "json";
@@ -321,13 +335,20 @@ export function toNeo4jOntology(raw: Schema | ParsedSchema): Obj {
     );
   const lostFields = (
     label: string,
-    spec: { synonyms: string[]; certified: boolean; mappings?: unknown[]; definitions?: unknown[] },
+    spec: {
+      synonyms: string[];
+      certified: boolean;
+      closed?: boolean | undefined;
+      mappings?: unknown[];
+      definitions?: unknown[];
+    },
   ) => {
     const fields: Array<[string, unknown]> = [
       ["synonyms", spec.synonyms],
       ["mappings", spec.mappings],
       ["definitions", spec.definitions],
       ["certified flag", spec.certified],
+      ["closed flag", spec.closed],
     ];
     for (const [field, value] of fields) {
       if (Array.isArray(value) ? value.length > 0 : value === true) dropped.push(`${label}.${field}`);

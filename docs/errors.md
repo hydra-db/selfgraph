@@ -20,7 +20,7 @@ except SelfGraphError as exc:
 | `ValidationError` | `invalid_argument` | An argument, setting, or input fails validation. |
 | `NotFoundError` | `not_found` | A required record does not exist. |
 | `ConflictError` | `already_exists` | A write conflicts with the current state, such as `create` with an existing id. |
-| `SetupError` | `missing_package` | An LLM dependency is missing when constructing the client or graph. |
+| `SetupError` | `missing_package` | An LLM dependency is missing when constructing the client or graph. Other missing packages raise this code with another class; see [`missing_package`](#missing_package). |
 | `ExtractionError` | `extraction_failed` | Text extraction or the LLM contradiction judge fails (a missing or rejected API key, an unknown model, a call that failed with nothing extracted, or a failed judge call). |
 | `PromptTemplateError` | `invalid_prompt_template` | An extraction prompt template is malformed. |
 | `StoreError` | `query_failed` | The backend rejects a query, a connection fails, or the graph or store is closed. |
@@ -41,19 +41,27 @@ raises one, since a caller that branches on the old code stops matching.
   `entities[0].name` or `uri`, when the error is about one; otherwise None
   (TypeScript `undefined`).
 - `hint`: how to repair the code, the first paragraph of its section below.
+- `violations`: on a `ValidationError` with code `schema_violation` from a
+  strict write, each violation as `{code, message, item, property, value}`
+  (see [Modes](schema.md#modes)); otherwise empty. `to_dict()`
+  (TypeScript `toJSON()`) and an MCP error leave it out when it is empty.
 - `retryable`: whether the same call can succeed when run again unchanged;
-  true only for a `TransientError`.
+  true for a `TransientError` and for `llm_rate_limited`.
 - `docs`: a link to the code's section below, at the installed release (tag
   `v<version>` for Python, `ts-v<version>` for TypeScript).
-- `agent_guide`: the absolute path of the same section in the copy of this page
+- `agent_guide` (TypeScript `agentGuide`): the absolute path of the same section in the copy of this page
   installed with the package, readable without a network:
   `<site-packages>/selfgraph/errors.md#<code>` for Python,
   `<node_modules>/@hydradb/selfgraph/errors.md#<code>` for TypeScript. Run from
   a source checkout, it points at the checkout's `docs/errors.md`. The
   package also installs `skill/SKILL.md` with task-specific references and examples.
+- In TypeScript, compare `error.code` rather than using `instanceof`: the ESM and
+  CommonJS builds each define their own classes, so an error thrown by one is
+  not an instance of the other's class.
 - `to_dict()` (TypeScript `toJSON()`): the fields above with the message and
   class name, as the MCP server returns them. `field` is left out when there
-  is none.
+  is none. TypeScript types the result as `ErrorFields`. `NotFoundError` and
+  `ConflictError` share the TypeScript class `ObjectError`.
 
 ```python
 from selfgraph import SelfGraphError
@@ -103,7 +111,7 @@ Every public method of the graph and its resources that takes arguments raises i
 
 #### `credential_in_project`
 
-Keep raw credentials out of project files. Reference the LLM key with --llm-api-key-env NAME, or use --global for a private user config.
+Keep raw credentials out of project files. Pass --global to write the entry, with the credential in its `env`, to your private user config. For the login or the LLM key, --auth-env NAME or --llm-api-key-env NAME writes only the name of the variable that holds it.
 
 #### `invalid_setting`
 
@@ -118,13 +126,16 @@ or `--llm-provider` and `--llm-model` in the CLI and MCP server. Do not lower
 #### `embedder_required`
 
 The `embeddings` seeds or rerank tier needs an embedder. Pass one with the
-SDK's `embedder` option. Do not switch to another tier unless the user asks.
+SDK's `embedder` option. The CLI and MCP server cannot take one: there, ask the
+user before you use the tier the message names instead.
 
 #### `schema_required`
 
 Strict schema mode, exporting the schema, or suggesting what it lacks needs a
-schema. Pass one: the `schema` option, `--schema`, or a schema stored in the
-namespace. Do not switch to schema mode `warn` unless the user asks.
+schema. Pass one: the `schema` option, or `--schema` when you start the CLI or
+MCP server. Or store one in the namespace, which a graph or server opened later
+without a schema loads: the first write of a graph opened with a schema stores
+it. Do not switch to schema mode `warn` unless the user asks.
 
 #### `schema_violation`
 
@@ -151,6 +162,12 @@ ask the user to.
 LLM dependency checks raise `SetupError` at client or graph construction, before
 any extraction runs. Catch it separately from runtime `ExtractionError`.
 
+Other places raise the same code with another class: a store whose package is
+missing (Kuzu, LadybugDB, FalkorDB, Neo4j) raises `StoreError`, embeddings without
+the LLM packages raise `ExtractionError`, `install` raises `ValidationError`, and
+the MCP server without its package raises `SelfGraphError`. Check `code`, not the
+class.
+
 #### `outdated_package`
 
 An optional package is older than SelfGraph needs. Run the upgrade command in the
@@ -175,8 +192,8 @@ only the fields the message lists. Reshape the plan, or use `neighbors`,
 
 #### `read_only_query`
 
-`run_cypher` runs a single read. Write through the typed tools instead. Do not
-reword the query to get a write past the guard.
+`run_cypher` and `query --read-only` run a single read. Write through the typed
+tools or commands instead. Do not reword the query to get a write past the guard.
 
 The message names the keyword, escape, or opening word that was refused.
 [`run_cypher`](mcp.md#run_cypher) lists every blocked keyword.
@@ -281,13 +298,19 @@ namespace a closer id elsewhere can be missed.
 
 #### `already_exists`
 
-An object with this id already exists. Update it, or insert it, which upserts.
+An object with this id already exists, or a property rename's new key is already
+set on an entity. Update the object, or insert it, which upserts; for a
+property, pick a key no entity of the type has, or drop that key first. When a
+retype or rename lands on a taken id, merge the two entities, or pick another
+type or name.
 
 #### `immutable_identity`
 
 The change touches a field that is part of the object's id: an entity's type, a
 relation's endpoints and type, or a preference's subject, stance, key, and
-value. Create a new object instead of updating this one.
+value. Change an entity's type with `entities.retype` (CLI `entity retype`, MCP
+`retype_entity`). For a relation or preference, create a new one instead of
+updating this one.
 
 #### `external_id_conflict`
 
@@ -329,6 +352,13 @@ message first, then this one.
 
 See [merge records and unmerge](resolution.md#merge-records-and-unmerge).
 
+#### `unfinished_move`
+
+An earlier merge or retype of this entity stopped part way, so its facts are split between two ids. Run the call named in the message again to finish it, then run this one.
+
+Only an auto-commit store (HydraDB, Kuzu, FalkorDB) can be left in this state. See
+[concurrency](backends.md#concurrency).
+
 #### `invalid_cursor`
 
 The cursor is malformed or does not match this listing. Restart the listing without a cursor, then pass its returned `next_cursor` unchanged with the same filters.
@@ -344,6 +374,16 @@ whose target is one of the offered entities, with a confidence and a reason.
 
 LLM extraction failed. The message carries the first failure. Check the LLM
 settings and the provider, then run the insert again.
+
+#### `llm_rate_limited`
+
+The LLM provider rate limited the calls or was overloaded, so every call
+failed. Wait a minute and run the same call again. If it keeps happening, lower
+the LLM `concurrency` or set `requests_per_minute`.
+
+`retryable` is true. It is raised only when every LLM call of the insert got a
+429, 503 or 529 reply after its retries; when some calls succeed, the failed
+ones are `extraction_partial_failure` warnings.
 
 #### `llm_auth_failed`
 
@@ -424,12 +464,15 @@ after a moment.
 
 #### `connection_lost`
 
-The connection to the server dropped during the call, as when a load balancer, NAT, or firewall closes an idle connection or the server restarts. Run the same call again; it opens a new connection.
+The connection to the server dropped during the call, as when a load balancer, NAT, or firewall closes an idle connection or the server restarts. Run the same call again; it opens a new connection. When the message says the write may already be stored, read it back first and run it again only if it is missing.
 
 A write that loses its connection is retried by the SDK first, like a
 `write_conflict`, so this code mostly reaches reads and raw Cypher. On a Bolt
-server (Neo4j, Memgraph) the lost transaction was rolled back. FalkorDB and
-HydraDB auto-commit each statement, so a write cut off part-way can be partly
+server (Neo4j, Memgraph) a transaction that loses its connection before the
+commit was rolled back. One that loses it while the commit runs may have been
+stored, since only the server's reply was lost, so SelfGraph does not retry it
+and the message says the write may already be stored. FalkorDB and HydraDB
+auto-commit each statement, so a write cut off part-way can be partly
 applied before the retry runs it again. On FalkorDB, SelfGraph first sends the
 cut-off statement once more and carries on from there, so a delete that already
 ran is not reported as `not_found`. It never sends raw Cypher twice.
@@ -456,13 +499,15 @@ The connection to the backend failed. Check the host, port, and reason in the me
 
 #### `store_locked`
 
-Another process has the embedded database open. Stop the process holding that database, or use a different database path, then open the store again. Do not delete database files to release the lock.
+Another process has the embedded database open. On Linux and macOS, `lsof` with the file's path lists that process's id. Stop it, set `kuzu_busy_timeout` to wait for it, or use a different database path, then open the store again. Do not delete database files to release the lock.
+
+The other process is often an MCP server an agent started. The wait is `kuzu_busy_timeout` in settings (`--kuzu-busy-timeout`, `SELFGRAPH_KUZU_BUSY_TIMEOUT`), and `busy_timeout` / `busyTimeout` on `KuzuStore` and `LadybugStore`; it is 0 by default. In one process, such as a notebook, close each graph on the file: one that is still open keeps the lock ([Kuzu options](backends.md#store-options)).
 
 #### `store_migration_required`
 
 An earlier SelfGraph stored this project's graph in a Kuzu file, and the default store is now HydraDB. Run the commands in the message in order: install the `kuzu` package if the message names it, run `selfgraph migrate` to copy the graph into HydraDB with its history, then run `selfgraph install` again for each agent so its MCP entry runs this release. Or set the store to `kuzu` to keep using that file. Do not delete the Kuzu file.
 
-No store is set, this project has no default SQLite file and has not been migrated, and its default Kuzu file exists, or with none `~/.selfgraph/default.kuzu` exists and the project has no local node folder yet. In the shared-file case the message also names `--store hydradb` to start this project empty. SelfGraph refuses to start an empty HydraDB graph beside it ([switching from Kuzu or SQLite](backends.md#switching-from-kuzu-or-sqlite)).
+No store is set, this project has no default SQLite file that holds data and has not been migrated, and its default Kuzu file exists, or with none `~/.selfgraph/default.kuzu` exists and the project has no local node folder yet. In the shared-file case the message also names `--store hydradb` to start this project empty. SelfGraph refuses to start an empty HydraDB graph beside it ([switching from Kuzu or SQLite](backends.md#switching-from-kuzu-or-sqlite)).
 
 #### `store_not_started`
 
@@ -505,8 +550,14 @@ The pg_hydradb graph is not registered, is paused, or this login cannot read its
 
 #### `write_too_large`
 
-A single node or edge row is larger than HydraDB accepts in one message. Split
-large property values or text. Do not cut data without asking the user.
+A write is larger than the store accepts. Split large property values or text,
+or the write into smaller calls. Do not cut data without asking the user.
+
+HydraDB takes a node or edge row in one message. Neo4j and Memgraph split a
+batch into statements of at most 8 MiB of rows and refuse a single row larger
+than that. A Neo4j server that runs out of transaction memory
+(`MemoryPoolOutOfMemoryError`) also raises this code, with the server's message
+naming the limit, and SelfGraph does not retry it.
 
 #### `internal_error`
 
@@ -534,6 +585,12 @@ name a value's type as JSON does (`string`, `number`, `boolean`, `null`, `array`
 | A NaN or infinite number | `<field> cannot hold NaN or Infinity; use a finite number or a string` |
 | Any other value JSON cannot hold, such as an instance of a class `Foo` | `<field> cannot hold Foo values; use plain JSON` |
 | A time outside years 1 to 9999 | `<field> is outside the representable datetime range` |
+
+In Python, the input models that go inside another one, such as `EntityInput`
+or `RelationInput`, are plain pydantic models: building one directly with a bad
+value raises pydantic's own `ValidationError`, not SelfGraph's. Pass the same
+values as dicts in `insert.facts`, or build an `Extraction` around them, to get
+SelfGraph's `ValidationError` with its `field`.
 
 ### LLM and prompts
 
@@ -567,6 +624,7 @@ message names the variable its provider package reads, such as
 |-----------|---------|
 | Using a closed graph | `StoreError: this SelfGraph is closed; create a new SelfGraph to keep using the store` |
 | A write still running 30 seconds after `close()` started | `StoreError: this SelfGraph was closed while a write was running and the write did not finish; run it again on a new SelfGraph` |
+| A read still running 30 seconds after `close()` started | `StoreError: this SelfGraph was closed while a read was running and the read did not finish; run it again on a new SelfGraph` |
 | Passing a closed store to a new graph (closing the last open graph on a store closes it) | `StoreError: this store is closed because its last SelfGraph closed or close() was called on it; open a new store` |
 
 ### Wording by surface
@@ -579,7 +637,10 @@ Hints name the setting for the surface you use:
 | `pass llm_model= (or SELFGRAPH_LLM_MODEL)` | `the llm_model option` | `pass --llm-model (or SELFGRAPH_LLM_MODEL)` |
 | `run maintenance.decay(dry_run=False) first` | | `run maintenance decay --apply first` (CLI) |
 | | | `call maintenance_decay with dry_run false first` (MCP) |
-| `use entities.retype to change its type` | | `call retype_entity to change its type` (MCP) |
+| `use entities.retype to change its type` | | `run selfgraph entity retype ID TYPE to change its type` (CLI) |
+| | | `call retype_entity to change its type` (MCP) |
+| `pass embedder= to SelfGraph` | `pass embedder in the SelfGraph options` | `the CLI cannot take one; use --seeds bm25 or synonyms` (CLI) |
+| | | `the MCP server cannot take one; set seeds to bm25 or synonyms` (MCP) |
 
 MCP names the tool where the library names a call that has one.
 
@@ -656,6 +717,11 @@ A property value breaks a rule its schema declares: `enum`, `minimum`,
 `maximum`, or `pattern`. Write a value the message allows, or ask the user to
 change the rule.
 
+#### `undeclared_property`
+
+A property is not declared on a type the schema marks `closed`. Use a declared
+property name, or ask the user to declare the property.
+
 #### `cardinality_violation`
 
 An entity has fewer relations of a type in this insert than the schema's
@@ -719,9 +785,11 @@ Unmerging restores it.
 
 #### `stored_kept`
 
-A source states other values for a decision that was written by hand, so the
-stored ones stayed. Ask the user which hold, and update the decision if the
-source is right.
+An insert gave a stored record other values and the stored ones stayed, because
+a decision was written by hand and a source states others, the record changed
+after the facts were exported, or the `core` tool profile cannot change a stored
+decision. Ask the user which hold, and update the record if the insert was
+right.
 
 #### `certified_kept`
 
@@ -788,8 +856,9 @@ one, since nothing is lost.
 #### `extraction_partial_failure`
 
 Some extraction calls or items failed, and the rest was inserted. The message
-names the failure, the source, and the chunk. Insert that chunk again once the
-cause is fixed.
+names the failure, the source, and the chunk. Once the cause is fixed, run the
+same insert again: it extracts the incomplete version again, so the failed
+chunks are retried.
 
 A failed extraction call is also logged at WARNING on the `selfgraph` logger.
 
@@ -891,12 +960,21 @@ The message names the source and the stored version id.
 
 #### `grammar_missing`
 
-`code.index` parsed no file, because no grammar is installed for the languages of
-the files it found. Install them with `pip install "selfgraph[code]"` in Python,
+`code.index` skipped files because no grammar is installed for their language.
+The message names each such language with its file count. Install them with `pip install "selfgraph[code]"` in Python,
 or `web-tree-sitter` and the grammar packages of your languages in TypeScript.
 
 The files are listed in `skipped` with the reason `grammar_missing` and keep what
 an earlier run indexed for them.
+
+#### `code_root_changed`
+
+`code.index` retired every file an earlier run indexed, as happens when the same
+code is indexed from a subfolder or as a `file://` URL, since paths are relative
+to the root. Index the root the earlier run used. Nothing to fix if the old files
+are gone on purpose.
+
+The run still retires them. Pass `remove_missing=False` to keep the earlier files.
 
 #### `credential_file_readable`
 
@@ -939,6 +1017,16 @@ first. The evidence's `alignment` is `exact`, or `normalized` when case or white
 differed. A quote that is not found is dropped with its chunk and offsets, and the
 warning gives the quote and the source id.
 
+#### `type_not_stored`
+
+No stored entity or relation has the type the call names, so nothing changed.
+Check the spelling against the closest stored type the message names, or list
+the types the graph holds.
+
+`maintenance.migrate_attributes` adds one when no stored entity has its type,
+and `maintenance.rename_type` when no stored entity, or relation with
+`kind="relation"`, has `old`. Types are compared ignoring letter case.
+
 ## Warnings and logging
 
 Warnings that are not errors go to a logger, never straight to stdout or stderr.
@@ -950,12 +1038,54 @@ warnings in warn mode, maintenance summaries, and schema conversion notes.
 | Library | shown | hidden |
 | CLI | stderr | stderr |
 
-- **Python:** the standard `selfgraph` logger. Configure or silence it with
-  `logging.getLogger("selfgraph")`.
-- **TypeScript:** `setLogger(fn)` receives each `(message, level)`, with level
-  `"warning"` or `"info"`. `setLogger(null)` silences it. `setLogger(undefined)`
-  restores the default, which writes warnings to stderr as
-  `selfgraph: <message>` and drops info.
+- **Python:** the standard `selfgraph` logger and its children, one per module,
+  such as `selfgraph.retrieval` or `selfgraph.stores.kuzu`. Configure or silence
+  them all with `logging.getLogger("selfgraph")`, or one part with its child.
+  With no logging set up, warnings go to stderr as `selfgraph: <message>`. The
+  SDK leaves the settings of other loggers, such as `neo4j`, `mcp`, and
+  `litellm`, as they are. A graph dropped without `close()` emits a
+  `ResourceWarning` that names its store.
+  Every record has two fields: `code`, the warning code the message is about,
+  and `namespace`, the namespace of the graph call it was logged in. Either is
+  `None` when it does not apply, so a formatter can use `%(code)s` and
+  `%(namespace)s`.
+- **TypeScript:** `setLogger(fn)` receives each `(message, level, fields)`, with
+  level `"warning"`, `"info"`, or `"debug"`, and `fields` (`LogFields`) holding `code`
+  and `namespace`, each `null` when it does not apply. `setLogger(null)` silences it.
+  `setLogger(undefined)` restores the default, which writes warnings to stderr as
+  `selfgraph: <message>` and drops info and debug.
+
+The CLI prints debug messages only with `-vv` or `SELFGRAPH_LOG_LEVEL=debug`. In
+Python they reach only a handler of a logger set to debug. In TypeScript a function
+passed to `setLogger` receives them too.
+
+To silence one warning code, such as `basic_extraction`, and keep the others. In
+Python, put the filter on your handler, because a logger's filter skips the records
+of its child loggers:
+
+```python
+import logging
+
+
+class DropCode(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        return getattr(record, "code", None) != "basic_extraction"
+
+
+handler = logging.StreamHandler()
+handler.addFilter(DropCode())
+logging.basicConfig(handlers=[handler])
+```
+
+```ts
+import { setLogger } from "@hydradb/selfgraph";
+
+setLogger((message, level, { code }) => {
+  if (level === "warning" && code !== "basic_extraction") console.warn(`selfgraph: ${message}`);
+});
+```
+
+The warning stays in the result's `warnings`; only the log line goes.
 
 Inserting text without an LLM adds an insert warning and logs it:
 `basic_extraction` for the built-in regex extractor, and `ner_extraction` (Python

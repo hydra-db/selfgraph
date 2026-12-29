@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -16,6 +17,7 @@ import { delimiter, dirname, join } from "node:path";
 import { createServer as createTlsServer } from "node:tls";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildGraph } from "../src/client.js";
+import { doctorReport } from "../src/doctor.js";
 import { StoreError, type ValidationError } from "../src/index.js";
 import { pyRepr } from "../src/internal/py.js";
 import {
@@ -144,7 +146,7 @@ function startCommand(folder: string, port: number): string {
   const user = process.getuid && process.getgid ? `--user ${process.getuid()}:${process.getgid()} ` : "";
   return (
     `docker run -d --rm --name selfgraph-hydradb-${port} ${user}-p 127.0.0.1:${port}:7687 ` +
-    `--mount 'type=bind,"src=${folder}",dst=/data' ` +
+    `--mount type=bind,src=${folder},dst=/data ` +
     "-e CLOUD_PROVIDER=local -e GRAPH_NODE_LOG=warn -e RUST_MIN_STACK=33554432 " +
     "-e GRAPH_GRACEFUL_SHUTDOWN_MS=5000 -e GRAPH_WAL_FLUSH_INTERVAL_MS=1 -e LOCAL_PATH=/data/store -e GRAPH_DATA_CACHE_DIR=/data/cache -e GRAPH_AUTH_TOKEN_FILE=/data/auth-token " +
     "-e GRAPH_TLS_CERTIFICATE=/data/tls/node.crt -e GRAPH_TLS_PRIVATE_KEY=/data/tls/node.key " +
@@ -190,8 +192,44 @@ it("opens this project's local HydraDB node when no store is set", async () => {
   await store.close();
 });
 
+it.skipIf(openssl === null)("doctor creates nothing in the folder of a running node", async () => {
+  const folder = projectCert(defaultStorePath("hydradb"));
+  for (const name of ["store", "cache"]) rmdirSync(join(folder, name));
+  const before = readdirSync(folder).sort();
+  const { server, seen } = await boltServer(folder, nodePort(folder));
+  try {
+    const report = await doctorReport({ ...DEFAULT_SETTINGS, store: "hydradb" });
+    expect(report.checks.find((row) => row.name === "store")?.status).toBe("fail");
+  } finally {
+    server.close();
+  }
+  expect(seen.length).toBeGreaterThan(1);
+  expect(readdirSync(folder).sort()).toEqual(before);
+});
+
 it("stops the node cleanly before Docker's stop timeout even with a client connected", () => {
   expect(startLine("/p.hydradb", 21000)).toContain(" -e GRAPH_GRACEFUL_SHUTDOWN_MS=5000 ");
+});
+
+it("quotes the start command for PowerShell on Windows", () => {
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  try {
+    const line = startLine("C:\\Users\\O'Neil b\\p.hydradb", 21000);
+    expect(line).toContain(String.raw`--mount 'type=bind,src=C:\Users\O''Neil b\p.hydradb,dst=/data' `);
+    expect(line).toContain(" -c '[ -s /data/tls/node.crt ] || { t=$(mktemp -d ");
+    expect(line).not.toContain('"');
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
+});
+
+it.skipIf(process.platform === "win32")("derives the node port from the folder's real path", () => {
+  const root = tempDir("selfgraph-port-");
+  mkdirSync(join(root, "real"));
+  symlinkSync(join(root, "real"), join(root, "link"));
+  const folder = (base: string) => join(root, base, ".selfgraph", "projects", "app-0123456789ab.hydradb");
+  expect(nodePort(folder("link"))).toBe(nodePort(folder("real")));
 });
 
 it("reports a missing local node in readiness with the command that starts it", async () => {
@@ -212,8 +250,10 @@ it("reports a missing local node in readiness with the command that starts it", 
   const starting = buildGraph({ ...DEFAULT_SETTINGS, store: "hydradb" });
   expect((await starting.readiness()).error).toBe(
     `no HydraDB node is running for this project at bolt://127.0.0.1:${port}, and neither graph-node nor docker ` +
-      "is on PATH to start one; install Docker (https://docs.docker.com/get-docker/) and retry, or use a SQLite file " +
-      'instead: pass store: "sqlite" (or SELFGRAPH_STORE=sqlite)',
+      "is on PATH to start one (the PATH this process started with, which an agent may set shorter than your " +
+      "shell's); if one is installed, add its folder to that PATH, else install Docker " +
+      '(https://docs.docker.com/get-docker/) and retry, or use a SQLite file instead: pass store: "sqlite" (or ' +
+      "SELFGRAPH_STORE=sqlite)",
   );
   await starting.close();
 });
@@ -737,7 +777,7 @@ it.skipIf(process.platform === "win32")("keeps the store in a Docker volume from
           `/vol/store/graph/data/namespaces/*/graphs/*/_writer_leases/*/* ${owner}`,
       ),
     ).toBe(true);
-    expect(start).toContain(`--mount type=bind,"src=${folder}",dst=/data --mount type=volume,src=${volume},dst=/vol`);
+    expect(start).toContain(`--mount type=bind,src=${folder},dst=/data --mount type=volume,src=${volume},dst=/vol`);
     expect(start).toContain("-e LOCAL_PATH=/vol/store -e GRAPH_DATA_CACHE_DIR=/vol/cache");
     buildStore(checkSettings({ ...DEFAULT_SETTINGS, store: "hydradb", start_local: "1" }));
     expect(startLine(folder, port)).toContain(`type=volume,src=${volume},dst=/vol`);

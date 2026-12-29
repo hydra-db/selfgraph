@@ -4,6 +4,28 @@ What to change when you move from 0.3.0 to the next release. The
 [changelog](../CHANGELOG.md) lists every change; this page covers the ones that
 need action.
 
+## Upgrade steps
+
+In each project where your agent uses SelfGraph, run:
+
+```bash
+uv tool install "selfgraph[mcp,kuzu]" --force   # or: pipx install --force "selfgraph[mcp,kuzu]"
+cd path/to/your/project
+selfgraph migrate                               # copy the 0.3 graph into this project's node
+selfgraph install claude                        # name the agents you set up before
+```
+
+Then restart the agent.
+
+- In a virtual environment, use `pip install -U "selfgraph[mcp,kuzu]"` for the
+  first line. Only reading the old file needs the `kuzu` extra.
+- Run `selfgraph install` again because the agent's MCP entry from 0.3 does not
+  start this release's node.
+- `selfgraph migrate` copies every namespace of `~/.selfgraph/default.kuzu` into
+  the project where you run it, so each project gets its own copy. To start a
+  project empty instead, run `selfgraph --store hydradb init` there once.
+- Keep `~/.selfgraph/default.kuzu` until every project is migrated.
+
 ## The default store and migrate
 
 0.3.0 kept every project's graph in one Kuzu file, `~/.selfgraph/default.kuzu`.
@@ -156,6 +178,10 @@ real path. Symlinks to a folder are not affected.
   ```
 
   or set `"SELFGRAPH_TOOLS": "all"` in the entry's `env` ([tool profiles](mcp.md#tool-profiles)).
+- Under the default `core` tool profile, an insert can fill the empty fields of a stored
+  decision but not change its values. Before: `insert_facts` could set a decision to
+  `reversed`. After: it keeps the stored status with a `stored_kept` warning, so start the
+  server with `--tools write` to change decisions.
 - Over HTTP every request needs `Authorization: Bearer <token>`. Set
   `SELFGRAPH_MCP_TOKEN` to a long random secret; a weak token fails at startup.
 - `index_code` refuses remote git URLs unless the server runs with
@@ -229,13 +255,61 @@ point it at one this release has written to
 
 ## Python and TypeScript API
 
+- `store_contract` (`storeContract`) has a new case, `a_closed_store_refuses_calls`. Before: a
+  custom store could answer after `close()`. After: a read or write on it must raise
+  `StoreError` with code `store_closed`. A store without a `close()` passes the case.
+- Retiring, replacing or syncing away a source takes the aliases only it added off their entities.
+  Before: they stayed. After: write an alias you want to keep by hand, with `entities.update`.
 - `llm_tasks` cannot disable all four extraction passes. Before: `insert.text` stored nothing and
   the next sync retired the source's facts. After: the graph fails to open with `invalid_setting`,
   so set `extraction="regex"` or enable a pass.
+- On Neo4j and Memgraph, a connection lost during a commit raises `connection_lost`. Before: the
+  write ran again on top of its own result. After: read the item back before you repeat the call.
+- On Neo4j and Memgraph, a row over 8 MiB and a server out of transaction memory both raise
+  `write_too_large`. Before: the row was sent, and the memory error was retried as `write_conflict`.
+  After: split the text, the property values or the write.
+- `retrieve` shows at most 200 characters of a property value in a context line. Before: one long
+  value could fill the budget and leave no facts. After: the line ends in `...`, and `subgraph`
+  keeps the whole value.
+- `retrieve` quotes up to 40 passages: the best three for the query, then the next best mixed with
+  passages that share a rare name with one of the best. Before: the best 6. After: `context` is longer
+  within the same `budget_tokens`, and the passages differ. Pass `max_passages=6` to get as few as before.
+- `retrieve` cuts long passages after the first 30% of `budget_tokens` to an extract. Before: a
+  passage record held the whole chunk. After: `text`, `start_offset` and `end_offset` cover only the
+  extract, and `id` still names the chunk. Call `search` where you need whole passages.
+- A `reranker=` gets up to 40 passages for each `retrieve`. Before: 6. After: set `max_passages` lower
+  if the model is slow or billed per passage.
+- Without the `tokenizer` extra, `retrieve` counts tokens more strictly, so the same
+  `budget_tokens` holds fewer records. Raise the budget, or install the extra for exact counts.
 - A decision's outcome cannot also be an alternative. Before: `decisions.create` stored both.
   After: it raises `ValidationError`, so list only the entities not chosen.
 - `selfgraph diff` prints times with `Z` instead of `+00:00`, and `diff --timeline` ends a relation
   line with its endpoints and type. Adjust a script that parses these lines.
+- With `SELFGRAPH_READ_ONLY` on, `selfgraph query` runs only a single read. Before: some
+  stores ran a write. After: it fails with `read_only_query`, so unset the variable for a
+  `query` that writes.
+- `--output text` prints text for `neighbors`, `path`, `retrieve`, `namespaces`, and the
+  evidence commands, and `--output json` prints JSON for `diff`. Before: each printed the
+  other format. After: a script that parses these with `--output text` needs `--output json`.
+- Python sends `openai` with a `base_url` a `json_schema` response format. Before: a forced tool
+  call. After: a gateway that supports only tool calls fails, as it did in TypeScript, so use one
+  that takes `json_schema`.
+- TypeScript adds `/v1` to an Anthropic `base_url` that does not end in it. Before:
+  `http://gw/messages`. After: `http://gw/v1/messages`, as in Python.
+- The entities prompt asks to keep names in the language of the text. With an LLM, the next insert
+  or sync of a stored source extracts it again, so upgrade every host that syncs one graph together.
+- A query of only stopwords gives the reason `no_terms`. Before: `no_seeds_matched` from
+  `retrieve` and `no_matches` from `search`. With `as_of` or `known_at`, a match stored
+  later gives `stored_later`, also in `check_answerable`. Before: `no_seeds_matched` and
+  `not_stored`. After: handle the new values where you compare `reason`.
+- `selfgraph readiness` on a store file that does not exist reports `reachable: false`.
+  Before: it created the file and reported `reachable: true`. The exit code stays 1.
+- `LintIssue` has a required `severity` of `error`, `warning`, or `info`. Python code that
+  builds one by hand passes it.
+- The `llm` and `all` extras of the Python package need `litellm>=1.108.1`. Before: `litellm>=1.40`.
+  If your project pins an older `litellm`, raise the pin, or the install fails to resolve. If an
+  environment ever had `litellm` 1.82.7, 1.82.8, or 1.107.0, which were published with malware,
+  replace the credentials it could read.
 - Python raises `ValidationError` with code `unknown_key` for an unknown option,
   where 0.3.0 raised `TypeError`. Catch `ValidationError`, or fix the option the
   message names.
@@ -253,11 +327,22 @@ point it at one this release has written to
   time to read them.
 - A `provider=` reranker runs only where reranking would run `embeddings`, such as
   `level="max"` or `rerank="embeddings"`, not at the default level ([tiers](tiers.md#rules)).
+- `export_facts` adds `exported_at`, and an insert of those facts no longer undoes later
+  work. Before: inserting an old export put back its values. After: a record written or
+  retired since the export stays as it is, with a `stored_kept` warning. Remove
+  `exported_at` first to go back to the exported values, or to read the file with 0.4.0 or
+  older.
 - The Ossie export renames two keys. Before: `doc["ontology"][0]["concept"]`. After:
   `doc["concepts"][0]["name"]`. Export again to replace saved documents.
 - A certification in `insert_facts` whose `until` is in the future or before its `at` fails
   with `invalid_argument`. Before: the relation was stored as not certified. After: fix or
   drop that `until` first, also in an old export.
+- TypeScript `insert.upsert_text` and `insert.upsert_facts` are now `upsertText` and
+  `upsertFacts`, also on `graph.content`. Before: `graph.content.upsert_text(text)`. After:
+  `graph.content.upsertText(text)`.
+- TypeScript: a function passed to `setLogger` also receives `"debug"` messages.
+  Before: only `"info"` and `"warning"`. After: return early
+  when the level is `"debug"` unless you want them.
 - TypeScript store constructors refuse unknown options. Before:
   `new SQLiteStore(path, { readonly: true })` opened a writable store. After: it throws
   `unknown_key`, so write `read_only: true`.
@@ -271,14 +356,30 @@ point it at one this release has written to
 - With a schema that gives `Manager` the parent `Person`, a type filter now includes
   subtypes. Before: `entities.list(type="Person")` left managers out. After: it returns
   them too, so check `entity.type == "Person"` where you want only that type.
+- Shared words count at most 0.92 in the fuzzy similarity of names that do not fold alike;
+  Jaro-Winkler can still score higher. Before: `Wei Li` and `Li Wei` scored 1.0. After: they
+  still merge at the default threshold, but not above it.
 - `check_answerable` also looks for a term in string property values
   ([what covers a term](trust.md#what-covers-a-term)). Before: a term stored only
   in a value was in `missing`, and the verdict was `partial` or `not_answerable`. After: its
   status is `value`, and the verdict can be `answerable` or `uncertain`. To treat it as before,
   look for the status `value` in `terms`.
+- `run_cypher` on Kuzu and LadybugDB fails with `missing parameter $name`. Before: the
+  query ran with the parameter unbound and could return every row. After: pass a value for
+  each `$name` in the query.
+- `SQLiteStore(path, read_only=True)` on a missing file fails with `database_not_found`.
+  Before: `store_unreachable`. After: check for the new code.
+- Python modules log to child loggers such as `selfgraph.retrieval`. Handlers and levels on
+  `selfgraph` still apply. Before: `record.name` was always `selfgraph`. After: a filter
+  that compares the name, or one added to the `selfgraph` logger, has to go on a handler.
 - `selfgraph entity find`, `relation versions`, `preference versions`, and
   `maintenance duplicate-entities` print `{"items": [...], "next_cursor": null}`. Before: a
   bare list. After: read `items`. The library calls still return a list.
+- In Python an empty list `Page` is falsy, and iterating a page gives its items. Before: `if page:`
+  was true for every page, and `for x in page` gave field pairs. After: use `if page is not None:`
+  to test for a page.
+- `catalog(ns)` on the SQLite, Kuzu, and Cypher stores returns the count of each type by name. Before:
+  two lists of type names. After: two dicts (`Map` in TypeScript); read their keys for the names.
 - `selfgraph diff --timeline --json` always prints an object. Before: a bare list of events
   without `--limit`. After: read `events`.
 - `Readiness.counts` is null when the store could not be read. Before: `{}`. After: check
@@ -288,11 +389,56 @@ point it at one this release has written to
   `stored_kept`, so call `decisions.update` when the note is right.
 - A blank `by` in `relations.certify` says `by must be a non-empty string`, with `field` `by`.
   Before: `certified_by must be a non-empty string`, with no `field`.
+- A bad `level`, `max_tier`, `schema_mode`, `contradiction`, or `resolver` from a `SELFGRAPH_*`
+  variable, `from_env`, or `connect` fails with `invalid_setting`. Before: `invalid_argument`,
+  which the `SelfGraph` constructor still raises. After: catch both codes, or the class
+  `ValidationError`.
+- The MCP `maintenance_decay` tool returns the 50 lowest scores of `entities` and of
+  `relations`, with `counts` and `truncated`. Before: every score. After: pass
+  `full_result: true` for all of them. The library and the CLI still return every score.
+- The MCP tools refuse an empty `globs` on `sync_folder` and an empty `tables` on
+  `draft_schema_from_tables`. Before: the default patterns, and an empty schema. After:
+  leave `globs` out to use the default patterns.
 - An empty `SELFGRAPH_START_LOCAL` counts as unset. Before: it turned the local HydraDB node off.
   After: the default applies, which is on, so set it to `0`.
 - `selfgraph code index` and `code impact` cut their JSON output. Before: every record in full. After: the
   first 50 of each list with `counts` and `truncated`, and `code impact` shows an entity as `id`,
   `name`, `type`, `path` and `line`. Pass `--full-result` in a script that needs the rest.
+- Models from `schema codegen` changed. Before: `create` returned `Entity` or `Relation`, and
+  relation helpers took any string as an endpoint. After: `create` returns the generated model, and
+  the helpers take its typed id. Run `schema codegen` again and pass ids from generated models.
+- A schema with a blank synonym, a synonym of only stopwords, or a mapping with neither `source` nor
+  `table` fails with a validation error, also when it is stored in a namespace. Before: it loaded.
+  Remove those entries. To repair a stored one, pass the corrected schema; the next write stores it.
+- `known_at` must not be more than a minute ahead of now. Before: a later time was accepted
+  and read scheduled facts as current. After: `invalid_argument` with field `known_at`, so
+  pass `as_of` to read a future date.
+- The last line of `selfgraph diff` lists only kinds that changed, each with its full name,
+  such as `1 relations revised`, or says `No changes`. Before: it always had 16 counts.
+  After: read `selfgraph diff --json` in a script.
+- TypeScript: `Relation` and `Preference` have a required `invalidated_reason`. Code that
+  builds one by hand sets it to `null`.
+- TypeScript input types refuse values that fail at run time: an entity input with neither `type`
+  nor `id`, a `migrateAttributes` action typed `string`, and fact `properties` typed
+  `Record<string, unknown>` or holding a `Date`. Type the properties as `JsonObject`, and pass dates
+  as ISO text.
+- The TypeScript `Schema` type is read-only at every level. Before: `schema.version = "2"` and
+  `schema.entities.push(...)` compiled. After: build a new object, such as
+  `{ ...schema, version: "2" }`.
+- `code index` names a method of an object literal by what holds it. Before: `method:m.js:act` and
+  `method:m.js:act#2`. After: `method:m.js:a.act` and `method:m.js:b.act`. The second of two files
+  whose paths differ only in case, and Rust use lists, get new ids too. Run `code index` again to
+  retire the old ids.
+- `sync` skips a link to a file it also syncs. Before: the file was stored twice. After: the copy
+  under the link's path is retired on the next `sync` that removes missing files.
+- A new namespace must be in Unicode NFC form, hold no invisible character, and stay
+  within 1024 bytes. A new `source_id` has the same size limit. Before: any text was taken.
+  After: `invalid_argument`. Namespaces and sources already stored can still be read,
+  retired, erased, and migrated.
+- `namespace` on `SelfGraph` and `SyncSelfGraph` is read-only. Before: setting it skipped
+  every check. After: `AttributeError`, so open another graph for another namespace.
+- `selfgraph migrate --to x.kuzu` fails. Before: it wrote a SQLite file under that name.
+  After: pass a `.sqlite` file, or a `.ladybug` file with `--to-store ladybug`.
 
 ## Changed ids
 
@@ -300,6 +446,10 @@ Ids now spell a word-leading dot as `dot`, so `.NET` and `NET` are two entities,
 spell a minus sign before a number, `%`, and `!` as `minus`, `percent`, and
 `bang`, so `-5` and `5` are two entities, drop a dotted company suffix, so
 `Acme S.A.` is `company:acme`, and fold entity names with NFKC and casefold.
+
+Ids also drop the Arabic tatweel and spaces between Japanese or Chinese characters.
+Before: `山田 太郎` was `person:山田-太郎`. After: it is `person:山田太郎`. Inserts still
+find an entity stored under the old id by its name.
 
 An entity stored by 0.3.0 keeps its old id. Inserts with the default resolver
 match it by name and keep using it. `entities.create` and `resolver="exact"` go
@@ -326,6 +476,12 @@ Fuzzy matching no longer merges a name into one with an extra word. Before: with
 do `John Fitzgerald Kennedy` and `John Kennedy`, unless they share an alias or an
 external id.
 
+The id and name of a chained call in the code graph leave out the arguments and
+comments of the calls before it. Before: `callsite:web.js:fetch("/users").then`.
+After: `callsite:web.js:fetch().then`. The next `code index` writes the new ids and
+retires the relations of the old ones. The old `CallSite` entities stay without a
+current relation, as those of a call you delete do.
+
 ## Deprecated names
 
 The table below lists the old names that still work. A rename that is not in it
@@ -338,7 +494,7 @@ name marked kept has no removal planned.
 
 | Old name | Use | Status |
 |----------|-----|--------|
-| `graph.insert.text`, `graph.insert.facts` | `graph.content.upsert_text`, `graph.content.upsert_facts` | kept |
+| `graph.content.upsert_text`, `graph.content.upsert_facts` | `graph.insert.text`, `graph.insert.facts` | kept, as `upsertText` and `upsertFacts` in TypeScript |
 | `selfgraph insert text`, `selfgraph insert facts` | `selfgraph upsert text`, `selfgraph upsert facts` | kept |
 | MCP `upsert_text`, `upsert_facts` (only with `--tools all`) | `insert_text`, `insert_facts` | kept |
 | `remove_properties` on `relations.update` and `relations.update_many` | `clear` | kept |

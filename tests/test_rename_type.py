@@ -1,7 +1,7 @@
 import pytest
 from helpers import cli, employment_graph, fresh_graph, mcp_session, run, works_at
 
-from selfgraph import ConflictError, EvidenceInput, NotFoundError, ValidationError
+from selfgraph import ConflictError, EvidenceInput, NotFoundError, SelfGraph, ValidationError
 from selfgraph.ids import decision_id, embedding_id, preference_id, relation_id
 
 
@@ -116,6 +116,14 @@ def test_rename_type_conflicts_schema_and_validation(capsys):
         run(g.maintenance.rename_type("Company", "Firm", dry_run=False))
     assert run(g.entities.get("company:acme")).type == "Company"
     with pytest.raises(ValidationError) as err:
+        run(g.maintenance.rename_type("Firm", "Biz", dry_run=False))
+    assert (str(err.value), err.value.field) == (
+        "new type 'Biz' is an alias of 'Firm' in the schema, so renaming 'Firm' to it changes nothing",
+        "new",
+    )
+    with pytest.raises(ValidationError, match="^entity type 'BigCorp' is not in the schema$"):
+        run(g.maintenance.migrate_attributes("BigCorp", "drop", key="a"))
+    with pytest.raises(ValidationError) as err:
         run(g.maintenance.rename_type("Company", "Relation"))
     assert "reserved" in str(err.value)
     strict = fresh_graph("rn", schema={"entities": [{"name": "Person"}]}, schema_mode="strict")
@@ -133,6 +141,20 @@ def test_rename_type_conflicts_schema_and_validation(capsys):
         assert run(srv.maintenance_rename_type("Person", "User"))["entities"] == 1
         assert run(srv.maintenance_rename_type("Person", "User", dry_run=False))["dry_run"] is False
         assert run(srv.get_entity("user:ann"))["type"] == "User"
+
+
+def test_rename_type_warns_when_no_stored_item_has_the_type():
+    g = fresh_graph("rn")
+    run(g.entities.create("Acme", "Company"))
+    run(g.entities.create("Ann", "Person"))
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
+    plan = run(g.maintenance.rename_type("Compnay", "Firm"))
+    assert [(w.code, w.message) for w in plan.warnings] == [
+        ("type_not_stored", "no stored entity has type 'Compnay'; did you mean 'Company'?")
+    ]
+    plan = run(g.maintenance.rename_type("WORK_AT", "EMPLOYED_BY", kind="relation"))
+    assert [w.message for w in plan.warnings] == ["no stored relation has type 'WORK_AT'; did you mean 'WORKS_AT'?"]
+    assert run(g.maintenance.rename_type("works at", "EMPLOYED_BY", kind="relation")).warnings == []
 
 
 def _state(g):
@@ -204,6 +226,40 @@ def test_retype_moves_one_entity_and_retyping_back_undoes_it(capsys):
         run(srv.create_entity("Paris", "Person"))
         assert run(srv.retype_entity("person:paris", "City"))["entity"]["id"] == "city:paris"
         assert run(srv.get_entity("city:paris"))["type"] == "City"
+
+
+def test_retype_dry_run_writes_nothing_and_maps_every_moved_id(capsys):
+    g, first = _staffed()
+    before = _state(g)
+    plan = run(g.entities.retype("company:acme", "Employer", dry_run=True))
+    assert _state(g) == before
+    assert (plan.entity.id, plan.entity.outcome, plan.relations, plan.preferences, plan.decisions) == (
+        "employer:acme",
+        "updated",
+        2,
+        1,
+        1,
+    )
+    assert cli(g, ["entity", "retype", "company:acme", "Employer", "--dry-run"], capsys)["new_ids"] == plan.new_ids
+    with mcp_session("rn") as srv:
+        run(srv.create_entity("Paris", "Person"))
+        assert run(srv.retype_entity("person:paris", "City", dry_run=True))["entity"]["id"] == "city:paris"
+        assert run(srv.get_entity("person:paris"))["type"] == "Person"
+    assert _state(g) == before
+    done = run(g.entities.retype("company:acme", "Employer"))
+    assert done.new_ids == plan.new_ids
+    assert done.new_ids[first.id] == relation_id("person:ann", "WORKS_AT", "employer:acme")
+    assert done.new_ids["relation:own"] == "relation:own"
+    assert done.new_ids[decision_id("company:acme", "Join")] == decision_id("employer:acme", "Join")
+    [pref] = run(g.preferences.list("person:ann")).items
+    assert pref.id in done.new_ids.values()
+    run(g.entities.create("Globex", "Startup"))
+    with pytest.raises(ConflictError, match="company:globex"):
+        run(g.entities.retype("startup:globex", "Company", dry_run=True))
+    schema = {"entities": [{"name": "Startup"}, {"name": "Firm", "properties": [{"name": "city", "required": True}]}]}
+    checked = SelfGraph(g.store, namespace=g.namespace, schema=schema, schema_mode="warn")
+    warned = [run(checked.entities.retype("startup:globex", "Firm", dry_run=dry)).warnings for dry in (True, False)]
+    assert warned[0] == warned[1] and [w.code for w in warned[0]] == ["missing_required_property"]
 
 
 @pytest.mark.parametrize("rename", [False, True])

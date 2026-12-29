@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { live, PY, py, ts } from "./conformance/helpers.js";
 import {
@@ -7,14 +8,18 @@ import {
   codeRemoteGraph,
   ENDPOINTS_FIXTURE,
   GO_FIXTURE,
+  GO_METHODS_FIXTURE,
   JVM_FIXTURE,
+  MAY_CALL_FIXTURE,
   NARROW_FIXTURE,
   RESOLVE_FIXTURE,
   RUST_FIXTURE,
   SCALA_CSHARP_FIXTURE,
+  SCIP_FIXTURE,
   SCRIPTS_FIXTURE,
   SELF_FIXTURE,
   TYPES_FIXTURE,
+  WORKSPACE_FIXTURE,
 } from "./conformance/ts_side.js";
 import { uniqueNs } from "./helpers.js";
 
@@ -43,7 +48,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       languages: unknown[];
     };
     expect(fromTs).toEqual(py("code", "kuzu", uniqueNs("conf_code_py")));
-    expect([fromTs.entities.length, fromTs.languages.length]).toEqual([204, 19]);
+    expect([fromTs.entities.length, fromTs.languages.length]).toEqual([205, 19]);
     expect([...new Set(fromTs.second.files.map((f) => f.status))]).toEqual(["unchanged"]);
   });
 
@@ -82,6 +87,14 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     },
   );
 
+  it.skipIf(!live.get("kuzu"))("kuzu: both languages link the packages of a monorepo alike", async () => {
+    const fromTs = (await ts("kuzu", uniqueNs("conf_workspace_ts"), (g) => codeGraph(g, WORKSPACE_FIXTURE))) as {
+      relations: [string, string, string, string, { resolution?: string }][];
+    };
+    expect(fromTs).toEqual(py("code_workspace", "kuzu", uniqueNs("conf_workspace_py")));
+    expect(fromTs.relations.filter((r) => r[4].resolution).length).toBe(23);
+  });
+
   it.skipIf(!live.get("kuzu"))("kuzu: both languages resolve receivers through declared types alike", async () => {
     const fromTs = (await ts("kuzu", uniqueNs("conf_types_ts"), (g) => codeGraph(g, TYPES_FIXTURE))) as {
       relations: [string, string, string, string, { resolution?: string }][];
@@ -107,6 +120,15 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     };
     expect(fromTs).toEqual(py("code_cpp", "kuzu", uniqueNs("conf_cpp_py")));
     expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(3);
+  });
+
+  it.skipIf(!live.get("kuzu"))("kuzu: both languages link possible calls alike", async () => {
+    const fromTs = (await ts("kuzu", uniqueNs("conf_may_call_ts"), (g) => codeGraph(g, MAY_CALL_FIXTURE))) as {
+      relations: [string, string, string, string, { resolution?: string }][];
+    };
+    expect(fromTs).toEqual(py("code_may_call", "kuzu", uniqueNs("conf_may_call_py")));
+    const found = fromTs.relations.filter((r) => r[2] === "MAY_CALL").map((r) => r[4].resolution);
+    expect(["event", "field"].map((how) => found.filter((one) => one === how).length)).toEqual([19, 18]);
   });
 
   it.skipIf(!live.get("kuzu"))(
@@ -152,6 +174,14 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(5);
   });
 
+  it.skipIf(!live.get("kuzu"))("kuzu: both languages link Go types to interfaces by their methods alike", async () => {
+    const fromTs = (await ts("kuzu", uniqueNs("conf_go_methods_ts"), (g) => codeGraph(g, GO_METHODS_FIXTURE))) as {
+      relations: [string, string, string, string, { resolution?: string }][];
+    };
+    expect(fromTs).toEqual(py("code_go_methods", "kuzu", uniqueNs("conf_go_methods_py")));
+    expect(fromTs.relations.filter((r) => r[4].resolution === "methods").length).toBe(19);
+  });
+
   it.skipIf(!live.get("kuzu"))(
     "kuzu: both languages resolve Rust crates, modules, and trait bounds alike",
     async () => {
@@ -162,6 +192,15 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(4);
     },
   );
+
+  it.skipIf(!live.get("kuzu"))("kuzu: both languages take the calls a SCIP index settles alike", async () => {
+    const scip = [join(SCIP_FIXTURE, "index.scip")];
+    const fromTs = (await ts("kuzu", uniqueNs("conf_scip_ts"), (g) => codeGraph(g, SCIP_FIXTURE, scip))) as {
+      relations: [string, string, string, string, { resolution?: string }][];
+    };
+    expect(fromTs).toEqual(py("code_scip", "kuzu", uniqueNs("conf_scip_py")));
+    expect(fromTs.relations.filter((r) => r[4].resolution === "scip").length).toBe(6);
+  });
 
   it.skipIf(!live.get("kuzu"))("kuzu: both languages type callbacks and destructured names alike", async () => {
     const fromTs = (await ts("kuzu", uniqueNs("conf_callbacks_ts"), (g) => codeGraph(g, CALLBACKS_FIXTURE))) as {

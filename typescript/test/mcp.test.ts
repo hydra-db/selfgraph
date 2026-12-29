@@ -22,7 +22,9 @@ import {
   close,
   compact,
   configure as configureServer,
+  INSTRUCTIONS,
   queryRefusal,
+  READ_ONLY_INSTRUCTIONS,
   runStdio,
   TOOLS,
 } from "../src/mcp.js";
@@ -40,12 +42,14 @@ const BYPASSES = [
 const READS = ["MATCH (n) RETURN n.set AS x;", "RETURN 1; MATCH (n) RETURN n"];
 
 const TOOL_NAMES =
-  `certify_relation check_answerable check_citations check_readiness code_impact correct_relation create_decision create_entity create_preference
-  create_relation delete_decision delete_entity delete_preference delete_relation draft_schema_from_tables end_relation entity_evidence entity_merges
+  `certify_relation check_answerable check_citations check_readiness code_endpoints code_impact code_unused correct_relation create_decision create_entity create_preference
+  create_relation delete_decision delete_entities delete_entity delete_preference delete_relation delete_relations draft_schema_from_tables end_relation entity_evidence entity_merges
   find_entities find_path forget_source get_decision get_entity get_preference get_relation get_schema get_source graph_diff index_code insert_facts insert_text
   list_decisions list_entities list_namespaces list_preferences list_relations list_sources maintenance_decay maintenance_dedupe_relations maintenance_duplicate_entities
   maintenance_migrate_attributes maintenance_prune maintenance_rename_type merge_entities neighbors preference_versions relation_evidence relation_versions retrieve retype_entity run_cypher search suggest_schema sync_folder uncertify_relation unmerge_entity
-  update_decision update_entity update_preference update_relation upsert_facts upsert_text use_namespace`.split(/\s+/);
+  update_decision update_entities update_entity update_preference update_relation update_relations upsert_facts upsert_text use_namespace`.split(
+    /\s+/,
+  );
 
 const uri = tempKuzu("selfgraph-mcp-");
 afterAll(close);
@@ -125,6 +129,17 @@ type InsertReply = {
   warning_hints?: Record<string, string>;
 };
 
+it("the extraction tier is known before the first write", async () => {
+  await configure({ namespace: uniqueNs("mcp_tier") });
+  expect(await mcpOk("check_readiness", {})).toMatchObject({ ready: false, tiers: { extraction: "regex" } });
+  expect(mcpTool("check_readiness").description).toContain("tiers.extraction is not llm");
+  const told =
+    "Before the first insert_text, read tiers.extraction from check_readiness; when it is not llm, pass facts on " +
+    "every insert_text.";
+  expect(INSTRUCTIONS.endsWith(told)).toBe(true);
+  expect(READ_ONLY_INSTRUCTIONS).not.toContain("insert_text");
+});
+
 it("use_namespace leaves the namespace of the worktree", async () => {
   const root = mkdtempSync(join(tmpdir(), "repo-"));
   mkdirSync(join(root, ".git"));
@@ -163,9 +178,10 @@ it("list_namespaces and use_namespace switch every tool to another graph on the 
   expect(await mcpOk("check_readiness", {})).toMatchObject({ namespace: second });
   const listed = await mcpOk<{ active: string; namespaces: { namespace: string }[] }>("list_namespaces", {});
   expect(listed.active).toBe(second);
+  const none = { relation_history: 0, preferences: 0, preference_history: 0, decisions: 0, sources: 0, passages: 0 };
   expect(listed.namespaces.filter((n) => [first, second].includes(n.namespace))).toEqual([
-    { namespace: first, entities: 2, relations: 1 },
-    { namespace: second, entities: 1, relations: 0 },
+    { namespace: first, entities: 2, relations: 1, ...none },
+    { namespace: second, entities: 1, relations: 0, ...none },
   ]);
   const closeStore = vi.spyOn(KuzuStore.prototype, "close");
   await close();
@@ -209,7 +225,7 @@ it("an empty namespace names one that differs only by case or separators", async
     similar: [held],
   });
   expect((await mcpOk<{ lint: unknown[] }>("check_readiness", {})).lint).toEqual([
-    { code: "similar_namespace", count: 1, sample: [held] },
+    { code: "similar_namespace", severity: "warning", count: 1, sample: [held] },
   ]);
   const empty = await mcpOk<{ reason: string; similar: string[] }>("retrieve", { query: "A" });
   expect([empty.reason, empty.similar]).toEqual(["empty_graph", [held]]);
@@ -225,7 +241,7 @@ it("insert_facts takes placeholders and list_entities filters on them", async ()
     entities: [{ type: "Company", name: "Acme" }],
     relations: [{ from_entity: "person:jane-doe", type: "WORKS_AT", to_entity: "company:acme" }],
   };
-  expect((await mcpError("insert_facts", { facts })).error).toContain("relation endpoint not found");
+  expect((await mcpError("insert_facts", { facts })).error).toContain("unknown references");
   const out = await mcpOk<{ warnings: { code: string }[] }>("insert_facts", { facts, placeholders: true });
   expect(out.warnings.map((w) => w.code)).toEqual(["placeholder_created"]);
   const listed = (placeholder: boolean) =>
@@ -257,7 +273,10 @@ it("graph_diff returns stored changes and validates the window", async () => {
     until: "2100-01-01",
   });
   expect(result.entities_created.map((e) => e.id)).toEqual(["person:ann"]);
-  expect(result.limitations).toEqual(["Entity edits are not visible.", "Event time corrections are not visible."]);
+  expect(result.limitations).toEqual([
+    "Entity edits other than property changes are not visible.",
+    "Event time corrections are not visible.",
+  ]);
   expect((await callTool("graph_diff", { since: "2100-01-01", until: "1900-01-01" })).isError).toBe(true);
   await mcpOk("create_entity", { name: "Anvil", type: "Tool" });
   const anvil = await mcpOk<{ entities_created: { id: string }[] }>("graph_diff", {
@@ -291,7 +310,18 @@ it("retrieve sends context and seed ids, and the subgraph only on request", asyn
     subgraph: { relations: { id: string }[] };
     context_records: unknown[];
   }>("retrieve", { ...args, include_subgraph: true });
-  expect(Object.keys(lean)).toEqual(["reason", "query", "strategy", "seeds", "context", "tiers", "hubs", "conflicts"]);
+  expect(Object.keys(lean)).toEqual([
+    "reason",
+    "query",
+    "strategy",
+    "seeds",
+    "context",
+    "tiers",
+    "hubs",
+    "conflicts",
+    "context_tokens",
+    "omitted_records",
+  ]);
   const { subgraph: _subgraph, context_records: _records, ...rest } = full;
   expect(lean).toEqual({ ...rest, seeds: full.seeds.map(({ id, score, matched }) => ({ id, score, matched })) });
   expect((lean.seeds as { matched: string[] }[]).map((s) => s.matched)).toEqual([["a"]]);
@@ -482,6 +512,8 @@ describe("MCP run_cypher guard", () => {
       const error = `run_cypher is read-only and refused ${refused}`;
       expect(await mcpError("run_cypher", { query })).toMatchObject({ error, code: "read_only_query" });
     }
+    const { error } = await mcpError("run_cypher", { query: "RETURN 'open" });
+    expect(error).toMatch(/^run_cypher is read-only and refuses .*: close the string/);
   });
 
   it("2019 returns 50 rows unless limit asks for more", async () => {
@@ -568,10 +600,10 @@ async function listedTools(tools: string): Promise<{ name: string; description?:
 }
 
 it.each([
-  ["core", 56_600],
-  ["write", 157_000],
-  ["admin", 170_800],
-  ["all", 200_500],
+  ["core", 59_600],
+  ["write", 165_500],
+  ["admin", 182_100],
+  ["all", 214_700],
 ])("2019 keeps the tool definitions small: %s", async (profile, most) => {
   const size = (await listedTools(profile)).reduce((sum, tool) => sum + JSON.stringify(tool).length, 0);
   expect(size).toBeLessThanOrEqual(most);
@@ -673,6 +705,34 @@ describe("MCP source tools", () => {
     const erased = await mcpOk<{ deleted_entities: number }>("forget_source", { source_id: "crm", mode: "erase" });
     expect(erased.deleted_entities).toBe(1);
     expect(await listed()).toEqual(["wiki"]);
+  });
+});
+
+describe("MCP bulk tools", () => {
+  it("update and delete several entities and relations", async () => {
+    await configure({ namespace: "bulk" });
+    await mcpOk("insert_facts", {
+      facts: {
+        entities: [
+          { name: "A", type: "T", id: "t:a" },
+          { name: "B", type: "T", id: "t:b" },
+        ],
+        relations: [{ id: "relation:ab", from_entity: "t:a", type: "KNOWS", to_entity: "t:b" }],
+      },
+    });
+    const updated = await mcpOk<Array<{ aliases: string[] }>>("update_entities", {
+      updates: [
+        { id: "t:a", aliases: ["Ay"] },
+        { id: "t:b", aliases: ["Bee"] },
+      ],
+    });
+    expect(updated.map((e) => e.aliases)).toEqual([["Ay"], ["Bee"]]);
+    const relations = await mcpOk<Array<{ properties: Record<string, unknown> }>>("update_relations", {
+      updates: [{ id: "relation:ab", set_properties: { since: 2020 } }],
+    });
+    expect(relations[0]!.properties.since).toBe(2020);
+    expect(await mcpOk("delete_relations", { ids: ["relation:ab"] })).toHaveProperty("deleted_relation_versions", 2);
+    expect(await mcpOk("delete_entities", { ids: ["t:a", "t:b", "t:zz"] })).toHaveProperty("deleted_entities", 2);
   });
 });
 
@@ -879,8 +939,9 @@ describe("MCP tools over Kuzu", () => {
     expect(listed.items[0]!.from_entity).toBe("person:ann");
     const bare = { from_entity: "Ann", type: "WORKS_AT", to_entity: "Acme" };
     expect((await mcpError("insert_facts", { facts: { relations: [bare] } })).error).toBe(
-      "relation endpoints not found (from='Ann', to='Acme'); endpoints must be entity ids ('type:name') or " +
-        "{type, name} objects naming an entity in these facts or already in the graph",
+      "unknown references (relations[0].from_entity='Ann', relations[0].to_entity='Acme'); entity references must " +
+        "be entity ids ('type:name') or {type, name} objects naming an entity in these facts or already in the graph, " +
+        "and placeholders stores a placeholder for each missing entity instead",
     );
   });
 
@@ -947,6 +1008,29 @@ describe("MCP tools over Kuzu", () => {
     expect(res.merges.map((m) => m.reason)).toEqual(["manual"]);
     const merges = await mcpOk<{ items: Array<{ id: string }> }>("entity_merges", { id: "company:acme" });
     expect(merges.items.map((m) => m.id)).toEqual([res.merges[0]!.id]);
+  });
+
+  it("previews merge_entities and retype_entity with dry_run and keeps a merge note and actor", async () => {
+    await configure({ namespace: "mcp_merge_dry" });
+    const entities = [
+      { type: "Company", name: "Acme" },
+      { type: "Company", name: "Acme Widgets" },
+    ];
+    await mcpOk("insert_facts", { facts: { entities }, resolver: "exact" });
+    const pair = { survivor_id: "company:acme", absorbed_id: "company:acme-widgets" };
+    await mcpOk("merge_entities", { ...pair, dry_run: true });
+    const moved = await mcpOk<{ entity: { id: string } }>("retype_entity", {
+      id: "company:acme-widgets",
+      type: "Firm",
+      dry_run: true,
+    });
+    expect(moved.entity.id).toBe("firm:acme-widgets");
+    expect((await mcpOk<{ items: unknown[] }>("entity_merges", { id: "company:acme" })).items).toEqual([]);
+    await mcpOk("merge_entities", { ...pair, note: "dup", actor: "ops" });
+    const merges = await mcpOk<{ items: Array<{ note: string; actor: string }> }>("entity_merges", {
+      id: "company:acme",
+    });
+    expect(merges.items.map((m) => [m.note, m.actor])).toEqual([["dup", "ops"]]);
   });
 
   it("maps event_time on every write tool, dates facts inserts, and clears decision and preference fields", async () => {
@@ -1040,7 +1124,11 @@ describe("MCP tools over Kuzu", () => {
     expect(sources.sort()).toEqual(["doc-2", "s1", "s2"]);
     const schema = { entities: [{ name: "Person" }] };
     const facts = { entities: [{ name: "X", type: "T" }] };
-    expect((await mcpError("insert_facts", { facts, schema, schema_mode: "strict" })).error).toContain("unknown type");
+    const message = "entity t:x has unknown type 'T'";
+    expect(await mcpError("insert_facts", { facts, schema, schema_mode: "strict" })).toMatchObject({
+      error: message,
+      violations: [{ code: "unknown_entity_type", message, item: "t:x", property: null, value: "T" }],
+    });
     const text = await mcpOk<{ warnings: Array<{ code: string }> }>("insert_text", {
       text: "Ann met Bob.",
       schema,
@@ -1295,6 +1383,7 @@ describe("MCP tools over Kuzu", () => {
     await client.connect(clientSide);
     try {
       expect(client.getInstructions()).toContain("check_answerable");
+      expect(client.getServerCapabilities()).toEqual({ tools: { listChanged: false } });
       const tools = (await client.listTools()).tools;
       expect(tools.map((t) => t.name).sort()).toEqual(TOOL_NAMES);
       expect(TOOLS.map((t) => t.name).sort()).toEqual(TOOL_NAMES);
@@ -1327,7 +1416,9 @@ describe("MCP tools over Kuzu", () => {
       expect(hints.sync_folder).toMatchObject({ destructiveHint: false, idempotentHint: true });
       expect(hints.list_namespaces).toMatchObject({ readOnlyHint: true });
       expect(hints.use_namespace).toMatchObject({ destructiveHint: false, idempotentHint: true });
-      expect(hints.insert_text).toMatchObject({ openWorldHint: false });
+      expect(hints.insert_text).toMatchObject({ openWorldHint: false, idempotentHint: false });
+      const insertText = tools.find((t) => t.name === "insert_text")!.description!;
+      expect([insertText.includes("It is not idempotent"), insertText.includes("Idempotent:")]).toEqual([true, false]);
       expect(tools.every((t) => t.annotations?.openWorldHint === false)).toBe(true);
       expect(hints.forget_source).toMatchObject({ destructiveHint: true, idempotentHint: false });
       expect(hints.get_source).toMatchObject({ readOnlyHint: true });
@@ -1386,6 +1477,29 @@ describe("MCP tools over Kuzu", () => {
       "invalid now: 'soon' is not an ISO 8601 date or time (e.g. 2024-01-02T03:04:05Z) or a relative time (e.g. 7d)",
     );
     expect(await mcpOk("get_entity", { id: "t:a" })).not.toBeNull();
+  });
+
+  it("refuses an empty table list in draft_schema_from_tables", async () => {
+    await configure({ namespace: uniqueNs("mcp_tables") });
+    const failure = (await mcpError("draft_schema_from_tables", { tables: [] })) as Record<string, unknown>;
+    expect([failure.error, failure.field, failure.code]).toEqual([
+      "tables cannot be empty",
+      "tables",
+      "invalid_argument",
+    ]);
+  });
+
+  it("returns the lowest decay scores and counts unless full_result", async () => {
+    await configure({ namespace: uniqueNs("mcp_decay") });
+    const entities = Array.from({ length: 60 }, (_, i) => ({ type: "Thing", name: `Item ${i}` }));
+    await mcpOk("insert_facts", { facts: { entities } });
+    type Decay = { entities: Record<string, number>; counts?: Record<string, number>; truncated?: boolean };
+    const decay = await mcpOk<Decay>("maintenance_decay", {});
+    const scores = Object.values(decay.entities);
+    expect([scores.length, decay.counts, decay.truncated]).toEqual([50, { entities: 60, relations: 0 }, true]);
+    expect(scores).toEqual([...scores].sort((a, b) => a - b));
+    const full = await mcpOk<Decay>("maintenance_decay", { full_result: true });
+    expect([Object.keys(full.entities).length, full.counts]).toEqual([60, undefined]);
   });
 
   it("reads one entity or relation as of a time", async () => {

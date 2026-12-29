@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { beforeAll, expect, it } from "vitest";
 
 import { SelfGraph, ValidationError } from "../src/index.js";
+import { L_SCHEMA } from "../src/labels.js";
 import { asSchema, type Schema } from "../src/schema.js";
 import { buildCli, captureLog, KUZU_SPEC, runCli, tempDir, uniqueNs } from "./helpers.js";
 
@@ -61,13 +62,27 @@ it("a different schema warns and replaces the stored one on write", async () => 
   const { result: other, logged } = await captureLog(() => open(ns, OTHER));
   await using _other = other;
   expect(logged).toContain(
-    `warning: namespace '${ns}' stores a different schema; this graph uses the one passed and stores it on its next write`,
+    `warning: namespace '${ns}' stores a different schema (entity types added ['City']; entity type 'Company': fields changed ['aliases']; relation types removed ['WORKS_AT']); this graph uses the one passed and stores it on its next write`,
   );
   await using before = await open(ns);
   expect(before.schema).toEqual(asSchema(SCHEMA));
   await other.entities.create("Paris", "City");
   await using after = await open(ns);
   expect(after.schema).toEqual(other.schema);
+});
+
+it("a passed schema replaces a stored one that is no longer valid", async () => {
+  const ns = uniqueNs("stored_schema");
+  await using g = await open(ns, SCHEMA);
+  await g.entities.create("Ann", "Person");
+  const invalid = JSON.stringify({ entities: [{ name: "Person", synonyms: ["the"] }] });
+  await g.store.upsertNode(ns, L_SCHEMA, L_SCHEMA, { id: L_SCHEMA, schema_json: invalid });
+  await expect(open(ns)).rejects.toThrow("invalid schema");
+  await using fixed = await open(ns, SCHEMA);
+  expect((await fixed.entities.list()).items.map((e) => e.id)).toEqual(["person:ann"]);
+  await fixed.entities.create("Bob", "Person");
+  await using after = await open(ns);
+  expect(after.schema).toEqual(fixed.schema);
 });
 
 it("an older schema version never replaces a newer stored one", async () => {

@@ -1,4 +1,6 @@
 import type { CodeNotice } from "../models.js";
+import type { GoFile } from "./go.js";
+import type { Emitters, Pointers } from "./possible.js";
 
 export interface Span {
   start: number;
@@ -20,6 +22,8 @@ export interface Declaration {
   excerpt: string;
   stub: boolean;
   exported?: boolean;
+  visible: boolean;
+  bodyless?: boolean;
   id: string;
 }
 
@@ -32,13 +36,14 @@ export interface ModuleRef {
   id: string;
 }
 
-interface CallSite {
+export interface CallSite {
   callee: string;
   caller: number | null;
   span: Span;
   excerpt: string;
   id: string;
   args: number;
+  label?: string;
 }
 
 export interface Binding {
@@ -98,6 +103,8 @@ export interface FileModel {
   requests: Request[];
   references?: Reference[];
   notices: CodeNotice[];
+  go?: GoFile;
+  possible?: Emitters | Pointers;
   id: string;
 }
 

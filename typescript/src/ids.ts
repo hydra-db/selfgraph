@@ -1,7 +1,7 @@
 import { blake2b } from "@noble/hashes/blake2.js";
 import { bytesToHex, concatBytes } from "@noble/hashes/utils.js";
 
-import { ValidationError } from "./errors.js";
+import { FIND_HINT, ValidationError } from "./errors.js";
 import { casefold } from "./internal/casefold.js";
 import { FORMAT_CLASS, MARK_CLASS } from "./internal/marks.js";
 import { cpLen, PY_WS_CLASS, pyCollapseWs, pyRepr, pySplit, pyStrip, utf8 } from "./internal/py.js";
@@ -62,6 +62,9 @@ const ALNUM = new RegExp(`[${ALNUM_CLASS}]`, "u");
 const APOSTROPHE = new RegExp(`(?<=[${WORD_CLASS}${MARK_CLASS}])['\u2019](?=[${WORD_CLASS}])`, "gu");
 const HIDDEN = /[\u00ad\u200b\u2060\u3164\ufeff\uffa0]|\u17b4|\u17b5/gu;
 export const TRADE_MARKS = /[\u00a9\u00ae\u2120\u2122]/gu;
+const HAN_KANA =
+  "\u3005\u3007\u3021-\u3029\u3038-\u303b\u3041-\u30ff\u31f0-\u31ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u{20000}-\u{323af}";
+const HAN_KANA_GAP = new RegExp(`(?<=[${HAN_KANA}])[${PY_WS_CLASS}]+(?=[${HAN_KANA}])`, "gu");
 const NON_IDENT = new RegExp(`[^${WORD_CLASS}${MARK_CLASS}]+`, "gu");
 const DOTTED = new RegExp(
   `(?:(?<![${WORD_CLASS}${MARK_CLASS}])(?<![a-z]\\.)|(?<=[${WORD_CLASS}${MARK_CLASS}][a-z]\\.))(?:[a-z]\\.)+[a-z]\\.?$`,
@@ -179,6 +182,39 @@ export function normalizeText(value: string): string {
   return value.normalize("NFC");
 }
 
+const MAX_ID_BYTES = 1024;
+
+/**
+ * Reject an id whose UTF-8 encoding exceeds the storable id size.
+ *
+ * @param kind (string): the object kind, for the message.
+ * @param oid (string): the id.
+ */
+export function requireIdSize(kind: string, oid: string): void {
+  const size = utf8(oid).length;
+  if (size > MAX_ID_BYTES) {
+    throw new ValidationError(`${kind} id is too long (${size} bytes); keep ids under ${MAX_ID_BYTES} bytes`);
+  }
+}
+
+/**
+ * Check the rules a new namespace follows: no invisible character, NFC form, and at most 1024 bytes.
+ *
+ * @param value (string): a namespace that passed requireNamespace.
+ * @return (string | null): why a new namespace cannot have this name, or null when it can.
+ */
+export function namespaceProblem(value: string): string | null {
+  if (value.search(FORMAT) >= 0 || value.search(HIDDEN) >= 0) {
+    return `namespace ${pyRepr(value)} holds an invisible character; remove it`;
+  }
+  if (normalizeText(value) !== value) {
+    return `namespace ${pyRepr(value)} is not in Unicode NFC form, so it would differ from the same text in NFC; use NFC`;
+  }
+  const size = utf8(value).length;
+  if (size > MAX_ID_BYTES) return `namespace is too long (${size} bytes); keep namespaces under ${MAX_ID_BYTES} bytes`;
+  return null;
+}
+
 /**
  * Drop the invisible characters that never change how a name reads, then NFC-normalize and strip it.
  *
@@ -289,13 +325,15 @@ function cutLegalSpa(name: string): string {
  *
  * @param type (string): the entity type, which scopes suffix and article stripping.
  * @param rawName (string): the raw entity name.
- * @return (string): the canonical hyphenated form; an apostrophe inside a word is dropped, so O'Reilly is oreilly, and a spelled word-leading dot stays one word with the word after it, so suffix stripping keeps .Co as dot-co.
+ * @return (string): the canonical hyphenated form; an apostrophe inside a word is dropped, so O'Reilly is oreilly, and a spelled word-leading dot stays one word with the word after it, so suffix stripping keeps .Co as dot-co. The Arabic tatweel, which only stretches a word, and spaces between Han or kana characters are dropped, so Japanese and Chinese names written with and without one share an id.
  */
 export function canonicalName(type: string, rawName: string): string {
   const name = rawName.replace(FORMAT, "");
   const org = isOrgType(type);
-  const stripped = pyStrip(name.replace(TRADE_MARKS, ""));
-  let folded = foldName(org ? cutLegalSpa(stripped) : stripped).replace(APOSTROPHE, "");
+  const stripped = pyStrip(name.replace(TRADE_MARKS, "").replaceAll("\u0640", ""));
+  let folded = foldName(org ? cutLegalSpa(stripped) : stripped)
+    .replace(APOSTROPHE, "")
+    .replace(HAN_KANA_GAP, "");
   if (org) folded = folded.replace(DOTTED, undotSuffix);
   let words: string[] = [];
   folded.split(LEADING_DOT).forEach((part, i) => {
@@ -357,7 +395,9 @@ export function canonicalId<T>(eid: T): T {
  */
 export function requireEntityShape(eid: string): void {
   const sep = eid.indexOf(":");
-  if (sep < 0) throw new ValidationError(`entity id must be 'type:name', e.g. 'person:jane', got ${pyRepr(eid)}`);
+  if (sep < 0) {
+    throw new ValidationError(`entity id must be 'type:name', e.g. 'person:jane', got ${pyRepr(eid)}; ${FIND_HINT}`);
+  }
   if (!pyStrip(eid.slice(0, sep)) || !pyStrip(eid.slice(sep + 1))) {
     throw new ValidationError(`entity id must be 'type:name' with a non-empty prefix and name, got ${pyRepr(eid)}`);
   }
@@ -391,7 +431,9 @@ export function normalizeRelType(type: string): string {
       upper(pyStrip(lower(split).replace(NON_IDENT, "_"), "_")).replace(DIGIT_LETTER, "_"),
     );
     if (!normalized) {
-      throw new ValidationError("relation type cannot be empty; use a verb phrase, e.g. 'works at' or 'WORKS_AT'");
+      throw new ValidationError("relation type cannot be empty; use a verb phrase, e.g. 'works at' or 'WORKS_AT'", {
+        field: "type",
+      });
     }
     return normalized;
   });
@@ -491,9 +533,19 @@ export function sourceVersionId(sourceId: string, contentHashHex: string): strin
  * @return (string): the source version id.
  */
 export function textVersionId(sourceId: string, text: string, sizes: [number, number] | null = null): string {
-  let digest = contentHash(utf8(text));
-  if (sizes !== null) digest = contentHash(utf8(`${digest}:${sizes[0]}:${sizes[1]}`));
-  return sourceVersionId(sourceId, digest);
+  return sourceVersionId(sourceId, textDigest(text, sizes));
+}
+
+/**
+ * The digest of a source text that textVersionId builds a version id from, the same for every source.
+ *
+ * @param text (string): the source text.
+ * @param sizes ([number, number] | null): the chunk size and overlap from chunkSizes, or null for the defaults.
+ * @return (string): the digest.
+ */
+export function textDigest(text: string, sizes: [number, number] | null = null): string {
+  const digest = contentHash(utf8(text));
+  return sizes === null ? digest : contentHash(utf8(`${digest}:${sizes[0]}:${sizes[1]}`));
 }
 
 /**

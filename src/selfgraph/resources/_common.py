@@ -7,12 +7,14 @@ import json
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
+from .._execution import _store_call
 from .._ops import _require_int
 from .._telemetry import counted
 from .._unicode import lower
 from ..errors import ValidationError
 from ..ids import _has_control, type_name
-from ..models import InsertWarning, Page
+from ..models import InsertWarning, Page, SchemaViolation
+from ..schema import unknown_type_hint
 
 if TYPE_CHECKING:
     from ..client import SelfGraph
@@ -35,6 +37,18 @@ async def paginate(list_fn: Callable[..., Awaitable[Page[T]]], **filters) -> Asy
         if page.next_cursor is None:
             return
         cursor = page.next_cursor
+
+
+async def count_of(items: AsyncIterator[Any]) -> int:
+    """Count the items an iteration yields, keeping none of them.
+
+    @param items (AsyncIterator[Any]): the items.
+    @return (int): how many there are.
+    """
+    n = 0
+    async for _ in items:
+        n += 1
+    return n
 
 
 _MAX_OFFSET = 2**31
@@ -164,22 +178,34 @@ class Resource:
             if not name.startswith("_") and inspect.iscoroutinefunction(fn):
                 setattr(cls, name, counted(f"{cls.__name__.lower()}.{name}")(fn))
 
-    def _type_warnings(self, kind: str, new: str, declared: bool, field: str) -> list[InsertWarning]:
+    async def _catalog(self) -> tuple[dict[str, int], dict[str, int]] | None:
+        """Read the store's count of each entity type and current relation type, when the store has a catalog read.
+
+        @return (tuple[dict[str, int], dict[str, int]] | None): the two counts by type, or None without a catalog read.
+        """
+        catalog = getattr(await self._c._reader(), "catalog", None)
+        return None if catalog is None else await catalog(self._c.namespace)
+
+    def _type_warnings(self, kind: str, new: str, declared: bool, field: str, item: str) -> list[InsertWarning]:
         """Check a new type against the schema: warn when it is not declared, or fail in strict mode.
 
         @param kind (str): "entity" or "relation".
         @param new (str): the new type.
         @param declared (bool): whether the schema declares it.
         @param field (str): the argument at fault in strict mode.
+        @param item (str): the entity id or the type that would change.
         @return (list[InsertWarning]): an unknown_entity_type or unknown_relation_type warning, or none.
         """
         if declared or self._c._schema_mode == "off":
             return []
-        message = f"{kind} type {new!r} is not in the schema"
+        message = f"{kind} type {new!r} is not in the schema{unknown_type_hint(kind, new, self._c.schema)}"
+        code = "unknown_entity_type" if kind == "entity" else "unknown_relation_type"
         if self._c._schema_mode == "strict":
-            raise ValidationError(message, code="schema_violation", field=field)
-        return [InsertWarning(code=f"unknown_{kind}_type", message=message)]
+            violation = SchemaViolation(code=code, message=message, item=item, value=new)
+            raise ValidationError(message, code="schema_violation", field=field, violations=[violation])
+        return [InsertWarning(code=code, message=message)]
 
+    @_store_call
     async def _page(
         self,
         op: Callable[..., Awaitable[list[T]]],

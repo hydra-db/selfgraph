@@ -1,9 +1,11 @@
 import { readFileSync } from "node:fs";
 import type { Language, Node, Parser, Query } from "web-tree-sitter";
+import { lowerBound } from "../chunking.js";
 import { packageRequire, runtimeImport } from "../internal/optional.js";
 import { comparePy, cpLen, PY_WS_CLASS, pyCollapseWs, pyStrip } from "../internal/py.js";
 import type { CodeNotice } from "../models.js";
 import { hasControl } from "../validate.js";
+import { readTypes } from "./go.js";
 import {
   type CallSpec,
   DATA,
@@ -14,7 +16,8 @@ import {
   type LanguageSpec,
   tables,
 } from "./languages.js";
-import type { Binding, FileModel, Request, Route, SourceFile, Span } from "./model.js";
+import type { Binding, Declaration, FileModel, Request, Route, SourceFile, Span } from "./model.js";
+import { readEmitters, readPointers } from "./possible.js";
 import { QUERIES } from "./queries.js";
 import { cleanType, shapeType } from "./resolve.js";
 
@@ -29,8 +32,10 @@ const EXTENDS = new RegExp(
 );
 const LIMITS = DATA.excerpts;
 const METHOD_OWNERS = new Set(DATA.method_owners);
+const EXPORTS = /^(?:module\.)?exports(?=$|[.[])/;
 const NAME_TYPES = ["identifier", "simple_identifier", "type_identifier", "word", "object_reference"];
 const DECLARATOR_NAMES = ["identifier", "field_identifier", "operator_name"];
+const DOTS = / ?(\?\.|\.|::|->) ?/g;
 const GENERICS = /<[^<>]*>/g;
 const TRAILING_WS = new RegExp(`[${PY_WS_CLASS}]+$`, "u");
 const QUOTES: Record<string, string> = { '"': '"', "'": "'", "`": "`", "<": ">" };
@@ -45,6 +50,7 @@ const VERB_PATH = /^([A-Z]+) +(\/.*)$/s;
 const ORIGIN = /^(?:[A-Za-z][A-Za-z0-9+.-]*:)?\/\/[^/?#]*/;
 const UNTIL_QUERY = /^[^?#]*/;
 const CLOSER = /(?<=[^\s{;])(?<!->)(?<!\*\/)[ \t](?=\})/g;
+const HOLDERS: Record<string, string> = { pair: "key", variable_declarator: "name", assignment_expression: "left" };
 const DIRECTIVE = /^[ \t]*#[ \t]*(if|ifdef|ifndef|elif|elifdef|elifndef|else|endif)(?![A-Za-z0-9_])/;
 const USING = /^using[ \t\r\n]+((?:[A-Za-z_][A-Za-z0-9_]*[ \t\r\n]*::[ \t\r\n]*)+([A-Za-z_][A-Za-z0-9_]*))[ \t\r\n]*;$/;
 const WS_RUN = new RegExp(`[${PY_WS_CLASS}]+`, "u");
@@ -127,16 +133,17 @@ function grammar(language: string): Promise<[Language, Query]> {
  * repository's.
  *
  * @param language (string): the language id.
+ * @param key ("queries" | "possible"): the resolution table's entry that lists them.
  * @return (Promise<Query | null>): the compiled query, or null when the language names none.
  */
-function resolutionQuery(language: string): Promise<Query | null> {
-  let loading = resolutionQueries.get(language);
+function resolutionQuery(language: string, key: "queries" | "possible" = "queries"): Promise<Query | null> {
+  let loading = resolutionQueries.get(`${key}:${language}`);
   if (loading === undefined) {
     loading = (async () => {
       const [lang] = await grammar(language);
       const { Query } = await runtime!;
       const sources: string[] = [];
-      for (const name of tables(language).resolve?.queries ?? []) {
+      for (const name of tables(language).resolve?.[key] ?? []) {
         const slash = name.indexOf("/");
         if (slash < 0) {
           sources.push(QUERIES[name]!);
@@ -149,7 +156,7 @@ function resolutionQuery(language: string): Promise<Query | null> {
       }
       return sources.length ? new Query(lang, sources.join("\n")) : null;
     })();
-    resolutionQueries.set(language, loading);
+    resolutionQueries.set(`${key}:${language}`, loading);
   }
   return loading;
 }
@@ -403,6 +410,45 @@ function ownerType(language: string, node: Node, text: Text): string | null {
 }
 
 /**
+ * The text of a name on one line, without its comments and the space around its dots.
+ *
+ * @param node (Node): the name's node, such as a member expression.
+ * @param text (Text): the file text.
+ * @return (string): the name.
+ */
+function spelled(node: Node, text: Text): string {
+  let name = text.node(node);
+  const comments = node.descendantsOfType("comment").filter((found) => found !== null);
+  for (const found of comments.reverse()) {
+    const start = found.startIndex - node.startIndex;
+    name = `${name.slice(0, start)} ${name.slice(start + found.endIndex - found.startIndex)}`;
+  }
+  return name.replace(/[ \t\r\n\f\v]*(\??\.)[ \t\r\n\f\v]*/g, "$1").replace(/[ \t\r\n\f\v]+/g, " ");
+}
+
+/**
+ * The dotted name of the variable, assignment, or keys that hold the object literal a method is written in.
+ *
+ * @param node (Node): the method node.
+ * @param text (Text): the file text.
+ * @return (string): the name, such as "a" for const a = { act() {} }, or "" when nothing names the object.
+ */
+function holder(node: Node, text: Text): string {
+  const parts: string[] = [];
+  let current = node.parent;
+  while (current !== null && current.type === "object" && current.parent !== null) {
+    const held = current.parent;
+    const field = HOLDERS[held.type];
+    const key = field !== undefined ? held.childForFieldName(field) : null;
+    if (key === null) return "";
+    parts.push(spelled(key, text));
+    if (held.type !== "pair") return parts.reverse().join(".");
+    current = held.parent;
+  }
+  return "";
+}
+
+/**
  * Follow a definition's head, such as Julia's f(x) in f(x) = x, through its wrappers to the node that names it.
  *
  * @param t (LanguageSpec): the language tables.
@@ -445,6 +491,11 @@ function declaration(t: LanguageSpec, node: Node, text: Text): [string, string, 
   const found: DeclarationSpec | undefined = own(t.declarations, node.type);
   if (found === undefined) return null;
   const spec = typeof found === "string" ? { kind: found } : found;
+  let outer: Node | null = node;
+  for (const within of spec.within ?? []) {
+    outer = outer.parent;
+    if (outer === null || outer.type !== within) return null;
+  }
   if (spec.requires !== undefined && node.childForFieldName(spec.requires) === null) return null;
   let kind: string | undefined = spec.kind;
   if (spec.field !== undefined) {
@@ -475,6 +526,140 @@ function declaration(t: LanguageSpec, node: Node, text: Text): [string, string, 
 }
 
 /**
+ * Read the names a Python file lists in __all__.
+ *
+ * @param list (string): the pattern of the list's name.
+ * @param root (Node): the file's root node.
+ * @param text (Text): the file text.
+ * @return (Set<string> | null): the names, or null when the file has no list or one that is not all string literals.
+ */
+function listedNames(list: string, root: Node, text: Text): Set<string> | null {
+  const matcher = new RegExp(`^${list}`);
+  let names: Set<string> | null = null;
+  for (const statement of namedChildren(root)) {
+    if (statement.type !== "expression_statement" || !matcher.test(text.node(statement))) continue;
+    const change = namedChildren(statement)[0]!;
+    const held = change.childForFieldName("right");
+    const items = held === null ? [] : namedChildren(held).filter((c) => c.type !== "comment");
+    if (held === null || !["list", "tuple"].includes(held.type) || items.some((c) => c.type !== "string")) return null;
+    if (names === null || change.type === "assignment") names = new Set();
+    for (const item of items)
+      names.add(
+        text
+          .node(item)
+          .replace(/^["']+/, "")
+          .replace(/["']+$/, ""),
+      );
+  }
+  return names;
+}
+
+/**
+ * Read the names a file exports away from their declarations: Python's __all__, or export {a} and module.exports.
+ *
+ * @param t (LanguageSpec): the language tables, whose "exports" entry says what the language lists.
+ * @param root (Node): the file's root node.
+ * @param text (Text): the file text.
+ * @return (Set<string> | null): the names, or null when the file lists none.
+ */
+function listedExports(t: LanguageSpec, root: Node, text: Text): Set<string> | null {
+  if (t.exports?.list !== undefined) return listedNames(t.exports.list, root, text);
+  const names = new Set<string>();
+  for (const statement of t.exports?.statements ? namedChildren(root) : []) {
+    if (statement.type === "export_statement" && statement.childForFieldName("source") === null) {
+      for (const child of namedChildren(statement)) {
+        if (child.type === "identifier") names.add(text.node(child));
+        for (const spec of child.type === "export_clause" ? namedChildren(child) : []) {
+          const local = spec.childForFieldName("name");
+          if (local !== null) names.add(text.node(local));
+        }
+      }
+    } else if (statement.type === "expression_statement") {
+      let held: Node | null = namedChildren(statement)[0] ?? null;
+      let shared = false;
+      while (held?.type === "assignment_expression") {
+        shared ||= toExports(held, text);
+        held = held.childForFieldName("right");
+      }
+      if (!shared || held === null) continue;
+      const values = namedChildren(held).map((c) => c.childForFieldName("value") ?? c);
+      for (const c of held.type === "identifier" ? [held] : held.type === "object" ? values : []) {
+        if (["identifier", "shorthand_property_identifier"].includes(c.type)) names.add(text.node(c));
+      }
+    }
+  }
+  return names.size ? names : null;
+}
+
+/**
+ * Tell whether an assignment sets a CommonJS module's exports.
+ *
+ * @param node (Node): the assignment.
+ * @param text (Text): the file text.
+ * @return (boolean): true for module.exports, exports, or a member of either.
+ */
+function toExports(node: Node, text: Text): boolean {
+  const left = node.childForFieldName("left");
+  return left !== null && EXPORTS.test(text.node(left));
+}
+
+/**
+ * Tell whether a JavaScript declaration sits in an export statement or in a value assigned to module.exports.
+ *
+ * @param node (Node): the declaration node.
+ * @param text (Text): the file text.
+ * @return (boolean): true when the innermost block or the file exports it where it stands.
+ */
+function inExport(node: Node, text: Text): boolean {
+  let held: Node | null = node;
+  while (held !== null && held.type !== "statement_block") {
+    if (held.type === "export_statement") return true;
+    if (held.type === "assignment_expression" && toExports(held, text)) return true;
+    held = held.parent;
+  }
+  return false;
+}
+
+/**
+ * Tell whether code outside a declaration's file or package can use it by its language's rule, or it is a main.
+ *
+ * @param t (LanguageSpec): the language tables, whose "exports" entry holds the rule.
+ * @param node (Node): the declaration node.
+ * @param text (Text): the file text.
+ * @param named ([string, string]): the declaration's kind and plain name.
+ * @param owner (Declaration | null): the declaration it is nested in, or null.
+ * @param listed (Set<string> | null): the names the file exports in a list, from listedExports.
+ * @return (boolean): true when it is exported.
+ */
+function isExported(
+  t: LanguageSpec,
+  node: Node,
+  text: Text,
+  named: [string, string],
+  owner: Declaration | null,
+  listed: Set<string> | null,
+): boolean {
+  const rule = t.exports ?? {};
+  const [kind, name] = named;
+  if (owner?.kind === "function" || owner?.kind === "method") return false;
+  if (rule.entry !== undefined && new RegExp(rule.entry).test(name)) return true;
+  const member = owner !== null && METHOD_OWNERS.has(owner.kind);
+  if (member && !owner.visible) return false;
+  const parts = children(node).flatMap((child) => [child, ...(child.type === "modifiers" ? children(child) : [])]);
+  const words = parts.map((p) => text.text.slice(p.startIndex, Math.min(p.endIndex, p.startIndex + 32)));
+  const has = (pattern: string | undefined) => {
+    const matcher = pattern === undefined ? null : new RegExp(pattern);
+    return matcher !== null && words.some((word) => matcher.test(word));
+  };
+  if (has(rule.hides) || (kind === "function" && has(rule.local))) return false;
+  if (rule.statements) return member || inExport(node, text) || (owner === null && listed?.has(name) === true);
+  if (!member && rule.list !== undefined && listed !== null) return listed.has(name);
+  if (rule.upper) return /^\p{Lu}/u.test(name);
+  if (rule.names !== undefined) return new RegExp(rule.names).test(name);
+  return rule.needs === undefined || owner?.kind === "interface" || has(rule.needs);
+}
+
+/**
  * Whether a declaration carries a decorator that marks it a stub, such as Python's @overload.
  *
  * @param t (LanguageSpec): the language tables.
@@ -492,40 +677,127 @@ function isStub(t: LanguageSpec, node: Node, text: Text): boolean {
 }
 
 /**
+ * The child of a call node that names what it calls; what follows it in the call is arguments.
+ *
+ * @param spec (CallSpec | null): the call table entry, null for the general rule.
+ * @param node (Node): the call node.
+ * @return (Node | null): the child, or null when the node has none.
+ */
+function calledPart(spec: CallSpec | null, node: Node): Node | null {
+  if (spec?.field !== undefined) return node.childForFieldName(spec.field);
+  for (const field of ["function", "method", "target", "name"]) {
+    const target = node.childForFieldName(field);
+    if (target !== null) return target;
+  }
+  return namedChildren(node)[0] ?? null;
+}
+
+/** Reads a call's label: its callee without the arguments and comments of the calls it is chained on. */
+class Labels {
+  private readonly cuts = new Map<number, [number, string]>();
+  private readonly starts: number[];
+  private readonly ends = new Map<number, number>();
+  private readonly calls: number[];
+  private chained = false;
+
+  /**
+   * Collect where the file's calls are and what the label of a chained call leaves out: each call's arguments, and the
+   * comments before them.
+   *
+   * @param t (LanguageSpec): the language tables.
+   * @param calls (Iterable<Node>): the file's call nodes.
+   * @param text (Text): the file text.
+   */
+  constructor(
+    t: LanguageSpec,
+    calls: Iterable<Node>,
+    private readonly text: Text,
+  ) {
+    for (const call of calls) {
+      this.ends.set(call.startIndex, Math.min(call.endIndex, this.ends.get(call.startIndex) ?? call.endIndex));
+      const part = calledPart(own(t.calls, call.type) ?? null, call);
+      if (part === null) continue;
+      if (part.endIndex < call.endIndex) this.cuts.set(part.endIndex, [call.endIndex, "()"]);
+      const head = text.text.slice(call.startIndex, part.endIndex);
+      if (!["//", "/*", "#", "--"].some((mark) => head.includes(mark))) continue;
+      const stack = children(call).filter((c) => c.startIndex < part.endIndex);
+      for (let child = stack.pop(); child !== undefined; child = stack.pop()) {
+        if (child.type.endsWith("comment")) this.cuts.set(child.startIndex, [child.endIndex, ""]);
+        else if (own(t.calls, child.type) === undefined) for (const c of children(child)) stack.push(c);
+      }
+    }
+    this.starts = [...this.cuts.keys()].sort((a, b) => a - b);
+    this.calls = [...this.ends.keys()].sort((a, b) => a - b);
+  }
+
+  /**
+   * The start of the text a node covers, long enough for a label, with each cut left out.
+   *
+   * @param node (Node): the node.
+   * @return (string): the text, "()" in place of a call's arguments; chained is set when it holds a call.
+   */
+  private readonly read = (node: Node): string => {
+    let out = "";
+    let at = node.startIndex;
+    let i = lowerBound(this.starts, at);
+    const first = lowerBound(this.calls, at);
+    const held = this.calls.slice(first, first + 2);
+    if (held.some((start) => start < node.endIndex && this.ends.get(start)! <= node.endIndex)) this.chained = true;
+    while (at < node.endIndex && out.length <= 4 * LIMITS.callee) {
+      while (i < this.starts.length && this.starts[i]! < at) i += 1;
+      const cut = Math.min(this.starts[i] ?? node.endIndex, node.endIndex);
+      const [end, shown] = cut < node.endIndex ? this.cuts.get(cut)! : [node.endIndex, ""];
+      out += pyCollapseWs(this.text.text.slice(at, cut), " ") + shown;
+      at = end;
+    }
+    return out;
+  };
+
+  /**
+   * The label of a call: its callee, without the arguments and comments of the calls it is chained on.
+   *
+   * @param spec (CallSpec | null): the call table entry, null for the general rule.
+   * @param node (Node): the call node.
+   * @return (string): the label, or "" when the callee holds no other call.
+   */
+  of(spec: CallSpec | null, node: Node): string {
+    this.chained = false;
+    const label = pyStrip(pyCollapseWs(callee(spec, node, this.text, this.read), " ")).replace(DOTS, "$1");
+    return this.chained ? head(label, LIMITS.callee) : "";
+  }
+}
+
+/**
  * The callee expression of a call node as written, or "" when the node is not a call to report.
  *
  * @param spec (CallSpec | null): the call table entry, null for the general rule.
  * @param node (Node): the call node.
  * @param text (Text): the file text.
+ * @param read ((node: Node) => string): reads the text of a node for the result, text.node by default.
  * @return (string): the callee text.
  */
-function callee(spec: CallSpec | null, node: Node, text: Text): string {
+function callee(spec: CallSpec | null, node: Node, text: Text, read = (n: Node): string => text.node(n)): string {
   if (spec !== null && spec.field !== undefined) {
     const target = node.childForFieldName(spec.field);
     if (target === null || (spec.types !== undefined && !spec.types.includes(target.type))) return "";
     const name = text.node(target);
     const capitalized = spec.capitalized || (spec.element && target.type === "identifier");
-    return capitalized && !/^[A-Z]/.test(lastSegment(name)) ? "" : name;
+    return capitalized && !/^[A-Z]/.test(lastSegment(name)) ? "" : read(target);
   }
   if (spec !== null && spec.until !== undefined) {
     const mark = firstOf(node, [spec.until]);
     return mark !== null ? text.text.slice(node.startIndex, mark.endIndex) : "";
   }
-  let target: Node | null = null;
-  for (const field of ["function", "method", "target", "name"]) {
-    target = node.childForFieldName(field);
-    if (target !== null) break;
-  }
-  target ??= namedChildren(node)[0] ?? null;
+  let target = calledPart(null, node);
   if (target === null || (spec?.types !== undefined && !spec.types.includes(target.type))) return "";
   if (spec?.prefix?.includes(target.type)) target = target.childForFieldName("argument") ?? target;
-  let name = text.node(target);
+  let name = read(target);
   const receiver =
     node.childForFieldName("receiver") ?? node.childForFieldName("object") ?? node.childForFieldName("scope");
   const method = node.childForFieldName("method") ?? node.childForFieldName("name");
   if (receiver !== null && method !== null && target.startIndex === method.startIndex) {
     const owner = text.node(receiver);
-    if (owner && (!owner.includes("\n") || spec?.chains)) name = `${owner}.${text.node(method)}`;
+    if (owner && (!owner.includes("\n") || spec?.chains)) name = `${read(receiver)}.${read(method)}`;
   }
   if (spec?.prefix?.length) name = name.replace(/^[!+\-~]+/, "");
   const parent = node.parent;
@@ -622,6 +894,29 @@ function moduleName(directory: string, spec: string, relative: boolean): string 
     return normpath(`${directory}/${"../".repeat(dots - 1)}${rest}`);
   }
   return normpath(`${directory}/${spec}`);
+}
+
+/**
+ * Spell out each path a grouped import names, such as a::b and a::c for Rust's use a::{b, c}.
+ *
+ * @param node (Node): the specifier node.
+ * @param text (Text): the file text.
+ * @param head (string): the paths of the groups it is nested in, each followed by "::".
+ * @return (string[]): the paths, in order.
+ */
+function listed(node: Node, text: Text, head = ""): string[] {
+  const named = node.type === "use_as_clause" ? (node.childForFieldName("path") ?? node) : node;
+  if (named.type === "self" && head) return [head.slice(0, -2)];
+  if (named.type === "scoped_use_list" || named.type === "use_list") {
+    const path = named.childForFieldName("path");
+    const group = named.type === "scoped_use_list" ? named.childForFieldName("list") : named;
+    const inner = head + (path !== null ? `${text.node(path)}::` : "");
+    if (group !== null) {
+      const items = namedChildren(group).filter((child) => !child.type.endsWith("comment"));
+      return items.flatMap((child) => listed(child, text, inner));
+    }
+  }
+  return [head + text.node(named)];
 }
 
 /**
@@ -1744,6 +2039,11 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
     const directory = dirname(source.path);
     const relative = t.relative !== undefined ? new RegExp(t.relative, "u") : null;
     const require = t.require;
+    const labels = new Labels(
+      t,
+      ordered.filter(([, kinds]) => kinds.has("call")).map(([node]) => node),
+      text,
+    );
     const module = (raw: string, rel: boolean, node: Node): boolean => {
       const spec = specifier(raw);
       if (spec) {
@@ -1758,8 +2058,10 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
       }
       return spec !== "";
     };
+    const exportList = listedExports(t, root, text);
     const stack: [number, number][] = [];
     const heads = new Set<number>();
+    const specs: [Node, number][] = [];
     for (const [node, kinds] of ordered) {
       while (stack.length && stack[stack.length - 1]![1] <= node.startIndex) stack.pop();
       const parent = stack.length ? stack[stack.length - 1]![0] : null;
@@ -1771,7 +2073,8 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
         const owner = parent !== null && name ? model.declarations[parent]! : null;
         const typed = kind === "function" || kind === "method" || ["c", "cpp", "rust"].includes(source.language);
         const owned = name && typed ? ownerType(source.language, node, text) : null;
-        const prefix = [owner !== null ? owner.qualified : "", owned ?? ""].filter((part) => part).join(".");
+        const held = name && node.type === "method_definition" ? holder(node, text) : "";
+        const prefix = [owner !== null ? owner.qualified : "", held, owned ?? ""].filter((part) => part).join(".");
         if (name && hasControl(prefix + name)) {
           const line = node.startPosition.row + 1;
           const message = `line ${line} declares a name with a control character; the declaration is skipped`;
@@ -1792,8 +2095,11 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
             excerpt: head(body, LIMITS.declaration),
             stub: isStub(t, node, text),
             exported: typeof spec === "object" && spec.patterns !== undefined,
+            visible: isExported(t, node, text, [kind, name], owner, exportList),
+            bodyless: node.type.endsWith("_signature"),
             id: "",
           });
+          specs.push([node, model.declarations.length - 1]);
           if (kind === "class") {
             const mapping = tableMapping(source.language, node, text, name, model.declarations.length - 1);
             if (mapping !== null) model.bindings.push(mapping);
@@ -1822,17 +2128,25 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
           excerpt: head(text.node(node), LIMITS.call),
           id: "",
           args: arity(t, node),
+          label: labels.of(own(t.calls, node.type) ?? null, node),
         });
       }
       if (kinds.has("import")) {
         const rule = own(t.imports, node.type)!;
         const raws = rule.rest
           ? [text.text.slice(children(node)[0]!.endIndex, node.endIndex).replace(/;+$/, "")]
-          : importNodes(rule, node).map((named) => text.node(named));
+          : importNodes(rule, node).flatMap((named) => listed(named, text));
         for (const raw of raws) module(raw, relative?.test(pyStrip(raw)) === true, node);
       }
     }
     await resolution(source.language, t, root, text, model);
+    if (source.language === "go") model.go = readTypes(root, specs, source.path, (node) => text.node(node));
+    const possible = await resolutionQuery(source.language, "possible");
+    if (possible !== null) {
+      model.possible = t.preprocessor
+        ? readPointers(possible, root, text, t.id === "cpp")
+        : readEmitters(possible, root, text, literal);
+    }
     return model;
   } finally {
     tree?.delete();

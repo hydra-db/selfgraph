@@ -8,7 +8,7 @@ import pytest
 from helpers import AB_FACTS, extracting_llm, make_store, new_graph, run, unique_ns
 
 from selfgraph import Schema, SelfGraph, SQLiteStore, StoreError, SyncSelfGraph, ValidationError
-from selfgraph.errors import CLOSED_MESSAGE, CLOSED_WRITE_MESSAGE
+from selfgraph.errors import CLOSED_MESSAGE, CLOSED_READ_MESSAGE, CLOSED_WRITE_MESSAGE
 
 
 def test_namespaces_lists_each_graph_with_counts():
@@ -26,6 +26,21 @@ def test_namespaces_lists_each_graph_with_counts():
     assert names == sorted(names)
     with SyncSelfGraph(store=make_store(), namespace=b.namespace) as sync:
         assert b.namespace in [n.namespace for n in sync.namespaces()]
+
+
+def test_namespaces_count_what_each_namespace_holds_by_kind():
+    store = make_store()
+    a, b = (SelfGraph(store=store, namespace=unique_ns(f"kinds-{x}")) for x in "ab")
+    run(a.insert.text("plain words only", source_id="note"))
+    run(b.insert.facts(AB_FACTS))
+    run(b.relations.update("relation:ab", set_properties={"w": 1}))
+    run(b.preferences.create("t:a", "likes", "t:b"))
+    run(b.decisions.create("Only a decision"))
+    listed = {n.namespace: n.model_dump(exclude={"namespace"}) for n in run(a.namespaces())}
+    kinds = ("entities", "relations", "relation_history", "preferences", "preference_history", "decisions")
+    assert listed[a.namespace] == {**dict.fromkeys(kinds, 0), "sources": 1, "passages": 1}
+    assert listed[b.namespace] == {**listed[b.namespace], "relations": 1, "preferences": 1, "decisions": 1}
+    assert listed[b.namespace]["sources"] == 0
 
 
 def test_namespaces_isolate_reads_and_writes():
@@ -221,6 +236,132 @@ def test_close_past_the_wait_fails_the_write_as_graph_closed(monkeypatch):
     run(body())
 
 
+def test_close_waits_for_a_running_read():
+    g = new_graph(namespace=unique_ns("close-read"))
+
+    async def body():
+        await g.insert.facts(AB_FACTS)
+        entered, gate = _held(g.store, "get_node")
+        return await _close_while_held(g.entities.get("t:a"), entered, gate, g)
+
+    assert run(body()).name == "A"
+
+
+@pytest.mark.parametrize(
+    ("call", "found"),
+    [
+        (lambda g: g.entities.get_many(["t:a"]), 1),
+        (lambda g: g.entities.count(), 2),
+        (lambda g: g.relations.count(), 1),
+    ],
+)
+def test_close_waits_for_a_running_count_or_get_many(call, found):
+    g = new_graph(namespace=unique_ns("close-count"))
+
+    async def body():
+        await g.insert.facts(AB_FACTS)
+        entered, gate = _held(g, "_reader")
+        return await _close_while_held(call(g), entered, gate, g)
+
+    got = run(body())
+    assert (got if isinstance(got, int) else len(got)) == found
+
+
+@pytest.mark.parametrize("kind", ["relations", "preferences"])
+def test_close_waits_for_a_listing_still_reading_its_schedule(kind):
+    g = new_graph(namespace=unique_ns("close-list"))
+
+    async def body():
+        await g.insert.facts(AB_FACTS)
+        entered, gate = _held(g, "_read_at")
+        return await _close_while_held(getattr(g, kind).list(), entered, gate, g)
+
+    assert len(run(body()).items) == (kind == "relations")
+
+
+@pytest.mark.parametrize("name", ["facts", "sync"])
+def test_close_waits_for_an_insert_still_preparing(monkeypatch, name):
+    import threading
+
+    from selfgraph import insert as module
+
+    g = new_graph(namespace=unique_ns("close-prepare"), extraction="regex")
+    preparing, go = threading.Event(), threading.Event()
+    build, check = g._build_extractor, module.as_input
+
+    async def slow_build(*args, **kwargs):
+        preparing.set()
+        while not go.is_set():
+            await asyncio.sleep(0.01)
+        return await build(*args, **kwargs)
+
+    def slow_check(model, value, what):
+        if value is not None:
+            preparing.set()
+            go.wait(10)
+        return check(model, value, what)
+
+    async def body():
+        await g.initialize()
+        if name == "facts":
+            monkeypatch.setattr(module, "as_input", slow_check)
+            write = asyncio.create_task(g.insert.facts(AB_FACTS))
+        else:
+            monkeypatch.setattr(g, "_build_extractor", slow_build)
+            write = asyncio.create_task(g.insert.sync({"note": "Ann works at Acme."}))
+        while not preparing.is_set():
+            await asyncio.sleep(0.01)
+        closing = asyncio.create_task(g.close())
+        await asyncio.sleep(0.05)
+        assert not closing.done()
+        go.set()
+        await closing
+        return await write
+
+    assert run(body())
+
+
+@pytest.mark.parametrize(
+    ("call", "bad", "good"),
+    [
+        ("retrieve", {"query": "Ann", "as_of": "nope"}, {"query": "Ann"}),
+        ("relations.list", {"as_of": "nope"}, {}),
+        ("maintenance.prune", {"min_relevance": "x"}, {"orphaned": True}),
+        ("insert.facts", {"facts": {"bogus": 1}}, {"facts": AB_FACTS}),
+        ("insert.sync", {"sources": {"s": 5}}, {"sources": {}}),
+    ],
+)
+def test_a_closed_graph_still_reports_a_bad_argument_first(call, bad, good):
+    g = new_graph(namespace=unique_ns("closed-checks"))
+    run(g.close())
+    method = g
+    for name in call.split("."):
+        method = getattr(method, name)
+    with pytest.raises(ValidationError):
+        run(method(**bad))
+    with pytest.raises(StoreError) as err:
+        run(method(**good))
+    assert (err.value.code, str(err.value)) == ("graph_closed", CLOSED_MESSAGE)
+
+
+def test_close_past_the_wait_fails_the_read_as_graph_closed(monkeypatch):
+    monkeypatch.setattr("selfgraph.client._CLOSE_WAIT", 0.05)
+    g = new_graph(namespace=unique_ns("close-read-late"))
+
+    async def body():
+        await g.insert.facts(AB_FACTS)
+        entered, gate = _held(g.store, "get_node")
+        read = asyncio.create_task(g.entities.get("t:a"))
+        await entered.wait()
+        await g.close()
+        gate.set()
+        with pytest.raises(StoreError) as err:
+            await read
+        assert (err.value.code, str(err.value)) == ("graph_closed", CLOSED_READ_MESSAGE)
+
+    run(body())
+
+
 def test_close_after_cancelling_a_sqlite_write_keeps_the_cancel(tmp_path):
     async def body():
         g = SelfGraph(store=SQLiteStore(str(tmp_path / "g.sqlite")))
@@ -325,3 +466,32 @@ def test_cancelled_close_still_closes_the_store(monkeypatch):
         assert (err.value.code, str(err.value)) == ("graph_closed", CLOSED_WRITE_MESSAGE)
 
     run(body())
+
+
+def test_new_namespaces_follow_the_name_rules_and_existing_ones_stay_usable(monkeypatch):
+    store = make_store()
+    hidden = unique_ns("te\u200bam")
+    for ns, reason in [
+        (hidden, "holds an invisible character"),
+        (unique_ns("cafe\u0301"), "is not in Unicode NFC form"),
+        ("x" * 1100, r"namespace is too long \(1100 bytes\)"),
+    ]:
+        with pytest.raises(ValidationError, match=reason) as exc:
+            run(SelfGraph(store=store, namespace=ns).entities.create("Ana", "Person"))
+        assert exc.value.field == "namespace"
+    monkeypatch.setattr("selfgraph.client.namespace_problem", lambda value: None)
+    run(SelfGraph(store=store, namespace=hidden).entities.create("Ana", "Person"))
+    monkeypatch.undo()
+    old = SelfGraph(store=store, namespace=hidden)
+    run(old.entities.create("Bo", "Person"))
+    assert sorted(e.name for e in run(old.entities.list()).items) == ["Ana", "Bo"]
+
+
+def test_namespace_is_read_only_on_both_clients():
+    graph = SelfGraph(store=SQLiteStore(":memory:"), namespace="team")
+    sync = SyncSelfGraph(store=SQLiteStore(":memory:"), namespace="team")
+    for client in (graph, sync):
+        with pytest.raises(AttributeError):
+            client.namespace = "  "  # type: ignore[misc]
+        assert client.namespace == "team"
+    sync.close()

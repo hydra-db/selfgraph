@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import calendar
 import json
 import re
 import threading
@@ -12,6 +13,7 @@ from .errors import ValidationError, stored_data_error
 from .models import (
     DecisionStep,
     DecisionTrace,
+    EndReason,
     Entity,
     Evidence,
     Preference,
@@ -200,6 +202,31 @@ def _parse_iso(text: str) -> datetime:
     )
 
 
+def time_problem(text: str, relative: bool) -> str:
+    """Say why text is not a time argument, for the message after "invalid <field>: '<text>'".
+
+    @param text (str): the text that did not parse.
+    @param relative (bool): whether the argument also takes a relative time.
+    @return (str): the reason: a day that does not exist, a year out of range, a Unix timestamp, a relative time in
+        units it does not take, or else the forms it reads.
+    """
+    m = _ISO_TIME.fullmatch(text)
+    year = re.match(r"[+-]?([0-9]+)-", text)
+    if m and m[3] and int(m[1]) and 1 <= int(m[2]) <= 12 and int(m[3]) > calendar.monthrange(int(m[1]), int(m[2]))[1]:
+        days = calendar.monthrange(int(m[1]), int(m[2]))[1]
+        return f"names a day that does not exist; month {m[2]} of {m[1]} has {days} days"
+    if (year and (len(year[1]) != 4 or not int(year[1]))) or (m and not int(m[1])):
+        return "has a year out of range; years run from 0001 to 9999"
+    if re.fullmatch(r"[+-]?[0-9]{9,}(\.[0-9]+)?", text):
+        return "looks like a Unix timestamp, which is not read; pass ISO 8601 text (e.g. 2024-01-02T03:04:05Z)"
+    if relative and re.fullmatch(r"[+-]?[0-9]{1,3} *[A-Za-z]+|(?i:now|today|yesterday|tomorrow)", text, re.ASCII):
+        return (
+            "is not a relative time, which is a positive whole number of m (minutes), h (hours), d (days), or w "
+            "(weeks) before now, such as 7d"
+        )
+    return "is not an ISO 8601 date or time (e.g. 2024-01-02T03:04:05Z) or a relative time (e.g. 7d)"
+
+
 _cached_iso = lru_cache(maxsize=1024)(_parse_iso)
 
 
@@ -356,6 +383,22 @@ def _relevance_of(props: dict[str, Any]) -> float | None:
     return None if value is None else float(value)
 
 
+def end_reason(props: dict[str, Any]) -> EndReason | None:
+    """Why a stored relation or preference version was retired, read from its invalidated_by and judge mark.
+
+    @param props (dict[str, Any]): the stored edge properties.
+    @return (EndReason | None): ended, superseded, judge, or source, or None when the version is not retired.
+    """
+    if props.get("invalidated_at") is None:
+        return None
+    by = props.get("invalidated_by")
+    if by is None:
+        return "ended"
+    if str(by).startswith("sv:"):
+        return "source"
+    return "judge" if props.get("invalidated_reason") == "judge" else "superseded"
+
+
 @_stored_decode
 def decode_entity(props: dict[str, Any]) -> Entity:
     return Entity(
@@ -387,6 +430,7 @@ def encode_relation_props(
     invalidated_at: datetime | None = None,
     invalidated_by: str | None = None,
     invalidated_known_at: datetime | None = None,
+    invalidated_reason: str | None = None,
 ) -> dict[str, Any]:
     return {
         "id": id,
@@ -400,6 +444,7 @@ def encode_relation_props(
         "invalidated_at": to_iso(invalidated_at),
         "invalidated_by": invalidated_by,
         "invalidated_known_at": to_iso(invalidated_known_at),
+        **({"invalidated_reason": "judge"} if invalidated_reason == "judge" else {}),
     }
 
 
@@ -419,6 +464,7 @@ def decode_relation(props: dict[str, Any], *, from_entity: str, to_entity: str, 
         invalidated_at=from_iso(props.get("invalidated_at")),
         invalidated_by=props.get("invalidated_by"),
         invalidated_known_at=from_iso(props.get("invalidated_known_at")),
+        invalidated_reason=end_reason(props),
         relevance=_relevance_of(props),
         relevance_at=from_iso(props.get("relevance_at")),
         certified_at=from_iso(props.get("certified_at")),
@@ -496,6 +542,7 @@ def decode_preference(props: dict[str, Any], *, value_entity: str, profile_id: s
         invalidated_at=from_iso(props.get("invalidated_at")),
         invalidated_by=props.get("invalidated_by"),
         invalidated_known_at=from_iso(props.get("invalidated_known_at")),
+        invalidated_reason=end_reason(props),
         corrections=_stored_json(props, "corrections_json", [], list),
     )
 

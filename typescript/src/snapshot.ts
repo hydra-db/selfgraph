@@ -384,11 +384,24 @@ export function checkSnapshot(rows: unknown): (SnapshotNode | SnapshotEdge)[] {
   if (!Array.isArray(rows)) {
     throw new ValidationError(`snapshot must be a list of rows, got ${typeName(rows)}`, { field: "snapshot" });
   }
+  if (!rows.length) {
+    throw new ValidationError(
+      `snapshot is empty; it starts with a header row with kind 'snapshot' and version ${SNAPSHOT_VERSION}`,
+      { field: "snapshot" },
+    );
+  }
   const head = isPlainObject(rows[0]) ? rows[0] : {};
-  if (head.kind !== "snapshot" || head.version !== SNAPSHOT_VERSION) {
-    throw new ValidationError(`snapshot row 0 must be a header with kind 'snapshot' and version ${SNAPSHOT_VERSION}`, {
-      field: "snapshot",
-    });
+  if (head.kind !== "snapshot") {
+    throw new ValidationError(
+      `snapshot row 0 is not a header; a snapshot starts with a row with kind 'snapshot' and version ${SNAPSHOT_VERSION}`,
+      { field: "snapshot" },
+    );
+  }
+  if (head.version !== SNAPSHOT_VERSION) {
+    throw new ValidationError(
+      `snapshot version ${pyRepr(head.version)} is not supported; this release reads version ${SNAPSHOT_VERSION}`,
+      { field: "snapshot" },
+    );
   }
   checkEnd(rows);
   rows.forEach((row, i) => {
@@ -398,7 +411,16 @@ export function checkSnapshot(rows: unknown): (SnapshotNode | SnapshotEdge)[] {
   });
   const checked = rows.slice(1, -1) as (SnapshotNode | SnapshotEdge)[];
   const key = (label: unknown, id: unknown) => JSON.stringify([label, id]);
-  const held = new Set(checked.flatMap((row) => (row.kind === "node" ? [key(row.label, row.props.id)] : [])));
+  const held = new Set<string>();
+  checked.forEach((row, i) => {
+    if (row.kind !== "node") return;
+    if (held.has(key(row.label, row.props.id))) {
+      throw new ValidationError(`snapshot row ${i + 1} repeats the ${row.label} node ${pyRepr(row.props.id)}`, {
+        field: "snapshot",
+      });
+    }
+    held.add(key(row.label, row.props.id));
+  });
   checked.forEach((row, i) => {
     const ends =
       row.kind === "edge"
@@ -528,7 +550,8 @@ export async function restoreRows(
 ): Promise<SnapshotImport> {
   if (await holdsRows(runner, ns)) {
     throw new ValidationError(
-      `cannot import a snapshot into namespace ${pyRepr(ns)}: it already holds data; import into an empty namespace`,
+      `cannot import a snapshot into namespace ${pyRepr(ns)}: it already holds data; import into another namespace ` +
+        "(--namespace in the CLI), pass replace to swap its data (--replace), or drop it with drop-namespace first",
       { field: "namespace" },
     );
   }

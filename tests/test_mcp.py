@@ -89,6 +89,20 @@ def test_namespace_tools_list_switch_and_scope_every_tool():
         assert run(srv.list_namespaces())["active"] == first
 
 
+@needs_mcp
+def test_the_extraction_tier_is_known_before_the_first_write(server):
+    ready = run(server.call_tool("check_readiness", {})).structured_content
+    assert (ready["ready"], ready["tiers"]["extraction"] in ("regex", "spacy")) == (False, True)
+    [tool] = [t for t in run(server.list_tools()) if t.name == "check_readiness"]
+    assert "tiers.extraction is not llm" in tool.description
+    told = (
+        "Before the first insert_text, read tiers.extraction from check_readiness; when it is not llm, pass facts on "
+        "every insert_text."
+    )
+    assert server.instructions.endswith(told)
+    assert "insert_text" not in srv.READ_ONLY_INSTRUCTIONS
+
+
 def test_use_namespace_leaves_the_namespace_of_the_worktree(tmp_path, monkeypatch):
     (tmp_path / "repo/.git").mkdir(parents=True)
     monkeypatch.chdir(tmp_path / "repo")
@@ -115,7 +129,9 @@ def test_an_empty_namespace_names_one_that_differs_only_by_case_or_separators():
             "empty": True,
             "similar": [held],
         }
-        assert run(srv.check_readiness())["lint"] == [{"code": "similar_namespace", "count": 1, "sample": [held]}]
+        assert run(srv.check_readiness())["lint"] == [
+            {"code": "similar_namespace", "severity": "warning", "count": 1, "sample": [held]}
+        ]
         empty = run(srv.retrieve("A"))
         assert (empty["reason"], empty["similar"]) == ("empty_graph", [held])
         assert "similar" not in run(srv.use_namespace(held))
@@ -337,6 +353,8 @@ def test_2019_run_cypher_names_only_what_it_refused():
         with pytest.raises(ValidationError) as exc:
             run(srv.run_cypher(query))
         assert (str(exc.value), exc.value.code) == (f"run_cypher is read-only and refused {refused}", "read_only_query")
+    with pytest.raises(ValidationError, match="^run_cypher is read-only and refuses .*: close the string"):
+        run(srv.run_cypher("RETURN 'open"))
 
 
 @needs_mcp
@@ -362,7 +380,7 @@ def listed_tools(profile):
 
 @needs_mcp
 @pytest.mark.parametrize(
-    ("profile", "most"), [("core", 59_500), ("write", 162_300), ("admin", 176_500), ("all", 206_700)]
+    ("profile", "most"), [("core", 62_100), ("write", 170_500), ("admin", 187_400), ("all", 220_500)]
 )
 def test_2019_tool_definitions_stay_small(profile, most):
     assert sum(len(json.dumps(tool, separators=(",", ":"))) for tool in listed_tools(profile)) <= most
@@ -495,10 +513,10 @@ def test_source_tools_list_get_retire_and_erase():
 def test_server_metadata_tools_and_annotations(server):
     version = getattr(server, "version", None) or server._mcp_server.version
     assert version == selfgraph.__version__
-    assert logging.getLogger("mcp").getEffectiveLevel() == logging.WARNING
+    assert logging.getLogger("mcp").level == logging.NOTSET
     listed = run(server.list_tools())
     names = [t.name for t in listed]
-    assert len(names) == len(TOOL_NAMES) == 63
+    assert len(names) == len(TOOL_NAMES) == 69
     assert sorted(names) == sorted(TOOL_NAMES)
     tools = {t.name: t.annotations.model_dump(by_alias=True) for t in listed}
     for name in (
@@ -823,8 +841,9 @@ def test_1317_insert_facts_schema_is_typed_and_takes_endpoints_by_type_and_name(
     bare = {"from_entity": "Ann", "type": "WORKS_AT", "to_entity": "Acme"}
     failure = tool_failure(server, "insert_facts", {"facts": {"relations": [bare]}})
     assert failure["error"] == (
-        "relation endpoints not found (from='Ann', to='Acme'); endpoints must be entity ids ('type:name') or "
-        "{type, name} objects naming an entity in these facts or already in the graph"
+        "unknown references (relations[0].from_entity='Ann', relations[0].to_entity='Acme'); entity references must "
+        "be entity ids ('type:name') or {type, name} objects naming an entity in these facts or already in the graph, "
+        "and placeholders stores a placeholder for each missing entity instead"
     )
 
 
@@ -881,6 +900,41 @@ def test_1001_descriptions_are_plain_and_errors_name_mcp_tools(server):
 def test_insert_facts_description_names_sqlite_with_the_stores_that_roll_back(server):
     descriptions = {t.name: t.description for t in run(server.list_tools())}
     assert "atomic on transactional backends (SQLite, Neo4j, Memgraph)" in descriptions["insert_facts"]
+
+
+@needs_mcp
+def test_server_announces_only_tools_and_that_their_list_never_changes(server):
+    lowlevel = getattr(server, "_lowlevel_server", None) or server._mcp_server
+    capabilities = lowlevel.create_initialization_options().capabilities.model_dump(by_alias=True, exclude_none=True)
+    assert {key: value for key, value in capabilities.items() if value} == {"tools": {"listChanged": False}}
+
+
+def test_insert_text_and_graph_diff_descriptions_match_what_the_tools_do(server):
+    tools = {t.name: t for t in run(server.list_tools())}
+    assert tools["insert_text"].annotations.model_dump(by_alias=True)["idempotentHint"] is False
+    assert "It is not idempotent" in tools["insert_text"].description
+    assert "Idempotent:" not in tools["insert_text"].description
+    assert "@param" not in tools["graph_diff"].description and "@return" not in tools["graph_diff"].description
+
+
+def test_draft_schema_from_tables_refuses_an_empty_table_list(server):
+    failure = tool_failure(server, "draft_schema_from_tables", {"tables": []})
+    assert (failure["error"], failure["field"], failure["code"]) == (
+        "tables cannot be empty",
+        "tables",
+        "invalid_argument",
+    )
+
+
+def test_maintenance_decay_returns_the_lowest_scores_and_counts_unless_full_result(server):
+    entities = [{"type": "Thing", "name": f"Item {i}"} for i in range(60)]
+    run(server.call_tool("insert_facts", {"facts": {"entities": entities}}))
+    decay = run(server.call_tool("maintenance_decay", {})).structured_content
+    scores = list(decay["entities"].values())
+    assert (len(scores), decay["counts"], decay["truncated"]) == (50, {"entities": 60, "relations": 0}, True)
+    assert scores == sorted(scores)
+    full = run(server.call_tool("maintenance_decay", {"full_result": True})).structured_content
+    assert len(full["entities"]) == 60 and "counts" not in full
 
 
 def test_a_session_gets_each_code_hint_once_and_each_new_warning_code_hint(server):
@@ -1140,7 +1194,8 @@ def test_retrieve_tool_sends_context_and_seed_ids_and_the_subgraph_only_on_reque
     sdk = run(srv._state.graph.retrieve("A", budget_tokens=50))
     result = run(server.call_tool("retrieve", {"query": "A", "budget_tokens": 50}))
     assert json.loads(result.content[0].text) == result.structured_content
-    assert list(result.structured_content) == ["query", "strategy", "seeds", "context", "tiers"]
+    keys = ["query", "strategy", "seeds", "context", "tiers", "context_tokens", "omitted_records"]
+    assert list(result.structured_content) == keys
     assert result.structured_content["seeds"] == [
         {"id": s.id, "score": s.score, "matched": s.matched} for s in sdk.seeds
     ]
@@ -1354,3 +1409,15 @@ def test_issue_1296_insert_text_skips_a_source_that_already_holds_the_text_unles
     assert again["counts"]["relations"] == 0 and [w["code"] for w in again["warnings"]] == ["source_unchanged"]
     forced = run(server.call_tool("insert_text", {**args, "force": True})).structured_content
     assert forced["counts"]["relations"]
+
+
+def test_bulk_tools_update_and_delete_several_items():
+    with mcp_session(prefix="bulk"):
+        run(srv.insert_facts(AB_FACTS))
+        updated = run(srv.update_entities([{"id": "t:a", "aliases": ["Ay"]}, {"id": "t:b", "aliases": ["Bee"]}]))
+        assert [e["aliases"] for e in updated] == [["Ay"], ["Bee"]]
+        relations = run(srv.update_relations([{"id": "relation:ab", "set_properties": {"since": 2020}}]))
+        assert relations[0]["properties"]["since"] == 2020
+        assert run(srv.delete_relations(["relation:ab"]))["deleted_relation_versions"] == 2
+        assert run(srv.delete_entities(["t:a", "t:b", "t:zz"]))["deleted_entities"] == 2
+    assert {"update_entities", "delete_entities", "update_relations", "delete_relations"} <= srv._ADMIN

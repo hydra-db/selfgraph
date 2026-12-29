@@ -118,7 +118,7 @@ def test_duplicate_entities_keeps_names_ending_in_different_capitals_apart():
     ]
     run(g.insert.facts({"entities": teams}))
     assert _groups(g) == [
-        (["team:acme-corp", "team:acme-dot"], "similarity", 1.0),
+        (["team:acme-corp", "team:acme-dot"], "similarity", 0.98),
         (["team:widget", "team:widgets"], "similarity", 0.9714),
         (["team:team-b", "team:teamb"], "similarity", 0.9667),
         (["team:initech", "team:initech-caps"], "alias", 0.95),
@@ -157,9 +157,9 @@ def test_duplicate_entities_follows_schema_type_compatibility_and_feeds_merge():
 @pytest.mark.parametrize(
     "kwargs, field",
     [
-        ({"threshold": 0}, None),
-        ({"threshold": 1.5}, None),
-        ({"threshold": True}, None),
+        ({"threshold": 0}, "threshold"),
+        ({"threshold": 1.5}, "threshold"),
+        ({"threshold": True}, "threshold"),
         ({"limit": 0}, "limit"),
         ({"max_comparisons": 0}, "max_comparisons"),
         ({"max_comparisons": 1.5}, "max_comparisons"),
