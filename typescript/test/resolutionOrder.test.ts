@@ -99,6 +99,28 @@ function suite(spec: StoreSpec) {
     ]);
   });
 
+  it("931: dotted corporate suffixes fold like undotted ones", () => {
+    for (const [dotted, plain] of [
+      ["Repsol S.A.", "Repsol SA"],
+      ["SIEMENS A.G.", "Siemens AG"],
+      ["Philips N.V.", "Philips NV"],
+      ["Acme L.L.C.", "Acme LLC"],
+      ["Acme L.L.C", "Acme LLC"],
+      ["Repsol, S.A.", "Repsol SA"],
+    ]) {
+      expect(entityId("Company", dotted!)).toBe(entityId("Company", plain!));
+    }
+    expect(entityId("Company", "U.S. Steel")).toBe("company:u-s-steel");
+    for (const [name, eid] of [
+      ["A.G. Edwards", "company:a-g-edwards"],
+      ["S.A. Brain & Co", "company:s-a-brain"],
+      ["Banco S.A. de C.V.", "company:banco-s-a-de-c-v"],
+    ]) {
+      expect(entityId("Company", name!)).toBe(eid);
+    }
+    expect(entityId("Person", "Repsol S.A.")).toBe("person:repsol-s-a");
+  });
+
   it("folds more legal forms and inner apostrophes into one id", () => {
     for (const name of [
       "Acme SAS",

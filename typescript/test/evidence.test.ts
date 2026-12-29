@@ -94,6 +94,18 @@ function suite(spec: StoreSpec) {
     });
   });
 
+  it("counts only live sources on the next insert after unmerging a widely stated entity", async () => {
+    const g = open();
+    const company = (name: string) => ({ entities: [{ type: "Company", name }] });
+    for (let i = 0; i < 17; i++) await g.insert.facts(company("Globex"), { source_id: `g${i}` });
+    await g.insert.facts(company("Acme"), { source_id: "a" });
+    await g.entities.merge("company:acme", "company:globex");
+    await g.sources.retire("g3");
+    await g.entities.unmerge((await g.entities.merges("company:acme")).items[0]!.id);
+    await g.insert.facts(company("Globex"), { source_id: "g100" });
+    expect((await g.entities.get("company:globex"))!.source_count).toBe(17);
+  });
+
   it("counts only live sources on the next insert naming a widely stated survivor after an unmerge", async () => {
     const g = open();
     const company = (name: string) => ({ entities: [{ type: "Company", name }] });

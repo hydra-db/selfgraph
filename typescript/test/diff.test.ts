@@ -53,6 +53,32 @@ function suite(spec: StoreSpec): void {
     expect(Object.values(after).every((list) => list.length === 0)).toBe(true);
   });
 
+  it("lists certify and uncertify by their own times", async () => {
+    const g = open();
+    await g.entities.create("Ann", "Person");
+    await g.entities.create("Bob", "Person");
+    const rel = await g.relations.create("person:ann", "KNOWS", "person:bob");
+    const start = await instant();
+    await g.relations.certify(rel.id, { by: "alice" });
+    const certified = await instant();
+    await g.relations.certify(rel.id, { by: "bob" });
+    const switched = await instant();
+    await g.relations.uncertify(rel.id);
+    const end = await instant();
+    const first = await g.diff(start, certified);
+    expect(first.relations_certified.map((r) => [r.id, r.revision])).toEqual([[rel.id, 1]]);
+    expect([first.relations_uncertified, first.relations_added, first.relations_revised]).toEqual([[], [], []]);
+    const second = await g.diff(certified, switched);
+    expect(second.relations_certified.map((r) => r.id)).toEqual([rel.id]);
+    expect(second.relations_uncertified.map((r) => r.id)).toEqual([rel.id]);
+    const third = await g.diff(switched, end);
+    expect(third.relations_certified).toEqual([]);
+    expect(third.relations_uncertified.flatMap((r) => r.certifications.map((c) => [c.by, c.until !== null]))).toEqual([
+      ["alice", true],
+      ["bob", true],
+    ]);
+  });
+
   it("reports a certification once after a delete copies it to a new revision", async () => {
     const g = open({
       schema: {

@@ -25,6 +25,10 @@ console.log(JSON.stringify([first.exact, first.countTokens("abcdefgh")]));`;
   expect([res.stdout.trim(), res.stderr.trim()]).toEqual(["[false,2]", WARNING]);
 });
 
+it("reports exact counts when js-tiktoken loads", async () => {
+  expect((await loadTokenizer()).exact).toBe(true);
+});
+
 it("prints the missing js-tiktoken warning in the CLI only with -v", () => {
   const hooks = pathToFileURL(join(import.meta.dirname, "fixtures/missingPackage.mjs")).href;
   const file = join(tempDir("sg-tokenizer-cli-"), "graph.kuzu");

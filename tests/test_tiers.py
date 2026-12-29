@@ -20,6 +20,8 @@ from helpers import (
 
 from selfgraph import ExtractionError, LLMConfig, Schema, SelfGraph, StoreError, ValidationError, ids
 from selfgraph._embedding_cache import EmbeddingCache
+from selfgraph.contradiction import _line
+from selfgraph.retrieval import _format_props
 from selfgraph.runtime import build_graph
 from selfgraph.terms import schema_forms, stem
 
@@ -233,6 +235,26 @@ def test_extraction_off_stores_passages_only_and_a_sync_can_extract_them_later()
     assert [s.status for s in synced.sources] == ["updated", "updated"]
     assert "tier 'off'" in next(w.message for w in synced.warnings if w.code == "extraction_settings_changed")
     assert {"Ann", "Acme"} <= {e.name for e in run(later.entities.list()).items}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_retrieval_and_judge_render_properties_in_shared_key_order(reverse):
+    judge = Judge(retire=())
+    g = fresh_graph("tier", llm=judge, extraction="regex", contradiction="llm")
+    items = [("role", "author"), ("2", "b"), ("10", "c"), ("\U00010000", "astral"), ("\ue000", "bmp")]
+    properties = dict(reversed(items) if reverse else items)
+    run(g.insert.facts({"entities": ANN_ACME_GLOBEX}))
+    for company, year in (("acme", 2020), ("globex", 2022)):
+        run(g.insert.facts({"relations": [{**works_at(company, year), "properties": properties}]}))
+    rendered = "{10=c, 2=b, role=author, \ue000=bmp, \U00010000=astral}"
+    assert _format_props(properties) == rendered
+    assert _line("WORKS_AT", "Ann", "Globex", properties) == f"Ann -[WORKS_AT]-> Globex {rendered}"
+    assert len(judge.prompts) == 1
+    assert f"New fact: Ann -[WORKS_AT]-> Globex {rendered}\n" in judge.prompts[0]
+    assert f"1. Ann -[WORKS_AT]-> Acme {rendered}\n" in judge.prompts[0]
+    context = run(g.retrieve("Ann")).context
+    for company in ("Acme", "Globex"):
+        assert f"GRAPH [unsourced] | Ann -[WORKS_AT]-> {company} {rendered}" in context
 
 
 def test_llm_judged_contradiction_retires_an_older_fact_without_a_schema():

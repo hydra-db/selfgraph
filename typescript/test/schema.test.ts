@@ -463,6 +463,14 @@ describe("schema through the client", () => {
     expect(reopened.schema).toEqual(Schema.parse(RULES_SPEC));
   });
 
+  it("stores an entity without an optional constructor property in strict mode", async () => {
+    const cars = { entities: [{ name: "Car", properties: [{ name: "constructor", type: "string" as const }] }] };
+    const graph = open({ schema: cars, schema_mode: "strict" });
+    const result = await graph.insert.facts({ entities: [{ type: "Car", name: "SF-24", properties: { year: 2024 } }] });
+    expect(result.warnings).toEqual([]);
+    expect((await graph.entities.get("car:sf-24"))?.properties).toEqual({ year: 2024 });
+  });
+
   it("injects the schema catalog into the extraction prompt", async () => {
     const prompts: string[] = [];
     const recorder: LLMClient = {

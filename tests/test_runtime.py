@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from helpers import NEO4J_URI, DriverError, make_store, run, store_settings
 
-from selfgraph import KuzuStore, Neo4jStore, SelfGraph, SyncSelfGraph, runtime
+from selfgraph import KuzuStore, Neo4jStore, Schema, SelfGraph, SyncSelfGraph, runtime
 from selfgraph._serde import LABELS, _cached_iso, from_iso
 from selfgraph.errors import (
     StoreError,
@@ -490,6 +490,14 @@ def test_library_errors_name_settings_and_the_cli_rewords_them_to_flags():
             SelfGraph.connect(**{k: v for k, v in vars(settings).items() if v is not None})
         assert library in str(exc.value) and "--" not in str(exc.value)
         assert surface in surface_hint(str(exc.value))
+
+
+def test_check_settings_reads_the_schema_and_prompts(tmp_path):
+    prompts = {"entities": {"system": "s", "user": "{text}", "version": "1"}}
+    path = tmp_path / "prompts.json"
+    path.write_text(json.dumps(prompts))
+    checked = check_settings(GraphSettings(schema='{"entities": [{"name": "Person"}]}', prompts=str(path)))
+    assert isinstance(checked.schema, Schema) and checked.prompts.entities.user == "{text}"
 
 
 def test_store_errors_are_plain_and_actionable():

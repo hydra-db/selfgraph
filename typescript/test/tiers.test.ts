@@ -12,6 +12,7 @@ import {
   ids,
   type JsonObject,
   type LLMClient,
+  type Schema,
   SelfGraph,
   StoreError,
   ValidationError,
@@ -21,6 +22,8 @@ import { comparePy, pySplitLines } from "../src/internal/py.js";
 import { callTool, close as closeMcp, configure as configureMcp } from "../src/mcp.js";
 import { stem } from "../src/terms.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempKuzu, uniqueNs, worksAt } from "./helpers.js";
+
+const ROBERT = { type: "Person", name: "Robert Johnson", aliases: ["Bob Johnson"] };
 
 const ACME = ids.relationId("person:ann", "WORKS_AT", "company:acme");
 
@@ -388,6 +391,26 @@ function suite(spec: StoreSpec): void {
     expect((await capped.retrieve("Ann", { seeds: "synonyms" })).tiers.seeds).toBe("bm25");
   });
 
+  it("balanced merges by alias and results name their tiers", async () => {
+    const g = open();
+    await g.insert.facts({ entities: [ROBERT] });
+    const res = await g.insert.facts({ entities: [BOB] });
+    expect(res.merges).toHaveLength(1);
+    expect(res.tiers).toEqual({ resolution: "default", contradiction: "warn" });
+    const light = open({ level: "light" });
+    await light.insert.facts({ entities: [ROBERT] });
+    expect((await light.insert.facts({ entities: [BOB] })).merges).toEqual([]);
+    const text = await light.insert.text("Ann works at Acme.");
+    expect(text.tiers).toEqual({ extraction: "regex", resolution: "exact", contradiction: "warn" });
+    expect(Object.keys(text.tiers)).toEqual(["extraction", "resolution", "contradiction"]);
+    expect((await g.insert.text("Ann works at Acme.")).tiers.extraction).toBe("regex");
+    const found = await light.retrieve("Ann");
+    expect(found.tiers).toEqual({ seeds: "bm25", traversal: "bfs", rerank: "off" });
+    expect((await light.retrieve("Ann", { strategy: "ppr" })).tiers.traversal).toBe("ppr");
+    const custom = open({ extractor: { extract: async () => ({ entities: [BOB] }) } });
+    expect((await custom.insert.text("Bob")).tiers.extraction).toBe("custom");
+  });
+
   it.each([false, true])("retrieval and judge share property key order (reverse: %s)", async (reverse) => {
     const judge = new Judge([]);
     const g = open({ llm: judge, extraction: "regex", contradiction: "llm" });
@@ -560,6 +583,22 @@ function suite(spec: StoreSpec): void {
     expect(judge.prompts).toEqual([
       `New fact: Ann -[WORKS_AT]-> Globex\nOlder facts:\n${fact}\nWhich older facts, by number, are no longer true now that the new fact holds?`,
     ]);
+  });
+
+  it("LLM judge leaves cardinality types to the schema rule and judges other types", async () => {
+    const judge = new Judge();
+    const schema: Schema = { relations: [{ type: "WORKS_AT", from: { max_count: 1 } }] };
+    const g = open({ llm: judge, extraction: "regex", contradiction: "llm", schema });
+    await g.insert.facts({ entities: ANN_ACME_GLOBEX, relations: [annAt("acme", 2020)] });
+    const res = await g.insert.facts({ relations: [annAt("globex", 2022)] });
+    expect(res.warnings.map((w) => w.code)).toEqual(["relation_superseded"]);
+    expect(judge.prompts).toEqual([]);
+    await g.insert.facts({ relations: [{ from_entity: "person:ann", type: "LIKES", to_entity: "company:acme" }] });
+    const rel = await g.relations.create("person:ann", "DISLIKES", "company:acme");
+    expect(judge.prompts[0]).toContain("1. Ann -[LIKES]-> Acme");
+    expect((await g.relations.list({ to_entity: "company:acme" })).items.map((r) => r.type)).toEqual(["DISLIKES"]);
+    const liked = await g.relations.versions(ids.relationId("person:ann", "LIKES", "company:acme"));
+    expect(liked.at(-1)!.invalidated_by).toBe(rel.id);
   });
 
   it("check_answerable keeps won't and can't whole", async () => {

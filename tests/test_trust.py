@@ -100,6 +100,31 @@ def _relation(rid, a, rtype, b):
     return Relation(id=rid, revision=1, from_entity=a, type=rtype, to_entity=b, created_at=T0, is_current=True)
 
 
+def test_answerability_matches_terms_by_kind_and_judges_connectivity():
+    entities = [
+        _entity("person:ann-lee", "Ann Lee", "Person"),
+        _entity("company:acme", "Acme", "Company", revenue=5),
+        _entity("company:globex", "Globex", "Company"),
+    ]
+    relations = [_relation("r1", "person:ann-lee", "WORKS_AT", "company:acme")]
+
+    def judge(question, terms=None):
+        return answerability(question, terms, entities, relations, ["revenue", "diet"], None, 3)
+
+    report = judge("where does Ann Lee work")
+    assert [(t.term, t.status, t.matches) for t in report.terms] == [
+        ("ann lee", "entity", ["person:ann-lee"]),
+        ("work", "relation", ["WORKS_AT"]),
+    ]
+    assert report.verdict == "answerable" and report.connected
+    assert judge("Acme revenue by company").verdict == "answerable"
+    partial = judge("Acme churn in Q3")
+    assert (partial.verdict, partial.missing) == ("partial", ["churn", "q3"])
+    assert judge("tell me about churn").verdict == "not_answerable"
+    apart = judge("ignored", ["Ann Lee", "Globex"])
+    assert (apart.verdict, apart.connected, apart.hub_only) == ("uncertain", False, [])
+
+
 def test_answerability_matches_names_on_whole_tokens_and_relations_near_the_named_entities():
     entities = [
         _entity("person:joanne", "Joanne Smith", "Person"),

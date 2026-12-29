@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
-
-import { type PathResult, type SelfGraph, ValidationError } from "../src/index.js";
+import { type NeighborsResult, type PathResult, type SelfGraph, ValidationError } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+
+const reached = (result: NeighborsResult) => result.neighbors.map((n) => [n.entity.id, n.distance]);
 
 const LINKS = ["ab", "ac", "bd", "cd", "de", "fa"];
 
@@ -27,6 +28,21 @@ function suite(spec: StoreSpec): void {
     await g.insert.facts(NAV_FACTS);
     return g;
   };
+
+  it("keeps the nearest entities up to limit and reports truncation", async () => {
+    const g = await graph();
+    const cut = await g.neighbors("thing:a", { depth: 4, limit: 3 });
+    expect(reached(cut)).toEqual([
+      ["thing:b", 1],
+      ["thing:c", 1],
+      ["thing:f", 1],
+    ]);
+    expect(cut.truncated).toBe(true);
+    expect(cut.relations.some((r) => r.from_entity === "thing:d" || r.to_entity === "thing:d")).toBe(false);
+    const whole = await g.neighbors("thing:a", { depth: 4, limit: 5 });
+    expect(whole.neighbors.map((n) => n.entity.id)).toEqual(["thing:b", "thing:c", "thing:f", "thing:d", "thing:e"]);
+    expect(whole.truncated).toBe(false);
+  });
 
   it("finds the shortest path with ties broken on the lowest ids", async () => {
     const g = await graph();

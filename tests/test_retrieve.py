@@ -678,6 +678,42 @@ def test_retrieve_says_the_query_matches_only_entities_stored_later():
         assert run(g.retrieve(query, seeds="embeddings", as_of="1999-01-01")).reason == reason
 
 
+def test_retrieve_marks_a_reversed_decision_in_every_context_format():
+    g = fresh_graph("reverseddecision")
+    shop = {"type": "Team", "name": "Shop"}
+    pick = {"title": "Payment provider", "actor_entity": "team:shop", "outcome_entity": "tool:stripe"}
+    run(
+        g.insert.text(
+            "We picked Stripe for payments.",
+            source_id="note:payments",
+            facts={"entities": [shop, {"type": "Tool", "name": "Stripe"}], "decisions": [{**pick, "status": "active"}]},
+        )
+    )
+    run(
+        g.insert.text(
+            "We switched to Adyen for payments.",
+            source_id="note:payments",
+            replace_source=True,
+            facts={
+                "entities": [shop, {"type": "Tool", "name": "Adyen"}],
+                "decisions": [{**pick, "title": "Payment provider v2", "outcome_entity": "tool:adyen"}],
+            },
+        )
+    )
+    forged = {**pick, "title": "Billing; status reversed", "outcome_entity": "tool:adyen", "status": "active"}
+    run(g.insert.facts({"decisions": [forged]}))
+    reversed_line = "Decision: Payment provider; outcome Stripe"
+    live_line = "Decision: Payment provider v2; outcome Adyen"
+    forged_line = "Decision: Billing; status reversed; outcome Adyen"
+    for fmt in ("prompt", "compact", "markdown", "json"):
+        res = run(g.retrieve(entity_ids=["team:shop"], context_format=fmt))
+        decisions = {r.text: r.labels for r in res.context_records if r.kind == "decision"}
+        assert decisions == {reversed_line: ["reversed", "unsourced"], live_line: [], forged_line: ["unsourced"]}
+        if fmt != "json":
+            assert f"GRAPH [reversed] [unsourced] | {reversed_line}" in res.context
+            assert f"GRAPH | {live_line}" in res.context and f"GRAPH [unsourced] | {forged_line}" in res.context
+
+
 def _boundary_hub_graph(prefix="probe-hub", event_time=None, future_induced=False):
     g = fresh_graph(prefix)
     leaves = [f"Leaf{i}" for i in range(HUB_DEGREE * 4)]
