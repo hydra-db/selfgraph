@@ -18,6 +18,7 @@ concurrency:
 
 jobs:
   sandboxed-sync:
+    if: github.event_name != 'push'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -51,6 +52,45 @@ jobs:
       - run: npx vitest run test/install.test.ts -t "adds the native reader" --maxWorkers=1
         working-directory: typescript
 
+  python-cache:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          prune-cache: false
+          cache-suffix: deps
+          save-cache: true
+          cache-dependency-glob: pyproject.toml
+          python-version: ${{ matrix.python-version }}
+      - run: uv pip install --system ".[dev,tokenizer,kuzu,ladybug,falkordb,code,llm,postgres]" pyright==1.1.414
+
+  node-cache:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["20", "22", "24"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/node-deps
+        with:
+          node-version: ${{ matrix.node-version }}
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -64,7 +104,8 @@ jobs:
         with:
           enable-cache: true
           prune-cache: false
-          cache-suffix: lint
+          cache-suffix: deps
+          save-cache: false
           cache-dependency-glob: pyproject.toml
           python-version: "3.12"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -83,6 +124,7 @@ jobs:
           SELFGRAPH_PY: python
 
   python-build:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,7 +137,8 @@ jobs:
         with:
           enable-cache: true
           prune-cache: false
-          cache-suffix: python-build
+          cache-suffix: deps
+          save-cache: false
           cache-dependency-glob: pyproject.toml
           python-version: "3.12"
       - run: uv build
@@ -107,6 +150,7 @@ jobs:
           retention-days: 7
 
   build:
+    if: github.event_name != 'push'
     needs: python-build
     runs-on: ubuntu-latest
     strategy:
@@ -124,7 +168,8 @@ jobs:
         with:
           enable-cache: true
           prune-cache: false
-          cache-suffix: wheel-${{ matrix.python-version }}
+          cache-suffix: deps
+          save-cache: false
           cache-dependency-glob: pyproject.toml
           python-version: ${{ matrix.python-version }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -135,6 +180,7 @@ jobs:
       - run: python -c "import selfgraph; from selfgraph import SelfGraph; print(selfgraph.__version__)"
 
   pytest-tests:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -152,7 +198,8 @@ jobs:
         with:
           enable-cache: true
           prune-cache: false
-          cache-suffix: pytest-${{ matrix.python-version }}
+          cache-suffix: deps
+          save-cache: false
           cache-dependency-glob: pyproject.toml
           python-version: ${{ matrix.python-version }}
       - run: uv pip install --system --refresh-package selfgraph ".[dev,tokenizer,kuzu,code,llm,ladybug]"
@@ -171,6 +218,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
 
   typescript-tests:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -187,7 +235,6 @@ jobs:
       - uses: ./.github/actions/node-deps
         with:
           node-version: ${{ matrix.node-version }}
-          test-shard: ${{ matrix.shard }}
       - run: npm run build
         working-directory: typescript
       - run: |
@@ -208,6 +255,7 @@ jobs:
           node -e "console.log('cjs', require('@hydradb/selfgraph').version)"
 
   conformance-tests:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -220,7 +268,8 @@ jobs:
         with:
           enable-cache: true
           prune-cache: false
-          cache-suffix: conformance
+          cache-suffix: deps
+          save-cache: false
           cache-dependency-glob: pyproject.toml
           python-version: "3.12"
       - uses: ./.github/actions/node-deps
@@ -236,6 +285,7 @@ jobs:
       - run: make probes
 
   backends-python:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -277,7 +327,8 @@ jobs:
         with:
           enable-cache: true
           prune-cache: false
-          cache-suffix: backend
+          cache-suffix: deps
+          save-cache: false
           cache-dependency-glob: pyproject.toml
           python-version: "3.12"
       - run: uv pip install --system --refresh-package selfgraph ".[dev,tokenizer,falkordb,code,ladybug]"
@@ -297,6 +348,7 @@ jobs:
           done
 
   backends-typescript:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -339,13 +391,13 @@ jobs:
         with:
           enable-cache: true
           prune-cache: false
-          cache-suffix: backend
+          cache-suffix: deps
+          save-cache: false
           cache-dependency-glob: pyproject.toml
           python-version: "3.12"
       - run: uv pip install --system --refresh-package selfgraph ".[dev,tokenizer,falkordb,code]"
       - uses: ./.github/actions/node-deps
         with:
-          test-shard: ${{ matrix.shard }}
       - run: npm run build
         working-directory: typescript
       - run: .github/scripts/db.sh wait "$STORE"
@@ -372,7 +424,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pg: ${{ fromJSON(github.event_name == 'merge_group' && '["16", "17"]' || '["17"]') }}
+        pg: ${{ fromJSON(github.event_name != 'pull_request' && '["16", "17"]' || '["17"]') }}
     env:
       PG: ${{ matrix.pg }}
       HYDRADB_REF: 58390740c6d7f0b2f572b5c0c0170ef59da4a3c5
@@ -405,7 +457,8 @@ jobs:
         with:
           enable-cache: true
           prune-cache: false
-          cache-suffix: postgres
+          cache-suffix: deps
+          save-cache: false
           cache-dependency-glob: pyproject.toml
           python-version: "3.12"
       - run: uv pip install --system --refresh-package selfgraph ".[dev,kuzu,postgres]"
@@ -419,7 +472,7 @@ jobs:
           SELFGRAPH_TEST_PREBUILT: "1"
 
   backends:
-    if: always()
+    if: always() && github.event_name != 'push'
     needs: [backends-python, backends-typescript, postgres]
     runs-on: ubuntu-slim
     strategy:
@@ -434,7 +487,7 @@ jobs:
           POSTGRES_RESULT: ${{ needs.postgres.result }}
 
   pytest:
-    if: always()
+    if: always() && github.event_name != 'push'
     needs: pytest-tests
     runs-on: ubuntu-slim
     strategy:
@@ -447,7 +500,7 @@ jobs:
           RESULT: ${{ needs.pytest-tests.result }}
 
   typescript:
-    if: always()
+    if: always() && github.event_name != 'push'
     needs: typescript-tests
     runs-on: ubuntu-slim
     strategy:
@@ -460,7 +513,7 @@ jobs:
           RESULT: ${{ needs.typescript-tests.result }}
 
   conformance:
-    if: always()
+    if: always() && github.event_name != 'push'
     needs: [conformance-tests, sandboxed-sync]
     runs-on: ubuntu-slim
     steps:
