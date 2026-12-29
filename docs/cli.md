@@ -322,7 +322,7 @@ selfgraph relation delete-many relation:ab12 relation:cd34
 
 ### `install`
 
-`install [AGENT ...] [--global] [--dry-run | --check] [--remove] [--tools PROFILE] [--read-only] [--[no-]pin-namespace] [--force] [--session-hook] [--url URL]` writes the `selfgraph`
+`install [AGENT ...] [--global] [--dry-run | --check] [--remove] [--tools PROFILE] [--read-only] [--[no-]pin-namespace] [--force] [--session-hook] [--url URL] [--unset SETTING]` writes the `selfgraph`
 server entry into each agent's MCP config, and a memory block into its
 instructions file.
 
@@ -338,7 +338,8 @@ instructions file.
 | `--pin-namespace`, `--no-pin-namespace` | Write `SELFGRAPH_PIN_NAMESPACE=1` or `0` into the entry's `env`, to keep every session in `--namespace` or let a read-only server switch ([pinning](mcp.md#pinning-the-namespace)). |
 | `--force` | Overwrite skill files you edited since install wrote them. Without it, a rerun keeps them. |
 | `--session-hook` | `claude` only. Also add a `SessionStart` hook to `.claude/settings.json` (`~/.claude/settings.json` with `--global`) that runs `selfgraph code index .` in the project in the background. See [session hook](#session-hook). Any other agent fails with `invalid_argument`. |
-| `--url URL` | Connect to a running [HTTP server](mcp.md#over-http) at this `https://` address, or `http://` on this machine, instead of starting one. The entry reads the token from `SELFGRAPH_MCP_TOKEN` in the agent's environment and never holds it ([details](mcp.md#connect-an-agent)). Takes no connection flag, `--tools`, `--read-only`, `--pin-namespace`, or `--session-hook`: the server has its own. |
+| `--url URL` | Connect to a running [HTTP server](mcp.md#over-http) at this `https://` address, or `http://` on this machine, instead of starting one. The entry reads the token from `SELFGRAPH_MCP_TOKEN` in the agent's environment and never holds it ([details](mcp.md#connect-an-agent)). Takes no connection flag, `--tools`, `--read-only`, `--pin-namespace`, `--session-hook`, or `--unset`: the server has its own. |
+| `--unset SETTING` | Drop a setting an earlier install wrote to the entry, such as `namespace` for `SELFGRAPH_NAMESPACE`. Repeatable. A setting cannot be given and unset in one run. |
 
 Install prints one line per file, such as `claude: wrote .mcp.json`, then a reminder to
 restart the agent. It writes nothing when it fails:

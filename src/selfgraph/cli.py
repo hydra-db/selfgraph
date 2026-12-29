@@ -41,6 +41,7 @@ from ._install import (
     hooked,
     install_llm,
     installed_settings,
+    memory_notes,
     missing_code_grammar,
     missing_server_packages,
     missing_store_package,
@@ -2209,6 +2210,13 @@ def build_parser() -> argparse.ArgumentParser:
     ins.add_argument("--read-only", action="store_true", default=None, help=_INSTALL_READ_ONLY_HELP)
     ins.add_argument("--url", help=_INSTALL_URL_HELP)
     ins.add_argument("--pin-namespace", action=argparse.BooleanOptionalAction, default=None, help=_INSTALL_PIN_HELP)
+    ins.add_argument(
+        "--unset",
+        action="append",
+        default=[],
+        metavar="SETTING",
+        help="drop a setting an earlier install wrote to the entry, such as namespace (repeatable)",
+    )
     _add_globals(ins, nested=True, listed=True)
     ins.set_defaults(func=None)
     analyze_help = "index this folder's code and docs, set up an agent to read the graph, and print a first query"
@@ -3430,8 +3438,9 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     """
     check = getattr(args, "check", False)
     url = getattr(args, "url", None)
-    if url is not None and given:
-        flag = next(iter(given)).replace("_", "-")
+    unset = getattr(args, "unset", [])
+    if url is not None and (given or unset):
+        flag = next(iter(given), "unset").replace("_", "-")
         raise ValidationError(
             f"--url connects to a running server, which reads its own settings; drop --{flag}", field="url"
         )
@@ -3445,7 +3454,7 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         settings={}
         if url
         else {
-            **_env_store(given, settings),
+            **{key: value for key, value in _env_store(given, settings).items() if key not in unset},
             **{key: value for key, value in given.items() if key not in ("tools", "read_only")},
         },
         cwd=Path.cwd(),
@@ -3456,6 +3465,7 @@ def _planned(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
         session_hook=getattr(args, "session_hook", False),
         check=check,
         url=url,
+        unset=unset,
     )
     skipped = args.remove or check or url
     missing = None if skipped else missing_server_packages([c.store for c in changes if c.store])
@@ -3515,6 +3525,8 @@ def _apply(args: argparse.Namespace, changes: list[Change], settings: GraphSetti
     @return (None): nothing.
     """
     print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
+    for note in memory_notes(changes):
+        print(f"note: {note}", file=sys.stderr)
     remote = getattr(args, "url", None) or settings.auth_env
     if changes and not args.remove and settings.uri and store_kind(settings) == "hydradb" and not remote:
         from .stores._cypher import parse_auth

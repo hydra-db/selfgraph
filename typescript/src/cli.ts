@@ -81,6 +81,7 @@ import {
   installServer,
   llmServerPackages,
   MISSING_CODE_GRAMMAR,
+  memoryNotes,
   planHooks,
   planInstall,
   secretOf,
@@ -1707,6 +1708,7 @@ type InstallFlags = {
   sessionHook?: true;
   check?: true;
   url?: string;
+  unset?: string[] | undefined;
 };
 
 /**
@@ -1723,16 +1725,23 @@ function plannedInstall(cmd: { optsWithGlobals(): GlobalOptions }, agents: strin
   const { tools: _, read_only: __, ...given } = all;
   const url = o.url ?? null;
   const first = Object.keys(all)[0];
-  if (url !== null && first !== undefined)
+  const refused = first ?? (o.unset?.length ? "unset" : undefined);
+  if (url !== null && refused !== undefined)
     throw new ValidationError(
-      `--url connects to a running server, which reads its own settings; drop --${first.replaceAll("_", "-")}`,
+      `--url connects to a running server, which reads its own settings; drop --${refused.replaceAll("_", "-")}`,
       { field: "url" },
     );
   const changes = planInstall(agents, {
     user: o.global === true,
     remove: o.remove === true,
     ...serverCommand(homedir()),
-    settings: url === null ? { ...envStore(given, settings), ...given } : {},
+    settings:
+      url === null
+        ? {
+            ...Object.fromEntries(Object.entries(envStore(given, settings)).filter(([key]) => !o.unset?.includes(key))),
+            ...given,
+          }
+        : {},
     url,
     cwd: process.cwd(),
     home: homedir(),
@@ -1741,6 +1750,7 @@ function plannedInstall(cmd: { optsWithGlobals(): GlobalOptions }, agents: strin
     force: o.force === true,
     sessionHook: o.sessionHook ? hookCommand(process.argv[1] ?? "") : null,
     check: o.check === true,
+    unset: o.unset ?? [],
   });
   if (o.sessionHook && !o.remove && !o.check && ![...LANGUAGES.keys()].some(available))
     throw new ValidationError(MISSING_CODE_GRAMMAR, { code: "missing_package" });
@@ -1764,6 +1774,11 @@ async function applyInstall(
 ): Promise<void> {
   const settings = settingsOf(cmd);
   await writeOut(`${applyChanges(changes, o.dryRun === true).join("\n")}\n`);
+  process.stderr.write(
+    memoryNotes(changes)
+      .map((note) => `note: ${note}\n`)
+      .join(""),
+  );
   const remote = settings.uri && storeKind(settings) === "hydradb";
   if (changes.length && !o.remove && remote && !o.url && !settings.auth_env && !parseAuth(settings.auth)?.[1].trim())
     process.stderr.write(`warning: ${HYDRADB_INSTALL_WARNING}\n`);
@@ -3058,6 +3073,12 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option(
       "--url <url>",
       "connect to a running HTTP server at this address instead of starting one; the agent sends the bearer token from SELFGRAPH_MCP_TOKEN in its own environment",
+    )
+    .option(
+      "--unset <SETTING>",
+      "drop a setting an earlier install wrote to the entry, such as namespace (repeatable)",
+      collect,
+      [],
     )
     .configureHelp({ showGlobalOptions: true })
     .action(async (agents: string[], o, cmd) => {

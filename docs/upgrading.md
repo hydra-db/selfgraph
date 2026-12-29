@@ -372,6 +372,12 @@ point it at one this release has written to
   variable, `from_env`, or `connect` fails with `invalid_setting`. Before: `invalid_argument`,
   which the `SelfGraph` constructor still raises. After: catch both codes, or the class
   `ValidationError`.
+- The MCP `maintenance_decay` tool returns the 50 lowest scores of `entities` and of
+  `relations`, with `counts` and `truncated`. Before: every score. After: pass
+  `full_result: true` for all of them. The library and the CLI still return every score.
+- The MCP tools refuse an empty `globs` on `sync_folder` and an empty `tables` on
+  `draft_schema_from_tables`. Before: the default patterns, and an empty schema. After:
+  leave `globs` out to use the default patterns.
 - An empty `SELFGRAPH_START_LOCAL` counts as unset. Before: it turned the local HydraDB node off.
   After: the default applies, which is on, so set it to `0`.
 - `selfgraph code index` and `code impact` cut their JSON output. Before: every record in full. After: the
