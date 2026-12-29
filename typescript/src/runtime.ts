@@ -885,7 +885,7 @@ export function readJson(path: string, field?: string): unknown {
 function jsonSetting<T>(value: string | T | null, what: string): T | null {
   if (typeof value !== "string") return value;
   const inline = value.trimStart().startsWith("{");
-  const where = inline ? ` in the inline ${what}` : ` in ${pyRepr(value)}`;
+  const where = inline ? ` in the inline ${what}` : ` in ${pyRepr(value)} (the ${what} file must be JSON)`;
   return parseJson(inline ? value : readText(value, what), where, what) as T;
 }
 

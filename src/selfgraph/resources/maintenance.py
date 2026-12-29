@@ -636,7 +636,7 @@ class Maintenance(Resource):
             _ops._reject_reserved_rel_type(new, new)
             declared = schema is None or new in _relation_index(schema)
             rename = _m.rename_relation_type
-        warnings = self._type_warnings(kind, new, declared, "new")
+        warnings = self._type_warnings(kind, new, declared, "new", old)
         if dry_run:
             result = await rename(await self._c._reader(), self._c.namespace, old, new, False)
         else:

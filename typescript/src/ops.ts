@@ -4241,21 +4241,22 @@ export class Contradictions {
       if ((group.has(rid) && !recheck) || group.size + (group.has(rid) ? 0 : 1) <= limit) continue;
       const [canonical, side, endpoint] = slot;
       const others = [...group.keys()].filter((other) => other !== rid).join(", ");
+      const message =
+        `relation ${rid} contradicts current ${canonical} relation(s) ${others} ` +
+        `at ${side} entity ${endpoint} (max_count ${limit})`;
       if (this.mode === "strict") {
+        const value = group.size + (group.has(rid) ? 0 : 1);
         throw new ValidationError(
           `relation ${rid} would exceed max_count ${limit} for ${canonical} at ${side} entity ${endpoint} ` +
             `(current: ${others}); schema_mode 'strict' rejects it; use contradiction='supersede' to ` +
             "retire the older relation instead",
-          { code: "schema_violation" },
+          {
+            code: "schema_violation",
+            violations: [{ code: "contradiction", message, item: rid, property: null, value }],
+          },
         );
       }
-      warnings.push(
-        insertWarning(
-          "contradiction",
-          `relation ${rid} contradicts current ${canonical} relation(s) ${others} ` +
-            `at ${side} entity ${endpoint} (max_count ${limit})`,
-        ),
-      );
+      warnings.push(insertWarning("contradiction", message));
     }
     if (!this.order.has(rid)) this.order.set(rid, this.order.size + 1);
     for (const [slot] of slots) this.seat(slot, rid, [...rank, restored ? 0 : this.order.get(rid)!], effective);

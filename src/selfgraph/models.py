@@ -58,6 +58,7 @@ __all__ = [
     "DecisionTrace",
     "InsertResult",
     "InsertWarning",
+    "SchemaViolation",
     "HeldFact",
     "Page",
     "PlanNode",
@@ -214,6 +215,8 @@ def suggest_key(key: str, valid: list[str], max_edits: int = 2) -> str | None:
         return best
     limit = min(max_edits, len(key) - 1)
     for candidate in valid:
+        if abs(len(key) - len(candidate)) > limit:
+            continue
         distance = _edit_distance(key, candidate)
         if distance <= limit:
             best, limit = candidate, distance - 1
@@ -562,14 +565,28 @@ class _ShortRepr(BaseModel):
                 yield name, value
 
 
+_Code = SkipValidation[Annotated[WarningCode, WithJsonSchema({"type": "string"})]]
+
+
 class InsertWarning(BaseModel):
-    code: SkipValidation[Annotated[WarningCode, WithJsonSchema({"type": "string"})]] = Field(
-        description="The warning code; docs/errors.md has a section for each."
-    )
+    code: _Code = Field(description="The warning code; docs/errors.md has a section for each.")
     message: str = Field(description="What happened, naming the ids involved.")
     source_id: str | None = Field(default=None, description="The source the warning is about, if any.")
     chunk_id: str | None = Field(default=None, description="The chunk the warning is about, if any.")
     merge_id: str | None = Field(default=None, description="The merge record to pass to unmerge, for entity_merged.")
+
+
+class SchemaViolation(BaseModel):
+    code: _Code = Field(description="The warning code the write would raise in warn mode.")
+    message: str = Field(description="The same text as the warning.")
+    item: str = Field(
+        description="The entity or relation id, from -TYPE-> to for a relation without one, or the type to rename."
+    )
+    property: str | None = Field(default=None, description="The property at fault, if any.")
+    value: JsonValue = Field(
+        default=None,
+        description="What the item has: the property value, the unknown type, the endpoint id, or the relation count.",
+    )
 
 
 class Entity(_ShortRepr):
@@ -2094,6 +2111,7 @@ class LintIssue(BaseModel):
         "missing_required_property",
         "property_type_mismatch",
         "property_rule_violation",
+        "undeclared_property",
         "endpoint_type_violation",
         "cardinality_violation",
         "unresolved_placeholder",

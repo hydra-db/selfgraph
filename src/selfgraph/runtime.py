@@ -407,7 +407,7 @@ def _json_setting(value: object, what: str) -> object:
         return value
     if value.lstrip().startswith("{"):
         return parse_json(value, f" in the inline {what}", what)
-    return parse_json(read_text(value, what), f" in {value!r}", what)
+    return parse_json(read_text(value, what), f" in {value!r} (the {what} file must be JSON)", what)
 
 
 _PATTERN_NAMES = re.compile(

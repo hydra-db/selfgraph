@@ -346,7 +346,7 @@ export class Entities extends Resource {
     const renamed = canonicalEntityType(ops.cleanText(type), schema);
     ops.validateEntityIdentity(entityId(renamed, renamed), renamed, renamed);
     const declared = schema === null || schema.entities.some((t) => t.name === renamed);
-    const warnings = this.typeWarnings("entity", renamed, declared, "type");
+    const warnings = this.typeWarnings("entity", renamed, declared, "type", id);
     const check = schema !== null && declared ? this.graph.schemaCheck : undefined;
     const result = dryRun
       ? await this.graph.read((store) =>

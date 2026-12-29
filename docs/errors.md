@@ -41,6 +41,10 @@ raises one, since a caller that branches on the old code stops matching.
   `entities[0].name` or `uri`, when the error is about one; otherwise None
   (TypeScript `undefined`).
 - `hint`: how to repair the code, the first paragraph of its section below.
+- `violations`: on a `ValidationError` with code `schema_violation` from a
+  strict write, each violation as `{code, message, item, property, value}`
+  (see [Modes](schema.md#modes)); otherwise empty. `to_dict()`
+  (TypeScript `toJSON()`) and an MCP error leave it out when it is empty.
 - `retryable`: whether the same call can succeed when run again unchanged;
   true for a `TransientError` and for `llm_rate_limited`.
 - `docs`: a link to the code's section below, at the installed release (tag
@@ -691,6 +695,11 @@ declared type.
 A property value breaks a rule its schema declares: `enum`, `minimum`,
 `maximum`, or `pattern`. Write a value the message allows, or ask the user to
 change the rule.
+
+#### `undeclared_property`
+
+A property is not declared on a type the schema marks `closed`. Use a declared
+property name, or ask the user to declare the property.
 
 #### `cardinality_violation`
 

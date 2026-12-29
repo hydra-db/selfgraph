@@ -391,7 +391,7 @@ class Entities(Resource):
         type = canonical_entity_type(_ops._clean_text(type), schema)
         _ops._validate_entity_identity(_ids.entity_id(type, type), type, type)
         declared = schema is None or type in {t.name for t in schema.entities}
-        warnings = self._type_warnings("entity", type, declared, "type")
+        warnings = self._type_warnings("entity", type, declared, "type", id)
         check = self._c._schema_check if schema is not None and declared else None
         if dry_run:
             result = await self._c._noted(await self._c._reader(), _m.retype_entity, id, type, check, False)

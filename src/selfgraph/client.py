@@ -141,6 +141,7 @@ from .schema import (
     require_schema_for_mode,
     require_schema_mode,
     require_schema_not_older,
+    schema_changes,
     suggest_from_graph,
 )
 
@@ -902,10 +903,12 @@ class SelfGraph:
         elif outdated is not None:
             _log.warning("%s; this graph's writes fail with schema_outdated", outdated)
         elif document is not None and stored != self._schema:
+            changes = "" if stored is None else schema_changes(stored, self._schema)
             _log.warning(
-                "namespace %r stores a different schema; "
+                "namespace %r stores a different schema%s; "
                 "this graph uses the one passed and stores it on its next write",
                 self.namespace,
+                f" ({changes})" if changes else "",
             )
         self._schema_unsaved = self._schema != stored
 

@@ -292,8 +292,10 @@ export function suggestKey(key: string, valid: readonly string[], maxEdits = 2):
   const prefixed = valid.find((candidate) => candidate.startsWith(`${key}_`));
   if (prefixed !== undefined) return prefixed;
   let best: string | null = null;
-  let limit = Math.min(maxEdits, cpLen(key) - 1);
+  const length = cpLen(key);
+  let limit = Math.min(maxEdits, length - 1);
   for (const candidate of valid) {
+    if (Math.abs(length - cpLen(candidate)) > limit) continue;
     const distance = editDistance(key, candidate);
     if (distance <= limit) {
       best = candidate;

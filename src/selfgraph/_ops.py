@@ -101,6 +101,7 @@ from .models import (
     PreferenceInput,
     Relation,
     RelationInput,
+    SchemaViolation,
     SourceInfo,
     Stance,
     Status,
@@ -4199,20 +4200,20 @@ class Contradictions:
                 continue
             canonical, side, endpoint = key
             others = ", ".join(other for other in group if other != rid)
+            message = (
+                f"relation {rid} contradicts current {canonical} relation(s) {others} "
+                f"at {side} entity {endpoint} (max_count {limit})"
+            )
             if self._mode == "strict":
+                count = len(group) + (rid not in group)
                 raise ValidationError(
                     f"relation {rid} would exceed max_count {limit} for {canonical} at {side} entity {endpoint} "
                     f"(current: {others}); schema_mode 'strict' rejects it; use "
                     "contradiction='supersede' to retire the older relation instead",
                     code="schema_violation",
+                    violations=[SchemaViolation(code="contradiction", message=message, item=rid, value=count)],
                 )
-            warnings.append(
-                InsertWarning(
-                    code="contradiction",
-                    message=f"relation {rid} contradicts current {canonical} relation(s) {others} "
-                    f"at {side} entity {endpoint} (max_count {limit})",
-                )
-            )
+            warnings.append(InsertWarning(code="contradiction", message=message))
         order = self._order.setdefault(rid, len(self._order) + 1)
         for key, _ in slots:
             self._seat(key, rid, (*rank, 0 if restored else order))

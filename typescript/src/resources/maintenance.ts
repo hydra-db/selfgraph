@@ -648,7 +648,7 @@ export class Maintenance extends Resource {
       declared = schema === null || relationIndex(schema).has(renamed);
     }
     const rename = kind === "entity" ? m.renameEntityType : m.renameRelationType;
-    const warnings = this.typeWarnings(kind, renamed, declared, "new");
+    const warnings = this.typeWarnings(kind, renamed, declared, "new", old);
     const result = dryRun
       ? await this.graph.read((store, ns) => rename(store, ns, old, renamed, false))
       : await this.graph.write((tx, ns) => rename(tx, ns, old, renamed, true));
