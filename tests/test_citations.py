@@ -4,7 +4,7 @@ import json
 import pytest
 from helpers import cli, fresh_graph, mcp_session, run, unique_ns
 
-from selfgraph import ValidationError, check_citations
+from selfgraph import SelfGraph, ValidationError, check_citations
 
 FACTS = {
     "entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}],
@@ -54,8 +54,8 @@ def test_check_citations_reports_unknown_uncited_and_unsupported():
         "unknown": [9, 99],
         "uncited": ["Yes."],
         "unsupported": [
-            {"sentence": "It is in Berlin [1, 9]!", "cited": [1, 9], "missing": ["Berlin"]},
-            {"sentence": "Bob runs it [1].", "cited": [1], "missing": ["Bob", "runs"]},
+            {"sentence": "It is in Berlin [1, 9]!", "cited": [1, 9], "missing": ["Berlin"], "closest": None},
+            {"sentence": "Bob runs it [1].", "cited": [1], "missing": ["Bob", "runs"], "closest": None},
         ],
     }
     good = f"Ann is CEO of Acme since 2019 [{ceo}].\n\nAcme has 40 engineers [1]."
@@ -82,7 +82,9 @@ def test_cli_retrieve_numbered_and_check_citations(capsys, tmp_path):
     answer = tmp_path / "answer.txt"
     answer.write_text("Acme hired 40 engineers [1]. Globex did too [1].")
     report = cli(None, ["check-citations", str(answer), "--evidence", str(evidence)], capsys)
-    assert report["unsupported"] == [{"sentence": "Globex did too [1].", "cited": [1], "missing": ["Globex"]}]
+    assert report["unsupported"] == [
+        {"sentence": "Globex did too [1].", "cited": [1], "missing": ["Globex"], "closest": None}
+    ]
 
 
 def test_mcp_numbering_continues_across_retrieves_and_resets_on_namespace_switch():
@@ -95,7 +97,7 @@ def test_mcp_numbering_continues_across_retrieves_and_resets_on_namespace_switch
         last = next(r["n"] for r in second if "CEO_OF" in r["text"])
         report = run(srv.check_citations(f"Ann is CEO of Acme [{last}]. Ann leads Acme [{last}]."))
         assert report["unsupported"] == [
-            {"sentence": f"Ann leads Acme [{last}].", "cited": [last], "missing": ["leads"]}
+            {"sentence": f"Ann leads Acme [{last}].", "cited": [last], "missing": ["leads"], "closest": last}
         ]
         run(srv.use_namespace(unique_ns("cite-other")))
         with pytest.raises(ValidationError, match="no numbered retrieve in this session") as caught:
@@ -115,6 +117,62 @@ def test_concurrent_mcp_retrieves_in_one_session_never_share_a_number():
         cited = [next(r["n"] for r in held if "CEO_OF" in r["text"]) for held in (first, second)]
         report = run(srv.check_citations(f"Ann is CEO of Acme [{cited[0]}]. Ann runs Acme [{cited[1]}]."))
         assert (report["unknown"], [u["missing"] for u in report["unsupported"]]) == ([], [["runs"]])
+
+
+def test_mcp_retrieves_overtaken_by_a_namespace_switch_leave_no_evidence(monkeypatch):
+    with mcp_session(prefix="cite") as srv:
+        run(srv.insert_facts(FACTS))
+        first = run(srv.list_namespaces())["active"]
+        retrieve = SelfGraph.retrieve
+
+        async def overtaken():
+            started, release = asyncio.Event(), asyncio.Event()
+
+            async def slow(graph, *args, **kwargs):
+                started.set()
+                await release.wait()
+                return await retrieve(graph, *args, **kwargs)
+
+            monkeypatch.setattr(SelfGraph, "retrieve", slow)
+            calls = asyncio.gather(srv.retrieve("Ann", numbered=True), srv.retrieve("Acme", numbered=True))
+            await started.wait()
+            await srv.use_namespace(unique_ns("cite-other"))
+            await srv.use_namespace(first)
+            release.set()
+            return await calls
+
+        assert all(result["evidence"] for result in run(overtaken()))
+        with pytest.raises(ValidationError, match="no numbered retrieve in this session"):
+            run(srv.check_citations("Ann is CEO of Acme [1]."))
+        fresh = run(srv.retrieve("Ann", numbered=True))["evidence"]
+        assert fresh[0]["n"] == 1
+        cited = next(r["n"] for r in fresh if "CEO_OF" in r["text"])
+        assert run(srv.check_citations(f"Ann is CEO of Acme [{cited}]."))["ok"] is True
+
+
+def test_check_citations_passes_a_refusal_and_reads_ranges_footnotes_and_lenticular_brackets():
+    evidence = [
+        {"n": 1, "kind": "relation", "id": "r1", "text": "Ann -[WORKS_AT]-> Acme"},
+        {"n": 2, "kind": "relation", "id": "r2", "text": "Bob -[WORKS_AT]-> Acme"},
+        {"n": 3, "kind": "passage", "id": "p3", "text": "Bob lives in Berlin."},
+    ]
+    for answer, uncited, unsupported in (
+        ("I don't know.", [], []),
+        ("The graph does not say.", [], []),
+        ("I cannot answer. Nothing is known. None of the sources say.", [], []),
+        ("Ann never answered.", ["Ann never answered."], []),
+        ("Ann does not work at Acme.", ["Ann does not work at Acme."], []),
+        ("Ann and Bob work at Acme [1-2]. Ann works at Acme [^1]. Bob works at Acme 【2】。", [], []),
+        ("It ran in [2021-2022].", ["It ran in [2021-2022]."], []),
+        ("Bob lives in Paris [1, 3].", [], [([1, 3], ["Paris"], 3)]),
+        ("Ann lives in Rome [1–3].", [], [([1, 2, 3], ["Rome"], 1)]),
+        ("Carol is in Rome [1].", [], [([1], ["Carol", "Rome"], None)]),
+    ):
+        report = check_citations(answer, evidence)
+        got = [(u.cited, u.missing, u.closest) for u in report.unsupported]
+        assert (report.ok, report.uncited, got) == (not uncited and not unsupported, uncited, unsupported), answer
+    assert check_citations("Ann works at Acme [1-900].", evidence).unknown == [900]
+    assert check_citations(f"Ann works at Acme [{2**70}].", evidence).unknown == [2**70]
 
 
 def test_check_citations_reads_a_whole_float_number_as_that_integer():
@@ -289,3 +347,58 @@ def test_check_citations_checks_the_sign_currency_and_percent_mark_of_a_number()
     }
     for (answer, record), ok in cases.items():
         assert check_citations(answer, [{"n": 1, "kind": "passage", "id": "p1", "text": record}]).ok is ok, answer
+
+
+def test_check_citations_keeps_a_superscript_or_a_fraction_apart_from_the_digits_before_it():
+    for claim, source, missing in (
+        ("10²", "10²", []),
+        ("10²", "102", ["10", "²", "10²"]),
+        ("102", "10²", ["102"]),
+        ("1½", "1½", []),
+        ("1½", "1 1/2", []),
+        ("1½", "11/2", ["1", "½", "1½"]),
+        ("11/2", "1½", ["11", "11/2"]),
+        ("2024", "2024¹", []),
+        ("10₋₃", "10₋₃", []),
+        ("10₋₃", "10-3", ["10₋₃", "₋₃"]),
+        ("10-3", "10₋₃", ["10-3"]),
+        ("１０²", "10²", []),
+        ("10²", "10 in 2 regions", ["10²"]),
+        ("10²", "2 and 10", ["10²"]),
+        ("1½", "1 site, 1/2 staff", ["1½"]),
+        ("10²", "10 2", ["10²"]),
+        ("10²", "10₂", ["10²"]),
+        ("10⁽²⁾", "10⁽²⁾", []),
+        ("10⁽", "10", ["10⁽"]),
+        ("10⁺²", "10⁺²", []),
+        ("１．５²", "1.5²", []),
+        ("１．５²", "1.5 or 5²", ["１．５²"]),
+        ("1﹒5²", "1.5 or 5²", ["1﹒5²"]),
+        ("10²", "10²⁰", ["²", "10²"]),
+    ):
+        evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": f"Growth was {source}."}]
+        report = check_citations(f"Growth was {claim} [1].", evidence)
+        assert (claim, source, [w for u in report.unsupported for w in u.missing]) == (claim, source, missing)
+
+
+def test_check_citations_compares_full_width_numbers_in_their_plain_form_and_reports_them_as_written():
+    for claim, source, missing in (
+        ("２５％", "２５％", []),
+        ("25%", "２５％", []),
+        ("２５％", "25%", []),
+        ("25％", "25", ["25％"]),
+        ("－25", "25", ["－25"]),
+        ("２５％", "３５％", ["２５"]),
+        ("２．５％", "２．５％", []),
+        ("１，０００", "1,000", []),
+        ("１，０００", "１，００１", ["１，０００"]),
+        ("２０２４－０１－０２", "２０２４－０１－０２", []),
+        ("１０：３０", "10:31", ["３０", "１０：３０"]),
+        ("＄５", "$5", []),
+        ("＄５", "¥5", ["＄５"]),
+        ("𝟐𝟓％", "𝟐𝟓％", []),
+    ):
+        evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": f"Growth was {source}."}]
+        report = check_citations(f"Growth was {claim} [1].", evidence)
+        found = [w for u in report.unsupported for w in u.missing]
+        assert (claim, source, report.ok, found) == (claim, source, not missing, missing)

@@ -30,7 +30,7 @@ The schema defines types; stored items only name them. `EntityType` and
 are the plain type names on stored items, such as `"Person"` or `"WORKS_AT"`.
 Without a schema, any name is accepted.
 
-### Schema versions
+## Schema versions
 
 `version` is optional. When the schema passed and the stored one both have a
 `version` made of dot-separated digits, such as `"2"` or `"1.4.0"`, they are
@@ -42,11 +42,31 @@ namespace back. Opening such a graph logs a warning that names both versions
 and says its writes fail with `schema_outdated`. Any other `version`, or none, is not compared, and the schema
 passed replaces the stored one as above.
 
+The warning names what differs, as in `namespace 'default' stores a different
+schema (version '1' -> '2'; entity type 'Person': properties added ['email'])`.
+
+### Changing a schema that already has data
+
+Stored items are not checked again when the schema changes, so items written
+under the old schema can break the new one.
+
+1. Raise `version`, so a process still on the old schema cannot store it back.
+2. Find the items that no longer fit: `graph.readiness()` lists them under
+   `lint` by code, such as `type_off_schema`, `missing_required_property`, and
+   `undeclared_property` (see [readiness](trust.md#readiness)).
+3. Fix them: [`maintenance.rename_type`](maintenance.md#rename_type) moves
+   entities or relations to a new type name, and
+   [`maintenance.migrate_attributes`](maintenance.md#migrate_attributes)
+   renames, drops, or defaults a property on the entities of a type.
+4. Switch to `schema_mode="strict"` once `readiness()` lists nothing.
+
 ## Generating typed models
 
 Run `selfgraph schema codegen schema.json > graph_models.py` with the Python
 CLI, or `selfgraph schema codegen schema.json > graph-models.ts` with the
-TypeScript CLI. Pass `-` to read schema JSON from stdin. Code generation
+TypeScript CLI. Pass `-` to read schema JSON from stdin, so
+`selfgraph schema | selfgraph schema codegen - > graph_models.py` generates
+models from the schema stored in the namespace. Code generation
 also works from the SDK via `selfgraph.schema_codegen.generate_schema_types`
 in Python or `generateSchemaTypes` in TypeScript.
 
@@ -54,8 +74,20 @@ Each entity or relation has a model and a corresponding property type.
 Properties include inherited declarations. Required keys need a non-null
 value, and date and time properties use ISO 8601 strings. The generated
 identifiers use letters and digits from the schema type names, with numeric
-suffixes for collisions. The helpers use the stored type name and the original
-property keys.
+suffixes for collisions. A name with no ASCII letter or digit is named by its
+code points, so `人` becomes `TypeU4EBA` wherever it sits in the schema. The
+helpers use the stored type name and the original property keys.
+
+Each entity type also gets an ID type, such as `PersonId`, that a subtype's ID
+type extends. Relation helpers take the ID types of their endpoint types, so a
+type checker flags swapped endpoints and accepts a `Manager` ID where a
+`Person` ID is expected. An endpoint with no types takes any string.
+
+The file starts with a comment naming the SelfGraph version and a digest of
+the schema it came from. `selfgraph schema codegen schema.json --check
+graph_models.py` prints nothing when the file is what codegen writes for that
+schema and version, and fails with `invalid_argument` otherwise, so CI can
+catch a stale file.
 
 This example uses a schema that declares `Person` with a required integer `age`.
 
@@ -77,12 +109,13 @@ const age = person?.properties.age;
 ```
 
 Use the same schema to configure the graph and generate its models. Relation
-helpers take the source ID, destination ID, and properties. The generated
-`create` returns the SDK's full record. The generated `get` returns the ID,
-type, name or endpoints, and typed properties, or null (`None` in Python) for
-a missing record or a different type. Invalid properties raise `schema_violation`
-through these helpers even when the graph uses warning mode. Regenerate the
-module when the schema changes.
+helpers take the source ID, destination ID, and properties. The properties
+argument is optional when the type requires none. The generated `create` and
+`get` return the model: the ID, type, name or endpoints, and typed properties.
+`get` returns null (`None` in Python) for a missing record or a different type.
+Invalid properties raise `schema_violation` through these helpers even when the
+graph uses warning mode, and `create` also refuses a property the type does not
+declare. Regenerate the module when the schema changes.
 
 ## Defining one
 
@@ -102,7 +135,8 @@ the keys for each surface.
         {"name": "Company", "aliases": ["org"], "synonyms": ["employer"]}
     ],
     "relations": [
-        {"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1},
+        {"type": "WORKS_AT", "aliases": ["employed by"],
+         "from": {"types": ["Person"], "max_count": 1},
          "to": {"types": ["Company"], "min_count": 1}}
     ]
 }
@@ -111,20 +145,64 @@ the keys for each surface.
 `graph.schema` returns the graph-level schema, or `None`.
 
 **Properties.** Property types are `string`, `integer`, `float`, `boolean`,
-`datetime`, or `json`. A `datetime` is ISO 8601 text, parsed like the CLI time
+`datetime`, or `json`. A property without a `type` is a `string`. A `datetime` is ISO 8601 text, parsed like the CLI time
 flags but without the relative form, so `2021` and `2021-03` are valid too.
+
+**Property rules.** A property can limit its values. A value of the right type
+that breaks a rule gives a `property_rule_violation`.
+
+| Key | On | A value must |
+|-----|----|--------------|
+| `enum` | `string` | be one of the listed strings, case included |
+| `minimum`, `maximum` | `integer`, `float` | be at least, or at most, this number |
+| `pattern` | `string` | match the pattern from start to end |
+
+```json
+{"name": "Order", "properties": [
+    {"name": "status", "enum": ["open", "shipped"]},
+    {"name": "quantity", "type": "integer", "minimum": 1, "maximum": 100},
+    {"name": "sku", "pattern": "[A-Z]{3}-\\d+"}
+]}
+```
+
+A pattern is a small part of regular expressions that both SDKs read the same
+way: plain characters, `.` (any character, line breaks included), `\d` (`0` to
+`9`), `\w` (ASCII letters, digits, and `_`), classes such as `[A-Z_]` and
+`[^@]`, and the repeats `*`, `+`, `?`, `{n}`, `{n,}`, and `{n,m}`. Put `\`
+before a special character to match it, and before a `-` inside a class. Groups,
+`|`, `^`, and `$` are rejected. A pattern has at most 100 parts, each one character,
+escape, or class with its repeat, and a value over 10,000 characters never
+matches, so a check cannot hold up a write.
+
+**Closed types.** By default a property the type does not declare is stored
+without a warning. Set `"closed": true` on an entity or relation type to report
+each such property as an `undeclared_property` violation, a warning in `warn`
+mode and an error in `strict` mode. Properties a parent type declares count as
+declared, and a child of a closed type is closed too.
+
+```json
+{"name": "Person", "closed": true, "properties": [{"name": "age", "type": "integer"}]}
+```
+
+With this type, an entity `Person` with the property `agee` gives
+`entity person:ann property 'agee' is not declared`.
+
+The extraction prompt lists the rules of relation properties. The extractor
+returns no entity properties, so entity rules check what you write yourself.
 
 **Parents.** An entity type may name a `parent`. A child inherits its parent's
 properties, including required ones. A child may declare an inherited property
-again, for example to make it required, but only with the same `type`. Endpoint checks follow the parent chain, so
-a `Manager` satisfies an endpoint that wants a `Person`.
+again, for example to make it required, but only with the same `type`. It keeps
+each rule it does not set again. Endpoint checks follow the parent chain, so
+a `Manager` satisfies an endpoint that wants a `Person`. The entity type filters of `entities.list`,
+`entities.iterate`, `entities.find`, and `search` follow it too, so `type="Person"` also returns managers.
 
 **Type aliases.** A type alias is rewritten to the schema name before the ID
 is derived. This applies on insert and in `entities.create` and
 `relations.create`.
 
 - An entity typed `org` is stored as `Company` with a `company:` id.
-- A relation typed `employed by`, an alias of `WORKS_AT`, is stored as
+- A relation typed `works for`, an alias of `WORKS_AT`, is stored as
   `WORKS_AT`.
 - References in the same insert may use `org:acme` or `company:acme`. An
   explicit ID using a type alias is rewritten the same way. See [IDs](resources.md#ids).
@@ -138,7 +216,7 @@ is derived. This applies on insert and in `entities.create` and
 - A relation type filter (`relations.list`, `neighbors`, `find_path`, and
   `relation_types` in `maintenance.prune`) given a type or an alias matches the
   type and every alias of it. Relations stored under a type that a later schema
-  made an alias, such as `EMPLOYED_BY` before `WORKS_AT` listed it, still match.
+  made an alias, such as `WORKS_FOR` before `WORKS_AT` listed it, still match.
 
 **Ontology synonyms.** Add `synonyms` to a schema type or definition to match
 question terms such as `employer` to `Company`. See [retrieval seeds](retrieval.md#seeding-tiers).
@@ -173,6 +251,11 @@ first problem by its path:
 | A `parent` chain that loops back | `entities[0].parent: parent cycle 'A' -> 'B' -> 'A'` |
 | Two properties with the same name on one entity or relation type | `entities[0].properties[1].name: duplicate property 'age'` |
 | A property declared with another type than its parent type gives it | `entities[1].properties[0].type: property 'age' is 'string' in parent type 'Person', got 'integer'` |
+| An `enum` with no values | `entities[0].properties[0].enum: must list at least one value` |
+| A rule on a property type it does not apply to | `entities[0].properties[0].minimum: needs a property of type 'integer' or 'float', got 'string'` |
+| A `minimum` above the `maximum`, inherited ones included | `entities[0].properties[0]: minimum 5 is greater than maximum 1` |
+| A `minimum` or `maximum` beyond 2^53 - 1 either way | `entities[0].properties[0].maximum: must be <= 9007199254740991` |
+| A `pattern` with other syntax | `entities[0].properties[0].pattern: unsupported pattern '^a$'; it matches the whole value and takes ...` |
 | An endpoint type that is no entity type name or alias, in a schema with entities | `relations[0].to.types[1]: unknown type 'B'` |
 | Two relation types equal after normalization | `relations[1].type: duplicate relation type 'works at'` |
 | `max_count` below 1 | `relations[0].from.max_count: must be >= 1` |
@@ -207,8 +290,8 @@ use the graph-level schema and mode.
 
 | Mode | Effect |
 |------|--------|
-| `warn` (default) | The write proceeds. An insert adds each violation to `result.warnings`. `create` and `update` log each one at WARNING on the `selfgraph` logger as `schema warning [<code>]: <message>` (TypeScript writes `selfgraph: schema warning [<code>]: <message>` to stderr). |
-| `strict` | Any violation raises `ValidationError` before anything is written. `strict` uses the schema passed or, without one, the namespace's stored schema. With neither, the first call that touches the store raises `ValidationError` with code `schema_required` (CLI exit code 2; an MCP tool call returns it). |
+| `warn` (default) | The write proceeds. An insert adds each violation to `result.warnings`. `create` and `update` return each one in `warnings` on the record they return, and log it at WARNING on the `selfgraph` logger as `schema warning [<code>]: <message>` (TypeScript writes `selfgraph: schema warning [<code>]: <message>` to stderr). |
+| `strict` | Any violation raises `ValidationError` with code `schema_violation` before anything is written. Its `violations` lists each one as `{code, message, item, property, value}`, where `item` is the entity or relation id and `value` is what the item has, such as the property value or the unknown type. `strict` uses the schema passed or, without one, the namespace's stored schema. With neither, the first call that touches the store, other than an `import_snapshot` whose snapshot carries a schema, raises `ValidationError` with code `schema_required` (CLI exit code 2; an MCP tool call returns it). |
 | `off` | No schema checks run, cardinality included. The extraction catalog is still used. [Contradiction](#contradictions) checks still run under their own option. |
 
 How checks are applied:
@@ -244,7 +327,7 @@ result full of `dropped_off_schema` warnings.
 
 | Warning | `schema_mode` | `contradiction` |
 |---------|---------------|-----------------|
-| `unknown_entity_type`, `unknown_relation_type`, `endpoint_type_violation`, `missing_required_property`, `property_type_mismatch`, `dropped_off_schema` | `off` skips, `warn` reports, `strict` raises (`insert.text` drops) | no effect |
+| `unknown_entity_type`, `unknown_relation_type`, `endpoint_type_violation`, `missing_required_property`, `property_type_mismatch`, `property_rule_violation`, `undeclared_property`, `dropped_off_schema` | `off` skips, `warn` reports, `strict` raises (`insert.text` drops) | no effect |
 | `cardinality_violation` below `min_count` | `off` skips, `warn` reports, `strict` raises | no effect |
 | Over `max_count`, within one insert or against the graph (`contradiction`, `contradiction_out_of_order`, `relation_superseded`) | no effect, except that `strict` turns a `warn` conflict, and an in-insert `supersede` conflict, into a `ValidationError` with nothing written | `off` skips every `max_count` check, `warn` reports, `supersede` retires the older relation |
 
@@ -252,18 +335,22 @@ result full of `dropped_off_schema` warnings.
 
 | Code | Raised when |
 |------|-------------|
-| `unknown_entity_type` | An entity's type is not in the schema, and the schema lists at least one entity type. |
+| `unknown_entity_type` | An entity's type is not in the schema, and the schema lists at least one entity type. The message names the closest declared type, if one is close, as in `; did you mean 'Person'?`. |
 | `missing_required_property` | A required property is absent or `None` (`null`). |
 | `property_type_mismatch` | A property value does not match its declared type. |
-| `unknown_relation_type` | A relation's type is not in the schema, and the schema lists at least one relation type. |
+| `property_rule_violation` | A property value breaks its `enum`, `minimum`, `maximum`, or `pattern`. |
+| `undeclared_property` | A type marked `closed` does not declare a property, its parents included. |
+| `unknown_relation_type` | A relation's type is not in the schema, and the schema lists at least one relation type. The message names the closest declared type, as for entities. |
 | `endpoint_type_violation` | A relation endpoint is not one of the allowed types. |
 | `cardinality_violation` | An entity that is an endpoint of at least one relation of that type in this insert has fewer than `min_count` such relations in the insert. Over `max_count` is a [contradiction](#contradictions); in strict mode it raises as a cardinality violation unless `contradiction` is `off`. |
-| `contradiction`, `contradiction_out_of_order` | A relation breaks `max_count` across the graph or within one insert. See [Contradictions](#contradictions). |
+| `contradiction`, `contradiction_out_of_order` | A relation breaks `max_count` across the graph or within one insert. `contradiction` also reports opposite preference stances a [merge](resolution.md#merging-stored-entities-by-hand) left current. See [Contradictions](#contradictions). |
 | `relation_superseded` | In `supersede` mode, a newer relation retired this one. The message names both ids. |
 | `relation_reasserted` | `relations.create` recreated a relation a contradiction retired, as its next revision. Logged on the `selfgraph` logger. |
 | `dropped_off_schema` | In strict mode, `insert.text` dropped an extracted item that breaks the schema or references a dropped one. |
 | `entity_merged` | Entity resolution folded an entity into another. See [Entity resolution](resolution.md). |
+| `outcome_in_alternatives` | A decision listed its outcome among its alternatives, so that alternative was dropped. |
 | `merge_self_loop` | A merge would have joined both ends of a relation, so the relation was dropped. Unmerging restores it. |
+| `stored_kept` | A stored record kept its values over an insert's: a source stated others for a [decision written by hand](resources.md#decisions), the record changed after the [facts were exported](exports.md#export-as-facts), or the `core` [tool profile](mcp.md#tool-profiles) cannot change a stored decision. |
 | `certified_kept` | A [certified](trust.md#certification) relation stayed current where a contradiction or a replaced source would have retired it. |
 | `certified_dropped` | A write, an insert or `relations.update`, changed a certified relation, so its new revision is not certified. |
 | `certified_deleted` | A relation or entity delete removed a certified relation. Returned in the delete result. |
@@ -318,13 +405,15 @@ Deleting a relation at a `max_count` endpoint
 [settles](concepts.md#time-and-changing-facts) that endpoint again, as
 `supersede` would have without it. The newest `max_count` relations, retired ones
 included, are current afterwards, and a relation that stays retired is re-pointed
-to the one that now displaces it. A retirement by the LLM judge stays as it is
-(see [updating and deleting](resources.md#updating-and-deleting)).
+to the one that now displaces it. Deleting a relation leaves what the LLM judge
+retired for it as it is (see [updating and deleting](resources.md#updating-and-deleting)).
 
 A source that stops stating a relation, through `replace_source`, `sync`, or the
 code index, settles its endpoints the same way. Only a relation still stated
 comes back: by the new text, another source, or hand, or with no evidence (see
-[replacing a source](inserting.md#replacing-a-source)).
+[replacing a source](inserting.md#replacing-a-source)). A relation the
+[LLM judge](#llm-judged-contradictions) retired for the one no longer stated
+comes back too, under `supersede` and `llm`. The judge is not asked again.
 
 Moving a relation to another `event_time` settles its endpoints again the same
 way, under `supersede` and `llm`. That covers `relations.update` with a new
@@ -345,6 +434,43 @@ graph = SelfGraph(store, schema=schema, contradiction="supersede")
 await graph.insert.facts(facts, contradiction="warn")    # per insert
 await graph.relations.create("person:ann", "WORKS_AT", "company:globex", contradiction="off")
 ```
+
+### Facts that change
+
+With `from.max_count: 1` on `WORKS_AT` and `supersede`, a person has one current
+employer. The older relation is retired, keeps its history, and records what
+replaced it:
+
+```python
+import asyncio
+
+from selfgraph import SelfGraph, SQLiteStore
+
+schema = {
+    "relations": [
+        {"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["Company"]}},
+    ],
+}
+
+
+async def main() -> None:
+    async with SelfGraph(store=SQLiteStore(":memory:"), schema=schema, contradiction="supersede") as graph:
+        await graph.entities.create("Ann", "Person")
+        await graph.entities.create("Acme", "Company")
+        await graph.entities.create("Globex", "Company")
+        await graph.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01")
+        await graph.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2022-01-01")
+
+        now = await graph.retrieve("where does Ann work")
+        then = await graph.retrieve("where does Ann work", as_of="2021-06-01")
+        print(now.subgraph.relations[0].to_entity)  # company:globex
+        print(then.subgraph.relations[0].to_entity)  # company:acme
+
+
+asyncio.run(main())
+```
+
+[`graph.diff`](diffs.md) shows what changed between two times.
 
 ### LLM-judged contradictions
 
@@ -473,8 +599,10 @@ page at a time, writes nothing, and calls no LLM.
 
 ```python
 draft = await graph.suggest_schema()                  # TypeScript: await graph.suggestSchema()
-missing = await graph.suggest_schema(extend=True)     # { extend: true }
+missing = await graph.suggest_schema(extend=True)     # { extend: true }; needs a graph schema
 common = await graph.suggest_schema(min_count=3)      # { min_count: 3 }
+found = await graph.suggest_schema(counts=True)       # { counts: true }
+found.counts.entities["Person"].properties            # {"age": 998, "agee": 1}
 ```
 
 - **Entity types.** Every stored type, with each property that holds a non-null
@@ -496,11 +624,17 @@ common = await graph.suggest_schema(min_count=3)      # { min_count: 3 }
   endpoint types (none where its endpoint lists no types) and new properties. A
   declared type that a new endpoint names appears with no properties, so the
   result is itself a valid schema.
+- **`counts=True`** returns the suggested schema as `draft` beside `counts`, so
+  you can tell a real property from a one-off before you adopt it.
+  `counts.entities` gives each listed type its `count` of entities and, under
+  `properties`, how many hold a non-null value. `counts.relations` does the same
+  for current relations, with `from_types` and `to_types` counting the relations
+  at each listed endpoint type.
 - Every list is in name order.
 
-The CLI is `selfgraph schema suggest [--extend] [--min-count N] [--format
-selfgraph|neo4j]`, and the read-only MCP tool is `suggest_schema` with
-`extend`, `min_count`, and `format`. `neo4j` prints a
+The CLI is `selfgraph schema suggest [--extend] [--min-count N] [--counts]
+[--format selfgraph|neo4j]`, and the read-only MCP tool is `suggest_schema` with
+`extend`, `min_count`, `counts`, and `format`. `neo4j` prints a
 [Neo4j graph schema](#neo4j-graph-schema-interop).
 
 ## Neo4j graph schema interop
@@ -543,6 +677,12 @@ The format it reads:
 - Each label appears once per kind. A repeated label in `node_types` or
   `relationship_types` raises the same `ValidationError` as a schema built
   directly, such as `entities[1].name: duplicate entity type 'Person'`.
+  Node labels are compared ignoring case, so `Person` and `person` clash.
+- A node type has one label. A list of labels raises `ValidationError`, since
+  multi-label nodes are not supported.
+- Property types are read ignoring case, so `string` reads as `STRING`. A
+  property with no `type` is read as `STRING`, with a warning. `required` must
+  be `true` or `false` when present.
 
 | Neo4j | SelfGraph |
 |-------|-----------|
@@ -556,9 +696,35 @@ The format it reads:
 | `DATE`, `LOCAL_DATETIME`, `ZONED_DATETIME` | `datetime` (exported as `ZONED_DATETIME`) |
 | any other type, such as `POINT`, `LIST`, `DURATION` | `json`, with a warning (exported as `STRING`) |
 
+Export does not write `required` on a property. A required property becomes
+an `EXISTENCE` constraint on its type, as in `{"type": "EXISTENCE",
+"property_names": ["name"], "node_type": "Person"}`, and import reads it back
+as `required`.
+
 SelfGraph endpoints are per relation type, not per pattern. Patterns
 `(Person)-[R]->(Company)` and `(Company)-[R]->(City)` become `from: [Person,
 Company]` and `to: [Company, City]`. Export writes every source and target pair.
+
+### Reading the schema of a running Neo4j database
+
+SelfGraph does not connect to Neo4j to read its schema. neo4j-graphrag's
+`SchemaFromExistingGraphExtractor` reads the labels, relationship types,
+properties, and existence constraints of a database and saves them in the
+format above:
+
+```python
+import neo4j
+from neo4j_graphrag.components.schema import SchemaFromExistingGraphExtractor
+
+with neo4j.GraphDatabase.driver("neo4j://localhost:7687", auth=("neo4j", "password")) as driver:
+    neo4j_schema = await SchemaFromExistingGraphExtractor(driver).run()
+neo4j_schema.save("graph_schema.json")
+```
+
+Older neo4j-graphrag releases have it in
+`neo4j_graphrag.experimental.components.schema`. Then run
+`selfgraph schema import --from neo4j graph_schema.json > schema.json`, or
+pass the file's JSON to `Schema.from_neo4j_ontology`.
 
 ### What a round trip loses
 
@@ -566,18 +732,19 @@ Within the mapped subset above, a round trip is lossless. Outside it:
 
 - Import drops what SelfGraph does not model: `UNIQUENESS` constraints, the
   uniqueness half of `KEY`, the `additional_*` flags, indexes, and any other key.
-- Export warns about `name`, `version`, `parent`, cardinality, `json`
-  properties, `synonyms`, `mappings`, `definitions`, the `certified` flag, and
+- Export warns about `name`, `version`, `parent`, cardinality, `enum`,
+  `minimum`, `maximum`, `pattern`, `json` properties, `synonyms`, `mappings`, `definitions`, the `certified` and `closed` flags, and
   an endpoint constrained on one side only.
 - Neo4j to SelfGraph to Neo4j turns `DATE` and `LOCAL_DATETIME` into
   `ZONED_DATETIME`.
 - SelfGraph to Neo4j to SelfGraph loses `parent`, `min_count`, `max_count`,
-  `synonyms`, `mappings`, `definitions`, and each type's `certified` flag.
+  the property rules (`enum`, `minimum`, `maximum`, `pattern`),
+  `synonyms`, `mappings`, `definitions`, and each type's `certified` and `closed` flags.
 
 Each direction names every loss in one warning on the `selfgraph` logger. The
 CLI and TypeScript print it on stderr.
 
-## Apache Ossie export
+## Apache Ossie export and import
 
 `schema.to_ossie()` renders the schema as an
 [Apache Ossie](https://ossie.apache.org/) ontology document (spec 0.3.0.dev0). JSON is valid YAML, so the result can
@@ -586,16 +753,49 @@ and the MCP `get_schema` tool takes `format: "ossie"`.
 
 | SelfGraph | Ossie |
 |-----------|-------|
-| Entity type | An `EntityType` concept, with `extends: [parent]`. |
+| Entity type | An `EntityType` entry of `concepts`, with its `name` and `extends: [parent]`. |
 | Property | A `ManyToOne` relationship to the built-in value type (`json` becomes `String`). |
+| `minimum`, `maximum` | `requires` expressions on that relationship, such as `Integer >= 1`. |
 | Relation type | A relationship under each `from` type, one per `to` type (`Any` when none), named by the type, plus the `to` type when there are several. |
 | `from.max_count: 1` | `ManyToOne`, or `OneToOne` when `to.max_count` is 1 too. |
 | `from.max_count != 1` and `to.max_count: 1` | The unsupported `OneToMany` multiplicity is left out and logged. |
 | A relation between two entities of one type | The second role is named `other`, as in `{Person} knows {Person:other}`. |
 
 Export leaves out, with a warning on the `selfgraph` logger, a relation type with
-no `from` types and the properties of relation types; Ossie has no place for
-either. A schema with no entity types raises `ValidationError`.
+no `from` types, the properties of relation types, and each `enum` and
+`pattern`; Ossie has no place for them. A schema with no entity types raises `ValidationError`.
+
+`Schema.from_ossie(document)` (TypeScript `fromOssie(document)`) is the inverse. It
+takes the parsed document and returns the schema with a `warnings` list that
+names each thing it could not keep:
+
+```python
+import json
+
+from selfgraph import Schema
+
+schema, warnings = Schema.from_ossie(json.load(open("people.ontology.json")))
+```
+
+The CLI is `selfgraph schema import --from ossie FILE`. It prints the schema and
+writes the warnings to stderr. The file must be JSON, so convert a YAML document first.
+
+| Ossie | SelfGraph |
+|-------|-----------|
+| `EntityType` concept | Entity type. The first declared concept in `extends` is its `parent`. |
+| `ValueType` concept | No type of its own. A property that uses it gets the type of the built-in value type it extends. |
+| Relationship to a value type | Property. `Date` and `DateTime` become `datetime`, `Decimal` becomes `float`. Without a `multiplicity` it may hold several values, so it becomes `json`. |
+| Relationship with no other role | `boolean` property. |
+| Relationship to an entity type | Relation type with the normalized name. `ManyToOne` sets `from.max_count` to 1, and `OneToOne` sets both sides. |
+| Relationship with more than two roles | Left out. |
+
+Relationships that share a normalized name become one relation type. It keeps a
+`max_count` only when that is no stricter than the document, and a warning says when
+one is dropped. Import reads the `concepts` and `name` keys of the published
+spec, and the `ontology` and `concept` keys that `to_ossie` in 0.4.0 writes.
+
+A round trip keeps what export writes. Relation types come back in upper snake case and
+may change order, and a `json` property comes back as `string`.
 
 ## TypeScript
 

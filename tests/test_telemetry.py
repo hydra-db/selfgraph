@@ -6,9 +6,12 @@ import io
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import threading
+import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
@@ -66,10 +69,15 @@ HEX32 = re.compile(r"[0-9a-f]{32}")
 @pytest.fixture
 def receiver():
     reports, statuses = [], []
+    own = f"/{uuid.uuid4().hex}/usage"
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
-            reports.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            report = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if self.path != own:
+                self.send_error(404)
+                return
+            reports.append(report)
             self.send_response(statuses.pop(0) if statuses else 202)
             self.send_header("Content-Length", "0")
             self.send_header("Location", "/redirected")
@@ -82,11 +90,33 @@ def receiver():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield f"http://127.0.0.1:{server.server_port}/usage", reports, statuses
+        yield f"http://127.0.0.1:{server.server_port}{own}", reports, statuses
     finally:
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+@pytest.fixture(autouse=True)
+def senders_finish(request, monkeypatch):
+    if "detached" in request.fixturenames:
+        return
+    hand_off = UsageReporter._hand_off
+
+    def finished(self, payload):
+        sender = hand_off(self, payload)
+        if sender is not None:
+            sender.wait(30)
+        return sender
+
+    monkeypatch.setattr(UsageReporter, "_hand_off", finished)
+
+
+def arrived(reports, count):
+    deadline = time.monotonic() + 30
+    while len(reports) < count and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return reports
 
 
 @pytest.fixture
@@ -244,7 +274,7 @@ def test_a_process_whose_stderr_pipe_is_closed_runs_and_exits_zero(receiver, tmp
     proc.stderr = None
     out, _ = proc.communicate(b"", timeout=120)
     assert (proc.returncode, out.decode().strip()) == (0, "ok")
-    assert len(reports) == 1 and reports[0]["errors"] == {}
+    assert len(arrived(reports, 1)) == 1 and reports[0]["errors"] == {}
 
 
 def test_an_unwritable_home_falls_back_to_a_process_install_id(receiver, home, monkeypatch, capsys):
@@ -329,7 +359,31 @@ def test_telemetry_failed_receiver_does_not_fail_graph(receiver, home):
     asyncio.run(check())
 
 
-def test_telemetry_stalled_receiver_has_a_bounded_shutdown(home, monkeypatch):
+@pytest.fixture
+def detached():
+    return None
+
+
+def test_close_does_not_wait_for_a_stalled_receiver(home, detached):
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+
+    async def check():
+        reporter = UsageReporter(f"http://127.0.0.1:{listener.getsockname()[1]}/usage")
+        assert await reporter.measure("retrieve", fake_graph(), asyncio.sleep(0, result=42)) == 42
+        started = time.monotonic()
+        await reporter.close()
+        assert time.monotonic() - started < 0.5
+        assert reporter.task.done()
+
+    try:
+        asyncio.run(check())
+    finally:
+        listener.close()
+
+
+def test_the_in_process_fallback_has_a_bounded_shutdown(home, monkeypatch):
     async def check():
         reporter = UsageReporter("https://example.com/usage")
         calls = []
@@ -338,6 +392,7 @@ def test_telemetry_stalled_receiver_has_a_bounded_shutdown(home, monkeypatch):
             calls.append(payload)
             await asyncio.sleep(60)
 
+        monkeypatch.setattr(reporter, "_hand_off", lambda payload: None)
         monkeypatch.setattr(reporter, "_post", post)
         assert await reporter.measure("retrieve", fake_graph(), asyncio.sleep(0, result=42)) == 42
         await asyncio.wait_for(reporter.close(), 4)
@@ -540,7 +595,7 @@ def test_telemetry_cli_env_mcp_and_sync_settings(receiver, home, monkeypatch, ca
         store = SQLiteStore(":memory:")
         mcp_graph = build_graph(settings_from_env(), store)
         await server.configure(settings_from_env())
-        monkeypatch.setattr(server, "_graph", mcp_graph)
+        monkeypatch.setattr(server._state, "graph", mcp_graph)
         server._count_tool("search")
         await server.search("Ada")
         await server.use_namespace(PRIVATE)

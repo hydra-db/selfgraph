@@ -8,15 +8,18 @@ from typing import TypedDict
 from typing_extensions import NotRequired
 
 from ._marks import MARK_CLASS
-from ._unicode import LETTER_CLASS, WORD_CLASS, LazyPattern
+from ._unicode import DECIMAL_CLASS, LETTER_CLASS, WORD_CLASS, LazyPattern
 from .errors import ValidationError
-from .ids import _word_runs, normalize_text, type_name
+from .ids import _FORMAT, _word_runs, normalize_text, type_name
 from .models import CitationReport, ContextEvidence, RetrievalResult, UnsupportedSentence
 from .retrieval import (
     _CLITIC,
     _DASHES,
     _DIGIT,
+    _DIGIT_GROUP,
     _FILLER,
+    _FOREIGN_WORDS,
+    _FUNCTION,
     _IRREGULAR,
     _STOPWORDS,
     _UNSPACED,
@@ -33,8 +36,10 @@ from .terms import stem
 
 __all__ = ["CitationEvidence", "check_citations"]
 
-_MARKER = r"\[\s*[0-9]+(?:\s*,\s*[0-9]+)*\s*\]"
+_CITE = r"\^?(?:[0-9]{1,3}\s*[-\u2013]\s*[0-9]{1,3}|[0-9]+)"
+_MARKER = rf"(?:\[\s*{_CITE}(?:\s*,\s*{_CITE})*\s*\]|\u3010\s*{_CITE}(?:\s*,\s*{_CITE})*\s*\u3011)"
 _MARKERS = re.compile(_MARKER)
+_RANGE = re.compile(r"([0-9]+)(?:\s*[-\u2013]\s*([0-9]+))?")
 _SENTENCE_END = re.compile(
     rf"""(?<![.!?])([.!?]+)["”'’)»]?((?:\s*{_MARKER})*)(?=\s+(\S)|$)|[。！？]+[”’」』）]*(?:\s*{_MARKER})*"""
 )
@@ -46,193 +51,18 @@ _ABBREV = LazyPattern(
 _ENDING = LazyPattern(f"(?i){_CLITIC._source}")
 _SPLIT = LazyPattern(f"(?i){_IRREGULAR._source}")
 _ELISION = LazyPattern(rf"(?i)(?<![{WORD_CLASS}])(?:l|d|s|qu|j|n|c)['’ʼ](?=[{LETTER_CLASS}])")
-_COMMON = (
-    _STOPWORDS
-    | _FILLER
-    | frozenset({"also", "am", "been", "being", "both", "but", "each", "he", "her", "here", "him", "his", "if", "may"})
-    | frozenset({"might", "must", "no", "nor", "not", "only", "she", "so", "than", "then", "these", "this", "those"})
-    | frozenset({"too", "us", "very", "yes", "yet"})
-)
-_FOREIGN = frozenset(
-    _fold(word)
-    for word in (
-        "le",
-        "la",
-        "les",
-        "un",
-        "une",
-        "des",
-        "du",
-        "de",
-        "au",
-        "aux",
-        "et",
-        "ou",
-        "en",
-        "dans",
-        "sur",
-        "est",
-        "sont",
-        "été",
-        "être",
-        "ce",
-        "cet",
-        "cette",
-        "ces",
-        "qui",
-        "que",
-        "ne",
-        "pas",
-        "se",
-        "sa",
-        "ses",
-        "leur",
-        "leurs",
-        "il",
-        "elle",
-        "ils",
-        "elles",
-        "nous",
-        "vous",
-        "je",
-        "y",
-        "avec",
-        "sans",
-        "sous",
-        "entre",
-        "aussi",
-        "mais",
-        "donc",
-        "dont",
-        "où",
-        "lui",
-        "ont",
-        "el",
-        "los",
-        "las",
-        "una",
-        "unos",
-        "unas",
-        "del",
-        "al",
-        "es",
-        "fue",
-        "ser",
-        "su",
-        "sus",
-        "lo",
-        "por",
-        "para",
-        "como",
-        "más",
-        "pero",
-        "este",
-        "esta",
-        "estos",
-        "estas",
-        "gli",
-        "di",
-        "della",
-        "dei",
-        "degli",
-        "delle",
-        "dello",
-        "alla",
-        "agli",
-        "alle",
-        "nel",
-        "nella",
-        "nei",
-        "negli",
-        "ed",
-        "è",
-        "sono",
-        "che",
-        "da",
-        "dal",
-        "dalla",
-        "sul",
-        "sulla",
-        "tra",
-        "fra",
-        "non",
-        "anche",
-        "più",
-        "os",
-        "um",
-        "uma",
-        "umas",
-        "do",
-        "dos",
-        "das",
-        "na",
-        "nas",
-        "em",
-        "ao",
-        "aos",
-        "é",
-        "são",
-        "foi",
-        "seu",
-        "sua",
-        "com",
-        "não",
-        "pelo",
-        "pela",
-        "der",
-        "dem",
-        "ein",
-        "eine",
-        "einer",
-        "eines",
-        "und",
-        "oder",
-        "ist",
-        "sind",
-        "wird",
-        "werden",
-        "wurde",
-        "zu",
-        "zum",
-        "zur",
-        "im",
-        "vom",
-        "bei",
-        "aus",
-        "von",
-        "sich",
-        "nicht",
-        "auch",
-        "auf",
-        "nach",
-        "wie",
-        "dass",
-        "sie",
-        "à",
-        "par",
-        "pour",
-        "notre",
-        "nos",
-        "votre",
-        "vos",
-        "per",
-        "für",
-        "mit",
-        "einen",
-        "einem",
-        "durch",
-        "über",
-        "unter",
-        "aber",
-        "er",
-        "wir",
-        "ihr",
-        "ihre",
-        "vor",
-        "bis",
-    )
-)
+_COMMON = _STOPWORDS | _FILLER | _FUNCTION
+_FOREIGN = frozenset(map(_fold, _FOREIGN_WORDS))
 _NAMES = frozenset({"al", "dal", "ed", "nas", "y"})
+_NEGATION = LazyPattern(
+    rf"(?i)(?<![{WORD_CLASS}])(?:no|not|never|none|nothing|neither|nor|cannot)(?![{WORD_CLASS}])|n['’ʼ]t(?![{WORD_CLASS}])"
+)
+_REFUSAL = (
+    frozenset({"answer", "available", "certain", "contain", "context", "data", "detail", "enough", "evidence"})
+    | frozenset({"find", "found", "given", "graph", "information", "know", "known", "mention", "mentioned"})
+    | frozenset({"provide", "provided", "record", "say", "said", "show", "shown", "source", "specified", "state"})
+    | frozenset({"stated", "sure", "unclear", "unknown", "cannot", "never", "none", "nothing", "neither"})
+)
 _LINKING = (
     frozenset({"accordingly", "additionally", "because", "consequently", "furthermore", "hence", "however"})
     | frozenset({"indeed", "meanwhile", "moreover", "nevertheless", "nonetheless", "therefore", "thus"})
@@ -326,23 +156,80 @@ def _is_common(word: str, first: bool) -> bool:
     return word == word.lower() or (first and word[1:] == word[1:].lower() and folded not in _NAMES)
 
 
-def _terms(sentence: str) -> tuple[list[str], list[tuple[str, tuple[str, str, str, bool]]]]:
+def _joint(m: re.Match[str]) -> str:
+    """The mark that keeps the digits before a superscript, subscript, or fraction apart from it.
+
+    @param m (re.Match[str]): the _RAISED match.
+    @return (str): ^ before a superscript, ~ before a subscript, and a space before a fraction.
+    """
+    return "^" if m[1] else "~" if m[2] else " "
+
+
+def _fold_evidence(text: str) -> str:
+    """Fold an evidence text, with a mark before a superscript, subscript, or fraction that follows a digit.
+
+    @param text (str): the evidence text.
+    @return (str): the folded text, where 10² reads as 10^2 and not as 102, and 1½ as 1 1/2.
+    """
+    return _fold(_RAISED.sub(_joint, text))
+
+
+def _folded(text: str) -> tuple[str, list[tuple[int, int]]]:
+    """Fold a sentence like the evidence, and keep where each folded character was written.
+
+    @param text (str): the sentence.
+    @return (tuple[str, list[tuple[int, int]]]): the folded text; and for each of its characters the start and end of
+        the text it folds from.
+    """
+    pieces: list[str] = []
+    spans: list[tuple[int, int]] = []
+    for m in _CLUSTER.finditer(text):
+        raised = _RAISED.match(text, m.start())
+        piece = (_joint(raised) if raised else "") + _fold(m[0])
+        pieces.append(piece)
+        spans += [m.span()] * len(piece)
+    return "".join(pieces), spans
+
+
+def _blank(m: re.Match[str]) -> str:
+    """Replace a match with as many spaces, so the text after it keeps its place.
+
+    @param m (re.Match[str]): the match.
+    @return (str): the spaces.
+    """
+    return " " * len(m[0])
+
+
+def _terms(sentence: str) -> list[tuple[str, str | tuple[str, str, str, bool]]]:
     """The words of a sentence a citation must support: every word that is not a common word, and every number.
 
-    A currency code or percent word that a number carries is checked with the number, not as a word.
+    A currency code or percent word that a number carries is checked with the number, not as a word. Terms are read
+    from the text folded like the evidence, so a full-width digit, separator, sign, or mark counts as its plain form.
 
     @param sentence (str): the sentence, markers included.
-    @return (tuple[list[str], list[tuple[str, tuple[str, str, str, bool]]]]): the distinct terms as written, in
-        order, then each digit group such as a date or a time; and each number as written with its sign and marks.
+    @return (list[tuple[str, str | tuple[str, str, str, bool]]]): the distinct terms, each as written with its key: a
+        word and its folded stem, then a folded digit group such as a date or a time, then a number with a
+        superscript, subscript, or fraction as one folded term, then a number's sign and marks.
     """
-    found: dict[str, None] = {}
     text = normalize_text(_MARKERS.sub(" ", sentence))
-    for i, word in enumerate(_figure_runs(_ELISION.sub("", _ENDING.sub("", _SPLIT.sub(" ", _unmarked(text)))))):
-        if _DIGIT.search(word) or not _is_common(word, i == 0):
-            found.setdefault(word, None)
-    for group in _digit_groups(text):
-        found.setdefault(group, None)
-    return list(found), [(text[start:end], number) for start, end, number in _number_spans(text)]
+    folded, spans = _folded(text)
+    found: dict[tuple[str, str | tuple[str, str, str, bool]], None] = {}
+    at = 0
+    bare = _ELISION.sub(_blank, _ENDING.sub(_blank, _SPLIT.sub(_blank, _unmarked(folded))))
+    for i, run in enumerate(_figure_runs(bare)):
+        start = bare.index(run[0], at)
+        for char in run:
+            at = bare.index(char, at) + 1
+        word = _FORMAT.sub("", text[spans[start][0] : spans[at - 1][1]])
+        if _DIGIT.search(run) or not _is_common(word, i == 0):
+            found[word, stem(_fold(run))] = None
+    for m in _DIGIT_GROUP.finditer(folded.translate(_DASHES)):
+        found[text[spans[m.start()][0] : spans[m.end() - 1][1]], m[0]] = None
+    for m in _RAISED_NUMBER.finditer(text):
+        found[m[0], _fold_evidence(m[0]).translate(_PLAIN)] = None
+    for start, end, number in _number_spans(folded):
+        found[text[spans[start][0] : spans[end - 1][1]], number] = None
+    return list(found)
 
 
 def _whole(stretch: str) -> re.Pattern[str]:
@@ -354,6 +241,16 @@ def _whole(stretch: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![0-9A-Za-z]){re.escape(stretch)}(?![0-9A-Za-z])")
 
 
+_SUPERSCRIPT, _SUBSCRIPT, _FRACTION = r"\xb2\xb3\xb9\u2070-\u207f", r"\u2080-\u208e", r"\xbc-\xbe\u2150-\u215f\u2189"
+_SEPARATOR = r".,\ufe50\ufe52\uff0c\uff0e"
+_RAISED = LazyPattern(rf"(?<=[{DECIMAL_CLASS}])(?=([{_SUPERSCRIPT}])|([{_SUBSCRIPT}])|[{_FRACTION}])")
+_RAISED_NUMBER = LazyPattern(
+    rf"(?<![{DECIMAL_CLASS}{_SUPERSCRIPT}{_SUBSCRIPT}{_FRACTION}])[{DECIMAL_CLASS}]+(?:[{_SEPARATOR}][{DECIMAL_CLASS}]+)*"
+    rf"[{_SUPERSCRIPT}{_SUBSCRIPT}{_FRACTION}]+(?![{DECIMAL_CLASS}{_SUPERSCRIPT}{_SUBSCRIPT}{_FRACTION}])"
+)
+_JOINT = re.compile("[ ^~]")
+_PLAIN = {**_DASHES, 0x2044: "/"}
+_CLUSTER = LazyPattern(rf"[\s\S][{MARK_CLASS}\uff9e\uff9f]*")
 _ATOM = LazyPattern(f"{_UNSPACED._source}[{MARK_CLASS}]*|[^{_UNSPACED._source[1:-1]}]+")
 
 
@@ -407,10 +304,11 @@ def _missing(
     terms: Sequence[tuple[str, str | tuple[str, str, str, bool]]],
     pool: Sequence[tuple[bool, set[str], str, list]],
 ) -> list[tuple[str, str | tuple[str, str, str, bool]]]:
-    """List the terms that cited records do not hold: a digit group, a word stem, an unspaced run's pieces, or a number.
+    """List the terms that cited records do not hold: a digit group or a number with a superscript, subscript, or
+    fraction, a word stem, an unspaced run's pieces, or a number.
 
-    @param terms (Sequence[tuple[str, str | tuple[str, str, str, bool]]]): each term as written, and its folded stem
-        or its number with sign and marks.
+    @param terms (Sequence[tuple[str, str | tuple[str, str, str, bool]]]): each term as written, and its folded stem,
+        its folded digit group, or its number with sign and marks.
     @param pool (Sequence[tuple[bool, set[str], str, list]]): each record's entity flag, stems, folded text and numbers.
     @return (list[tuple[str, str | tuple[str, str, str, bool]]]): the terms not held with their keys, in order.
     """
@@ -422,25 +320,43 @@ def _missing(
         if not (
             any(_holds_numbers(record[3], [key]) for record in pool)
             if isinstance(key, tuple)
-            else any(_on_boundary(text, term, figures=False) for text in texts)
-            if _digit_groups(term) == [term]
+            else any(_on_boundary(text, key, figures=False) for text in texts)
+            if _JOINT.search(key) or _digit_groups(key) == [key]
             else key in words or (_UNSPACED.search(key) and _pieces(key, texts))
         )
     ]
+
+
+def _cited(sentence: str, texts: Mapping[int, object]) -> list[int]:
+    """Read the numbers a sentence cites, from each [n], [^n], or 【n】, and from a range [n-m] its ends and the numbers
+    between them that the evidence holds.
+
+    @param sentence (str): the sentence.
+    @param texts (Mapping[int, object]): the evidence records by number.
+    @return (list[int]): the cited numbers, in order.
+    """
+    cited: set[int] = set()
+    for marker in _MARKERS.findall(sentence):
+        for low, high in _RANGE.findall(marker):
+            ends = {int(low), int(high or low)}
+            cited |= ends | {n for n in range(min(ends), max(ends) + 1) if n in texts}
+    return sorted(cited)
 
 
 def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
     """Check an answer's [n] citations against numbered retrieve evidence, without an LLM.
 
     Args:
-        answer: the answer, citing context records as [n] or [n, m].
+        answer: the answer, citing context records as [n], [n, m], [n-m], [^n], or 【n】.
         evidence: the numbered RetrievalResult, its JSON, or its evidence list.
 
     Returns:
         ok (False for an answer with no words), the cited numbers not in the evidence, the sentences with no
-        citation, and the sentences citing a known record with words that none of their cited records hold. When
-        every cited record is an entity record, only the one holding the most of its words (the first on a
-        tie) supports it.
+        citation, and the sentences citing a known record with words that none of their cited records hold, with
+        the cited record holding the most of its words (the first on a tie), or None when none holds any. When
+        every cited record is an entity record, only that one supports it. An uncited sentence with a negation and
+        no word beyond common words and words such as graph, context, and say, as in "I don't know.", is a refusal
+        and passes.
     """
     if not isinstance(answer, str):
         raise ValidationError(f"answer must be a string, got {type_name(answer)}", field="answer")
@@ -450,11 +366,13 @@ def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
     unsupported: list[UnsupportedSentence] = []
     answered = False
     for sentence in _sentences(answer):
-        cited = sorted({int(n) for marker in _MARKERS.findall(sentence) for n in re.findall("[0-9]+", marker)})
+        cited = _cited(sentence, texts)
         unknown.update(n for n in cited if n not in texts)
         if not _word_runs(_MARKERS.sub(" ", sentence)):
             continue
         answered = True
+        if not cited and _NEGATION.search(sentence) and all(key in _REFUSAL for _, key in _terms(sentence)):
+            continue
         if not cited:
             uncited.append(sentence)
             continue
@@ -463,28 +381,25 @@ def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
         records = [
             (
                 texts[n][0],
-                {stem(word) for word in _figure_runs(_CLITIC.sub("", _ELISION.sub("", _fold(texts[n][1]))))},
-                _fold(texts[n][1]).translate(_DASHES),
-                _numbers(_fold(texts[n][1])),
+                {stem(word) for word in _figure_runs(_CLITIC.sub("", _ELISION.sub("", _fold_evidence(texts[n][1]))))},
+                _fold_evidence(texts[n][1]).translate(_PLAIN),
+                _numbers(_fold_evidence(texts[n][1])),
             )
             for n in cited
             if n in texts
         ]
-        words, numbers = _terms(sentence)
-        terms: list[tuple[str, str | tuple[str, str, str, bool]]] = [
-            *((term, stem(_fold(term))) for term in words),
-            *numbers,
-        ]
-        pool = (
-            [min(records, key=lambda r: len(_missing(terms, [r])))] if all(record[0] for record in records) else records
-        )
+        terms = _terms(sentence)
+        held = [len(terms) - len(_missing(terms, [record])) for record in records]
+        best = held.index(max(held))
+        pool = [records[best]] if all(record[0] for record in records) else records
         lacking = _missing(terms, pool)
-        words_missing = [term for term, key in lacking if isinstance(key, str)]
+        words_missing = [key for _, key in lacking if isinstance(key, str)]
         missing = list(
             dict.fromkeys(term for term, key in lacking if isinstance(key, str) or key[2] not in words_missing)
         )
         if missing:
-            unsupported.append(UnsupportedSentence(sentence=sentence, cited=cited, missing=missing))
+            closest = [n for n in cited if n in texts][best] if held[best] else None
+            unsupported.append(UnsupportedSentence(sentence=sentence, cited=cited, missing=missing, closest=closest))
     return CitationReport(
         ok=answered and not (unknown or uncited or unsupported),
         unknown=sorted(unknown),

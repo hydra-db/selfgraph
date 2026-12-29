@@ -3,15 +3,15 @@ import { evidenceId, normalizeRelType } from "./ids.js";
 import { casefold } from "./internal/casefold.js";
 import { dumps } from "./internal/json.js";
 import { log } from "./internal/log.js";
-import { comparePy, isPlainObject, pyFloatRepr, pyStrip, utf8 } from "./internal/py.js";
+import { comparePy, isPlainObject, pyFloatRepr, pyRepr, pyStrip, utf8 } from "./internal/py.js";
 import { jsonIso } from "./internal/time.js";
 import type { DecisionTrace, Entity, Evidence, ExportFacts, JsonObject, Preference, Relation } from "./models.js";
-import { asSchema, type ParsedSchema, type Schema } from "./schema.js";
+import { asSchema, type ParsedPropertySpec, type ParsedSchema, type Schema } from "./schema.js";
 
 type Obj = Record<string, unknown>;
 
-const OSSIE_VERSION = "0.3.0.dev0";
-const OSSIE_TYPES: Record<string, string> = {
+export const OSSIE_VERSION = "0.3.0.dev0";
+export const OSSIE_TYPES: Record<string, string> = {
   string: "String",
   integer: "Integer",
   float: "Float",
@@ -54,9 +54,22 @@ function leftOut(kind: string, name: string, fields: Record<string, unknown>): v
 }
 
 /**
+ * Render a property's minimum and maximum as the constraints of its Ossie relationship.
+ *
+ * @param prop (ParsedPropertySpec): the property.
+ * @return (Obj): the requires key with one expression per bound, or nothing.
+ */
+function ossieRange({ type, minimum, maximum }: ParsedPropertySpec): Obj {
+  const requires = [];
+  if (minimum !== undefined) requires.push(`${OSSIE_TYPES[type]} >= ${pyRepr(minimum)}`);
+  if (maximum !== undefined) requires.push(`${OSSIE_TYPES[type]} <= ${pyRepr(maximum)}`);
+  return requires.length ? { requires } : {};
+}
+
+/**
  * Render a schema as an Apache Ossie ontology document (spec 0.3.0.dev0).
  *
- * Each entity type becomes an EntityType concept that extends its parent. Each property becomes a ManyToOne relationship to the matching built-in value type. Each relation type becomes a relationship under every one of its from types, one per to type (Any when it lists none), named by its type plus the to type when there are several; it is ManyToOne when from max_count is 1 and OneToOne when to max_count is 1 too. A relation type with no from types is left out, as Ossie declares a relationship under a concept. Relation properties, aliases, synonyms, definitions, mappings, certified flags, required flags, min counts, and OneToMany multiplicities have no Ossie form and are left out too; each omission is logged.
+ * Each entity type becomes an EntityType concept that extends its parent. Each property becomes a ManyToOne relationship to the matching built-in value type. Each relation type becomes a relationship under every one of its from types, one per to type (Any when it lists none), named by its type plus the to type when there are several; it is ManyToOne when from max_count is 1 and OneToOne when to max_count is 1 too. A relation type with no from types is left out, as Ossie declares a relationship under a concept. Relation properties, aliases, synonyms, definitions, mappings, certified and closed flags, required flags, enums, patterns, min counts, and OneToMany multiplicities have no Ossie form and are left out too; each omission is logged. A property's minimum and maximum become requires expressions on its relationship.
  *
  * @param raw (Schema | ParsedSchema): the schema.
  * @return (Obj): the Ossie document; JSON is valid YAML, so it can be written as either.
@@ -68,7 +81,7 @@ export function toOssie(raw: Schema | ParsedSchema): Obj {
   }
   const concepts = new Map<string, Obj & { relationships: Obj[] }>();
   for (const entity of schema.entities) {
-    const concept: Obj = { concept: entity.name, type: "EntityType" };
+    const concept: Obj = { name: entity.name, type: "EntityType" };
     if (entity.description) concept.description = entity.description;
     if (entity.parent) concept.extends = [entity.parent];
     concept.relationships = entity.properties.map((prop) => ({
@@ -77,6 +90,7 @@ export function toOssie(raw: Schema | ParsedSchema): Obj {
       roles: [{ concept: OSSIE_TYPES[prop.type] }],
       multiplicity: "ManyToOne",
       verbalizes: [`{${entity.name}} has ${prop.name} {${OSSIE_TYPES[prop.type]}}`],
+      ...ossieRange(prop),
     }));
     concepts.set(entity.name, concept as Obj & { relationships: Obj[] });
     leftOut("entity type", entity.name, {
@@ -85,7 +99,10 @@ export function toOssie(raw: Schema | ParsedSchema): Obj {
       mappings: entity.mappings,
       definitions: entity.definitions,
       "certified flag": entity.certified,
+      "closed flag": entity.closed,
       "required flags": entity.properties.some((p) => p.required),
+      enums: entity.properties.some((p) => p.enum !== undefined),
+      patterns: entity.properties.some((p) => p.pattern !== undefined),
     });
   }
   for (const relation of schema.relations) {
@@ -99,6 +116,7 @@ export function toOssie(raw: Schema | ParsedSchema): Obj {
       aliases: relation.aliases,
       synonyms: relation.synonyms,
       "certified flag": relation.certified,
+      "closed flag": relation.closed,
       "min counts": relation.from.min_count != null || relation.to.min_count != null,
       "OneToMany multiplicity": relation.from.max_count !== 1 && relation.to.max_count === 1,
     });
@@ -116,7 +134,7 @@ export function toOssie(raw: Schema | ParsedSchema): Obj {
           role.name = "other";
           placeholder = `${target}:other`;
         }
-        if (!concepts.has(source)) concepts.set(source, { concept: source, type: "EntityType", relationships: [] });
+        if (!concepts.has(source)) concepts.set(source, { name: source, type: "EntityType", relationships: [] });
         concepts.get(source)!.relationships.push({
           name: targets.length === 1 ? rtype : `${rtype}_${target}`,
           ...(relation.description ? { description: relation.description } : {}),
@@ -127,13 +145,13 @@ export function toOssie(raw: Schema | ParsedSchema): Obj {
       }
     }
   }
-  const ontology: Obj[] = [];
+  const components: Obj[] = [];
   for (const concept of concepts.values()) {
     const out: Obj = { ...concept };
     if (!concept.relationships.length) delete out.relationships;
-    ontology.push(out);
+    components.push(out);
   }
-  return { version: OSSIE_VERSION, name: schema.name || "selfgraph", ontology };
+  return { version: OSSIE_VERSION, name: schema.name || "selfgraph", concepts: components };
 }
 
 /**
@@ -293,6 +311,7 @@ function setFields(fields: Obj): Obj {
  * @param evidence (ReadonlyMap<string, readonly Evidence[]>): each target id's evidence records, in stored order.
  * @param preferences (readonly Preference[]): the current preferences.
  * @param decisions (readonly DecisionTrace[]): the decisions.
+ * @param exportedAt (Date): the time the reads began.
  * @return (ExportFacts): the facts, as JSON-ready data.
  */
 export function factsDocument(
@@ -301,6 +320,7 @@ export function factsDocument(
   evidence: ReadonlyMap<string, readonly Evidence[]>,
   preferences: readonly Preference[],
   decisions: readonly DecisionTrace[],
+  exportedAt: Date,
 ): ExportFacts {
   const byId = <T extends { id: string }>(items: readonly T[]) => [...items].sort((a, b) => comparePy(a.id, b.id));
   const iso = (d: Date | null | undefined) => (d == null ? null : jsonIso(d));
@@ -321,6 +341,7 @@ export function factsDocument(
           start_offset: ev.start_offset,
           end_offset: ev.end_offset,
           confidence: ev.confidence,
+          alignment: ev.alignment,
         }),
       );
   };
@@ -340,7 +361,9 @@ export function factsDocument(
         properties: r.properties,
         event_time: iso(r.event_time),
         evidence: cited(r.id),
-        certifications: r.certifications.map((c) => setFields({ by: c.by, at: iso(c.at), until: iso(c.until) })),
+        certifications: r.certifications.map((c) =>
+          setFields({ by: c.by, at: iso(c.at), until: iso(c.until), note: c.note }),
+        ),
       }),
     })),
     preferences: byId(preferences).map((p) => ({
@@ -372,5 +395,6 @@ export function factsDocument(
       status: d.status,
       ...setFields({ event_time: iso(d.event_time) }),
     })),
+    exported_at: jsonIso(exportedAt),
   } as ExportFacts;
 }

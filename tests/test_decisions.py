@@ -1,5 +1,16 @@
+from functools import partial
+
 import pytest
-from helpers import AUTO_COMMIT, create_entities, cut_store_write, fresh_graph, new_graph, run, skip_on_generic
+from helpers import (
+    AUTO_COMMIT,
+    create_entities,
+    cut_store_write,
+    fresh_graph,
+    new_graph,
+    run,
+    skip_on_generic,
+    store_calls,
+)
 
 from selfgraph import ConflictError, NotFoundError, ValidationError, ids
 from selfgraph._serde import L_ENTITY, L_STEP, L_TRACE
@@ -33,6 +44,30 @@ def test_id_helpers_address_inserted_facts_with_noncanonical_references(kind):
         "profile": lambda: g.store.get_node(g.namespace, "Profile", ids.profile_id(actor)),
     }
     assert run(getters[kind]()) is not None
+
+
+def test_an_outcome_is_never_also_an_alternative():
+    g = fresh_graph("dec-chosen")
+    seed(g)
+    both = {"outcome_entity": "company:neo4j", "alternative_entities": ["Company:Neo4j", "team:core"]}
+    match = "alternative_entities lists the outcome_entity 'company:neo4j'"
+    with pytest.raises(ValidationError, match=match) as caught:
+        run(g.decisions.create("Pick", **both))
+    assert caught.value.field == "alternative_entities"
+    dec = run(g.decisions.create("Pick", alternative_entities=["company:neo4j", "team:core"]))
+    with pytest.raises(ValidationError, match=match):
+        run(g.decisions.update(dec.id, outcome_entity="company:neo4j"))
+    for facts in ({"title": "Pick", "outcome_entity": "company:neo4j"}, {"title": "Pick again", **both}):
+        res = run(g.insert.facts({"decisions": [facts]}))
+        [stored] = res.decisions
+        assert (stored.outcome_entity, stored.alternative_entities) == ("company:neo4j", ["team:core"])
+        assert [(w.code, w.message) for w in res.warnings] == [
+            (
+                "outcome_in_alternatives",
+                f"decision {stored.id} listed its outcome company:neo4j as an alternative, "
+                "so that alternative was dropped",
+            )
+        ]
 
 
 @skip_on_generic
@@ -294,3 +329,17 @@ def test_a_decision_update_cut_off_at_any_write_keeps_its_steps_after_a_retry(mo
             run(g.decisions.update("decision:d1", **change))
         run(g.decisions.update("decision:d1", **change))
         assert trace_state(g, "decision:d1") == whole, f"cut at write {cut}: {writes[cut]}"
+
+
+def test_a_decision_is_written_in_as_many_store_calls_with_many_steps(monkeypatch):
+    counts = []
+    for size in (4, 16):
+        g = fresh_graph("many_steps")
+        create_entities(g, "Person:Ann", "Person:Bob")
+        steps = [f"relation:l{i}" for i in reversed(range(size))]
+        links = [{"id": rid, "from_entity": "person:ann", "type": "KNOWS", "to_entity": "person:bob"} for rid in steps]
+        run(g.insert.facts({"relations": links}))
+        decision = {"id": "decision:d", "title": "D", "steps": steps}
+        counts.append(len(store_calls(g, monkeypatch, partial(g.insert.facts, {"decisions": [decision]}))))
+        assert [step.relation_id for step in run(g.decisions.get("decision:d")).steps] == steps
+    assert counts[0] == counts[1]

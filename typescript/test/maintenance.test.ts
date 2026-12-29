@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { type SelfGraph, ValidationError } from "../src/index.js";
 import { relevanceScore } from "../src/maintenance.js";
 import { NO_DELETES } from "../src/ops.js";
+import { summary, toJsonable } from "../src/output.js";
 import {
   ANN_AT_ACME,
   captureLog,
@@ -278,6 +279,34 @@ function suite(spec: StoreSpec) {
     const state = await cascadeState(one);
     expect(await cascadeState(batched)).toEqual(state);
     expect(state).toEqual([["person:keep"], [], ["decision:keep"], ["person:keep"], [null, 2]]);
+  });
+
+  it("names each item in decay and prune plans and prints them as short text", async () => {
+    const g = open({ contradiction: "supersede", schema: SINGLE_EMPLOYER });
+    await g.insert.facts({ entities: ANN_AT_ACME.entities });
+    const [acme, globex] = [
+      await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: "2000-01-01" }),
+      await g.relations.create("person:ann", "WORKS_AT", "company:globex", { event_time: "2001-01-01" }),
+    ];
+    const decay = await g.maintenance.decay();
+    expect(decay.entity_details["person:ann"]).toEqual({ type: "Person", name: "Ann" });
+    const ends = { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:globex" };
+    expect(decay.relation_details).toEqual({ [globex!.id]: ends });
+    let lines = summary(toJsonable(decay))!.split("\n");
+    expect(lines[0]!.endsWith("half life 30 days: 3 entities, 1 relation scored")).toBe(true);
+    expect(lines.at(-1)!.endsWith(`  ${globex!.id}  person:ann -[WORKS_AT]-> company:globex`)).toBe(true);
+    const retired = await g.maintenance.prune({ retired_before: new Date() });
+    expect(retired.relation_details[acme!.id]!.matched).toEqual(["retired_before"]);
+    const plan = await g.maintenance.prune({ older_than: new Date() });
+    expect(Object.fromEntries(Object.entries(plan.entity_details).map(([k, v]) => [k, v.matched]))).toEqual(
+      Object.fromEntries(plan.entity_ids.map((id) => [id, ["older_than"]])),
+    );
+    expect(plan.entity_details["company:acme"]!.name).toBe("Acme");
+    expect(plan.relation_details[globex!.id]).toEqual({ ...ends, matched: ["endpoint"] });
+    lines = summary(toJsonable(plan))!.split("\n");
+    expect(lines[0]).toBe("prune would remove 3 entities, 2 relations");
+    expect(lines).toContain("- company:acme  Acme  (Company)  [older_than]");
+    expect(lines).toContain(`- ${globex!.id}  person:ann -[WORKS_AT]-> company:globex  [endpoint]`);
   });
 
   it("skips relations a contradiction invalidated", async () => {
@@ -579,6 +608,58 @@ function suite(spec: StoreSpec) {
     expect([done.entity_ids, done.relation_ids]).toEqual([["t:c"], []]);
     expect(await g.relations.get(fresh)).not.toBeNull();
     expect(sorted((await g.entities.list()).items.map((e) => e.id))).toEqual(["t:a", "t:b"]);
+  });
+
+  const writeAfterTheScan = (g: SelfGraph, late: () => Promise<unknown>) => {
+    const { graph } = g.maintenance as unknown as { graph: { write: (...args: unknown[]) => Promise<unknown> } };
+    const spy = vi.spyOn(graph, "write").mockImplementationOnce(async (...args) => {
+      spy.mockRestore();
+      await late();
+      return graph.write(...args);
+    });
+  };
+
+  it("keeps entities referenced since the scan in an applied orphan prune", async () => {
+    const g = open();
+    for (const n of ["subject", "value", "about", "actor", "outcome", "option", "survivor", "absorbed", "lonely"])
+      await g.entities.create(n, "T", { id: `t:${n}` });
+    writeAfterTheScan(g, async () => {
+      await g.preferences.create("t:subject", "tool", "t:value", { about_entity: "t:about" });
+      await g.decisions.create("Pick", {
+        steps: [],
+        actor_entity: "t:actor",
+        outcome_entity: "t:outcome",
+        alternative_entities: ["t:option"],
+      });
+      await g.entities.merge("t:survivor", "t:absorbed");
+    });
+    const done = await g.maintenance.prune({ orphaned: true, dry_run: false });
+    expect([done.entity_ids, done.merge_ids]).toEqual([["t:lonely"], []]);
+    expect([done.deleted!.deleted_preference_versions, done.deleted!.deleted_decisions]).toEqual([0, 0]);
+    expect((await g.preferences.list("t:subject")).items[0]!.about_entity).toBe("t:about");
+    expect((await g.decisions.list()).items[0]!.alternative_entities).toEqual(["t:option"]);
+  });
+
+  it("keeps the entities of a preference scheduled since the scan in an applied prune", async () => {
+    const g = open();
+    for (const n of ["a", "b", "c"]) await g.entities.create(n, "T", { id: `t:${n}` });
+    writeAfterTheScan(g, () => g.preferences.create("t:a", "tool", "t:b", { event_time: later(30) }));
+    const done = await g.maintenance.prune({ older_than: later(0.0005), dry_run: false });
+    expect([done.entity_ids, done.deleted!.deleted_preference_versions]).toEqual([["t:c"], 0]);
+  });
+
+  it("does not read the history of unrelated scheduled relations in an applied prune", async () => {
+    const g = open();
+    for (const n of ["a", "b", "c", "d", "e", "lonely"]) await g.entities.create(n, "T", { id: `t:${n}` });
+    const ahead = await g.relations.create("t:a", "KNOWS", "t:b", { event_time: later(30) });
+    await g.preferences.create("t:c", "tool", "t:d", { about_entity: "t:e", event_time: later(30) });
+    const store = g.store as { edgeVersions: (...args: unknown[]) => Promise<unknown> };
+    const read = vi.spyOn(store, "edgeVersions");
+    const done = await g.maintenance.prune({ orphaned: true, dry_run: false });
+    const rids = read.mock.calls.flatMap((args) => args[3]);
+    read.mockRestore();
+    expect(done.entity_ids).toEqual(["t:lonely"]);
+    expect(rids).not.toContain(ahead.id);
   });
 
   it("keeps what was written since decay out of a min_relevance prune", async () => {

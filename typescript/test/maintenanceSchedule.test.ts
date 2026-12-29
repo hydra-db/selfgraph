@@ -127,7 +127,18 @@ it("reads the server schedule from options, then the environment", () => {
       }),
     );
   }
+  for (const [prune, message] of [
+    ['{"min_relevance": 5}', "min_relevance must be"],
+    ['{"older_than": "2s"}', "invalid older_than: '2s'"],
+    ['{"orphaned": true, "max_delete": -1}', "max_delete must be >= 0, got -1"],
+  ]) {
+    expect(() => maintenanceSchedule(settings, { maintenanceEvery: "1h", maintenancePrune: prune })).toThrow(message);
+  }
   expect(() => maintenanceSchedule(settings, { maintenanceEvery: "0m" })).toThrow("invalid maintenance_every: '0m'");
+  vi.stubEnv("SELFGRAPH_MAINTENANCE_PRUNE", '{"orphan": true}');
+  expect(() => maintenanceSchedule(settings, {})).toThrow(/ \(from SELFGRAPH_MAINTENANCE_PRUNE\)$/);
+  vi.stubEnv("SELFGRAPH_MAINTENANCE_EVERY", "0m");
+  expect(() => maintenanceSchedule(settings, {})).toThrow(/ \(from SELFGRAPH_MAINTENANCE_EVERY\)$/);
   vi.unstubAllEnvs();
 });
 

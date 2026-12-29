@@ -19,7 +19,7 @@ __all__ = [
 ]
 
 Level = Literal["light", "balanced", "max"]
-ExtractionTier = Literal["regex", "spacy", "llm"]
+ExtractionTier = Literal["off", "regex", "spacy", "llm"]
 SeedTier = Literal["bm25", "synonyms", "embeddings"]
 RerankTier = Literal["off", "lexical", "embeddings"]
 
@@ -90,7 +90,7 @@ def require_level(field: str, level: object) -> None:
     @return (None): nothing; raises ValidationError on anything else.
     """
     if level not in LEVELS:
-        raise ValidationError(f"{field} must be one of {', '.join(LEVELS)}, got {level!r}")
+        raise ValidationError(f"{field} must be one of {', '.join(LEVELS)}, got {level!r}", field=field)
 
 
 def require_tier(capability: str, tier: object) -> None:
@@ -102,7 +102,7 @@ def require_tier(capability: str, tier: object) -> None:
     """
     ladder = LADDERS[capability]
     if tier not in ladder:
-        raise ValidationError(f"{capability} must be one of {', '.join(ladder)}, got {tier!r}")
+        raise ValidationError(f"{capability} must be one of {', '.join(ladder)}, got {tier!r}", field=capability)
 
 
 def clamp(capability: str, tier: str, max_tier: str) -> str:

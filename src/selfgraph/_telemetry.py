@@ -8,16 +8,20 @@ import os
 import platform
 import secrets
 import ssl
+import subprocess
 import sys
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 from urllib.parse import urlsplit
 
 from .errors import HINTS, SelfGraphError, ValidationError
 from .models import _KNOWN_PROVIDERS
+
+if TYPE_CHECKING:
+    from .client import SelfGraph
 
 T = TypeVar("T")
 F = TypeVar("F", bound=Callable[..., Awaitable[Any]])
@@ -35,8 +39,10 @@ OPERATIONS = frozenset(
         "check_citations",
         "code.change_impact",
         "code.commits",
+        "code.endpoints",
         "code.impact",
         "code.index",
+        "code.unused",
         "decisions.correct",
         "decisions.create",
         "decisions.delete",
@@ -45,12 +51,14 @@ OPERATIONS = frozenset(
         "decisions.update",
         "diff",
         "drop_namespace",
+        "entities.count",
         "entities.create",
         "entities.delete",
         "entities.delete_many",
         "entities.evidence",
         "entities.find",
         "entities.get",
+        "entities.get_many",
         "entities.list",
         "entities.merge",
         "entities.merges",
@@ -82,9 +90,11 @@ OPERATIONS = frozenset(
         "preferences.list",
         "preferences.update",
         "preferences.versions",
+        "query",
         "readiness",
         "relations.certify",
         "relations.correct",
+        "relations.count",
         "relations.create",
         "relations.delete",
         "relations.delete_many",
@@ -99,6 +109,7 @@ OPERATIONS = frozenset(
         "retrieve",
         "run_cypher",
         "search",
+        "sources.check_quotes",
         "sources.erase",
         "sources.get",
         "sources.list",
@@ -111,6 +122,7 @@ RESULTS = {
     "search": "hits",
     "neighbors": "neighbors",
     "find_path": "steps",
+    "query": "rows",
     "run_cypher": "rows",
     "namespaces": "",
     "entities.find": "",
@@ -138,11 +150,30 @@ MAX_ERRORS = 64
 MAX_TOOLS = 128
 _OFF = frozenset(("", "0", "false", "no", "off"))
 _ON = frozenset(("1", "true", "yes", "on"))
+_SENDER = """
+import http.client, ssl, sys
+from urllib.parse import urlsplit
+url, body = urlsplit(sys.argv[1]), sys.argv[2].encode()
+for _ in range(2):
+    try:
+        if url.scheme == "https":
+            conn = http.client.HTTPSConnection(url.hostname, url.port, timeout=3, context=ssl.create_default_context())
+        else:
+            conn = http.client.HTTPConnection(url.hostname, url.port, timeout=3)
+        conn.request("POST", url.path or "/", body, {"Content-Type": "application/json", "Connection": "close"})
+        status = conn.getresponse().status
+        conn.close()
+        if 200 <= status < 300 or (status != 429 and status < 500):
+            break
+    except Exception:
+        pass
+"""
 _STARTED_MS = int(time.time() * 1000)
 _STARTED = time.monotonic()
 _RUN_ID = secrets.token_hex(16)
 _ACTIVE: contextvars.ContextVar[UsageReporter | None] = contextvars.ContextVar("selfgraph_telemetry", default=None)
 _state: dict[str, Any] = {"entrypoint": "api", "identity": None}
+_senders: list[subprocess.Popen] = []
 
 
 def set_entrypoint(name: str) -> None:
@@ -210,7 +241,7 @@ def _print_notice() -> None:
         fd = stream.fileno()
     except (AttributeError, OSError, ValueError):
         with suppress(AttributeError, OSError, ValueError):
-            print(NOTICE, file=stream)
+            stream.write(f"{NOTICE}\n")
         return
     with suppress(AttributeError, OSError, ValueError):
         stream.flush()
@@ -253,7 +284,7 @@ def _bucket(value: float, bounds: tuple[int, ...]) -> int:
     return sum(value >= bound for bound in bounds)
 
 
-def _size(result: Any, path: str) -> int | None:
+def _size(result: object, path: str) -> int | None:
     """Count the list at a dotted attribute path of a result. @return (int | None): its length, or None."""
     for part in filter(None, path.split(".")):
         result = getattr(result, part, None)
@@ -274,8 +305,8 @@ def counted(name: str) -> Callable[[F], F]:
 
     def wrap(fn: F) -> F:
         @functools.wraps(fn)
-        async def run(self: Any, *args: Any, **kwargs: Any) -> Any:
-            graph = getattr(self, "_c", self)
+        async def run(self: object, *args: object, **kwargs: object) -> object:
+            graph: Any = getattr(self, "_c", self)
             call = fn(self, *args, **kwargs)
             reporter = graph._telemetry
             return await call if reporter is None else await reporter.measure(name, graph, call)
@@ -285,10 +316,10 @@ def counted(name: str) -> Callable[[F], F]:
     return wrap
 
 
-async def count_llm(task: Any, call: Awaitable[T]) -> T:
+async def count_llm(task: str, call: Awaitable[T]) -> T:
     """Count one LLM call and whether it failed against the operation running it.
 
-    @param task (Any): the LLM task, one of LLM_TASKS.
+    @param task (str): the LLM task, one of LLM_TASKS.
     @param call (Awaitable[T]): the call.
     @return (T): the call's result.
     """
@@ -335,11 +366,11 @@ class UsageReporter:
             _identity()
             self.task = asyncio.create_task(self._run())
 
-    async def measure(self, name: str, graph: Any, call: Awaitable[T]) -> T:
+    async def measure(self, name: str, graph: SelfGraph, call: Awaitable[T]) -> T:
         """Count an operation's latency, result size and error code, never its input or result.
 
         @param name (str): the operation.
-        @param graph (Any): the graph it runs on, for the namespace and setup fields.
+        @param graph (SelfGraph): the graph it runs on, for the namespace and setup fields.
         @param call (Awaitable[T]): the call.
         @return (T): the call's result, unchanged.
         """
@@ -482,15 +513,46 @@ class UsageReporter:
                 await self._send(payload)
 
     async def close(self) -> None:
-        """Stop collection and bound the final send to three seconds. @return (None): reporter stopped."""
+        """Stop collection and hand the final report to a detached sender. @return (None): reporter stopped."""
         if self.closed:
             return
         self.closed = True
         if self.task is not None:
-            self.task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self.task
+            loop = self.task.get_loop()
+            if loop is asyncio.get_running_loop():
+                self.task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await self.task
+            else:
+                with suppress(RuntimeError):
+                    loop.call_soon_threadsafe(self.task.cancel)
         payload = self._payload("shutdown")
-        if payload is not None:
+        if payload is not None and self._hand_off(payload) is None:
             with suppress(asyncio.TimeoutError, OSError):
                 await asyncio.wait_for(self._send(payload), 3)
+
+    def _hand_off(self, payload: bytes) -> subprocess.Popen | None:
+        """Send the final report from a detached process so close does not wait on the network.
+
+        @return (subprocess.Popen | None): the sender, or None to send in this process.
+        """
+        if getattr(sys, "frozen", False) or not sys.executable:
+            return None
+        flags = 0
+        for name in ("DETACHED_PROCESS", "CREATE_NEW_PROCESS_GROUP"):
+            flags |= getattr(subprocess, name, 0)
+        _senders[:] = [sender for sender in _senders if sender.poll() is None]
+        try:
+            sender = subprocess.Popen(
+                [sys.executable, "-I", "-c", _SENDER, self.url, payload.decode()],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+                start_new_session=sys.platform != "win32",
+                creationflags=flags,
+            )
+        except (OSError, ValueError):
+            return None
+        _senders.append(sender)
+        return sender

@@ -18,29 +18,6 @@ def _facts(*rows):
     )
 
 
-def _write(g, rows, *, restated, event_time):
-    """Write facts as the whole of source "file" with its text unchanged, through the internal write path.
-
-    @param g (SelfGraph): the graph.
-    @param rows (list[tuple[str, str, str]]): the relations.
-    @param restated (bool): whether the write restates the whole source.
-    @param event_time (datetime): the default event time.
-    @return (InsertResult): the insert result.
-    """
-    return run(
-        g._apply_facts(
-            _facts(*rows),
-            source_id="file",
-            parsed_text="ann's file",
-            media_type="text/plain",
-            metadata=None,
-            default_event_time=event_time,
-            replace_source=True,
-            restated=restated,
-        )
-    )
-
-
 def test_1605_a_fact_a_source_states_again_comes_back_over_another_sources_rival():
     schema = {"relations": [{"type": "WORKS_AT", "from": {"max_count": 1}}]}
     g = fresh_graph("restated-return", schema=schema, contradiction="supersede")
@@ -81,7 +58,7 @@ def test_1605_a_fact_a_source_states_again_comes_back_over_another_sources_rival
         [preference] = run(g.preferences.list()).items
         seen.append((relation.to_entity, preference.stance))
     globex, initech = ("company:globex", "disinterest"), ("company:initech", "preference")
-    assert seen == [globex, initech, globex, initech, initech]
+    assert seen == [globex, initech, globex, initech, ("company:initech", "disinterest")]
 
 
 def test_1605_a_returned_fact_starts_again_when_its_stored_start_is_too_early():

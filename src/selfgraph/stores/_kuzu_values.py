@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any
 
 from .._serde import json_iso
 
@@ -57,10 +56,10 @@ def _duration(value: timedelta) -> str:
     return text if text != "P" else "PT0S"
 
 
-def _key(value: Any) -> str:
+def _key(value: object) -> str:
     """Render a MAP key as the text Kuzu prints for it, which is what the TypeScript driver returns.
 
-    @param value (Any): the key.
+    @param value (object): the key.
     @return (str): the key text.
     """
     if isinstance(value, Decimal):
@@ -74,11 +73,11 @@ def _key(value: Any) -> str:
     return str(value)
 
 
-def normalize(value: Any) -> Any:
+def normalize(value: object) -> object:
     """Convert a Kuzu result value to the JSON-ready value the TypeScript store returns for the same column.
 
-    @param value (Any): a raw value from a Kuzu result row.
-    @return (Any): numbers when exact, else strings; ISO text for dates, timestamps and intervals; hex for blobs.
+    @param value (object): a raw value from a Kuzu result row.
+    @return (object): numbers when exact, else strings; ISO text for dates, timestamps and intervals; hex for blobs.
     """
     if isinstance(value, dict):
         return {k if isinstance(k, str) else _key(k): normalize(v) for k, v in value.items()}

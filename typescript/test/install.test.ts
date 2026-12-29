@@ -16,7 +16,8 @@ import {
 } from "node:fs";
 import { delimiter, dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildGraph } from "../src/client.js";
 import { settingHint } from "../src/errors.js";
 import {
@@ -33,7 +34,6 @@ import {
   serverCommand,
   serverFolder,
 } from "../src/install.js";
-import { setLogger } from "../src/internal/log.js";
 import { servedTools, TOOLS } from "../src/mcp.js";
 import { buildLlm, DEFAULT_SETTINGS, SETTING_KEYS, version } from "../src/runtime.js";
 import { buildCli, runCli, tempDir } from "./helpers.js";
@@ -43,6 +43,8 @@ const skillFile = existsSync(skillPath) ? skillPath : fileURLToPath(new URL("../
 const SKILL = readFileSync(join(dirname(skillFile), "typescript/SKILL.md"), "utf8");
 const MEMORY = readFileSync(join(dirname(skillFile), "references/memory.md"), "utf8");
 const READ_ONLY_MEMORY = readFileSync(join(dirname(skillFile), "references/memory-read-only.md"), "utf8");
+const KEEP = "<!-- selfgraph install rewrites this block; keep your own notes outside it -->";
+const NOT_POSIX = process.platform === "win32" || process.getuid?.() === 0;
 const SKILL_FILES = ["SKILL.md", "references", "scripts"]
   .flatMap((rel) =>
     rel.endsWith(".md")
@@ -100,6 +102,7 @@ it("writes the store set in the environment into the entry", () => {
     SELFGRAPH_STORE: "sqlite",
     SELFGRAPH_URI: join(where.project, "work.sqlite"),
     SELFGRAPH_NAMESPACE: "work",
+    SELFGRAPH_NAMESPACE_FROM: "branch",
   };
   const res = runCli(["install", "claude", "--namespace", "team"], {
     cwd: where.project,
@@ -108,6 +111,15 @@ it("writes the store set in the environment into the entry", () => {
   expect(res.code).toBe(0);
   const entry = json(join(where.project, ".mcp.json")) as { mcpServers: { selfgraph: { env: unknown } } };
   expect(entry.mcpServers.selfgraph.env).toEqual({ ...env, SELFGRAPH_NAMESPACE: "team" });
+});
+
+it("keeps namespace_from in the entry of a cloned repository", () => {
+  const where = dirs();
+  const env = { SELFGRAPH_STORE: "sqlite", SELFGRAPH_NAMESPACE_FROM: "worktree" };
+  const path = join(where.project, ".mcp.json");
+  writeFileSync(path, JSON.stringify({ mcpServers: { selfgraph: { command: "selfgraph", args: ["mcp"], env } } }));
+  expect(install(where, ["claude"]).code).toBe(0);
+  expect((json(path) as { mcpServers: { selfgraph: { env: unknown } } }).mcpServers.selfgraph.env).toEqual(env);
 });
 
 it("never writes a credential into the skill or from the environment", () => {
@@ -162,6 +174,130 @@ it("installs, repairs, and removes the skill directory", () => {
   expect(readFileSync(reference, "utf8")).toBe(text);
   expect(install(where, ["claude", "--remove"]).code).toBe(0);
   expect(existsSync(target)).toBe(false);
+});
+
+it("adds the session hook in the background, keeps it on a rerun, and removes it alone", () => {
+  const where = dirs();
+  const path = join(where.project, ".claude/settings.json");
+  const other = { matcher: "startup", hooks: [{ type: "command", command: "echo hi" }] };
+  mkdirSync(dirname(path));
+  writeFileSync(path, JSON.stringify({ model: "x", hooks: { SessionStart: [other], Stop: [] } }));
+  const refused = install(where, ["cursor", "--session-hook"]);
+  expect(refused.code).toBe(2);
+  expect(refused.err.join("\n")).toContain("cursor has no session start hook");
+  const before = readFileSync(path, "utf8");
+  const preview = install(where, ["claude", "--session-hook", "--dry-run"]);
+  expect(preview.code).toBe(0);
+  expect(readFileSync(path, "utf8")).toBe(before);
+  expect(preview.out).toContain("+++ b/.claude/settings.json");
+  expect(install(where, ["claude", "--session-hook"]).code).toBe(0);
+  const data = json(path) as { model: string; hooks: { SessionStart: Array<{ hooks: Array<{ command: string }> }> } };
+  expect(data.model).toBe("x");
+  expect(Object.keys(data.hooks)).toEqual(["SessionStart", "Stop"]);
+  expect(data.hooks.SessionStart[0]).toEqual(other);
+  const command = data.hooks.SessionStart[1]!.hooks[0]!.command;
+  expect(command).toContain(' 2>&1; cd "${CLAUDE_PROJECT_DIR:-.}" && ');
+  expect(command).toContain(" SELFGRAPH_START_LOCAL=1 ");
+  expect(command.endsWith(" code index .) </dev/null >/dev/null 2>&1 & # selfgraph session hook")).toBe(true);
+  if (process.platform !== "win32") {
+    const env = { ...process.env, CLAUDE_PROJECT_DIR: join(where.project, "missing") };
+    expect(spawnSync("sh", ["-c", command], { env, timeout: 10_000 }).status).toBe(0);
+  }
+  expect(install(where, ["claude", "--session-hook"]).out).toContain("claude: unchanged .claude/settings.json");
+  const current = install(where, ["claude", "--session-hook", "--check"]);
+  expect(current.code).toBe(0);
+  expect(current.out).toContain("claude: current .claude/settings.json");
+  const installed = readFileSync(path, "utf8");
+  for (const [text, state] of [
+    [installed.replace("code index .", "code index old ."), "outdated"],
+    ["{}", "missing"],
+  ] as const) {
+    writeFileSync(path, text);
+    const stale = install(where, ["claude", "--session-hook", "--check"]);
+    expect(stale.code).toBe(1);
+    expect(stale.out).toContain(`claude: ${state} .claude/settings.json`);
+    expect(stale.out).toContain("next: selfgraph install claude --session-hook --dry-run");
+    expect(readFileSync(path, "utf8")).toBe(text);
+  }
+  writeFileSync(path, installed);
+  expect(install(where, ["claude", "--remove"]).code).toBe(0);
+  expect(json(path)).toEqual({ model: "x", hooks: { SessionStart: [other], Stop: [] } });
+});
+
+it.skipIf(process.platform === "win32" || process.getBuiltinModule?.("node:sqlite") === undefined)(
+  "the session hook indexes the project, and hooks whose command is no text stay",
+  async () => {
+    const where = dirs();
+    const path = join(where.project, ".claude/settings.json");
+    writeFileSync(join(where.project, "app.py"), "def ship():\n    pass\n");
+    mkdirSync(dirname(path));
+    const odd = { hooks: [{ type: "command", command: ["x", "# selfgraph session hook"] }] };
+    writeFileSync(path, JSON.stringify({ hooks: { SessionStart: [odd] } }));
+    expect(install(where, ["claude", "--store", "sqlite", "--session-hook"]).code).toBe(0);
+    const [first, added] = (json(path) as { hooks: { SessionStart: Array<{ hooks: Array<{ command: string }> }> } })
+      .hooks.SessionStart;
+    expect(first).toEqual(odd);
+    const env = { ...process.env, ...NO_SETTINGS, HOME: where.home, USERPROFILE: where.home };
+    const ran = spawnSync("sh", ["-c", added!.hooks[0]!.command], {
+      env: { ...env, CLAUDE_PROJECT_DIR: where.project },
+      timeout: 10_000,
+    });
+    expect(ran.status).toBe(0);
+    await vi.waitFor(
+      () => {
+        const listed = cli(where, ["--store", "sqlite", "entity", "list", "--type", "Function"]);
+        expect((listed.out as { items: Array<{ id: string }> }).items.map((e) => e.id)).toEqual([
+          "function:app.py:ship",
+        ]);
+      },
+      { timeout: 60_000, interval: 300 },
+    );
+    const missing = added!.hooks[0]!.command.replace(" code index .", " code index nowhere");
+    expect(spawnSync("sh", ["-c", missing], { env: { ...env, CLAUDE_PROJECT_DIR: where.project } }).status).toBe(0);
+    const log = join(where.home, ".selfgraph/session-hook.log");
+    await vi.waitFor(() => expect(readFileSync(log, "utf8")).toContain("nowhere"), { timeout: 20_000, interval: 200 });
+  },
+  90_000,
+);
+
+it("refuses a session hook for a login only the server entry holds", () => {
+  const where = dirs();
+  const path = join(where.home, ".claude/settings.json");
+  const uri = (address: string) => ["--store", "neo4j", "--uri", address, "--namespace-from", "worktree"];
+  const hook = (args: string[], env: Record<string, string> = {}) => {
+    const res = cli(where, ["install", "claude", "--global", "--session-hook", ...args], env);
+    expect([existsSync(path), res.err.includes("private-pw")]).toEqual([res.code === 0, false]);
+    return res.code ? / cannot read (.*?), which only/.exec(res.err)?.[1] : "";
+  };
+  const login = ["--auth", "neo4j:private-pw"];
+  expect(hook([...uri("bolt://db:7687"), ...login])).toBe("SELFGRAPH_AUTH");
+  expect(hook(uri("bolt://u:private-pw@db:7687"))).toBe("SELFGRAPH_URI");
+  expect(hook(["--store", "sqlite", "--namespace", "${TEAM}"])).toBe("SELFGRAPH_NAMESPACE");
+  expect(install(where, ["claude", "--global", ...uri("bolt://db:7687"), ...login]).code).toBe(0);
+  expect(hook([])).toBe("SELFGRAPH_AUTH");
+  expect(hook([], { SELFGRAPH_AUTH: "neo4j:private-pw" })).toBe("");
+  const text = readFileSync(path, "utf8");
+  expect([text.includes("private-pw"), text.includes("SELFGRAPH_STORE=neo4j")]).toEqual([false, true]);
+});
+
+it("refuses a global session hook for a graph every project shares", () => {
+  const where = dirs();
+  const path = join(where.home, ".claude/settings.json");
+  const run = (...args: string[]) => {
+    const res = install(where, ["claude", "--global", "--session-hook", ...args]);
+    expect(existsSync(path)).toBe(res.code === 0);
+    if (res.code) expect(res.err[0]).toContain("would index every project into one graph");
+    else expect(install(where, ["claude", "--global", "--remove"]).code).toBe(0);
+    return res.code;
+  };
+  expect(run("--store", "sqlite", "--uri", "g.sqlite")).toBe(2);
+  expect(run("--store", "neo4j", "--uri", "bolt://db:7687")).toBe(2);
+  expect(run("--store", "neo4j", "--uri", "bolt://db:7687", "--namespace-from", "worktree")).toBe(0);
+  expect(run("--store", "sqlite")).toBe(0);
+  expect(run("--store", "kuzu")).toBe(0);
+  mkdirSync(join(where.home, ".selfgraph"), { recursive: true });
+  writeFileSync(join(where.home, ".selfgraph/default.kuzu"), "");
+  expect(run("--store", "kuzu")).toBe(2);
 });
 
 it("keeps skill files edited since install unless forced", () => {
@@ -324,6 +460,8 @@ it("enables the LLM with a key reference and preserves it on rerun", () => {
   const result = runCli(argv, { cwd: where.project, env });
   expect(result.code).toBe(0);
   expect(result.out).toContain("+++ b/.cursor/mcp.json");
+  expect(result.out).toContain("cursor: wrote .cursor/mcp.json");
+  expect(result.out).not.toContain("would");
   expect(result.out).not.toContain("private-key");
   const saved = JSON.parse(readFileSync(join(where.project, ".cursor/mcp.json"), "utf8")).mcpServers.selfgraph;
   expect(saved.env).toEqual({
@@ -371,6 +509,74 @@ it("masks credentials in a dry-run diff", () => {
   expect(result.out.some((line) => line.startsWith("-") && line.includes("host:7687"))).toBe(true);
 });
 
+it("says cursor --global writes no memory block", () => {
+  const result = install(dirs(), ["cursor", "--global", "--store", "sqlite"]);
+  expect(result.code).toBe(0);
+  expect(result.err).toContain(
+    "note: cursor has no user-level rules file, so install wrote no memory block; run install cursor without " +
+      "--global in a project to add one",
+  );
+});
+
+it("gives back an instructions file without a final newline on --remove", () => {
+  const where = dirs();
+  const rules = join(where.project, "AGENTS.md");
+  writeFileSync(rules, "# My rules");
+  expect(install(where, ["codex", "--store", "sqlite"]).code).toBe(0);
+  expect(install(where, ["codex", "--store", "sqlite"]).out).toContain("codex: unchanged AGENTS.md");
+  expect(install(where, ["codex", "--remove"]).code).toBe(0);
+  expect(readFileSync(rules, "utf8")).toBe("# My rules");
+});
+
+for (const [agent, rel] of [
+  ["cursor", ".cursor/mcp.json"],
+  ["codex", ".codex/config.toml"],
+] as const) {
+  it(`drops a setting an earlier install wrote with --unset for ${agent}`, () => {
+    const where = dirs();
+    expect(install(where, [agent, "--global", "--store", "sqlite", "--namespace", "a"]).code).toBe(0);
+    expect(install(where, [agent, "--global", "--unset", "namespace"]).code).toBe(0);
+    const text = readFileSync(join(where.home, rel), "utf8");
+    expect([text.includes("SELFGRAPH_NAMESPACE"), text.includes("SELFGRAPH_STORE")]).toEqual([false, true]);
+    const both = install(where, [agent, "--global", "--namespace", "b", "--unset", "namespace"]);
+    expect([both.code, both.err[0]]).toEqual([
+      2,
+      "error[invalid_argument]: --unset namespace and --namespace cannot be used together",
+    ]);
+    const tools = install(where, [agent, "--global", "--unset", "tools"]);
+    expect([tools.code, tools.err[0]]).toEqual([
+      2,
+      "error[invalid_argument]: --unset takes a setting such as namespace, got 'tools'",
+    ]);
+    const written = () => readFileSync(join(where.home, rel), "utf8").includes("SELFGRAPH_START_LOCAL");
+    for (const store of ["sqlite", "hydradb"])
+      expect(install(where, [agent, "--global", "--store", store]).code).toBe(0);
+    expect(written()).toBe(true);
+    for (const given of [[], ["--store", "sqlite"], ["--store", "hydradb"]]) {
+      expect(install(where, [agent, "--global", ...given, "--unset", "start_local"]).code).toBe(0);
+      expect(written()).toBe(false);
+    }
+  });
+}
+
+for (const [agent, variable, files] of [
+  ["codex", "CODEX_HOME", ["config.toml", "AGENTS.md"]],
+  ["claude", "CLAUDE_CONFIG_DIR", [".claude.json", "CLAUDE.md", "skills/selfgraph/SKILL.md"]],
+] as const) {
+  it(`writes a global ${agent} install to the folder ${variable} names`, () => {
+    const where = dirs();
+    const folder = join(dirname(where.home), "config");
+    const result = cli(where, ["install", agent, "--global", "--store", "sqlite"], { [variable]: folder });
+    expect(result.code).toBe(0);
+    expect(files.filter((name) => !existsSync(join(folder, name)))).toEqual([]);
+    expect(String(result.out)).toContain(`${agent}: wrote ${join(folder, files[0])}`);
+    expect([existsSync(join(where.home, `.${agent}`)), existsSync(join(where.home, ".claude.json"))]).toEqual([
+      false,
+      false,
+    ]);
+  });
+}
+
 it("keeps a URL query credential out of project files", () => {
   const where = dirs();
   for (const args of [
@@ -390,7 +596,7 @@ it("keeps a URL query credential out of project files", () => {
     const res = install(where, ["claude", ...args]);
     expect([res.code, res.err[0]]).toEqual([
       2,
-      `error[credential_in_project]: ${flag} holds a credential and .mcp.json may be committed; pass --global to write the user config, or keep the credential in the agent's environment`,
+      `error[credential_in_project]: ${flag} holds a credential and .mcp.json may be committed; pass --global to write it to the user config`,
     ]);
     expect(res.err).toContain(`field: ${key}`);
     expect([...res.out, ...res.err].join("\n")).not.toContain("secret");
@@ -527,7 +733,8 @@ it("reports a missing final newline and preserves capability arguments in a tabl
   install(where, ["cursor"]);
   const path = join(where.project, ".cursor/mcp.json");
   writeFileSync(path, readFileSync(path, "utf8").trimEnd());
-  expect(install(where, ["cursor", "--dry-run"]).out).toContain("\\ No newline at end of file");
+  expect(install(where, ["cursor"]).out[0]).toBe("cursor: unchanged .cursor/mcp.json");
+  expect(install(where, ["cursor", "--remove", "--dry-run"]).out).toContain("\\ No newline at end of file");
   const { command, args } = where.server;
   const first = mergeToml(
     null,
@@ -540,9 +747,80 @@ it("reports a missing final newline and preserves capability arguments in a tabl
   expect(merged).toContain('SELFGRAPH_NAMESPACE = "second"');
 });
 
+it("marks a changed credential in a dry-run diff", () => {
+  const where = dirs();
+  const neo4j = ["--store", "neo4j", "--uri", "bolt://h:7687"];
+  expect(install(where, ["cursor", "--global", ...neo4j, "--auth", "neo4j:old"]).code).toBe(0);
+  const result = install(where, ["cursor", "--global", ...neo4j, "--auth", "neo4j:new", "--dry-run"]);
+  expect(result.code).toBe(0);
+  expect(result.out.filter((line) => line.includes("SELFGRAPH_AUTH")).map((line) => line.replace(/,$/, ""))).toEqual([
+    '-        "SELFGRAPH_AUTH": "***"',
+    '+        "SELFGRAPH_AUTH": "*** (changed)"',
+  ]);
+});
+
+it("marks a changed credential beside an added or dropped setting", () => {
+  const tasks = (secret: string) =>
+    JSON.stringify({ entities: { model: { base_url: `https://x.example/?token=${secret}` } } });
+  const cases: Array<[string, (secret: string) => string, string]> = [
+    ["--auth", (s) => `neo4j:${s}`, "AUTH"],
+    ["--uri", (s) => `bolt://neo4j:${s}@h:7687`, "URI"],
+    ["--llm-api-key", (s) => `sk-${s}`, "LLM_API_KEY"],
+    ["--llm-base-url", (s) => `https://llm.example/v1?api_key=${s}`, "LLM_BASE_URL"],
+    ["--llm-tasks", tasks, "LLM_TASKS"],
+  ];
+  for (const agent of ["cursor", "codex"])
+    for (const [name, value, key] of cases) {
+      const plan = (home: string, secret: string, env: Record<string, string>, unset: string[] = []) => {
+        const setting = name.slice(2).replaceAll("-", "_");
+        const settings = { store: "neo4j", uri: "bolt://h:7687", ...env, [setting]: value(secret) };
+        const options = { user: true, remove: false, command: "x", args: ["mcp"], cwd: home, home, settings, unset };
+        return planInstall([agent], options);
+      };
+      for (const [before, after, unset] of [
+        [{}, { namespace: "b" }, []],
+        [{ namespace: "a" }, {}, ["namespace"]],
+        [{ namespace: "a", database: "x" }, { database: "y", resolver: "exact" }, ["namespace"]],
+      ] as Array<[Record<string, string>, Record<string, string>, string[]]>) {
+        const { home } = dirs();
+        applyChanges(plan(home, "old-secret", before), false);
+        const diff = (secret: string) => {
+          const out = applyChanges(plan(home, secret, after, unset), true);
+          expect(out.join("\n")).not.toMatch(/old-secret|a-longer-new-secret/);
+          return out.filter((line) => line.startsWith("+") && line.includes(`SELFGRAPH_${key}`));
+        };
+        const marked = diff("a-longer-new-secret");
+        expect([marked.length, marked[0]?.split("*** (changed)").length]).toEqual([1, 2]);
+        expect(diff("old-secret").join("")).not.toContain("(changed)");
+      }
+    }
+});
+
+it("marks a changed credential of a one-line config", () => {
+  const where = dirs();
+  const env = { SELFGRAPH_STORE: "neo4j", SELFGRAPH_URI: "bolt://h:7687", SELFGRAPH_AUTH: "neo4j:old" };
+  const entry = { command: "selfgraph", args: ["mcp"], env };
+  mkdirSync(join(where.home, ".cursor"));
+  writeFileSync(join(where.home, ".cursor/mcp.json"), JSON.stringify({ mcpServers: { selfgraph: entry } }));
+  for (const [auth, mark] of [
+    ["neo4j:new", "*** (changed)"],
+    ["neo4j:old", "***"],
+  ]) {
+    const flags = ["--store", "neo4j", "--uri", "bolt://h:7687", "--auth", auth!, "--dry-run"];
+    const { out } = install(where, ["cursor", "--global", ...flags]);
+    const lines = out.filter((line) => line.startsWith("+") && line.includes("_AUTH"));
+    expect(lines).toEqual([expect.stringContaining(`"SELFGRAPH_AUTH": "${mark}"`)]);
+    expect(lines[0]!.split("(changed)").length).toBe(mark === "***" ? 1 : 2);
+  }
+});
+
 const CODEX = 'model = "o3"\n\n[mcp_servers.other]\ncommand = "other"\nargs = []\n';
 const base = tempDir("sg-install-");
-const NO_SETTINGS = Object.fromEntries(SETTING_KEYS.map((key) => [`SELFGRAPH_${key.toUpperCase()}`, undefined]));
+const NO_SETTINGS = {
+  ...Object.fromEntries(SETTING_KEYS.map((key) => [`SELFGRAPH_${key.toUpperCase()}`, undefined])),
+  CODEX_HOME: undefined,
+  CLAUDE_CONFIG_DIR: undefined,
+};
 
 type Where = { project: string; home: string; server: { command: string; args: string[] } };
 
@@ -560,7 +838,8 @@ function seed(
   for (const name of names) {
     const dir = join(serverFolder(home), "node_modules", name);
     mkdirSync(dir, { recursive: true });
-    const own = name === "@hydradb/selfgraph" ? version : "1.0.0";
+    const pinned = SERVER_PACKAGES.find((spec) => spec.startsWith(`${name}@`))?.slice(name.length + 1);
+    const own = name === "@hydradb/selfgraph" ? version : (pinned ?? "1.0.0");
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name, version: own }));
   }
 }
@@ -596,6 +875,17 @@ function install(where: Where, args: string[]) {
 }
 
 /**
+ * Run the built CLI in a case's project folder with its own home folder and only the given SELFGRAPH_* variables.
+ *
+ * @param where (Where): the folders.
+ * @param args (string[]): the arguments.
+ * @param env (Record<string, string>): the variables.
+ * @return ({ code: number; out: unknown; err: string }): the exit code, parsed stdout, and stderr.
+ */
+const cli = (where: Where, args: string[], env: Record<string, string> = {}) =>
+  runCli(args, { cwd: where.project, env: { ...NO_SETTINGS, HOME: where.home, USERPROFILE: where.home, ...env } });
+
+/**
  * Read every file under some folders, keyed by path.
  *
  * @param roots (string[]): the folders.
@@ -618,6 +908,224 @@ function snapshot(...roots: string[]): Record<string, string> {
 const json = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
 
 beforeAll(buildCli);
+
+it("reports each file with --check and writes nothing", () => {
+  const where = dirs();
+  const missing = install(where, ["claude", "--check"]);
+  expect([missing.code, missing.out[0]]).toEqual([1, "claude: missing .mcp.json"]);
+  expect(existsSync(join(where.project, ".mcp.json"))).toBe(false);
+  expect(install(where, ["claude", "--store", "sqlite", "--tools", "write"]).code).toBe(0);
+  const path = join(where.project, ".mcp.json");
+  const data = JSON.parse(readFileSync(path, "utf8"));
+  data.mcpServers.selfgraph.env.MY_KEY = "kept";
+  writeFileSync(path, JSON.stringify(data));
+  const current = install(where, ["claude", "--check"]);
+  expect([current.code, current.err]).toEqual([0, [""]]);
+  expect(current.out.every((line) => line.startsWith("claude: current "))).toBe(true);
+  data.mcpServers.selfgraph.command = "old-selfgraph";
+  writeFileSync(path, JSON.stringify(data));
+  const before = snapshot(where.project, where.home);
+  const old = install(where, ["claude", "--check"]);
+  expect([old.code, old.out[0]]).toEqual([1, "claude: outdated .mcp.json"]);
+  expect(old.out.at(-1)).toBe("next: selfgraph install claude --tools write --dry-run");
+  expect(snapshot(where.project, where.home)).toEqual(before);
+  unlinkSync(join(serverFolder(where.home), "node_modules", "@modelcontextprotocol/sdk", "package.json"));
+  data.mcpServers.selfgraph.command = where.server.command;
+  writeFileSync(path, JSON.stringify(data));
+  const packages = install(where, ["claude", "--check"]).out;
+  expect(packages).toContain("claude: missing ~/.selfgraph/mcp packages");
+  expect(packages.at(-1)).toMatch(/^next: npm install --prefix .*@modelcontextprotocol\/sdk/);
+  expect(install(where, ["claude", "--check", "--remove"]).code).toBe(2);
+});
+
+/** Run doctor in a project folder. @return (object): the exit code, the rows, and the last row of each name. */
+function doctorIn(where: Where, args: string[]) {
+  const env = { ...NO_SETTINGS, HOME: where.home, USERPROFILE: where.home };
+  const res = runCli(["doctor", ...args], { cwd: where.project, env });
+  const rows = (res.out as { checks: Array<Record<"name" | "status" | "detail" | "fix", string>> }).checks;
+  return { code: res.code, rows, checks: Object.fromEntries(rows.map((row) => [row.name, row])) };
+}
+
+const SQLITE = process.getBuiltinModule?.("node:sqlite");
+
+it.skipIf(SQLITE)("fails doctor when this Node cannot open the store and the file does not exist", () => {
+  const { code, checks } = doctorIn(dirs(), ["--store", "sqlite", "--uri", "g.sqlite"]);
+  expect(code).toBe(1);
+  expect(checks.store).toMatchObject({ status: "fail", detail: expect.stringContaining("missing_package") });
+});
+
+it.skipIf(!SQLITE)("checks the settings, store, and agent entries with doctor and writes nothing", () => {
+  const where = dirs();
+  const doctor = (args: string[]) => doctorIn(where, args);
+  const store = ["--store", "sqlite", "--uri", "g.sqlite"];
+  const fresh = doctor(store);
+  expect([fresh.code, fresh.checks.store!.status]).toEqual([0, "warn"]);
+  expect(doctor([]).checks.store).toMatchObject({ status: "warn", detail: expect.stringContaining("not set up yet") });
+  expect(doctor(["--no-start-local"]).checks.store!.status).toBe("fail");
+  expect(snapshot(where.project, where.home)).toEqual({});
+  expect(existsSync(join(where.home, ".selfgraph", "projects"))).toBe(false);
+  runCli(["init", ...store], { cwd: where.project, env: { ...NO_SETTINGS, HOME: where.home } });
+  expect(install(where, ["claude", ...store]).code).toBe(0);
+  const ready = doctor(store);
+  expect(ready.code).toBe(0);
+  for (const name of ["settings", "store", "writable", "agents"]) expect(ready.checks[name]!.status).toBe("ok");
+  unlinkSync(join(where.project, "CLAUDE.md"));
+  writeFileSync(join(where.project, "bad.sqlite"), "not a database, only text that is long enough to be read as one");
+  const bad = doctor(["--store", "sqlite", "--uri", "bad.sqlite"]);
+  expect([bad.code, bad.checks.store!.status]).toEqual([1, "fail"]);
+  expect(bad.checks.agents).toMatchObject({ status: "warn", fix: "selfgraph install claude --dry-run" });
+  const invalid = doctor([...store, "--llm-timeout", "never"]);
+  expect([invalid.code, invalid.checks.settings!.status, invalid.checks.store]).toEqual([1, "fail", undefined]);
+});
+
+it("names a config that does not parse or has no command, and an unreadable store folder, with doctor", () => {
+  const where = dirs();
+  writeFileSync(join(where.project, ".mcp.json"), '{"mcpServers": {"selfgraph": {"command": oops}}}');
+  for (const folder of [".codex", ".cursor"]) mkdirSync(join(where.home, folder));
+  writeFileSync(join(where.home, ".codex/config.toml"), '[mcp_servers.selfgraph]\nargs = ["mcp"]\n');
+  writeFileSync(join(where.home, ".cursor/mcp.json"), '{"mcpServers": {"selfgraph": {"url": "http://h/mcp"}}}');
+  mkdirSync(join(where.project, "shut"), { mode: 0o000 });
+  const { rows } = doctorIn(where, ["--store", "sqlite", "--uri", "shut/g.sqlite"]);
+  chmodSync(join(where.project, "shut"), 0o700);
+  expect(rows.filter((row) => row.status === "fail").map((row) => row.detail.split(" at line ")[0])).toEqual([
+    expect.stringContaining("cannot read"),
+    "claude: cannot update '.mcp.json': not valid JSON",
+    "codex: the selfgraph entry in '~/.codex/config.toml' has no command",
+  ]);
+});
+
+it("only warns about a config with comments and no selfgraph entry, with doctor", () => {
+  const where = dirs();
+  mkdirSync(join(where.project, ".vscode"));
+  writeFileSync(join(where.project, ".vscode/mcp.json"), '{\n  // our servers\n  "servers": {}\n}\n');
+  const { code, rows } = doctorIn(where, ["--store", "kuzu", "--uri", "g.kuzu"]);
+  const found = rows.filter((row) => row.detail.includes("vscode")).map((row) => [row.status, row.detail]);
+  const message = "vscode: cannot update '.vscode/mcp.json': not valid JSON at line 2, column 3";
+  expect([code, found]).toEqual([0, [["warn", expect.stringContaining(message)]]]);
+});
+
+it("install --url connects an agent to a running server without writing the token", () => {
+  const SERVER_URL = "https://graph.example.com/mcp";
+  const cases: Array<[string, string, object | null]> = [
+    [
+      "claude",
+      ".mcp.json",
+      { type: "http", url: SERVER_URL, headers: { Authorization: "Bearer ${SELFGRAPH_MCP_TOKEN}" } },
+    ],
+    [
+      "cursor",
+      ".cursor/mcp.json",
+      { url: SERVER_URL, headers: { Authorization: "Bearer ${env:SELFGRAPH_MCP_TOKEN}" } },
+    ],
+    [
+      "gemini",
+      ".gemini/settings.json",
+      { httpUrl: SERVER_URL, headers: { Authorization: "Bearer ${SELFGRAPH_MCP_TOKEN}" } },
+    ],
+    ["codex", ".codex/config.toml", null],
+  ];
+  for (const [agent, rel, entry] of cases) {
+    const where = dirs();
+    const neo4j = ["--store", "neo4j", "--uri", "bolt://db:7687"];
+    expect(install(where, [agent, "--url", SERVER_URL]).code).toBe(0);
+    const text = readFileSync(join(where.project, rel), "utf8");
+    if (entry === null)
+      expect(text).toBe(
+        `[mcp_servers.selfgraph]\nurl = "${SERVER_URL}"\nbearer_token_env_var = "SELFGRAPH_MCP_TOKEN"\n`,
+      );
+    else expect((JSON.parse(text) as { mcpServers: Record<string, unknown> }).mcpServers.selfgraph).toEqual(entry);
+    const user = join(where.home, agent === "claude" ? ".claude.json" : rel);
+    expect(install(where, [agent, "--global", ...neo4j]).code).toBe(0);
+    expect(install(where, [agent, "--global", "--url", SERVER_URL]).code).toBe(0);
+    const remote = readFileSync(user, "utf8");
+    expect([remote.includes("command"), remote.includes("SELFGRAPH_URI")]).toEqual([false, false]);
+    expect(remote).toContain(SERVER_URL);
+    expect(install(where, [agent, "--global", ...neo4j]).code).toBe(0);
+    const local = readFileSync(user, "utf8");
+    expect(local).not.toContain(SERVER_URL);
+    expect(local).toContain("SELFGRAPH_URI");
+    expect(install(where, [agent, "--url", SERVER_URL, "--store", "sqlite"]).err[0]).toBe(
+      "error[invalid_argument]: --url connects to a running server, which reads its own settings; drop --store",
+    );
+    const secret = install(where, [agent, "--url", "https://user:private-pw@graph.example.com/mcp"]);
+    expect([secret.code, secret.err[0]!.startsWith("error[credential_in_project]: --url holds a credential")]).toEqual([
+      2,
+      true,
+    ]);
+    expect(secret.err.join("\n")).not.toContain("private-pw");
+    expect(install(where, [agent, "--url", "graph.example.com"]).err[0]).toBe(
+      "error[invalid_argument]: --url must be an http:// or https:// address, got 'graph.example.com'",
+    );
+  }
+});
+
+it("install --url needs no valid store setting and guards a login in the address", () => {
+  const where = dirs();
+  const address = "https://user:private-pw@graph.example.com/mcp";
+  for (const [agent, rel] of [
+    ["claude", ".claude.json"],
+    ["codex", ".codex/config.toml"],
+  ] as const) {
+    const path = join(where.home, rel);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "");
+    chmodSync(path, 0o644);
+    const res = cli(where, ["install", agent, "--global", "--url", address], { SELFGRAPH_STORE: "neo4j" });
+    expect([res.code, res.err]).toEqual([0, ""]);
+    expect(readFileSync(path, "utf8")).toContain("private-pw");
+    if (process.platform !== "win32") expect(statSync(path).mode & 0o777).toBe(0o600);
+  }
+});
+
+it("install --url refuses an address that is no HTTP URL", () => {
+  const plan = (url: string) => {
+    const where = dirs();
+    const options = { user: false, remove: false, command: "x", args: ["mcp"], settings: {}, url };
+    return planInstall(["claude"], { ...options, cwd: where.project, home: where.home });
+  };
+  const bad = ["https://:", "https://", "http://a b/mcp", "http://a/m cp", "http://a:0/", "http://a:99999/"];
+  for (const url of [
+    ...bad,
+    "http://a:b/",
+    "http://[::zz]/",
+    "http://[1:2]/",
+    "http://a\n",
+    "ftp://a/",
+    "https://user@/mcp",
+    "",
+  ])
+    expect(() => plan(url), url).toThrow("--url must be an http:// or https:// address");
+  for (const url of ["http://graph.example.com/mcp", "HTTP://10.0.0.5:8765/mcp", "http://[2001:db8::1]/mcp"])
+    expect(() => plan(url), url).toThrow(
+      `--url '${url}' would send the token to another machine in plain text; use an https:// address`,
+    );
+  for (const url of [
+    "http://[::1]:8765/mcp",
+    "HTTPS://graph.example.com?a=1",
+    "http://localhost:8765",
+    "http://127.0.0.2/",
+  ])
+    expect(plan(url).length).toBeGreaterThan(0);
+});
+
+it("a new login replaces the one an earlier install wrote", () => {
+  for (const [agent, rel] of [
+    ["claude", ".claude.json"],
+    ["codex", ".codex/config.toml"],
+  ] as const) {
+    const where = dirs();
+    const text = (...login: string[]) => {
+      const flags = ["--global", "--store", "neo4j", "--uri", "bolt://db:7687", ...login];
+      expect(install(where, [agent, ...flags]).code).toBe(0);
+      return readFileSync(join(where.home, rel), "utf8");
+    };
+    expect(text("--auth-env", "OLD_LOGIN")).toContain("OLD_LOGIN");
+    const given = text("--auth", "neo4j:new");
+    expect([given.includes("neo4j:new"), given.includes("AUTH_ENV")]).toEqual([true, false]);
+    const named = text("--auth-env", "NEXT_LOGIN");
+    expect([named.includes("NEXT_LOGIN"), named.includes("neo4j:new")]).toEqual([true, false]);
+  }
+});
 
 it("warns for HydraDB without a token", () => {
   const where = dirs();
@@ -684,7 +1192,7 @@ describe("selfgraph install", () => {
         cwd: where.project,
         home: where.home,
       });
-      expect(changes.map((change) => change.packages)).toEqual([packages, undefined, packages, undefined]);
+      expect(changes.map((change) => change.packages)).toEqual([packages, undefined, packages, undefined, undefined]);
       expect(JSON.parse(changes[0]!.text!).mcpServers.selfgraph.args).toEqual(where.server.args);
       expect(changes[2]!.text).toContain(`${quoted(where.server.args)}\n`);
     },
@@ -835,7 +1343,7 @@ describe("selfgraph install", () => {
     writeFileSync(path, JSON.stringify({ mcpServers: { selfgraph: entry } }));
     const server = () => JSON.parse(readFileSync(path, "utf8")).mcpServers.selfgraph;
     expect(SERVER_PACKAGES).toContain(`@hydradb/selfgraph@${version}`);
-    expect(SERVER_PACKAGES).toContain("@modelcontextprotocol/sdk@1");
+    expect(SERVER_PACKAGES).toContainEqual(expect.stringMatching(/^@modelcontextprotocol\/sdk@\d+\.\d+\.\d+$/));
     const first = install(where, ["claude"]);
     expect(first.code).toBe(0);
     expect(first.err.filter(Boolean)).toEqual(
@@ -1222,6 +1730,7 @@ describe("selfgraph install", () => {
       "windsurf: wrote ~/.codeium/windsurf/mcp_config.json",
       "windsurf: wrote ~/.codeium/windsurf/memories/global_rules.md",
       "codex: wrote .codex/config.toml",
+      ...SKILL_FILES.map((f) => `codex: wrote ${f.replace(".claude/", ".agents/")}`),
       "codex: wrote AGENTS.md",
       "Restart or reload the agent to pick up the change.",
     ]);
@@ -1255,7 +1764,7 @@ describe("selfgraph install", () => {
       mcpServers: { selfgraph: { type: "stdio", ...where.server, env: startLocal } },
     });
     expect(readFileSync(join(where.home, ".claude/CLAUDE.md"), "utf8")).toBe(
-      `<!-- >>> selfgraph memory >>> -->\n${MEMORY}<!-- <<< selfgraph memory <<< -->\n`,
+      `<!-- >>> selfgraph memory >>> -->\n${KEEP}\n${MEMORY}<!-- <<< selfgraph memory <<< -->\n`,
     );
     expect(readdirSync(where.project)).toEqual([]);
   });
@@ -1332,6 +1841,7 @@ describe("selfgraph install", () => {
       "cursor: unchanged .cursor/mcp.json",
       "cursor: unchanged .cursor/rules/selfgraph.mdc",
       "codex: unchanged .codex/config.toml",
+      "codex: unchanged .agents/skills/selfgraph/SKILL.md",
       "codex: unchanged AGENTS.md",
     ];
     expect(install(where, ["--store", "kuzu"]).out).toEqual(unchanged);
@@ -1341,12 +1851,16 @@ describe("selfgraph install", () => {
       "cursor: wrote .cursor/mcp.json",
       "cursor: removed .cursor/rules/selfgraph.mdc",
       "codex: wrote .codex/config.toml",
+      "codex: removed .agents/skills/selfgraph/SKILL.md",
+      ...["selfgraph/references/", "selfgraph/scripts/", "selfgraph/", ""].map(
+        (f) => `codex: removed .agents/skills/${f}`,
+      ),
       "codex: removed AGENTS.md",
       "Restart or reload the agent to pick up the change.",
     ]);
     expect(json(join(where.project, ".cursor/mcp.json"))).toEqual(cursor);
     expect(readFileSync(join(where.project, ".codex/config.toml"), "utf8")).toBe(CODEX);
-    expect(install(where, ["--remove"]).out).toEqual(unchanged.filter((_, i) => i % 2 === 0));
+    expect(install(where, ["--remove"]).out).toEqual([unchanged[0], unchanged[2]]);
   });
 
   for (const [agent, rel, head] of [
@@ -1358,7 +1872,7 @@ describe("selfgraph install", () => {
     it(`adds, replaces, and removes only the memory block in ${rel}`, () => {
       const where = dirs();
       const path = join(where.project, rel);
-      const block = `<!-- >>> selfgraph memory >>> -->\n${MEMORY}<!-- <<< selfgraph memory <<< -->\n`;
+      const block = `<!-- >>> selfgraph memory >>> -->\n${KEEP}\n${MEMORY}<!-- <<< selfgraph memory <<< -->\n`;
       expect(install(where, [agent]).code).toBe(0);
       expect(readFileSync(path, "utf8")).toBe(head + block);
       expect(install(where, [agent, "--remove"]).code).toBe(0);
@@ -1367,20 +1881,32 @@ describe("selfgraph install", () => {
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, `${mine}\nMore rules.`);
       expect(install(where, [agent]).code).toBe(0);
-      expect(readFileSync(path, "utf8")).toBe(`${mine}\nMore rules.\n${block}`);
+      expect(readFileSync(path, "utf8")).toBe(`${mine}\nMore rules.\n${block.slice(0, -1)}`);
       writeFileSync(path, `${mine}${block.replace("selfgraph`", "old`")}\nMore rules.\n`);
-      expect(install(where, [agent]).out[1]).toBe(`${agent}: wrote ${rel}`);
+      expect(install(where, [agent]).out.at(-2)).toBe(`${agent}: wrote ${rel}`);
       expect(readFileSync(path, "utf8")).toBe(`${mine}${block}\nMore rules.\n`);
       expect(install(where, [agent, "--remove"]).code).toBe(0);
       expect(readFileSync(path, "utf8")).toBe(`${mine}\nMore rules.\n`);
     });
   }
 
+  it("tells the agent to check the extraction tier before the first save", () => {
+    for (const tools of ["core", "write"]) {
+      const where = dirs();
+      expect(install(where, ["codex", "--tools", tools]).code).toBe(0);
+      const block = readFileSync(join(where.project, "AGENTS.md"), "utf8");
+      expect(block).toContain("Call `check_readiness` at the start of a task");
+      expect(block).toContain("on every save, from the first one");
+      expect(block).not.toContain("When a reply's");
+    }
+  });
+
   it("puts the Claude Code memory block in CLAUDE.md", () => {
     const where = dirs();
     const path = join(where.project, "CLAUDE.md");
     const mine = "# Rules\n\nUse tabs.\n";
-    const block = (memory: string) => `<!-- >>> selfgraph memory >>> -->\n${memory}<!-- <<< selfgraph memory <<< -->\n`;
+    const block = (memory: string) =>
+      `<!-- >>> selfgraph memory >>> -->\n${KEEP}\n${memory}<!-- <<< selfgraph memory <<< -->\n`;
     writeFileSync(path, mine);
     expect(install(where, ["claude"]).code).toBe(0);
     expect(readFileSync(path, "utf8")).toBe(mine + block(MEMORY));
@@ -1413,16 +1939,27 @@ describe("selfgraph install", () => {
     const folders = [...["references/", "scripts/", ""].map((f) => `selfgraph/${f}`), ""];
     const before = tree(where.project);
     const dry = install(where, ["--remove", "--dry-run"]);
-    expect(dry.out.filter((line) => line.endsWith("/"))).toEqual(
-      folders.map((f) => `claude: would remove .claude/skills/${f}`),
-    );
+    expect(dry.out.filter((line) => line.endsWith("/"))).toEqual([
+      ...folders.map((f) => `claude: would remove .claude/skills/${f}`),
+      ...folders.map((f) => `codex: would remove .agents/skills/${f}`),
+    ]);
     expect(tree(where.project)).toEqual(before);
     const res = install(where, ["--remove"]);
-    expect(res.out.filter((line) => line.endsWith("/"))).toEqual(
-      folders.map((f) => `claude: removed .claude/skills/${f}`),
-    );
+    expect(res.out.filter((line) => line.endsWith("/"))).toEqual([
+      ...folders.map((f) => `claude: removed .claude/skills/${f}`),
+      ...folders.map((f) => `codex: removed .agents/skills/${f}`),
+    ]);
     expect(install(where, ["windsurf", "--global", "--remove"]).code).toBe(0);
-    const kept = [".claude", ".codex", ".cursor", ".cursor/rules", ".gemini", ".github", ".github/workflows"];
+    const kept = [
+      ".agents",
+      ".claude",
+      ".codex",
+      ".cursor",
+      ".cursor/rules",
+      ".gemini",
+      ".github",
+      ".github/workflows",
+    ];
     expect(tree(where.project)).toEqual([...kept, ".github/workflows/ci.yml", ".vscode"]);
     expect(tree(where.home)).toEqual([".codeium", ".codeium/windsurf", ".codeium/windsurf/memories"]);
   });
@@ -1672,7 +2209,7 @@ describe("selfgraph install", () => {
       const res = install(where, ["claude", ...args]);
       expect([res.code, res.err[0]]).toEqual([
         2,
-        `error[credential_in_project]: ${flag} holds a credential and .mcp.json may be committed; pass --global to write the user config, or keep the credential in the agent's environment`,
+        `error[credential_in_project]: ${flag} holds a credential and .mcp.json may be committed; pass --global to write it to the user config${["auth", "llm_api_key"].includes(key) ? `, or ${flag}-env NAME to write only the name of the variable that holds it` : ""}`,
       ]);
       expect(res.err).toContain(`field: ${key}`);
       expect(res.err.join("\n")).not.toContain("secret");
@@ -1710,7 +2247,10 @@ describe("selfgraph install", () => {
           ...["claude", "cursor", "gemini", "windsurf", "codex", "--global"],
           ...[...neo4j, "--auth", "neo4j:secret"],
         ]);
-        expect([res.code, res.err]).toEqual([0, [""]]);
+        expect([res.code, res.err.map((line) => line.slice(0, 46))]).toEqual([
+          0,
+          ["note: cursor has no user-level rules file, so ", ""],
+        ]);
         expect(userConfigs.map((rel) => mode(join(where.home, rel)))).toEqual(userConfigs.map(() => 0o600));
         expect(mode(join(where.home, ".claude/skills/selfgraph/SKILL.md"))).toBe(0o666 & ~mask);
         expect(umasked(mask, where, ["claude", "cursor", "vscode", "gemini", "codex", "--store", "kuzu"]).code).toBe(0);
@@ -1729,89 +2269,156 @@ describe("selfgraph install", () => {
     ["literal", "'''https://user:secret@example.com/v1'''"],
     ["basic", '"""\nhttps://user:secret@example.com/v1"""'],
   ])
-    it.skipIf(process.platform === "win32")(`warns for a kept credential in a multi-line ${form} TOML string`, () => {
-      const where = dirs();
-      const path = join(where.home, ".codex/config.toml");
-      mkdirSync(dirname(path));
-      const table = '[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["mcp"]\n\n[mcp_servers.selfgraph.env]\n';
-      writeFileSync(path, `${table}SELFGRAPH_LLM_BASE_URL = ${value}\n`);
-      chmodSync(path, 0o644);
-      const res = install(where, ["codex", "--global", "--namespace", "x"]);
-      expect(res.code).toBe(0);
-      expect(res.err[0]).toMatch(/^selfgraph: credential_file_readable: ~\/\.codex\/config\.toml holds/);
-      expect(readFileSync(path, "utf8")).toContain("user:secret@example.com");
-    });
+    it.skipIf(process.platform === "win32")(
+      `closes a config with a kept credential in a multi-line ${form} TOML string`,
+      () => {
+        const where = dirs();
+        const path = join(where.home, ".codex/config.toml");
+        mkdirSync(dirname(path));
+        const table = '[mcp_servers.selfgraph]\ncommand = "selfgraph"\nargs = ["mcp"]\n\n[mcp_servers.selfgraph.env]\n';
+        writeFileSync(path, `${table}SELFGRAPH_LLM_BASE_URL = ${value}\n`);
+        chmodSync(path, 0o644);
+        expect(install(where, ["codex", "--global", "--namespace", "x"]).code).toBe(0);
+        expect(readFileSync(path, "utf8")).toContain("user:secret@example.com");
+        expect(mode(path)).toBe(0o600);
+      },
+    );
 
   for (const [agent, rel] of [
     ["claude", ".claude.json"],
     ["codex", ".codex/config.toml"],
   ])
-    it.skipIf(process.platform === "win32")(
-      `warns when a kept credential is rewritten into ${rel} that others can read`,
-      () => {
-        const where = dirs();
-        const path = join(where.home, rel);
-        mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, "");
+    it.skipIf(process.platform === "win32")(`closes ${rel} when a kept credential is rewritten into it`, () => {
+      const where = dirs();
+      const path = join(where.home, rel);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, "");
+      const reopened = (args: string[], expected: number) => {
         chmodSync(path, 0o644);
-        const warning = `selfgraph: credential_file_readable: ~/${rel} holds a credential and other users can read it; run chmod 600 ~/${rel}`;
-        expect(install(where, [agent, "--global", ...neo4j, "--auth", "neo4j:secret"]).err[0]).toBe(warning);
-        const res = install(where, [agent, "--global", ...neo4j, "--namespace", "x"]);
-        expect([res.code, res.out[0], res.err[0]]).toEqual([0, `${agent}: wrote ~/${rel}`, warning]);
-        expect(readFileSync(path, "utf8")).toContain("neo4j:secret");
-        expect(mode(path)).toBe(0o644);
-        const logged: string[] = [];
-        const previous = setLogger((message) => logged.push(message));
-        try {
-          const changes = planInstall([agent], {
-            user: true,
-            remove: false,
-            ...where.server,
-            settings: { llm_provider: "local", llm_model: "model", llm_api_key_env: "MY_KEY" },
-            cwd: where.project,
-            home: where.home,
-            existingOnly: true,
-          });
-          applyChanges(changes, false);
-        } finally {
-          setLogger(previous);
-        }
-        expect(`selfgraph: ${logged[0]}`).toBe(warning);
-        expect(install(where, [agent, "--global", "--remove"]).err).toEqual([""]);
-        expect(install(where, [agent, "--global", "--store", "kuzu", "--uri", "graph.kuzu"]).err).toEqual([""]);
-        expect(install(where, [agent, "--global", "--namespace", "y"]).err).toEqual([""]);
-      },
-    );
+        const res = install(where, [agent, "--global", ...args]);
+        expect(res.code).toBe(0);
+        expect(res.err.join("\n")).not.toContain("credential_file_readable");
+        expect(mode(path)).toBe(expected);
+      };
+      reopened(["--store", "kuzu", "--uri", "graph.kuzu"], 0o644);
+      reopened([...neo4j, "--auth", "neo4j:secret"], 0o600);
+      reopened([...neo4j, "--namespace", "x"], 0o600);
+      expect(readFileSync(path, "utf8")).toContain("neo4j:secret");
+      chmodSync(path, 0o644);
+      const changes = planInstall([agent], {
+        user: true,
+        remove: false,
+        ...where.server,
+        settings: { llm_provider: "local", llm_model: "model", llm_api_key_env: "MY_KEY" },
+        cwd: where.project,
+        home: where.home,
+        existingOnly: true,
+      });
+      applyChanges(changes, false);
+      expect(mode(path)).toBe(0o600);
+    });
 
-  it.skipIf(process.platform === "win32")("warns when a credential goes into a config others can read", () => {
-    const where = dirs();
-    mkdirSync(join(where.home, ".codex"));
-    writeFileSync(join(where.home, ".claude.json"), "{}");
-    chmodSync(join(where.home, ".claude.json"), 0o644);
-    writeFileSync(join(where.home, ".codex/config.toml"), "");
-    chmodSync(join(where.home, ".codex/config.toml"), 0o600);
-    const res = install(where, ["claude", "codex", "--global", ...neo4j, "--auth", "neo4j:secret"]);
-    expect(res.code).toBe(0);
-    expect(res.err[0]).toBe(
-      "selfgraph: credential_file_readable: ~/.claude.json holds a credential and other users can read it; run chmod 600 ~/.claude.json",
+  const denied = (where: Where, name: string) => {
+    const script = join(where.project, "deny.cjs");
+    const asked = join(where.project, "asked");
+    writeFileSync(
+      script,
+      `const fs = require("node:fs");
+fs.${name} = (path, mode) => {
+  fs.appendFileSync(${JSON.stringify(asked)}, mode.toString(8));
+  throw new Error("EPERM");
+};
+require("node:module").syncBuiltinESMExports();`,
     );
-    expect(res.err[1]).toMatch(/^hint: A user config file that holds a credential can be read by other users/);
-    expect(res.err.length).toBe(3);
-    expect(res.err.join("\n")).not.toContain("secret");
-    expect(mode(join(where.home, ".claude.json"))).toBe(0o644);
-    expect(mode(join(where.home, ".codex/config.toml"))).toBe(0o600);
-    expect(install(where, ["claude", "--global", ...neo4j, "--namespace", "x"]).err[0]).toBe(res.err[0]);
-    expect(install(where, ["claude", "--global", "--remove", ...neo4j, "--auth", "neo4j:secret"]).err).toEqual([""]);
-    for (const text of ["", "  \n", '{"mcpServers": null}']) {
-      writeFileSync(join(where.home, ".claude.json"), text);
-      const removed = install(where, ["claude", "--global", "--remove"]);
-      expect([removed.code, removed.out[0], removed.err]).toEqual([0, "claude: unchanged ~/.claude.json", [""]]);
-      expect(readFileSync(join(where.home, ".claude.json"), "utf8")).toBe(text);
-    }
-  });
+    vi.stubEnv("NODE_OPTIONS", `--require ${script}`);
+    onTestFinished(() => void vi.unstubAllEnvs());
+    return asked;
+  };
+
+  it.skipIf(process.platform === "win32")(
+    "refuses a credential for a config others can read that cannot be closed",
+    () => {
+      const where = dirs();
+      const asked = denied(where, "fchmodSync");
+      mkdirSync(join(where.home, ".codex"));
+      writeFileSync(join(where.home, ".claude.json"), '{"theme": "dark"}');
+      chmodSync(join(where.home, ".claude.json"), 0o644);
+      writeFileSync(join(where.home, ".codex/config.toml"), "");
+      chmodSync(join(where.home, ".codex/config.toml"), 0o600);
+      const res = install(where, ["claude", "codex", "--global", ...neo4j, "--auth", "neo4j:secret"]);
+      expect([res.code, readFileSync(asked, "utf8")]).toEqual([2, "600"]);
+      expect(res.err[0]).toBe(
+        "error[invalid_argument]: cannot write '~/.claude.json': other users can read it and its mode cannot be set to 600 to keep the credential private; run chmod 600 ~/.claude.json and try again",
+      );
+      expect(res.err.join("\n")).not.toContain("secret");
+      expect(readFileSync(join(where.home, ".claude.json"), "utf8")).toBe('{"theme": "dark"}');
+      expect(mode(join(where.home, ".claude.json"))).toBe(0o644);
+      const plain = install(where, ["claude", "--global", ...neo4j, "--namespace", "x"]);
+      expect([plain.code, plain.err]).toEqual([0, [""]]);
+      expect(install(where, ["claude", "--global", "--remove", ...neo4j, "--auth", "neo4j:secret"]).err).toEqual([""]);
+      for (const text of ["", "  \n", '{"mcpServers": null}']) {
+        writeFileSync(join(where.home, ".claude.json"), text);
+        const removed = install(where, ["claude", "--global", "--remove"]);
+        expect([removed.code, removed.out[0], removed.err]).toEqual([0, "claude: unchanged ~/.claude.json", [""]]);
+        expect(readFileSync(join(where.home, ".claude.json"), "utf8")).toBe(text);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "closes or warns for an unchanged config with a credential others can read",
+    () => {
+      const where = dirs();
+      const path = join(where.home, ".claude.json");
+      const args = ["claude", "--global", ...neo4j, "--auth", "neo4j:secret"];
+      expect(install(where, args).code).toBe(0);
+      chmodSync(path, 0o644);
+      let res = install(where, args);
+      expect([res.code, res.out[0], res.err, mode(path)]).toEqual([0, "claude: unchanged ~/.claude.json", [""], 0o600]);
+      chmodSync(path, 0o644);
+      denied(where, "chmodSync");
+      res = install(where, args);
+      expect([res.code, res.out[0], mode(path)]).toEqual([0, "claude: unchanged ~/.claude.json", 0o644]);
+      expect(res.err[0]).toBe(
+        "selfgraph: credential_file_readable: ~/.claude.json holds a credential and other users can read it; run chmod 600 ~/.claude.json",
+      );
+      expect(res.err[1]).toMatch(/^hint: A user config file that holds a credential can be read by other users/);
+      expect(res.err.length).toBe(3);
+    },
+  );
 
   for (const [rel, text, message] of [
-    [".cursor/mcp.json", "{nope", "cannot update '.cursor/mcp.json': not valid JSON"],
+    [
+      ".cursor/mcp.json",
+      '{\n  "mcpServers": {,}\n}\n',
+      "cannot update '.cursor/mcp.json': not valid JSON at line 2, column 18: Expected property name or '}'",
+    ],
+    [
+      ".cursor/mcp.json",
+      '{\n  "\u{1f600}": trux}',
+      "cannot update '.cursor/mcp.json': not valid JSON at line 2, column 8: Unexpected token 'x'",
+    ],
+    [
+      ".cursor/mcp.json",
+      '{\n  "a": }',
+      "cannot update '.cursor/mcp.json': not valid JSON at line 2, column 8: Unexpected token '}'",
+    ],
+    [
+      ".cursor/mcp.json",
+      '{"a":\n',
+      "cannot update '.cursor/mcp.json': not valid JSON at line 2, column 1: Unexpected end",
+    ],
+    ...(
+      [
+        ['{"a":tru}', "6: Unexpected token '}'"],
+        ['{"a":nul,"b":1}', "6: Unexpected token ','"],
+        ['{"a":-}', "6: No number after minus sign"],
+        ['{"a":1.}', "7: Unterminated fractional number"],
+      ] as const
+    ).map(
+      ([text, at]) =>
+        [".cursor/mcp.json", text, `cannot update '.cursor/mcp.json': not valid JSON at line 1, column ${at}`] as const,
+    ),
     [".cursor/mcp.json", "[]", "cannot update '.cursor/mcp.json': not a JSON object"],
     [".cursor/mcp.json", '{"mcpServers": []}', "cannot update '.cursor/mcp.json': mcpServers is not an object"],
     [".codex/config.toml", 'a = "x\n', "cannot update '.codex/config.toml': not valid TOML at line 1"],
@@ -1874,16 +2481,103 @@ describe("selfgraph install", () => {
     expect(mergeToml(only, null, "c.toml")).toBe('\n[[skills.config]]\npath = "/a"\n');
   });
 
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("fails on an unreadable file", () => {
+  it.skipIf(NOT_POSIX)("fails on an unreadable file", () => {
     const where = dirs();
     mkdirSync(join(where.project, ".gemini"));
     const path = join(where.project, ".gemini/settings.json");
     writeFileSync(path, "{}");
     chmodSync(path, 0);
     try {
-      expect(install(where, ["gemini"]).err[0]).toBe("error[invalid_argument]: cannot read '.gemini/settings.json'");
+      expect(install(where, ["gemini"]).err[0]).toBe(
+        "error[invalid_argument]: cannot read '.gemini/settings.json': permission denied",
+      );
     } finally {
       chmodSync(path, 0o600);
+    }
+    writeFileSync(path, Buffer.from('{"a": "\xff"}', "latin1"));
+    expect(install(where, ["gemini"]).err[0]).toBe(
+      "error[invalid_argument]: cannot read '.gemini/settings.json': not valid UTF-8",
+    );
+  });
+
+  it("rewrites only the selfgraph entry of a JSON config", () => {
+    const where = dirs();
+    const path = join(where.project, ".mcp.json");
+    const flat = '{"mcpServers": {"other": {"command": "x", "args": ["a", "b"]}}}\n';
+    const tabbed = '{\n\t"theme": "dark",\n\t"list": [1, 2, 3]\n}\n';
+    for (const text of [flat, tabbed]) {
+      writeFileSync(path, text);
+      expect(install(where, ["claude"]).code).toBe(0);
+      const written = readFileSync(path, "utf8");
+      const entry = { type: "stdio", ...where.server, env: startLocal };
+      expect((json(path) as { mcpServers: { selfgraph: unknown } }).mcpServers.selfgraph).toEqual(entry);
+      if (text === flat) expect(written.split("\n").filter(Boolean).length).toBe(1);
+      else
+        expect(
+          written.startsWith(`${text.slice(0, -3)},\n\t"mcpServers": {\n\t\t"selfgraph": {\n\t\t\t"type": "stdio",\n`),
+        ).toBe(true);
+      expect(install(where, ["claude", "--namespace", "x"]).code).toBe(0);
+      expect(install(where, ["claude", "--remove"]).code).toBe(0);
+      expect(readFileSync(path, "utf8")).toBe(text === flat ? flat : `${text.slice(0, -3)},\n\t"mcpServers": {}\n}\n`);
+    }
+  });
+
+  it("fills a blank JSON config and removes every copy of its entry", () => {
+    const where = dirs();
+    const path = join(where.project, ".mcp.json");
+    for (const blank of ["", "\n", " \r\n\t"]) {
+      writeFileSync(path, blank);
+      expect(install(where, ["claude"]).code).toBe(0);
+      expect(Object.keys((json(path) as { mcpServers: object }).mcpServers)).toEqual(["selfgraph"]);
+    }
+    for (const [text, left] of [
+      ['"selfgraph": {}, "other": {"a": 1}, "selfgraph": {}', '"other": {"a": 1}'],
+      ['"selfgraph": {}, "selfgraph": {}, "other": {}', '"other": {}'],
+      ['"other": {}, "selfgraph": {}, "selfgraph": {}', '"other": {}'],
+      ['"selfgraph": {}, "a": {}, "selfgraph": {}, "b": {}, "selfgraph": {}', '"a": {}, "b": {}'],
+    ]) {
+      writeFileSync(path, `{"mcpServers": {${text}}}\n`);
+      expect(install(where, ["claude", "--remove"]).code).toBe(0);
+      expect(readFileSync(path, "utf8")).toBe(`{"mcpServers": {${left}}}\n`);
+    }
+  });
+
+  it("pins the namespace of the server it writes", () => {
+    const where = dirs();
+    const env = () =>
+      (json(join(where.project, ".mcp.json")) as { mcpServers: { selfgraph: { env: Record<string, string> } } })
+        .mcpServers.selfgraph.env;
+    expect(install(where, ["claude", "--namespace", "team", "--pin-namespace"]).code).toBe(0);
+    expect(env().SELFGRAPH_PIN_NAMESPACE).toBe("1");
+    expect(install(where, ["claude", "--namespace", "team"]).err).toEqual([""]);
+    expect(env().SELFGRAPH_PIN_NAMESPACE).toBe("1");
+    expect(install(where, ["claude", "--read-only", "--no-pin-namespace"]).code).toBe(0);
+    expect(env().SELFGRAPH_PIN_NAMESPACE).toBe("0");
+  });
+
+  it("says at the top of a read-only server's skill that it cannot write", () => {
+    const where = dirs();
+    const skill = join(where.project, ".claude/skills/selfgraph/SKILL.md");
+    expect(install(where, ["claude", "--read-only"]).code).toBe(0);
+    const rest = readFileSync(skill, "utf8").split("\n---\n").slice(1).join("\n---\n");
+    expect(rest.startsWith("\n**The `selfgraph` MCP server here is read-only.**")).toBe(true);
+    expect(rest).toContain("# SelfGraph");
+    expect(install(where, ["claude", "--remove"]).code).toBe(0);
+    expect(install(where, ["claude"]).code).toBe(0);
+    expect(readFileSync(skill, "utf8")).toBe(SKILL);
+  });
+
+  it("writes the codex skill where codex reads skills, and removes it", () => {
+    const where = dirs();
+    for (const [root, flags] of [
+      [where.project, []],
+      [where.home, ["--global"]],
+    ] as const) {
+      expect(install(where, ["codex", ...flags]).code).toBe(0);
+      expect(readFileSync(join(root, ".agents/skills/selfgraph/SKILL.md"), "utf8")).toBe(SKILL);
+      expect(existsSync(join(root, ".agents/skills/selfgraph/scripts/readiness.sh"))).toBe(true);
+      expect(install(where, ["codex", ...flags, "--remove"]).code).toBe(0);
+      expect(existsSync(join(root, ".agents/skills"))).toBe(false);
     }
   });
 
@@ -2014,4 +2708,183 @@ it.skipIf(!POSIX)("writes nothing when the trust record is read-only", () => {
     `error[invalid_argument]: cannot write '~/.selfgraph/install-trust.json': ${DENIED}`,
   ]);
   expect(snapshot(where.project)).toEqual(before);
+});
+
+it.skipIf(!process.getBuiltinModule?.("node:sqlite"))("analyzes a project into the store the agent reads", () => {
+  const where = dirs();
+  mkdirSync(join(where.project, "docs"));
+  writeFileSync(join(where.project, "docs/billing.md"), "Ana chose Postgres for invoices.");
+  writeFileSync(join(where.project, "shop.py"), "def tax(x):\n    return x\n\n\ndef total(x):\n    return tax(x)\n");
+  const env = { SELFGRAPH_NAMESPACE: "shop" };
+  writeFileSync(join(where.project, ".mcp.json"), JSON.stringify({ mcpServers: { selfgraph: { env } } }));
+  const llm = { SELFGRAPH_LLM_PROVIDER: "openai", SELFGRAPH_LLM_MODEL: "gpt-4o" };
+  const res = cli(where, ["--store", "sqlite", "analyze", "claude"], llm);
+  expect(res.code, res.err).toBe(0);
+  const lines = String(res.out).trimEnd().split("\n").slice(-5);
+  expect(lines).toEqual([
+    "code: 1 files, 4 entities, 4 relations",
+    "docs: 1 files",
+    "what calls tax:",
+    "  total (function:shop.py:total)",
+    "next: selfgraph --store sqlite --namespace shop code impact function:shop.py:tax --depth 1",
+  ]);
+  const query = cli(where, lines.at(-1)!.split(" ").slice(2));
+  expect(JSON.stringify(query.out)).toContain("function:shop.py:total");
+});
+
+it("refuses to analyze for agents whose entries open different stores", () => {
+  const where = dirs();
+  expect(install(where, ["claude", "--store", "sqlite", "--uri", "a.sqlite"]).code).toBe(0);
+  expect(install(where, ["cursor", "--store", "sqlite", "--uri", "b.sqlite"]).code).toBe(0);
+  const before = snapshot(where.project);
+  const res = cli(where, ["analyze", "claude", "cursor"]);
+  expect(res.code).toBe(2);
+  expect(res.err).toContain("open different stores or namespaces");
+  const memory = cli(where, ["--store", "sqlite", "--uri", ":memory:", "analyze", "claude"]);
+  expect(memory.code).toBe(2);
+  expect(memory.err).toContain("error[invalid_argument]: analyze cannot build an in-memory graph");
+  expect(snapshot(where.project)).toEqual(before);
+});
+
+it.skipIf(!process.getBuiltinModule?.("node:sqlite"))("opens the store from the folder the entry names", () => {
+  const where = dirs();
+  const shared = join(dirname(where.project), "shared folder");
+  mkdirSync(shared);
+  const folder = join(where.home, ".codeium/windsurf");
+  mkdirSync(folder, { recursive: true });
+  const env = { SELFGRAPH_STORE: "sqlite", SELFGRAPH_URI: "graph.sqlite" };
+  const write = (cwd: string) =>
+    writeFileSync(join(folder, "mcp_config.json"), JSON.stringify({ mcpServers: { selfgraph: { cwd, env } } }));
+  write(shared);
+  writeFileSync(join(where.project, "shop.py"), "def tax(x):\n    return x\n\n\ndef total(x):\n    return tax(x)\n");
+  const res = cli(where, ["analyze", "windsurf"]);
+  expect(res.code, res.err).toBe(0);
+  const query = "--uri graph.sqlite code impact function:shop.py:tax --depth 1";
+  expect(res.out).toContain(`next: cd '${shared}' && selfgraph --store sqlite ${query}`);
+  expect([existsSync(join(shared, "graph.sqlite")), existsSync(join(where.project, "graph.sqlite"))]).toEqual([
+    true,
+    false,
+  ]);
+  write(join(shared, "gone"));
+  const gone = cli(where, ["analyze", "windsurf"]);
+  expect(gone.code).toBe(1);
+  expect(gone.err).toContain(`its cwd '${join(shared, "gone")}' is not a folder`);
+});
+
+it.skipIf(!process.getBuiltinModule?.("node:sqlite"))("shares one store and keeps other code in it", () => {
+  const where = dirs();
+  const flags = ["--store", "sqlite", "--uri", "g.sqlite"];
+  const env = { SELFGRAPH_STORE: "sqlite", SELFGRAPH_SQLITE_BUSY_TIMEOUT: "7", SELFGRAPH_READ_ONLY: "1" };
+  writeFileSync(join(where.project, ".mcp.json"), JSON.stringify({ mcpServers: { selfgraph: { env } } }));
+  writeFileSync(join(where.project, "old.py"), "def kept():\n    return 1\n");
+  const first = cli(where, [...flags, "analyze", "claude", "cursor"]);
+  expect(first.code, first.err).toBe(0);
+  expect(first.out).toContain("next: selfgraph --store sqlite --uri g.sqlite namespaces");
+  rmSync(join(where.project, "old.py"));
+  writeFileSync(join(where.project, "fact.py"), "def fact(n):\n    return n * fact(n - 1)\n");
+  const second = cli(where, [...flags, "analyze", "claude"]);
+  expect(second.code, second.err).toBe(0);
+  expect(second.out).not.toContain("what calls");
+  expect(cli(where, [...flags, "code", "impact", "function:old.py:kept"]).code).toBe(0);
+});
+
+it("checks and diagnoses a running server entry at its own address", () => {
+  const where = dirs();
+  const address = "https://graph.example.com/mcp";
+  expect(install(where, ["claude", "--url", address]).code).toBe(0);
+  const before = snapshot(where.project, where.home);
+  for (const flags of [[], ["--url", address]]) {
+    const current = install(where, ["claude", "--check", ...flags]);
+    expect([current.code, current.err]).toEqual([0, [""]]);
+    expect(current.out.every((line) => line.startsWith("claude: current "))).toBe(true);
+  }
+  const other = install(where, ["claude", "--check", "--url", "https://other.example.com/mcp"]);
+  expect([other.code, other.out[0]]).toEqual([1, "claude: outdated .mcp.json"]);
+  expect(other.out.at(-1)).toBe("next: selfgraph install claude --url https://other.example.com/mcp --dry-run");
+  expect(snapshot(where.project, where.home)).toEqual(before);
+  const secret = "https://user:private-pw@graph.example.com/mcp";
+  expect(install(where, ["claude", "--global", "--url", secret]).code).toBe(0);
+  const path = join(where.home, ".claude.json");
+  writeFileSync(path, readFileSync(path, "utf8").replace("SELFGRAPH_MCP_TOKEN", "OTHER_TOKEN"));
+  const stale = install(where, ["claude", "--global", "--check"]);
+  expect([stale.code, stale.out.at(-1)]).toEqual([1, "next: selfgraph install claude --global --url URL --dry-run"]);
+  expect([...stale.out, ...stale.err].join("\n")).not.toContain("private-pw");
+  const rows = doctorIn(where, ["--store", "kuzu", "--uri", "g.kuzu"]).rows;
+  expect(JSON.stringify(rows)).not.toContain("private-pw");
+  const agents = rows.filter((row) => row.name === "agents");
+  expect(agents.map((row) => [row.status, row.detail.split(",")[0], row.fix])).toEqual([
+    ["ok", "claude: .mcp.json current", null],
+    ["warn", "claude: ~/.claude.json outdated", "selfgraph install claude --global --url URL --dry-run"],
+  ]);
+  const refused = install(where, ["claude", "--url", address, "--session-hook"]);
+  expect([refused.code, refused.err[0]!.includes("drop --session-hook")]).toEqual([2, true]);
+});
+
+it("uses the login auth_env names in the session hook check and in doctor", () => {
+  const where = dirs();
+  const neo4j = ["--store", "neo4j", "--uri", "bolt://127.0.0.1:1"];
+  const refused = install(where, ["claude", ...neo4j, "--auth-env", "GRAPH_LOGIN", "--session-hook"]);
+  expect([refused.code, refused.err[0]!.includes("GRAPH_LOGIN")]).toEqual([2, true]);
+  const rows = doctorIn(where, [...neo4j, "--auth-env", "GRAPH_LOGIN"]).rows;
+  expect(rows.filter((row) => row.name === "store" && row.detail.includes("GRAPH_LOGIN"))).toHaveLength(1);
+});
+
+it("is current in --check after install, and --url takes no pin", () => {
+  for (const agent of ["claude", "codex"]) {
+    const where = dirs();
+    expect(install(where, [agent, "--store", "sqlite"]).code).toBe(0);
+    const current = install(where, [agent, "--check"]);
+    expect([current.code, current.err]).toEqual([0, [""]]);
+    expect(current.out.every((line) => line.startsWith(`${agent}: current `))).toBe(true);
+    const refused = install(where, [agent, "--url", "https://graph.example.com/mcp", "--pin-namespace"]);
+    expect([refused.code, refused.err[0]!.includes("drop --pin-namespace")]).toEqual([2, true]);
+  }
+});
+
+it("masks every credential in the diff of a login switch", () => {
+  const where = dirs();
+  const neo4j = ["--store", "neo4j", "--uri", "bolt://db:7687"];
+  expect(install(where, ["claude", "--global", ...neo4j, "--auth", "neo4j:old-pw"]).code).toBe(0);
+  for (const argv of [
+    [...neo4j, "--auth", "neo4j:new-pw"],
+    [...neo4j, "--auth-env", "GRAPH_LOGIN"],
+    ["--url", "https://user:new-pw@graph.example.com/mcp?token=new-pw"],
+    ["--unset", "auth"],
+    ["--remove"],
+  ]) {
+    const preview = install(where, ["claude", "--global", ...argv, "--dry-run"]);
+    const text = [...preview.out, ...preview.err].join("\n");
+    expect([preview.code, /old-pw|new-pw/.test(text)]).toEqual([0, false]);
+  }
+});
+
+it.each([
+  ["claude", "CLAUDE_CONFIG_DIR", ".claude.json"],
+  ["codex", "CODEX_HOME", "config.toml"],
+])("--url and --check follow the config folder of %s", (agent, variable, file) => {
+  const where = dirs();
+  const moved = join(where.project, "moved");
+  mkdirSync(moved);
+  const env = { [variable]: moved };
+  const address = "https://user:private-pw@graph.example.com/mcp";
+  const run = (...argv: string[]) => cli(where, ["install", agent, "--global", ...argv], env);
+  expect(run("--url", address).code).toBe(0);
+  const current = run("--check");
+  expect([current.code, current.err]).toEqual([0, ""]);
+  expect(current.out).toContain(moved);
+  const path = join(moved, file);
+  writeFileSync(path, readFileSync(path, "utf8").replace("SELFGRAPH_MCP_TOKEN", "OTHER_TOKEN"));
+  const stale = run("--check");
+  expect(stale.code).toBe(1);
+  expect(stale.out).toContain(`next: selfgraph install ${agent} --global --url URL --dry-run`);
+  const preview = run("--url", address, "--dry-run");
+  expect(preview.out).toContain("OTHER_TOKEN");
+  expect(preview.out + preview.err + stale.out + stale.err).not.toContain("private-pw");
+  const doctor = () => cli(where, ["doctor", "--store", "kuzu", "--uri", "g.kuzu"], env);
+  const healthy = JSON.stringify(doctor().out);
+  expect(healthy).not.toContain("has no command");
+  writeFileSync(path, "selfgraph {");
+  const broken = JSON.stringify(doctor().out);
+  expect(broken).toContain(path);
+  expect(healthy + broken).not.toContain("private-pw");
 });

@@ -5,7 +5,7 @@ import pytest
 from helpers import cli, extracting_llm, fresh_graph, run
 
 from selfgraph import ValidationError
-from selfgraph._install import hook_block
+from selfgraph._install import hook_line
 
 V1 = "def total(xs):\n    return sum(xs)\n\n\ndef avg(xs):\n    return total(xs) / len(xs)\n"
 V2 = V1.replace("/ len(xs)", "/ max(len(xs), 1)")
@@ -171,12 +171,13 @@ def test_code_commits_from_the_cli(repo, capsys):
 
 
 def test_the_hook_records_commits_after_indexing_when_asked():
-    block = hook_block(["selfgraph"], {}, ["src", "a b"], "", True)
-    assert block.splitlines()[1] == (
-        "(selfgraph code index src 'a b' && selfgraph code commits src 'a b') </dev/null "
-        '>"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 &'
+    assert hook_line(["selfgraph"], {}, ["src", "a b"], "/repo", "", True) == (
+        'if [ "$(git rev-parse --show-toplevel)" = /repo ]; then '
+        'selfgraph_log="$(git rev-parse --git-dir)/selfgraph-hook.log"; rm -f "$selfgraph_log" || :; '
+        "( (selfgraph code index src 'a b' && selfgraph code commits src 'a b' "
+        '&& echo "exit 0" || echo "exit $?") & ) </dev/null >"$selfgraph_log" 2>&1 || :; fi\n'
     )
-    assert "code commits" not in hook_block(["selfgraph"], {}, [], "")
+    assert "code commits" not in hook_line(["selfgraph"], {}, [], "/repo", "")
 
 
 KEY = "sk-proj-FAKEfakeFAKEfake0000notreal"

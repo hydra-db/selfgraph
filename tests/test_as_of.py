@@ -4,7 +4,7 @@ from functools import partial
 import pytest
 from helpers import (
     AUTO_COMMIT,
-    SQLITE,
+    CONCURRENT_TRANSACTIONS,
     as_read,
     cli,
     create_entities,
@@ -38,10 +38,6 @@ def graph():
     g = fresh_graph("asof")
     run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]}))
     return g
-
-
-def lines(g, as_of, query="Ann Acme Globex"):
-    return run(g.retrieve(query, as_of=as_of)).context.splitlines()
 
 
 def test_backdated_decisions_make_named_entities_visible_as_of_their_event_time():
@@ -251,20 +247,25 @@ def test_a_failed_update_keeps_the_certification_until_one_succeeds(monkeypatch)
     assert [(c.by, c.until) for c in old.certifications] == [("alice", new.created_at)]
 
 
-def test_relations_get_counts_the_sources_known_at_its_known_at():
+def test_relations_get_and_list_count_sources_at_known_at():
     g = graph()
     rid = run(g.insert.facts({"relations": [works_at("acme")]}, source_id="one")).relations[0].id
 
     def counts(**when):
         near = run(g.neighbors("person:ann", **when)).relations
-        return run(g.relations.get(rid, **when)).source_count, next(r.source_count for r in near if r.id == rid)
+        [listed] = run(g.relations.list(**when)).items
+        point = run(g.relations.get(rid, **when))
+        return point.source_count, listed.source_count, next(r.source_count for r in near if r.id == rid)
 
     with_one = instant()
     run(g.insert.facts({"relations": [works_at("acme")]}, source_id="two"))
-    assert [counts(known_at=with_one), counts()] == [(1, 1), (2, 2)]
+    assert counts(known_at=with_one) == (1, 1, 1)
+    assert counts() == (2, 2, 2)
     with_two = instant()
     run(g.sources.retire("two"))
-    assert [counts(known_at=with_one), counts(known_at=with_two), counts()] == [(1, 1), (2, 2), (1, 1)]
+    assert counts(known_at=with_one) == (1, 1, 1)
+    assert counts(known_at=with_two) == (2, 2, 2)
+    assert counts() == (1, 1, 1)
 
 
 def test_known_at_uses_historical_entity_source_counts_for_scoring_and_results():
@@ -580,6 +581,214 @@ def test_correct_targets_a_revision_and_rejects_bad_input(capsys):
         assert (out["relation"]["event_time"], out["changed"]) == ("2021-01-01T00:00:00Z", [])
 
 
+def test_supersede_shortens_a_scheduled_end_without_changing_earlier_knowledge():
+    g = employment_graph("end", contradiction="supersede")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2020)))
+    ended = run(g.relations.end(acme.id, at=utc(2099)))
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time=utc(2030)))
+
+    def jobs(year, **at):
+        result = run(g.retrieve(entity_ids=["person:ann"], as_of=utc(year), **at))
+        return [r.id for r in result.subgraph.relations]
+
+    assert jobs(2029) == [acme.id]
+    assert jobs(2030) == jobs(2031) == [globex.id]
+    assert jobs(2031, known_at=ended.invalidated_known_at) == [acme.id]
+    assert jobs(2099, known_at=ended.invalidated_known_at) == []
+    new, old = run(g.relations.versions(acme.id))
+    assert (new.invalidated_at, new.invalidated_by) == (utc(2030), globex.id)
+    assert (old.invalidated_at, old.invalidated_by) == (utc(2099), None)
+
+
+@pytest.mark.parametrize("remove", ["delete", "move"])
+def test_restoring_a_replaced_relation_keeps_its_explicit_end(remove):
+    g = employment_graph("end", contradiction="supersede")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2020)))
+    ended = run(g.relations.end(acme.id, at=utc(2099)))
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time=utc(2030)))
+    before = instant()
+    if remove == "delete":
+        run(g.relations.delete(globex.id))
+    else:
+        run(g.relations.correct(globex.id, event_time=utc(2100)))
+    assert _employers(g, utc(2031)) == ["company:acme"]
+    assert _employers(g, utc(2098)) == ["company:acme"]
+    assert _employers(g, utc(2099)) == []
+    assert _employers(g, utc(2100)) == ([] if remove == "delete" else ["company:globex"])
+    assert _employers(g, utc(2031), known_at=ended.invalidated_known_at) == ["company:acme"]
+    assert "company:acme" not in _employers(g, utc(2031), known_at=before)
+    latest = run(g.relations.versions(acme.id))[0]
+    assert (latest.invalidated_at, latest.invalidated_by) == (utc(2099), None)
+
+
+def test_newest_statement_ranks_the_same_with_or_without_scheduled_end():
+    for scheduled in (False, True):
+        g = employment_graph("end", contradiction="supersede")
+        acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2020)))
+        run(g.insert.facts({"relations": [works_at("acme", 2035, properties={"role": "cto"})]}))
+        if scheduled:
+            run(g.relations.end(acme.id, at=utc(2099)))
+        globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time=utc(2030)))
+        before = instant()
+        assert _employers(g, utc(2031)) == _employers(g, utc(2041)) == ["company:acme"]
+        latest = run(g.relations.versions(acme.id))[0]
+        assert latest.invalidated_at == (utc(2099) if scheduled else None)
+        run(g.insert.facts({"relations": [works_at("globex", 2040)]}))
+        assert _employers(g, utc(2031)) == ["company:acme"]
+        assert _employers(g, utc(2041)) == ["company:globex"]
+        assert _employers(g, utc(2041), known_at=before) == ["company:acme"]
+        assert run(g.relations.versions(acme.id))[0].invalidated_at == utc(2040)
+        run(g.relations.delete(globex.id))
+        assert _employers(g, utc(2041)) == ["company:acme"]
+        assert _employers(g, utc(2099)) == ([] if scheduled else ["company:acme"])
+        replacement = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time=utc(2050)))
+        assert _employers(g, utc(2051)) == ["company:globex"]
+        assert run(g.relations.versions(acme.id))[0].invalidated_by == replacement.id
+
+
+def test_scheduled_relation_restated_before_end_keeps_latest_rank():
+    g = employment_graph("end", contradiction="supersede")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2020)))
+    run(g.relations.end(acme.id, at=utc(2090)))
+    run(g.insert.facts({"relations": [works_at("acme", 2041)]}))
+    run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time=utc(2025)))
+    assert _employers(g, utc(2026)) == _employers(g, utc(2035)) == ["company:acme"]
+    assert run(g.relations.versions(acme.id))[0].invalidated_at == utc(2090)
+    run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time=utc(2050)))
+    assert _employers(g, utc(2051)) == ["company:globex"]
+    assert run(g.relations.versions(acme.id))[0].invalidated_at == utc(2050)
+
+
+@pytest.mark.parametrize("certified", [False, True])
+def test_scheduled_relation_superseding_preserves_certification_and_warnings(certified):
+    g = employment_graph("end", contradiction="supersede")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2020)))
+    if certified:
+        run(g.relations.certify(acme.id, by="reviewer"))
+    run(g.relations.end(acme.id, at=utc(2099)))
+    result = run(g.insert.facts({"relations": [works_at("globex", 2030)]}))
+    latest = run(g.relations.versions(acme.id))[0]
+    assert latest.invalidated_at == utc(2099 if certified else 2030)
+    assert [w.code for w in result.warnings] == ["certified_kept" if certified else "relation_superseded"]
+    assert sorted(_employers(g, utc(2031))) == (["company:acme", "company:globex"] if certified else ["company:globex"])
+
+
+def test_recording_explicit_end_after_replacement_preserves_shorter_retirement():
+    g = employment_graph("end", contradiction="supersede")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2020)))
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time=utc(2030)))
+    before = instant()
+    assert _employers(g, utc(2031)) == ["company:globex"]
+    ended = run(g.relations.end(acme.id, at=utc(2099)))
+    assert (ended.invalidated_at, ended.invalidated_by) == (utc(2030), globex.id)
+    assert _employers(g, utc(2031)) == _employers(g, utc(2031), known_at=before) == ["company:globex"]
+    run(g.relations.delete(globex.id))
+    assert _employers(g, utc(2031)) == ["company:acme"]
+    assert _employers(g, utc(2099)) == []
+
+
+def test_scheduled_end_only_moves_when_enough_newer_relations_overlap():
+    schema = {
+        "entities": [{"name": "Person"}, {"name": "Company"}],
+        "relations": [{"type": "WORKS_AT", "from": {"max_count": 2}}],
+    }
+    g = fresh_graph("end", schema=schema, contradiction="supersede")
+    create_entities(g, "Person:Ann", "Company:Acme", "Company:Globex", "Company:Initech", "Company:Hooli")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2020)))
+    run(g.relations.end(acme.id, at=utc(2099)))
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time=utc(2030)))
+    run(g.relations.end(globex.id, at=utc(2040)))
+    run(g.insert.facts({"relations": [works_at("initech", 2040)]}))
+    assert sorted(_employers(g, utc(2040))) == ["company:acme", "company:initech"]
+    hooli = run(g.insert.facts({"relations": [works_at("hooli", 2050)]})).relations[0]
+    assert sorted(_employers(g, utc(2050))) == ["company:hooli", "company:initech"]
+    new, old = run(g.relations.versions(acme.id))
+    assert (new.invalidated_at, new.invalidated_by, old.invalidated_at) == (utc(2050), hooli.id, utc(2099))
+
+
+def test_reassertion_keeps_the_earlier_retirement_in_historical_lists():
+    g = graph()
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2020)))
+    run(g.relations.end(acme.id, at=utc(2021)))
+
+    def listed(year):
+        page = run(g.relations.list(as_of=utc(year), include_invalidated=True))
+        return [(r.revision, r.invalidated_at) for r in page.items]
+
+    assert listed(2022) == [(1, utc(2021))]
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2023)))
+    assert listed(2022) == [(1, utc(2021))]
+    assert run(g.relations.list(as_of=utc(2022))).items == []
+    assert listed(2023) == [(2, None)]
+
+
+def test_historical_lists_find_retirement_on_a_future_effective_revision():
+    g = graph()
+    for source, year in (("one", 2020), ("two", 2035)):
+        result = run(
+            g.insert.facts({"relations": [works_at("acme", year, properties={"role": source})]}, source_id=source)
+        )
+    rid = result.relations[0].id
+    run(g.sources.retire("one", at=utc(2024)))
+    before = instant()
+    run(g.sources.retire("two", at=utc(2024)))
+    [latest, earlier] = run(g.relations.versions(rid))
+    assert (latest.revision, latest.invalidated_at, earlier.invalidated_at) == (2, utc(2024), None)
+
+    def listed(year, **options):
+        page = run(g.relations.list(as_of=utc(year), include_invalidated=True, **options))
+        return [(r.revision, r.properties, r.invalidated_at, r.invalidated_known_at, r.is_current) for r in page.items]
+
+    assert listed(2030, known_at=before) == [(1, {"role": "one"}, None, None, False)]
+    assert listed(2030) == [(1, {"role": "one"}, utc(2024), latest.invalidated_known_at, False)]
+    assert listed(2030, known_at=instant()) == listed(2030)
+    assert listed(2023) == [(1, {"role": "one"}, None, None, False)]
+    assert listed(2019) == []
+    assert listed(2035) == [(2, {"role": "two"}, utc(2024), latest.invalidated_known_at, False)]
+    assert run(g.relations.list(as_of=utc(2030))).items == []
+
+    g = graph()
+    result = run(g.insert.facts({"relations": [works_at("acme", 2090)]}, source_id="hr"))
+    rid = result.relations[0].id
+    before = instant()
+    assert run(g.relations.list(include_invalidated=True)).items == []
+    run(g.sources.retire("hr", at=utc(2024)))
+    [stored] = run(g.relations.versions(rid))
+
+    def listed_future(**options):
+        page = run(g.relations.list(include_invalidated=True, **options))
+        return [
+            (r.id, r.revision, r.event_time, r.invalidated_at, r.invalidated_known_at, r.is_current) for r in page.items
+        ]
+
+    expected = [(rid, 1, utc(2090), utc(2024), stored.invalidated_known_at, False)]
+    assert listed_future() == expected
+    assert listed_future(as_of=utc(2030)) == expected
+    assert listed_future(as_of=utc(2030), known_at=instant()) == expected
+    assert listed_future(as_of=utc(2030), known_at=before) == []
+    assert listed_future(as_of=utc(2023)) == []
+    assert run(g.relations.list()).items == []
+    assert run(g.relations.list(as_of=utc(2090))).items == []
+
+
+def test_historical_retirement_lists_apply_event_time_corrections_at_known_at():
+    g = graph()
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2020)))
+    run(g.relations.end(acme.id, at=utc(2021)))
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=utc(2022)))
+    before = instant()
+    run(g.relations.correct(acme.id, event_time=utc(2024)))
+
+    def listed(**options):
+        page = run(g.relations.list(as_of=utc(2023), include_invalidated=True, **options))
+        return [(r.revision, r.invalidated_at) for r in page.items]
+
+    assert listed(known_at=before) == [(2, None)]
+    assert listed() == [(1, utc(2021))]
+    assert listed(known_at=instant()) == [(1, utc(2021))]
+    assert run(g.relations.list(as_of=utc(2023))).items == []
+
+
 def test_end_needs_a_time_after_the_start_and_a_current_relation(capsys):
     g = employment_graph("end-bad")
     acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
@@ -647,7 +856,7 @@ def test_unmerge_keeps_the_end_of_a_relation_the_merge_moved():
     assert (back.from_entity, back.invalidated_at, back.invalidated_by) == ("person:annie", utc(2099), None)
 
 
-@pytest.mark.skipif(not (AUTO_COMMIT or SQLITE), reason="a Neo4j or Memgraph transaction writes through its own writer")
+@pytest.mark.skipif(CONCURRENT_TRANSACTIONS, reason="a Neo4j or Memgraph transaction writes through its own writer")
 def test_correct_again_with_the_same_time_finishes_one_cut_off_before_settling(monkeypatch):
     g = employment_graph("correct-cut", contradiction="supersede")
     acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
@@ -731,3 +940,20 @@ def test_a_decision_reads_with_the_status_stored_at_known_at():
     assert [(d.id, d.status) for d in old.subgraph.decisions] == [(dec.id, "active")]
     assert "[reversed]" not in old.context
     assert "[reversed]" in run(g.retrieve("Ann Hire", known_at=times[1])).context
+
+
+def test_a_known_at_more_than_a_minute_ahead_is_refused():
+    g = employment_graph("asof_future")
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2050-01-01"))
+    later = datetime.now(timezone.utc) + timedelta(days=1)
+    reads = (
+        lambda: g.relations.list(known_at=later),
+        lambda: g.entities.get("person:ann", known_at=later),
+        lambda: g.retrieve("Ann", known_at=later),
+    )
+    for read in reads:
+        with pytest.raises(ValidationError, match=r"^known_at \S+ is in the future") as raised:
+            run(read())
+        assert raised.value.field == "known_at"
+    soon = datetime.now(timezone.utc) + timedelta(seconds=30)
+    assert run(g.relations.list(known_at=soon)).items == []

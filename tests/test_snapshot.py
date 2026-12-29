@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from helpers import WORKS_AT_SPEC, cli, fresh_graph, instant, run, utc, works_at
+from helpers import AUTO_COMMIT, WORKS_AT_SPEC, cli, fresh_graph, instant, run, utc, works_at
 
 from selfgraph import (
     SelfGraph,
@@ -89,9 +89,15 @@ def test_snapshot_restores_sources_passages_versions_merges_and_timestamps():
 def test_import_snapshot_needs_an_empty_namespace_and_valid_rows():
     g, _ = _filled()
     rows = _rows(g)
-    with pytest.raises(ValidationError, match="it already holds data") as err:
+    with pytest.raises(ValidationError) as err:
         run(g.import_snapshot(rows))
-    assert (err.value.code, err.value.field) == ("invalid_argument", "namespace")
+    assert (str(err.value), err.value.code, err.value.field) == (
+        f"cannot import a snapshot into namespace {g.namespace!r}: it already holds data; import into another "
+        "namespace (--namespace in the CLI), pass replace to swap its data (--replace), or drop it with "
+        "drop-namespace first",
+        "invalid_argument",
+        "namespace",
+    )
     bad = [
         ({"rows": rows}, "snapshot must be a list of rows, got object"),
         ([], "snapshot row 0 must be a header with kind 'snapshot' and version 1"),
@@ -105,6 +111,10 @@ def test_import_snapshot_needs_an_empty_namespace_and_valid_rows():
             "snapshot row 1 is not a valid node or edge row",
         ),
         ([rows[0], {**END, "nodes": True}], "snapshot has no end row with kind 'end'"),
+        (
+            [rows[0], rows[1], rows[1], {**END, "nodes": 2}],
+            f"snapshot row 2 repeats the {rows[1]['label']} node '{rows[1]['props']['id']}'",
+        ),
     ]
     for given, message in bad:
         with pytest.raises(ValidationError, match=message) as err:
@@ -140,6 +150,70 @@ def test_cli_exports_snapshot_jsonl_that_import_snapshot_restores(capsys, tmp_pa
     back = _graph()
     assert cli(back, ["import", "snapshot", path], capsys) == {"file": path, **counts, "nodes": len(rows) - 7}
     assert _rows(back)[1:] == rows[1:]
+
+
+def test_import_snapshot_replace_swaps_the_data_after_checking_the_rows():
+    g, _ = _filled()
+    rows = _rows(g)
+    run(g.entities.create("Extra", "Person"))
+    with pytest.raises(ValidationError, match="snapshot row 2 repeats"):
+        run(g.import_snapshot([rows[0], rows[1], rows[1], {**END, "nodes": 2}], replace=True))
+    assert run(g.entities.get("person:extra")) is not None
+    assert run(g.import_snapshot(rows, replace=True)).edges == rows[-1]["edges"]
+    assert run(g.entities.get("person:extra")) is None
+    assert [r for r in _rows(g) if r.get("label") != L_SCHEMA] == [r for r in rows if r.get("label") != L_SCHEMA]
+
+
+@pytest.mark.skipif(AUTO_COMMIT, reason="an auto-commit store keeps the drop when the restore fails")
+def test_import_snapshot_replace_keeps_the_old_data_when_the_restore_fails(monkeypatch):
+    g, _ = _filled()
+    rows = _rows(g)
+
+    async def fail(*args):
+        raise ValidationError("restore failed")
+
+    monkeypatch.setattr("selfgraph.client.restore_rows", fail)
+    with pytest.raises(ValidationError, match="restore failed"):
+        run(g.import_snapshot(rows, replace=True))
+    assert _rows(g) == rows
+
+
+def test_cli_export_snapshot_keeps_a_file_unless_there_is_something_to_export(capsys, tmp_path):
+    path = tmp_path / "graph.jsonl"
+    path.write_text("last good backup\n", encoding="utf-8")
+    empty = fresh_graph()
+    with pytest.raises(ValidationError) as err:
+        cli(empty, ["export", "snapshot", str(path)], capsys)
+    assert (str(err.value), err.value.field) == (
+        f"cannot write the snapshot to {str(path)!r}: namespace {empty.namespace!r} holds nothing to export and the "
+        "file exists; pass --namespace with the namespace to export, or --force to replace the file",
+        "file",
+    )
+    assert path.read_text(encoding="utf-8") == "last good backup\n"
+    assert cli(empty, ["export", "snapshot", str(path), "--force"], capsys)["nodes"] == 0
+    g, _ = _filled()
+    assert cli(g, ["export", "snapshot", str(path)], capsys)["nodes"] == len(_rows(g)) - 6
+
+
+def test_cli_import_snapshot_replace_restores_into_a_namespace_that_holds_data(capsys, tmp_path):
+    g, _ = _filled()
+    path = str(tmp_path / "graph.jsonl")
+    cli(g, ["export", "snapshot", path], capsys)
+    run(g.entities.create("Extra", "Person"))
+    assert cli(g, ["import", "snapshot", path, "--replace"], capsys)["edges"] == 4
+    assert run(g.entities.get("person:extra")) is None
+
+
+def test_cli_exports_snapshot_and_facts_to_stdout_for_a_dash(capsys, monkeypatch, tmp_path):
+    g, _ = _filled()
+    monkeypatch.chdir(tmp_path)
+    run(dispatch(g, build_parser().parse_args(["export", "snapshot", "-"])))
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == _rows(g)
+    facts = cli(g, ["export", "facts", "-"], capsys)
+    again = to_jsonable(run(g.export_facts()))
+    assert facts["exported_at"] < again["exported_at"]
+    assert {**facts, "exported_at": None} == {**again, "exported_at": None}
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_import_snapshot_refuses_a_cut_off_snapshot_before_writing():
@@ -191,6 +265,19 @@ def test_import_snapshot_refuses_a_row_a_read_would_reject_before_writing():
     assert _rows(back)[1:] == [END]
     assert run(back.import_snapshot(rows)).edges == rows[-1]["edges"]
     assert _rows(back)[1:] == rows[1:]
+
+
+def test_import_snapshot_refuses_a_schema_a_read_would_reject_before_writing():
+    g, _ = _filled()
+    rows = _rows(g)
+    at = next(i for i, row in enumerate(rows) if row.get("label") == L_SCHEMA)
+    back = fresh_graph()
+    for document in ("{", "[]", '{"entities": 5}'):
+        bad = [*rows[:at], {**rows[at], "props": {"id": L_SCHEMA, "schema_json": document}}, *rows[at + 1 :]]
+        with pytest.raises(ValidationError, match=f"row {at} holds a malformed GraphSchema node 'GraphSchema'") as err:
+            run(back.import_snapshot(bad))
+        assert (err.value.code, err.value.field) == ("invalid_argument", "snapshot")
+    assert _rows(back)[1:] == [END]
 
 
 def test_cli_import_snapshot_fails_on_a_file_cut_at_a_line(capsys, tmp_path):
@@ -339,6 +426,29 @@ def test_drop_namespace_confirm_must_name_the_active_namespace(capsys, monkeypat
     assert run(_stored(g.store, g.namespace)) == {}
 
 
+def test_a_strict_graph_without_a_schema_takes_the_one_in_the_snapshot():
+    g, _ = _filled()
+    rows = _rows(g)
+    strict = SelfGraph(store=g.store, namespace=f"{g.namespace}-strict", schema_mode="strict")
+    bare = [row for row in rows if row.get("label") != L_SCHEMA]
+    bare[-1] = {**bare[-1], "nodes": bare[-1]["nodes"] - 1}
+    with pytest.raises(ValidationError) as caught:
+        run(strict.import_snapshot(bare))
+    assert caught.value.code == "schema_required"
+    at = next(i for i, row in enumerate(rows) if row.get("label") == L_SCHEMA)
+    held = rows[at]["props"]
+    for props in ({"id": L_SCHEMA}, {**held, "schema_json": None}, {**held, "id": "other"}):
+        with pytest.raises(ValidationError) as caught:
+            run(strict.import_snapshot([*rows[:at], {**rows[at], "props": props}, *rows[at + 1 :]]))
+        assert caught.value.code == "schema_required"
+    assert _rows(SelfGraph(store=g.store, namespace=strict.namespace))[1:] == [END]
+    run(strict.import_snapshot(rows))
+    assert strict.schema == g.schema
+    with pytest.raises(ValidationError) as caught:
+        run(strict.insert.facts({"entities": [{"type": "Planet", "name": "Mars"}]}))
+    assert caught.value.code == "schema_violation"
+
+
 def test_migrate_sends_a_sqlite_source_to_the_local_hydradb_node(capsys, monkeypatch, tmp_path):
     from selfgraph import runtime
 
@@ -452,7 +562,10 @@ def test_migrate_copies_into_the_store_the_settings_name_and_only_the_given_name
     copied = json.loads(capsys.readouterr().out)
     assert (copied["to"], [n["namespace"] for n in copied["namespaces"]]) == (server, ["b"])
     assert main([*store, "--namespace", "b", "migrate", "--from", source]) == 2
-    assert f"cannot migrate into {server!r}: it already holds data in 'b'; drop each there" in capsys.readouterr().err
+    assert f"cannot migrate into {server!r}: it already holds data in 'b'; drop each there" in (
+        err := capsys.readouterr().err
+    )
+    assert "or copy one into a new namespace with selfgraph export snapshot and import snapshot" in err
     monkeypatch.setenv("SELFGRAPH_STORE", "sqlite")
     monkeypatch.setenv("SELFGRAPH_NAMESPACE", "zz")
     assert main(["--uri", server, "migrate", "--from", source]) == 2
@@ -503,6 +616,24 @@ def test_migrate_reads_one_later_namespace_of_a_kuzu_file_read_in_a_child_proces
     assert _held(target, ["one", "two"]) == ["two"]
 
 
+def test_migrate_copies_every_namespace_of_one_store_into_another(tmp_path):
+    from selfgraph import migrate
+
+    source, target = str(tmp_path / "a.sqlite"), str(tmp_path / "b.sqlite")
+    for ns in ("one", "two"):
+        g = SelfGraph(store=SQLiteStore(source), namespace=ns)
+        run(g.insert.facts({"entities": ENTITIES}))
+        run(g.close())
+    copied = run(migrate(SQLiteStore(source), SQLiteStore(target)))
+    assert copied == [{"namespace": "one", "nodes": 2, "edges": 0}, {"namespace": "two", "nodes": 2, "edges": 0}]
+    with pytest.raises(ValidationError) as err:
+        run(migrate(SQLiteStore(source), SQLiteStore(target)))
+    assert str(err.value) == (
+        "cannot migrate into 'SQLiteStore': it already holds data in 'one', 'two'; drop each there first, or copy "
+        "into another store"
+    )
+
+
 def test_migrate_copies_a_kuzu_graph_with_its_history_into_a_new_sqlite_file(capsys, monkeypatch, tmp_path):
     from selfgraph import KuzuStore
 
@@ -539,6 +670,74 @@ def test_migrate_copies_a_kuzu_graph_with_its_history_into_a_new_sqlite_file(cap
     assert main(["migrate", "--from", missing, "--to", fresh]) == 2
     assert f"there is no Kuzu or SQLite graph at {missing!r}" in capsys.readouterr().err
     assert not (tmp_path / "fresh.sqlite").exists()
+
+
+def _stated(person, value, *titles):
+    subject, chosen = f"person:{person.lower()}", f"tool:{value.lower()}"
+    pref = {"subject_entity": subject, "stance": "preference", "key": "editor", "value_entity": chosen}
+    return {
+        "entities": [{"type": "Person", "name": person}, {"type": "Tool", "name": value}],
+        "preferences": [pref],
+        "decisions": [{"title": title, "actor_entity": subject} for title in titles],
+    }
+
+
+def test_migrate_records_the_evidence_0_3_0_left_out_so_an_edited_note_retires_what_it_stated(capsys, tmp_path):
+    source, target = str(tmp_path / "old.sqlite"), str(tmp_path / "new.sqlite")
+    g = SelfGraph(store=SQLiteStore(source))
+    for text in ("Ann picked Vim", "Ann picked Vim today"):
+        run(g.insert.text(text, source_id="ann.md", facts=_stated("Ann", "Vim", "Use Vim"), replace_source=True))
+    run(g.insert.text("Bob likes Vim", source_id="bob.md", facts=_stated("Bob", "Vim")))
+    run(g.insert.text("Bob on Vim", source_id="talk.md", facts={"entities": _stated("Bob", "Vim")["entities"]}))
+    run(g.entities.create("Nano", "Tool"))
+    run(g.preferences.create("person:ann", "editor", "tool:nano"))
+    kept = {p.id: (p.subject_entity, p.value_entity) for p in run(g.preferences.list()).items}
+    decision = run(g.decisions.list()).items[0].id
+    for fact in (*kept, decision):
+        run(g.store.delete_nodes_by("default", L_EVIDENCE, equals={"target_id": fact}))
+    run(g.close())
+
+    assert main(["migrate", "--from", source, "--to", target]) == 0
+    g = SelfGraph(store=SQLiteStore(target))
+    recorded = {}
+    for row in _rows(g):
+        if row.get("label") == L_EVIDENCE and row["props"]["target_id"] in (*kept, decision):
+            recorded.setdefault(row["props"]["target_id"], []).append(row["props"]["source_id"])
+    vim = next(pid for pid, ends in kept.items() if ends == ("person:ann", "tool:vim"))
+    assert recorded == {vim: ["ann.md"] * 2, decision: ["ann.md"] * 2}
+    for source_id in ("ann.md", "bob.md"):
+        run(g.insert.text("Nothing now", source_id=source_id, facts={}, replace_source=True))
+    left = {(p.subject_entity, p.value_entity) for p in run(g.preferences.list()).items}
+    assert left == {("person:ann", "tool:nano"), ("person:bob", "tool:vim")}
+    assert run(g.decisions.get(decision)).status == "reversed"
+    run(g.close())
+
+
+def test_migrated_decision_stays_until_no_current_note_may_state_it(capsys, tmp_path):
+    source, target = str(tmp_path / "old.sqlite"), str(tmp_path / "new.sqlite")
+    g = SelfGraph(store=SQLiteStore(source))
+    vim = _stated("Ann", "Vim", "Use Vim")
+    shared = {"decisions": [{"title": "Use tabs", "status": "active"}]}
+    changed = {"decisions": [{"title": "Use tabs", "status": "completed"}]}
+    notes = [
+        ("old.md", {"entities": vim["entities"]}),
+        ("ann.md", {**vim, "decisions": [*vim["decisions"], *shared["decisions"]]}),
+    ]
+    for source_id, facts in (*notes, ("b.md", {**vim, "decisions": [*vim["decisions"], *changed["decisions"]]})):
+        run(g.insert.text(f"Note {source_id}", source_id=source_id, facts=facts, replace_source=True))
+    decisions = [d.id for d in run(g.decisions.list()).items]
+    for fact in decisions:
+        run(g.store.delete_nodes_by("default", L_EVIDENCE, equals={"target_id": fact}))
+    run(g.close())
+
+    assert main(["migrate", "--from", source, "--to", target]) == 0
+    g = SelfGraph(store=SQLiteStore(target))
+    left = []
+    for source_id in ("ann.md", "b.md"):
+        run(g.insert.text("Nothing now", source_id=source_id, facts={}, replace_source=True))
+        left.append({run(g.decisions.get(fact)).status for fact in decisions})
+    assert left == [{"completed"}, {"reversed"}]
+    run(g.close())
 
 
 def test_migrate_names_a_kuzu_file_another_process_holds_as_locked(capsys, monkeypatch, tmp_path):
@@ -630,3 +829,20 @@ def test_snapshot_keeps_real_target_labels_when_ids_repeat_across_labels():
     rows = run(snapshot_rows(Reader(), "sq"))
     edge_rows = [(r.type, r.to_label) for r in rows if r.kind == "edge"]
     assert edge_rows == [("KNOWS", "Profile"), ("CITES", "Source")]
+
+
+def test_migrate_closes_an_open_target_when_the_source_cannot_be_read(monkeypatch, tmp_path):
+    from selfgraph import StoreError, migrate
+
+    source, target = SQLiteStore(str(tmp_path / "a.sqlite")), SQLiteStore(str(tmp_path / "b.sqlite"))
+    run(target.initialize())
+
+    async def broken(label):
+        raise RuntimeError("source failed")
+
+    monkeypatch.setattr(source, "count_nodes_by_ns", broken)
+    with pytest.raises(RuntimeError, match="source failed"):
+        run(migrate(source, target))
+    with pytest.raises(StoreError) as closed:
+        run(target.node_exists("ns", L_ENTITY, "x"))
+    assert closed.value.code == "store_closed"

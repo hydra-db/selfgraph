@@ -1,19 +1,21 @@
 import { execFileSync } from "node:child_process";
-import { realpathSync, writeFileSync } from "node:fs";
+import { realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { diffChanges, gitDiff } from "../src/code/changes.js";
+import { available } from "../src/code/parse.js";
 import {
   type ChangeImpactResult,
   DEFAULT_SETTINGS,
   type Entity,
   type Extractor,
+  type JsonObject,
   type SelfGraph,
   ValidationError,
 } from "../src/index.js";
-import { callTool, close, configure } from "../src/mcp.js";
+import { boundedImpact, callTool, close, configure } from "../src/mcp.js";
 import {
   buildCli,
   codeFacts,
@@ -35,7 +37,35 @@ const RENAMED =
   "diff --git a/old.py b/stats.py\nsimilarity index 100%\nrename from old.py\nrename to stats.py\n" +
   "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-from old import avg\n+from stats import avg\n";
 
-const declarations: Extractor = { extract: async (document: { text: string }) => codeFacts(document.text) };
+/**
+ * Read a file path, then one "name line end_line callee..." declaration per line, as code.index states them.
+ *
+ * @param text (string): the file description.
+ * @return (object): the File, its declarations, CONTAINS from their owners, and CALLS to the callees.
+ */
+function facts(text: string) {
+  const [path, ...rows] = text.split("\n").filter(Boolean) as [string, ...string[]];
+  const fileId = `file:${path}`;
+  const entities: Array<{ id: string; type: string; name: string; properties: JsonObject }> = [
+    { id: fileId, type: "File", name: path, properties: { path } },
+  ];
+  const relations: Array<{ from_entity: string; type: string; to_entity: string }> = [];
+  for (const row of rows) {
+    const [name, line, end, ...callees] = row.split(" ") as [string, string, string, ...string[]];
+    const eid = `function:${path}:${name}`;
+    const properties = { path, line: Number(line), end_line: Number(end) };
+    entities.push({ id: eid, type: "Function", name, properties });
+    const owner = name.includes(".") ? `function:${path}:${name.slice(0, name.lastIndexOf("."))}` : fileId;
+    relations.push({ from_entity: owner, type: "CONTAINS", to_entity: eid });
+    for (const callee of callees) {
+      const target = callee.includes(":") ? callee : `function:${path}:${callee}`;
+      relations.push({ from_entity: eid, type: "CALLS", to_entity: target });
+    }
+  }
+  return { entities, relations };
+}
+
+const declarations: Extractor = { extract: async (document: { text: string }) => facts(document.text) };
 const ids = (entities: Entity[]) => entities.map((e) => e.id);
 const reached = (result: ChangeImpactResult) => result.reached.map((r) => [r.entity.id, r.distance]);
 const notices = (result: ChangeImpactResult) => result.notices.map((n) => [n.path, n.line, n.code]);
@@ -99,6 +129,22 @@ function suite(spec: StoreSpec): void {
     expect(result.notices[1]!.message).toBe(
       "the lines deleted after line 2 were in no declaration, so the file stands for them",
     );
+  });
+
+  it("places a deleted declaration in a past read where it was by then", async () => {
+    const g = await graph();
+    const index = (rows: string) =>
+      g.insert.text(`stats.py\ntotal 1 2\n${rows}`, { source_id: "stats.py", replace_source: true });
+    const { created_at: gone } = await index("");
+    expect((await g.entities.get("function:stats.py:helper"))!.properties).toEqual({});
+    await new Promise((done) => setTimeout(done, 5));
+    await index("helper 20 24\n");
+    await index("avg 5 6\n");
+    const cut = (at: number) => `--- a/stats.py\n+++ b/stats.py\n@@ -${at},5 +3,0 @@\n${"-x\n".repeat(5)}`;
+    const deleted = async (at: number, as_of: Date | null) => (await g.code.changeImpact(cut(at), { as_of })).deleted;
+    expect(await deleted(8, gone)).toEqual(["function:stats.py:helper", "function:stats.py:helper.inner"]);
+    expect(await deleted(20, gone)).toEqual([]);
+    expect(await deleted(20, null)).toEqual(["function:stats.py:helper"]);
   });
 
   it("counts a renamed file as changed and its old declarations as deleted", async () => {
@@ -251,9 +297,58 @@ describe("change impact from the CLI and MCP", () => {
       expect(ids(out.changed)).toEqual(["function:stats.py:total"]);
       expect(out.reached.at(-1)?.entity.id).toBe("function:app.py:report");
     }
+    expect((cli(["code", "impact", "--diff"]).out as ChangeImpactResult).changed).toEqual([]);
+    writeFileSync(join(repo, "stats.py"), "def total(xs):\n    return sum(xs) or 0\n");
+    const edited = cli(["code", "impact", "--diff", "--tests"]).out as ChangeImpactResult;
+    expect([ids(edited.changed), edited.reached]).toEqual([["function:stats.py:total"], []]);
     const bad = cli(["code", "impact", "--since", "nope"]);
     expect(bad.code).toBe(2);
     expect(bad.err).toMatch(/git diff .* failed: /);
+  });
+
+  it("prints one page of deleted ids and notices unless --full-result", () => {
+    const deleted = Array.from({ length: 60 }, (_, i) => `function:stats.py:f${i}`);
+    const notices = deleted.map((message) => ({ code: "unknown_path", message }));
+    const result = () => ({ changed: [], reached: [], deleted, notices, truncated: false });
+    expect(boundedImpact(result())).toEqual({
+      changed: [],
+      reached: [],
+      deleted: deleted.slice(0, 50),
+      notices: notices.slice(0, 50),
+      counts: { changed: 0, reached: 0, deleted: 60, notices: 60 },
+      truncated: true,
+    });
+    expect(boundedImpact(result(), true)).toEqual(result());
+  });
+
+  it.runIf(available("python"))("names the files whose present text is not indexed on a work tree diff", () => {
+    const repo = tempDir("sg-change-stale-");
+    const kuzu = ["--store", "kuzu", "--uri", join(tempDir("sg-change-stale-db-"), "cli.kuzu")];
+    const cli = (...args: string[]) => runCli([...kuzu, "code", ...args], { cwd: repo }).out as ChangeImpactResult;
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-c", "user.email=dev@example.com", "-c", "user.name=dev", ...args], { cwd: repo });
+    const text = "def beta():\n    return 2\n\n\ndef gamma():\n    return 3\n";
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(repo, "m.py"), text);
+    writeFileSync(join(repo, "gone.py"), "def old():\n    pass\n");
+    git("add", ".");
+    git("commit", "-qm", "init");
+    cli("index", ".");
+    writeFileSync(join(repo, "m.py"), `def new():\n    pass\n\n\n${text.replace("3", "30")}`);
+    unlinkSync(join(repo, "gone.py"));
+    const stale = cli("impact", "--diff");
+    expect(notices(stale).slice(0, 2)).toEqual([
+      ["gone.py", null, "stale_index"],
+      ["m.py", null, "stale_index"],
+    ]);
+    expect(stale.notices[0]?.message).toBe(
+      "the index does not have this file's present text, so lines may map wrong; run code index first",
+    );
+    expect(notices(cli("impact", "--since", "HEAD")).map((n) => n[2])).not.toContain("stale_index");
+    cli("index", ".");
+    const fresh = cli("impact", "--diff");
+    expect(ids(fresh.changed)).toEqual(["function:m.py:gamma", "function:m.py:new"]);
+    expect(notices(fresh).map((n) => n[2])).not.toContain("stale_index");
   });
 
   it("takes changes on code_impact", async () => {
@@ -270,6 +365,12 @@ describe("change impact from the CLI and MCP", () => {
     const found = result as ChangeImpactResult;
     expect(ids(found.changed)).toEqual(["function:stats.py:total"]);
     expect(found.reached.map((r) => r.entity.id)).toEqual(["function:stats.py:avg", "function:stats.py:helper.inner"]);
+    const check = facts("test_stats.py\ncheck 1 2 function:stats.py:avg\n");
+    expect((await callTool("insert_facts", { facts: check, source_id: "test_stats.py" })).isError).toBe(false);
+    for (const asked of [{ changes: { "stats.py": [[2, 2]] } }, { entity_id: "function:stats.py:total" }]) {
+      const tests = (await callTool("code_impact", { ...asked, tests: true })).result as ChangeImpactResult;
+      expect(reached(tests)).toEqual([["function:test_stats.py:check", 2]]);
+    }
     for (const args of [{ entity_id: "function:stats.py:avg", changes: DIFF }, {}]) {
       const both = await callTool("code_impact", args);
       expect(both.isError).toBe(true);

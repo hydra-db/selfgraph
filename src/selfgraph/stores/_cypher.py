@@ -1,21 +1,24 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import math
+import sys
 import threading
+import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from concurrent.futures import Future
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
-from typing import Any, TypeVar
-
-from neo4j.graph import Node, Path, Relationship
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from .._cypher_guard import check_run_limits
 from .._ops import _batches
 from .._serde import L_EDGE_KEY, L_ENTITY, L_ENTITY_KEY, L_EVIDENCE, LABELS, decode_entity
 from ..errors import (
     STORE_CLOSED_MESSAGE,
+    SelfGraphError,
     StoreError,
     TransientError,
     ValidationError,
@@ -25,15 +28,25 @@ from ..errors import (
     mask_uri,
     redact_uri,
     require_encoded_userinfo,
+    setting_hint,
     split_scheme,
 )
 from ..ids import quote_label, quote_reltype, require_identifier
 from ..models import CypherResult, JsonValue, check_options
+from ..protocols import StorePlan
 from ..resolution import lookup_keys
+from ._plans import render_plan
+
+if TYPE_CHECKING:
+    from neo4j import AsyncDriver, Auth
+    from neo4j.graph import Node, Path, Relationship
+
 
 CONNECT_TIMEOUT = 10.0
 READ_TIMEOUT = 30.0
+NO_REPLY = "sent no reply within"
 _WRITE_BATCH = 500
+MAX_WRITE_BYTES = 8 * 1024 * 1024
 _BOLT_DRIVER_OPTIONS = (
     "auth",
     "database",
@@ -88,10 +101,10 @@ class _DecodeErrorLogFilter(logging.Filter):
 _DECODE_ERROR_LOG_FILTER = _DecodeErrorLogFilter()
 
 
-def parse_auth(auth: Any, default_user: str | None = "neo4j") -> tuple[str | None, str] | None:
+def parse_auth(auth: object, default_user: str | None = "neo4j") -> tuple[str | None, str] | None:
     """Split 'user:password' auth; a bare token is the password for default_user, and a pair passes through.
 
-    @param auth (Any): the auth setting: a string, a (user, password) pair, or None.
+    @param auth (object): the auth setting: a string, a (user, password) pair, or None.
     @param default_user (str | None): the user for a bare token.
     @return (tuple[str | None, str] | None): the user and password, or None without auth.
     """
@@ -105,14 +118,14 @@ def parse_auth(auth: Any, default_user: str | None = "neo4j") -> tuple[str | Non
     return (user, secret) if sep else (default_user, user)
 
 
-def bolt_auth(auth: Any) -> Any:
+def bolt_auth(auth: object) -> Auth | tuple[str | None, str] | None:
     """Normalize a Bolt store's auth: a driver auth object passes through, anything else goes through parse_auth.
 
-    @param auth (Any): 'user:password', a bare token (user neo4j), a (user, password) pair, a neo4j Auth, or None.
-    @return (Any): the auth the driver takes, or None.
+    @param auth (object): 'user:password', a bare token (user neo4j), a (user, password) pair, a neo4j Auth, or None.
+    @return (Auth | tuple[str | None, str] | None): the auth the driver takes, or None.
     """
     if not isinstance(auth, str | tuple | list) and hasattr(auth, "scheme"):
-        return auth
+        return cast("Auth", auth)
     return parse_auth(auth)
 
 
@@ -131,7 +144,7 @@ def _rejected_options(exc: BaseException) -> list[str]:
     return [name for name in names if name and name not in _SELFGRAPH_BOLT_KEYS]
 
 
-def bolt_driver(uri: str, auth: Any, *, store: str = "the store", **kwargs: Any) -> Any:
+def bolt_driver(uri: str, auth: object, *, store: str = "the store", **kwargs: object) -> AsyncDriver:
     """Open an async Bolt driver with bounded connect timeouts.
 
     Raises ValidationError on an unencoded user or password or an unknown driver option, and StoreError on a bad URI
@@ -139,12 +152,12 @@ def bolt_driver(uri: str, auth: Any, *, store: str = "the store", **kwargs: Any)
     leaving it out of the traceback.
 
     @param uri (str): the Bolt URI.
-    @param auth (Any): the auth, as bolt_auth takes it.
+    @param auth (object): the auth, as bolt_auth takes it.
     @param store (str): the store class name, for an unknown-option message.
-    @param kwargs (Any): extra driver config; connection_timeout and connection_acquisition_timeout default to 10 s.
-    @return (Any): the driver.
+    @param kwargs (object): extra driver config; connection_timeout and connection_acquisition_timeout default to 10 s.
+    @return (AsyncDriver): the driver.
     """
-    auth = bolt_auth(auth)
+    credentials = cast("Auth", bolt_auth(auth))
     from neo4j import AsyncGraphDatabase
 
     require_encoded_userinfo(uri)
@@ -157,7 +170,7 @@ def bolt_driver(uri: str, auth: Any, *, store: str = "the store", **kwargs: Any)
     kwargs.setdefault("connection_timeout", CONNECT_TIMEOUT)
     kwargs.setdefault("connection_acquisition_timeout", CONNECT_TIMEOUT)
     try:
-        return AsyncGraphDatabase.driver(uri, auth=auth, **kwargs)
+        return AsyncGraphDatabase.driver(uri, auth=credentials, **kwargs)
     except Exception as exc:  # noqa: BLE001
         check_options(store, _rejected_options(exc), _BOLT_DRIVER_OPTIONS)
         reason = redact_uri(str(exc), uri)
@@ -179,12 +192,32 @@ def check_read_timeout(value: object) -> float | None:
     return float(value)  # type: ignore[arg-type]
 
 
-async def within(work: Awaitable[_T], seconds: float | None, server: str) -> _T:
+def check_busy_timeout(value: object) -> float:
+    """Check a store's busy_timeout: seconds to wait for a lock another process holds; 0 waits not at all.
+
+    @param value (object): the option value.
+    @return (float): the seconds.
+    """
+    try:
+        seconds = float(value) if isinstance(value, int | float) and not isinstance(value, bool) else math.nan
+    except OverflowError:
+        seconds = math.inf
+    if not 0 <= seconds < math.inf:
+        raise StoreError(
+            f"busy_timeout must be a non-negative number of seconds, got {value!r}",
+            code="invalid_setting",
+            field="busy_timeout",
+        )
+    return seconds
+
+
+async def within(work: Awaitable[_T], seconds: float | None, server: str, where: str = "") -> _T:
     """Await one exchange with a server, failing with store_unreachable when no reply comes in time.
 
     @param work (Awaitable[_T]): the exchange.
     @param seconds (float | None): how long to wait, or None to wait for ever.
     @param server (str): the server for the message, with any credentials masked.
+    @param where (str): text for the message on where to look, such as the server's log, or "".
     @return (_T): the exchange's result.
     """
     if seconds is None:
@@ -193,8 +226,8 @@ async def within(work: Awaitable[_T], seconds: float | None, server: str) -> _T:
         return await asyncio.wait_for(work, seconds)
     except asyncio.TimeoutError:
         raise StoreError(
-            f"the server at {server} sent no reply within {seconds!r} seconds; check that it is running and not "
-            "stalled, or raise read_timeout for slow queries",
+            f"the server at {server} {NO_REPLY} {seconds!r} seconds; check that it is running and not "
+            f"stalled{where}, or raise read_timeout for slow queries",
             code="store_unreachable",
         ) from None
 
@@ -217,15 +250,21 @@ def bolt_failure(exc: BaseException) -> str | None:
     return None
 
 
-def bolt_error(exc: BaseException, uri: str, database: str | None) -> StoreError | None:
+def bolt_error(exc: BaseException, uri: str, database: str | None, has_auth: bool = True) -> StoreError | None:
     """Map a failed login, missing database, or unreachable server to a StoreError, and a drop to a TransientError.
 
     @param exc (BaseException): the driver exception.
     @param uri (str): the Bolt URI, for the message.
     @param database (str | None): the database name, for the message.
+    @param has_auth (bool): whether the store was given credentials, so a failed login without them says so.
     @return (StoreError | None): the error to raise, or None when the error is something else.
     """
     failure = bolt_failure(exc)
+    if failure == "auth" and not has_auth:
+        return StoreError(
+            f"authentication failed for {mask_uri(uri)}: no credentials were given; pass {setting_hint('auth')}",
+            code="store_auth_failed",
+        )
     if failure == "auth":
         return StoreError(
             f"authentication failed for {mask_uri(uri)}: check the token/password", code="store_auth_failed"
@@ -259,7 +298,12 @@ def syntax_detail(exc: BaseException) -> str | None:
 
 
 def query_error(
-    exc: BaseException, uri: str, database: str | None, engine: str, transient: Callable[[str], bool]
+    exc: BaseException,
+    uri: str,
+    database: str | None,
+    engine: str,
+    transient: Callable[[str], bool],
+    has_auth: bool = True,
 ) -> StoreError:
     """Map a Bolt query error to a connection StoreError, a TransientError for a retryable race, or a StoreError.
 
@@ -269,11 +313,12 @@ def query_error(
     @param database (str | None): the database name, for a missing-database error.
     @param engine (str): the engine name for the message.
     @param transient (Callable[[str], bool]): whether the lowercased error code and message is a retryable race.
+    @param has_auth (bool): whether the store was given credentials.
     @return (StoreError): the library error to raise.
     """
     if isinstance(exc, UnicodeDecodeError):
         exc = ValueError(exc.object.decode("utf-8", "replace"))
-    connection = bolt_error(exc, uri, database)
+    connection = bolt_error(exc, uri, database, has_auth)
     if connection is not None:
         return connection
     if transient(f"{getattr(exc, 'code', '') or ''} {exc}".lower()):
@@ -304,21 +349,20 @@ def graph_properties(items: Iterable[tuple[str, Any]], convert: Callable[[Any], 
     return {k: convert(v) for k, v in items if k not in INTERNAL_PROPERTIES}
 
 
-def _to_json(value: Any) -> Any:
-    """Convert Bolt graph types to plain JSON.
+def _to_json(value: object) -> object:
+    """Convert Bolt graph types to plain JSON; a Bolt value exists only once the driver is loaded, so it is not loaded.
 
-    @param value (Any): the value to convert.
-    @return (Any): the plain-JSON equivalent.
+    @param value (object): the value to convert.
+    @return (object): the plain-JSON equivalent.
     """
     if value is None or type(value) in (str, int, float, bool):
         return value
-    if isinstance(value, Node | Relationship):
-        return graph_properties(value.items(), _to_json)
-    if isinstance(value, Path):
-        return {
-            "nodes": [_to_json(n) for n in value.nodes],
-            "relationships": [_to_json(r) for r in value.relationships],
-        }
+    graph = sys.modules.get("neo4j.graph")
+    if graph is not None and isinstance(value, graph.Node | graph.Relationship):
+        return graph_properties(cast("Node | Relationship", value).items(), _to_json)
+    if graph is not None and isinstance(value, graph.Path):
+        path = cast("Path", value)
+        return {"nodes": [_to_json(n) for n in path.nodes], "relationships": [_to_json(r) for r in path.relationships]}
     if isinstance(value, bytes | bytearray):
         return value.hex()
     iso = getattr(value, "isoformat", None)
@@ -341,7 +385,7 @@ def entity_keys(props: Mapping[str, Any]) -> frozenset[str]:
     """
     try:
         ent = decode_entity(dict(props))
-    except Exception:  # noqa: BLE001
+    except (SelfGraphError, AttributeError, KeyError, RecursionError, TypeError, ValueError):
         return frozenset()
     return lookup_keys(ent.id, ent.name, ent.aliases, ent.external_ids)
 
@@ -510,6 +554,20 @@ class QueueLock:
         token.set_result(None)
 
 
+def check_lease(held: tuple[object, dict[str, float]] | None, store: object, target: str) -> None:
+    """Refuse the next statement of a write whose lease has expired or passed to another writer.
+
+    @param held (tuple[object, dict[str, float]] | None): the store and lease state of the write in progress, or None.
+    @param store (object): the store about to run a statement.
+    @param target (str): the leased graph, as the message names it.
+    @return (None): nothing.
+    """
+    if held is not None and held[0] is store and time.monotonic() >= held[1]["until"]:
+        raise TransientError(
+            f"lost the write lease on {target}, so another writer may hold it; retry the write", code="write_conflict"
+        )
+
+
 class AutoCommitStore(CypherRunner):
     lock_refreshes_reads = False
     isolates_processes = False
@@ -550,17 +608,44 @@ class AutoCommitStore(CypherRunner):
         yield
 
 
-def write_batches(rows: Iterable[tuple[Any, dict]]) -> list[tuple[Any, list[dict]]]:
-    """Split keyed write rows into runs of at most _WRITE_BATCH that share a key, in write order.
+def row_bytes(row: object, limit: int) -> int:
+    """The size of a write row as JSON, refusing one larger than a write statement may carry.
+
+    @param row (object): the row about to be written.
+    @param limit (int): the most bytes one statement may carry.
+    @return (int): the row's size in bytes.
+    """
+    size = len(json.dumps(row, ensure_ascii=False, separators=(",", ":"), default=str).encode(errors="replace"))
+    if size > limit:
+        raise StoreError(
+            f"a node or edge row of {size} bytes is over the {limit} bytes one write statement may carry; "
+            "split large property values or text",
+            code="write_too_large",
+        )
+    return size
+
+
+def write_batches(rows: Iterable[tuple[Any, dict]], max_bytes: int | None = None) -> list[tuple[Any, list[dict]]]:
+    """Split keyed write rows into runs of at most _WRITE_BATCH, and max_bytes when given, that share a key, in order.
 
     @param rows (Iterable[tuple[Any, dict]]): (key, row) pairs; a key change starts a new batch.
+    @param max_bytes (int | None): the most bytes of JSON rows one batch may carry, or None for no limit.
     @return (list[tuple[Any, list[dict]]]): (key, rows) batches, one UNWIND statement each.
     """
     batches: list[tuple[Any, list[dict]]] = []
+    size = 0
     for key, row in rows:
-        if not batches or batches[-1][0] != key or len(batches[-1][1]) >= _WRITE_BATCH:
+        row_size = 0 if max_bytes is None else row_bytes(row, max_bytes)
+        if (
+            not batches
+            or batches[-1][0] != key
+            or len(batches[-1][1]) >= _WRITE_BATCH
+            or (max_bytes is not None and size + row_size > max_bytes)
+        ):
             batches.append((key, []))
+            size = 0
         batches[-1][1].append(row)
+        size += row_size
     return batches
 
 
@@ -602,7 +687,17 @@ _ENTITY_KEYS_DONE = {"id": "backfilled", "ns": ""}
 class CypherPrimitives(CypherRunner):
     _node_page_maps = False
     _counted_node_delete = False
+    _max_write_bytes: int | None = None
     _property_maps = False
+
+    def _require_size(self, props: dict) -> None:
+        """Refuse properties larger than one write statement of this store may carry.
+
+        @param props (dict): the properties about to be written.
+        @return (None): nothing.
+        """
+        if self._max_write_bytes is not None:
+            row_bytes(props, self._max_write_bytes)
 
     def _returned(self, name: str) -> str:
         """The RETURN item that reads a node or edge, as its property map when the server mixes other fields into it.
@@ -682,6 +777,7 @@ class CypherPrimitives(CypherRunner):
         extra = f", n:{quote_label(extra_label)}" if extra_label is not None else ""
         require_keys(props)
         written = _with_keys(label, props)
+        self._require_size(written)
         await self._run(
             f"MERGE (n:{label} {{id:$id, ns:$ns}}) SET n += $props{extra}",
             {"id": id, "ns": ns, "props": written},
@@ -704,7 +800,9 @@ class CypherPrimitives(CypherRunner):
         for _, props in rows:
             require_keys(props)
         written = [(id, _with_keys(label, props)) for id, props in rows]
-        for _, batch in write_batches((None, {"id": id, "props": props}) for id, props in written):
+        for _, batch in write_batches(
+            ((None, {"id": id, "props": props}) for id, props in written), self._max_write_bytes
+        ):
             await self._run(
                 f"UNWIND $rows AS row MERGE (n:{label} {{id: row.id, ns: $ns}}) SET n += row.props{extra}",
                 {"rows": batch, "ns": ns},
@@ -746,14 +844,17 @@ class CypherPrimitives(CypherRunner):
         """
         for *_, props in rows:
             require_keys(props)
-        await self._write_edge_keys(ns, from_label, [(from_id, props) for _, from_id, _, props in rows])
         batches = write_batches(
             (
-                (type, "id" in props and "revision" in props),
-                {"f": from_id, "t": to_id, "rid": props.get("id"), "rev": props.get("revision"), "props": props},
-            )
-            for type, from_id, to_id, props in rows
+                (
+                    (type, "id" in props and "revision" in props),
+                    {"f": from_id, "t": to_id, "rid": props.get("id"), "rev": props.get("revision"), "props": props},
+                )
+                for type, from_id, to_id, props in rows
+            ),
+            self._max_write_bytes,
         )
+        await self._write_edge_keys(ns, from_label, [(from_id, props) for _, from_id, _, props in rows])
         match = (
             f"UNWIND $rows AS row MATCH (a:{from_label} {{id: row.f, ns: $ns}}), (b:{to_label} {{id: row.t, ns: $ns}}) "
         )
@@ -870,21 +971,21 @@ class CypherPrimitives(CypherRunner):
         res = await self._run(f"MATCH (n:{label}) WHERE n.ns IS NOT NULL RETURN n.ns AS ns, count(n) AS n")
         return counts_by_ns(res.rows)
 
-    async def catalog(self, ns: str) -> tuple[list[str], list[str]]:
-        """Read the distinct entity types and current relation types of a namespace, in the database.
+    async def catalog(self, ns: str) -> tuple[dict[str, int], dict[str, int]]:
+        """Count a namespace's entities by stored type and its current relations between entities by type.
 
         @param ns (str): namespace.
-        @return (tuple[list[str], list[str]]): the entity types, and the current relation types between entities.
+        @return (tuple[dict[str, int], dict[str, int]]): the count of each entity type, and of each relation type.
         """
-        entities = await self._run(f"MATCH (n:{L_ENTITY} {{ns: $ns}}) RETURN DISTINCT n.type AS t", {"ns": ns})
+        entities = await self._run(f"MATCH (n:{L_ENTITY} {{ns: $ns}}) RETURN n.type AS t, count(*) AS n", {"ns": ns})
         relations = await self._run(
             f"MATCH (a:{L_ENTITY} {{ns: $ns}})-[r]->(b:{L_ENTITY} {{ns: $ns}}) "
-            "WHERE r.is_current = true RETURN DISTINCT type(r) AS t",
+            "WHERE r.is_current = true RETURN type(r) AS t, count(*) AS n",
             {"ns": ns},
         )
         return (
-            [r["t"] for r in entities.rows if r["t"] is not None],
-            [r["t"] for r in relations.rows if r["t"] is not None],
+            {r["t"]: int(r["n"]) for r in entities.rows if isinstance(r["t"], str)},
+            {r["t"]: int(r["n"]) for r in relations.rows if r["t"] is not None},
         )
 
     async def count_edges_by_ns(self, from_label: str, to_label: str, *, current_only: bool = False) -> dict[str, int]:
@@ -1049,6 +1150,7 @@ class CypherPrimitives(CypherRunner):
         @return (bool): True when both endpoints were found and the edge created.
         """
         require_keys(props)
+        self._require_size(props)
         await self._write_edge_keys(ns, from_label, [(from_id, props)])
         match = f"MATCH (a:{from_label} {{id:$from, ns:$ns}}), (b:{to_label} {{id:$to, ns:$ns}}) "
         params: dict[str, Any] = {"from": from_id, "to": to_id, "ns": ns, "props": props}
@@ -1165,6 +1267,7 @@ class CypherPrimitives(CypherRunner):
         @param props (dict): properties to set.
         """
         require_keys(props)
+        self._require_size(props)
         found = await self._by_id(ns, id)
         if found is not None:
             pattern, params = found
@@ -1259,6 +1362,16 @@ class CypherPrimitives(CypherRunner):
         )
         res = await self._run(query, params)
         return [_edge_row(r) for r in res.rows]
+
+    async def read_plan(self, ns: str, plan: StorePlan) -> tuple[str, dict[str, Any], list[dict]]:
+        """Run a query plan. @param plan (StorePlan): it. @return (tuple[str, dict, list]): query, parameters, rows."""
+        head = f"MATCH (a:{L_ENTITY})" + (f"-[r]->(b:{L_ENTITY})" if plan.relation else "")
+        scope = "r.ns = $ns AND r.is_current = true" if plan.relation else "a.ns = $ns"
+        where, items, tail, params = render_plan(
+            plan, scope, lambda alias, field: "type(r)" if (alias, field) == ("r", "type") else f"{alias}.{field}"
+        )
+        query, params = f"{head} WHERE {where} RETURN {items} {tail}", {"ns": ns, **params}
+        return query, params, (await self._run(query, params)).rows
 
     async def child_nodes(
         self,

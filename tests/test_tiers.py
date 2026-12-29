@@ -14,10 +14,11 @@ from helpers import (
     new_graph,
     run,
     store_settings,
+    utc,
     works_at,
 )
 
-from selfgraph import ExtractionError, LLMConfig, Schema, StoreError, ValidationError, ids
+from selfgraph import ExtractionError, LLMConfig, Schema, SelfGraph, StoreError, ValidationError, ids
 from selfgraph._embedding_cache import EmbeddingCache
 from selfgraph.runtime import build_graph
 from selfgraph.terms import schema_forms, stem
@@ -25,8 +26,6 @@ from selfgraph.terms import schema_forms, stem
 ACME = ids.relation_id("person:ann", "WORKS_AT", "company:acme")
 STEM_PAIRS = json.loads((Path(__file__).parent / "fixtures" / "stem_cases.json").read_text(encoding="utf-8"))
 GLOBEX = ids.relation_id("person:ann", "WORKS_AT", "company:globex")
-ROBERT = {"type": "Person", "name": "Robert Johnson", "aliases": ["Bob Johnson"]}
-BOB = {"type": "Person", "name": "Bob Johnson"}
 
 
 class Embedder:
@@ -52,6 +51,14 @@ def test_llm_tasks_route_enabled_passes_and_skip_disabled_passes():
     assert [entity.name for entity in run(g.insert.text("Ann is here.")).entities] == ["Ann"]
     assert [name for name, *_ in entities.calls] == ["_EntitiesOut"]
     assert [name for name, *_ in default.calls] == ["_DecisionsOut"]
+
+
+def test_llm_extraction_with_every_pass_disabled_is_refused():
+    tasks = {name: {"enabled": False} for name in ("entities", "relations", "preferences", "decisions")}
+    with pytest.raises(ValidationError, match="disables every extraction pass") as caught:
+        fresh_graph(llm=FakeLLM(), llm_tasks=tasks)
+    assert (caught.value.code, caught.value.field) == ("invalid_setting", "llm_tasks")
+    assert fresh_graph(llm=FakeLLM(), llm_tasks=tasks, extraction="regex").tiers["extraction"] == "regex"
 
 
 def test_llm_tasks_route_judge_and_resolution_overrides():
@@ -207,6 +214,43 @@ def test_levels_set_every_default_and_reject_unknown_names(monkeypatch):
         fresh_graph("tier", contradiction="llm")
     with pytest.raises(ValidationError, match="seeds 'embeddings' needs an embedder"):
         fresh_graph("tier", seeds="embeddings")
+
+
+def test_extraction_off_stores_passages_only_and_a_sync_can_extract_them_later():
+    texts = {"a": "Ann works at Acme in Paris.", "b": "The invoice retry policy changed."}
+    g = fresh_graph("tier", llm=Judge(), extraction="off")
+    assert g.tiers["extraction"] == "off"
+    results = [run(g.insert.text(text, source_id=source)) for source, text in texts.items()]
+    assert [(r.tiers["extraction"], r.entities, r.relations, r.warnings) for r in results] == [("off", [], [], [])] * 2
+    assert run(g.entities.list()).items == []
+    assert [h.passage.source_id for h in run(g.search("Ann Paris")).hits] == ["a"]
+    assert "invoice retry policy" in run(g.retrieve("What is the retry policy?")).context
+    given = {"entities": [{"type": "Person", "name": "Bob"}]}
+    assert [e.id for e in run(g.insert.text("Bob is here.", source_id="c", facts=given)).entities] == ["person:bob"]
+    assert [s.status for s in run(g.insert.sync(texts)).sources] == ["unchanged", "unchanged"]
+    later = SelfGraph(store=g.store, namespace=g.namespace, extraction="regex")
+    synced = run(later.insert.sync(texts))
+    assert [s.status for s in synced.sources] == ["updated", "updated"]
+    assert "tier 'off'" in next(w.message for w in synced.warnings if w.code == "extraction_settings_changed")
+    assert {"Ann", "Acme"} <= {e.name for e in run(later.entities.list()).items}
+
+
+def test_llm_judged_contradiction_retires_an_older_fact_without_a_schema():
+    judge = Judge()
+    g = fresh_graph("tier", llm=judge, extraction="regex", contradiction="llm")
+    run(g.insert.facts({"entities": ANN_ACME_GLOBEX, "relations": [works_at("acme", 2020)]}))
+    assert judge.prompts == []
+    res = run(g.insert.facts({"relations": [works_at("globex", 2022)]}))
+    assert res.tiers["contradiction"] == "llm"
+    assert [w.code for w in res.warnings] == ["relation_superseded"]
+    assert "New fact: Ann -[WORKS_AT]-> Globex" in judge.prompts[0]
+    assert "1. Ann -[WORKS_AT]-> Acme" in judge.prompts[0]
+    assert [r.id for r in run(g.relations.list(from_entity="person:ann")).items] == [GLOBEX]
+    old = run(g.relations.versions(ACME))[-1]
+    assert (old.is_current, old.invalidated_by, old.invalidated_at) == (False, GLOBEX, utc(2022))
+    assert old.invalidated_reason == "judge"
+    past = run(g.retrieve("Ann", as_of="2021-06-01"))
+    assert [r.id for r in past.subgraph.relations] == [ACME]
 
 
 def test_llm_judge_excludes_unchanged_relations_in_a_mixed_batch():

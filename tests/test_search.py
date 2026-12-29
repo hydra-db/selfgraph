@@ -2,9 +2,9 @@ import json
 from pathlib import Path
 
 import pytest
-from helpers import fresh_graph, run
+from helpers import fresh_graph, json_file, kuzu_main, mcp_session, run
 
-from selfgraph import ValidationError, retrieval
+from selfgraph import ValidationError, ids, retrieval
 
 SIGNATURE = {"signature": "def chargeCard(card)", "path": "billing/cards.py"}
 CODE = [
@@ -46,6 +46,26 @@ def test_search_folds_accents_and_finds_cjk_words():
     run(g.insert.text("Мой дом.", source_id="ru", facts=none))
     assert [h.kind for h in run(g.search("мой")).hits] == ["passage"]
     assert run(g.search("мои")).hits == []
+
+
+def test_search_and_retrieve_find_a_one_character_cjk_query():
+    g = fresh_graph("search")
+    run(g.insert.text("猫が好きです。", source_id="note", facts={"entities": [{"type": "Person", "name": "Taro"}]}))
+    assert [(h.kind, h.matched) for h in run(g.search("猫")).hits] == [("passage", ["猫"])]
+    assert "猫が好きです。" in run(g.retrieve("猫")).context
+
+
+def test_a_one_character_query_counts_every_use_alike():
+    for query, texts in (
+        ("猫", ["猫 猫咪", "猫咪 猫咪"]),
+        ("カ", ["カタカナ", "ｶﾀｶﾅ"]),
+        ("人", ["人。人工のもの", "人。大工のもの"]),
+    ):
+        g = fresh_graph("search-lone")
+        for i, text in enumerate(texts):
+            run(g.insert.text(text, source_id=f"s{i}", facts={"entities": [], "relations": []}))
+        scores = [h.score for h in run(g.search(query, kinds=("passage",))).hits]
+        assert len(scores) == 2 and scores[0] == scores[1] > 0, query
 
 
 def test_check_answerable_keeps_question_words_inside_words_and_covers_lone_characters():
@@ -107,6 +127,17 @@ def test_check_answerable_needs_lone_kanji_and_korean_syllables_to_stand_alone()
     )
 
 
+def test_search_types_include_schema_subtypes():
+    schema = {"entities": [{"name": "Person"}, {"name": "Manager", "parent": "Person"}, {"name": "Place"}]}
+    g = fresh_graph("search", schema=schema)
+    run(g.insert.facts({"entities": [{"type": t, "name": f"Ann {t}"} for t in ("Person", "Manager", "Place")]}))
+    for types, expected in (
+        (["person"], ["manager:ann-manager", "person:ann-person"]),
+        (["Manager"], ["manager:ann-manager"]),
+    ):
+        assert sorted(h.id for h in run(g.search("ann", types=types)).hits) == expected
+
+
 def test_search_reranks_the_hits_on_one_scale():
     g = code_graph(reranker=Reranker())
     custom = run(g.search("charge card"))
@@ -118,6 +149,56 @@ def test_search_reranks_the_hits_on_one_scale():
     assert {h.id: h.score for h in lexical.hits} != {h.id: h.score for h in off.hits}
 
 
+def test_explain_splits_each_score_into_its_parts(tmp_path, capsys):
+    g = code_graph()
+    run(g.insert.text("Ann pays with the charge card on Monday.", source_id="long"))
+    found = run(g.search("charge card", explain=True)).hits
+    assert {h.kind for h in found} == {"entity", "passage"}
+    for h in found:
+        p = h.parts
+        assert (p.embedding, p.rerank) == (None, None)
+        assert round(p.words + p.substring + p.phrase, 6) == round(h.score, 6)
+    assert any(h.parts.substring for h in found if h.kind == "entity")
+    assert any(h.parts.phrase for h in found if h.kind == "passage")
+    seeds = run(g.retrieve("charge card", explain=True)).seeds
+    assert [s.parts for s in seeds] == [h.parts for h in found if h.kind == "entity"][: len(seeds)]
+    ranked = run(g.search("charge card", rerank="lexical", explain=True)).hits
+    assert all(h.parts.rerank == h.score for h in ranked)
+    assert "parts" not in run(g.search("charge card")).model_dump()["hits"][0]
+    assert "parts" not in run(g.retrieve("charge card")).model_dump()["seeds"][0]
+
+    assert kuzu_main(tmp_path, "insert", "facts", json_file(tmp_path, "code.json", {"entities": CODE})) == 0
+    capsys.readouterr()
+    assert kuzu_main(tmp_path, "search", "charge", "card", "--explain") == 0
+    assert all("words" in h["parts"] for h in json.loads(capsys.readouterr().out)["hits"])
+    assert kuzu_main(tmp_path, "retrieve", "charge", "card", "--explain") == 0
+    assert all("words" in s["parts"] for s in json.loads(capsys.readouterr().out)["seeds"])
+    with mcp_session("search") as srv:
+        run(srv.insert_facts({"entities": CODE}))
+        hits = run(srv.search("charge card", explain=True))["hits"]
+        seeds = run(srv.retrieve("charge card", explain=True))["seeds"]
+        plain = run(srv.retrieve("charge card"))["seeds"]
+    assert all("words" in h["parts"] for h in hits)
+    assert [set(s) for s in seeds] == [{"id", "score", "matched", "parts"}] * len(seeds)
+    assert [set(s) for s in plain] == [{"id", "score", "matched"}] * len(plain)
+
+
+def test_search_keeps_only_the_passages_and_entities_of_the_given_sources():
+    facts = {"entities": [{"type": "City", "name": "Lisbon"}]}
+    with mcp_session("search") as srv:
+        g = run(srv._graph_handle())
+        run(g.insert.text("Ann moved to Lisbon.", source_id="turn-1", facts=facts))
+        run(g.insert.text("Lisbon trams are yellow.", source_id="turn-2", facts={"entities": []}))
+        hits = run(g.search("Lisbon", source_ids=["turn-2"])).hits
+        assert [(h.kind, h.passage.source_id if h.passage else h.id) for h in hits] == [("passage", "turn-2")]
+        hits = run(g.search("Lisbon", source_ids=["turn-1"])).hits
+        assert sorted(h.passage.source_id if h.passage else h.id for h in hits) == ["city:lisbon", "turn-1"]
+        out = run(srv.search("Lisbon", source_ids=["turn-2"]))
+        assert [h["passage"]["source_id"] for h in out["hits"]] == ["turn-2"]
+    with pytest.raises(ValidationError, match="source_ids must name at least one source id"):
+        run(fresh_graph("search").search("a", source_ids=[]))
+
+
 @pytest.mark.parametrize(
     ("kwargs", "message"),
     [
@@ -126,6 +207,7 @@ def test_search_reranks_the_hits_on_one_scale():
         ({"query": "a", "kinds": ["edge"]}, "kinds must be entity or passage, got 'edge'"),
         ({"query": "a", "types": []}, "types must name at least one type"),
         ({"query": "a", "k": 0}, "k must be >= 1, got 0"),
+        ({"query": "a", "explain": 1}, "explain must be a boolean, got number"),
     ],
 )
 def test_search_validates_its_arguments(kwargs, message):
@@ -208,6 +290,27 @@ def test_a_passage_with_the_query_words_together_ranks_above_long_passages_with_
     assert PHRASE_NOTE in run(g.retrieve("where is the linear api key")).context
 
 
+def test_search_finds_an_emoji_name_and_arabic_words_with_or_without_the_article():
+    g = fresh_graph("search-script")
+    run(g.entities.create("🚀🔥", "Project"))
+    none = {"entities": [], "relations": []}
+    run(g.insert.text("مدرسة كبيرة", source_id="bare", facts=none))
+    run(g.insert.text("زرت المدرسة", source_id="article", facts=none))
+    assert [h.id for h in run(g.search("🚀🔥", kinds=("entity",))).hits] == [ids.entity_id("Project", "🚀🔥")]
+    for query in ("مدرسة", "المدرسة", "بالمدرسة"):
+        found = run(g.search(query, kinds=("passage",))).hits
+        assert sorted(h.passage.source_id for h in found) == ["article", "bare"], query
+
+
+def test_search_and_retrieve_say_a_query_of_stopwords_has_no_terms():
+    g = fresh_graph("search-terms")
+    run(g.entities.create("Ann Lee", "Person"))
+    for query in ("where is it", "what is a", "I", "?!", "."):
+        assert (run(g.search(query)).reason, run(g.retrieve(query)).reason) == ("no_terms", "no_terms"), query
+    assert run(g.search("\U0001f680")).reason == "no_matches"
+    assert (run(g.search("zebra")).reason, run(g.retrieve("zebra")).reason) == ("no_matches", "no_seeds_matched")
+
+
 def test_phrase_bonus_needs_the_words_next_to_each_other_in_one_sentence_as_written():
     g = fresh_graph("search")
     texts = {
@@ -238,8 +341,22 @@ def test_phrase_bonus_needs_the_words_next_to_each_other_in_one_sentence_as_writ
     assert [(h.passage.source_id, h.matched) for h in found] == [("soft", ["alpha", "beta"])]
 
 
+def test_a_full_passage_cache_drops_every_eighth_entry(monkeypatch):
+    monkeypatch.setattr(retrieval, "_PASSAGE_CACHE", 16)
+    cache = {}
+    for i in range(17):
+        retrieval._remember(cache, str(i), i)
+    assert list(cache.values()) == [i for i in range(17) if i not in (0, 8)]
+
+
 def test_search_and_retrieve_tokenize_each_passage_once(monkeypatch):
     g = fresh_graph("search")
+    asked = []
+
+    async def no_index(ns, words):
+        asked.append(words)
+
+    g.store.passage_index = no_index
     texts = ["Ann charges every card on Monday.", "Bob paints murals in Zurich on Fridays."]
     for i, text in enumerate(texts):
         run(g.insert.text(text, source_id=f"s{i}"))
@@ -256,8 +373,9 @@ def test_search_and_retrieve_tokenize_each_passage_once(monkeypatch):
     monkeypatch.setattr(retrieval, "_token_list", lambda text: tokenized.append(text) or real(text))
     monkeypatch.setattr(retrieval, "_collect_passages", spy)
     assert run(g.search("charge card", kinds=["passage"])) == first
+    assert asked == [["card", "charge"]] * 2
     assert "Ann charges every card" in run(g.retrieve("Ann charges card")).context
-    assert [list(c) for c in collected] == [[texts[0]]]
+    assert [[copies[0][0] for copies in c] for c in collected] == [[texts[0]]]
     assert len(cached) == len(texts)
     assert all(retrieval._passage_docs[key] is doc for key, doc in cached.items())
     assert not [t for t in tokenized if any(text in t for text in texts)]

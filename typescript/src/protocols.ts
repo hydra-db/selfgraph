@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { CypherLimits } from "./internal/cypherGuard.js";
-import type { CypherResult, Extraction, InsertWarning, JsonValue, ParsedDocument } from "./models.js";
+import type { CypherResult, CypherRow, Extraction, InsertWarning, JsonValue, ParsedDocument } from "./models.js";
 
 export type Props = Record<string, unknown>;
 
@@ -19,6 +19,14 @@ export interface MatchNodesOptions {
   skip?: number;
   limit?: number;
   id_gt?: string | null;
+}
+
+export interface StorePlan {
+  relation: boolean;
+  where: [alias: string, field: string, op: string, value: string | string[]][];
+  select: [alias: string, field: string][];
+  order_by: [alias: string, field: string, descending: boolean][];
+  limit: number;
 }
 
 export type NodeRow = readonly [id: string, props: Props];
@@ -105,6 +113,27 @@ export interface Provider extends LLMClient, Embedder {
    * @return (Promise<RerankScores>): the scores.
    */
   rerank(query: string, texts: string[]): Promise<RerankScores>;
+}
+
+/** One chunk of a store's word index: its number, id, and source version, the digests of its section with its text, of the passage as quoted, and of its text, and its token count. */
+export interface PassageRow {
+  no: number;
+  id: string;
+  version: string;
+  identity: string;
+  quoted: string;
+  body: string;
+  length: number;
+}
+
+/** The indexed chunks by number, and for each chunk holding a query stem the stem's first position, the stem, and its count. */
+export type PassageIndex = [rows: Map<number, PassageRow>, held: Map<number, Array<[number, string, number]>>];
+
+/** Where the words of a namespace's passages are read from: a store that keeps a word index, or a scan. */
+export interface PassageSource {
+  passageIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null>;
+  passageOrders(chunks: readonly number[]): Promise<Map<number, Uint32Array>>;
+  passageHolders(ns: string, names: readonly string[][], most: number): Promise<Array<Set<number>>>;
 }
 
 export interface AnswerVocabulary {
@@ -271,6 +300,14 @@ export interface GraphPrimitives {
    */
   entitiesMatching?(ns: string, keys: Iterable<string>): Promise<Props[]>;
   /**
+   * Render a resolved query plan in the store's dialect and run it, for a store that can serve graph.query.
+   *
+   * @param ns (string): the namespace.
+   * @param plan (StorePlan): the plan.
+   * @return ([string, Props, CypherRow[]]): the query, its parameters, and the rows, keyed c0, c1, ... as selected.
+   */
+  readPlan?(ns: string, plan: StorePlan): Promise<[string, Props, CypherRow[]]>;
+  /**
    * Read the entities whose names hold one of some query words, for a store that cannot list every entity.
    *
    * @param ns (string): the namespace.
@@ -288,12 +325,45 @@ export interface GraphPrimitives {
    */
   answerCandidates?(ns: string, keys: string[], every: boolean): Promise<Props[]>;
   /**
+   * Read the chunks of the source versions no newer one replaced, and where some word stems stand in them, for a store that keeps a word index.
+   *
+   * @param ns (string): the namespace.
+   * @param words (readonly string[]): the word stems.
+   * @return (PassageIndex | null): the chunks and the counts, or null when the index is missing or stale.
+   */
+  passageIndex?(ns: string, words: readonly string[]): Promise<PassageIndex | null>;
+  /**
+   * Read the stem order of some chunks, for a store that has passageIndex.
+   *
+   * @param chunks (readonly number[]): the chunk numbers, from passageIndex.
+   * @return (Map<number, Uint32Array>): each chunk's stem ids in text order, as passageWords gives them.
+   */
+  passageOrders?(chunks: readonly number[]): Promise<Map<number, Uint32Array>>;
+  /**
+   * Find the chunks that hold every word of a name, for a store that has passageIndex.
+   *
+   * @param ns (string): the namespace.
+   * @param names (readonly string[][]): each name's word stems, at least one.
+   * @param most (number): a name's chunks may be cut after one more than this.
+   * @return (Set<number>[]): the current chunk numbers per name.
+   */
+  passageHolders?(ns: string, names: readonly string[][], most: number): Promise<Array<Set<number>>>;
+  /**
    * Read the distinct entity types, current relation types, and property keys of a namespace, for a store that has answerCandidates.
    *
    * @param ns (string): the namespace.
    * @return (AnswerVocabulary): the types with their placeholder flag, the relation types, and the property keys.
    */
   answerVocabulary?(ns: string): Promise<AnswerVocabulary>;
+  /**
+   * Read the entities whose properties may hold every spelling of some list, for a store that has
+   * answerCandidates. Without it every entity is read.
+   *
+   * @param ns (string): the namespace.
+   * @param spellings (string[][]): lists of folded word starts.
+   * @return (Props[]): the entities' properties.
+   */
+  valueCandidates?(ns: string, spellings: string[][]): Promise<Props[]>;
   /**
    * List the CREATE INDEX that each display column a name lookup reads needs, for a store whose lookups scan without one.
    *

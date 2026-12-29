@@ -22,6 +22,44 @@ function facts(rows: Row[]) {
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "restated");
 
+  it("1605 brings back a fact a source states again over another source's rival", async () => {
+    const schema = { relations: [{ type: "WORKS_AT", from: { max_count: 1 } }] };
+    const g = open({ schema, contradiction: "supersede" });
+    const names = ["Globex", "Initech"];
+    const entities = [{ type: "Person", name: "Ann" }, ...names.map((name) => ({ type: "Company", name }))];
+    const stated = (company: string, stance: string, weight: number | null) => ({
+      entities,
+      relations: [
+        {
+          from_entity: "person:ann",
+          type: "WORKS_AT",
+          to_entity: `company:${company}`,
+          properties: weight === null ? {} : { weight },
+        },
+      ],
+      preferences: [
+        { subject_entity: "person:ann", stance, key: "vendor", value_entity: "company:globex", strength: weight },
+      ],
+    });
+    const seen: string[][] = [];
+    for (const [source_id, text, given] of [
+      ["hr", "list", stated("globex", "disinterest", 0.5)],
+      ["note", "v1", stated("initech", "preference", null)],
+      ["note", "v2", stated("globex", "disinterest", 0.9)],
+      ["note", "v3", stated("initech", "preference", null)],
+      ["log", "entry", stated("globex", "disinterest", null)],
+    ] as const) {
+      await g.insert.text(text, { source_id, facts: given as never, replace_source: true });
+      const relations = (await g.relations.list()).items.map((r) => r.to_entity);
+      seen.push([...relations, ...(await g.preferences.list()).items.map((p) => p.stance)]);
+    }
+    const [globex, initech] = [
+      ["company:globex", "disinterest"],
+      ["company:initech", "preference"],
+    ];
+    expect(seen).toEqual([globex, initech, globex, initech, ["company:initech", "disinterest"]]);
+  });
+
   it("1605 starts a returned fact again when its stored start is too early", async () => {
     const schema = { relations: [{ type: "CALLS", from: { max_count: 1 } }] };
     const cases: Record<string, string[]> = {

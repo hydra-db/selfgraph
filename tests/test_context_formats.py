@@ -1,10 +1,13 @@
 import json
+from datetime import datetime, timezone
 
 import pytest
 from helpers import ANN_ACME_GLOBEX, WORKS_AT_SPEC, fresh_graph, instant, kuzu_main, mcp_session, run
 
 from selfgraph import ValidationError
 from selfgraph.extraction.chunking import count_tokens
+
+PLACE = {"metadata", "start_offset", "end_offset", "score"}
 
 
 def test_context_formats_share_records_and_trust_labels():
@@ -45,7 +48,8 @@ def test_context_formats_share_records_and_trust_labels():
 
     structured = retrieve(context_format="json")
     records = json.loads(structured.context)
-    assert records == [r.model_dump() for r in structured.context_records]
+    assert records == [r.model_dump(exclude=PLACE) for r in structured.context_records]
+    assert [r.model_dump(include=PLACE) for r in structured.context_records] == [dict.fromkeys(PLACE)] * len(records)
     assert structured.context_records == prompt.context_records
     assert structured.evidence == prompt.evidence
     assert records[0] == {
@@ -132,7 +136,8 @@ def test_every_builtin_format_stays_within_the_budget():
             assert [e.n for e in result.evidence] == [r.n for r in result.context_records]
             assert result.context_records
         structured = run(graph.retrieve("who works at Acme", budget_tokens=budget, context_format="json"))
-        assert json.loads(structured.context) == [r.model_dump() for r in structured.context_records]
+        assert json.loads(structured.context) == [r.model_dump(exclude=PLACE) for r in structured.context_records]
+        assert all(r.model_dump(include=PLACE) == dict.fromkeys(PLACE) for r in structured.context_records)
 
 
 def test_best_seed_record_survives_a_tight_budget():
@@ -161,7 +166,7 @@ def test_context_format_cli_mcp_and_validation(tmp_path, capsys):
     assert kuzu_main(tmp_path, "retrieve", "unknown", "--context-format", "json", "--context-only") == 0
     assert capsys.readouterr().out.strip() == "[]"
     assert kuzu_main(tmp_path, "retrieve", "unknown", "--context-format", "xml") == 2
-    assert "context_format must be one of prompt, compact, markdown, json or a renderer" in capsys.readouterr().err
+    assert "--context-format got 'xml'; choose from prompt, compact, markdown, json" in capsys.readouterr().err
     with mcp_session("context-formats") as srv:
         assert run(srv.retrieve(query="unknown", context_format="json"))["context"] == "[]"
     graph = fresh_graph("context-format-validation")
@@ -169,6 +174,73 @@ def test_context_format_cli_mcp_and_validation(tmp_path, capsys):
         with pytest.raises(ValidationError) as exc:
             run(graph.retrieve("unknown", context_format=format))
         assert exc.value.field == "context_format"
+
+
+def test_context_records_and_evidence_carry_their_sources():
+    graph = fresh_graph("context-sources")
+    ann, globex = {"type": "Person", "name": "Ann Lee"}, {"type": "Company", "name": "Globex"}
+    facts = {
+        "entities": [ann, globex],
+        "relations": [{"from_entity": "person:ann-lee", "type": "WORKS_AT", "to_entity": "company:globex"}],
+    }
+    run(graph.insert.text("Ann Lee works at Globex.", source_id="notes/b.md", facts=facts))
+    rid = run(graph.insert.text("Ann Lee joined Globex in March.", source_id="notes/a.md", facts=facts)).relations[0].id
+    before = datetime.now(timezone.utc).isoformat()
+    run(graph.insert.text("Ann Lee left.", source_id="notes/b.md", facts={"entities": [ann]}, replace_source=True))
+
+    def sources(result):
+        return {r.id: (r.source_id, r.source_version, r.source_ids) for r in result.context_records}
+
+    now = run(graph.retrieve("Ann Lee Globex", numbered=True))
+    passages = {r.text: r for r in now.context_records if r.kind == "passage"}
+    assert {text: r.source_ids for text, r in passages.items()} == {
+        "Ann Lee joined Globex in March.": ["notes/a.md"],
+        "Ann Lee left.": ["notes/b.md"],
+    }
+    for r in passages.values():
+        assert (r.source_id, r.source_version) == (r.source_ids[0], r.id.rpartition(":chunk:")[0])
+    found = sources(now)
+    assert found[rid] == ("notes/a.md", None, ["notes/a.md"])
+    assert found["person:ann-lee"] == ("notes/a.md", None, ["notes/a.md", "notes/b.md"])
+    assert found["company:globex"] == ("notes/a.md", None, ["notes/a.md"])
+    assert [e.model_dump() for e in now.evidence] == [r.model_dump(exclude={"score"}) for r in now.context_records]
+
+    earlier = run(graph.retrieve("Ann Lee Globex", as_of=before))
+    assert sources(earlier)[rid] == ("notes/a.md", None, ["notes/a.md", "notes/b.md"])
+    structured = run(graph.retrieve("Ann Lee Globex", context_format="json"))
+    assert json.loads(structured.context) == [r.model_dump(exclude=PLACE) for r in structured.context_records]
+
+    with mcp_session("context-sources") as srv:
+        run(srv.insert_text("Ann Lee joined Globex in March.", source_id="notes/a.md"))
+        evidence = run(srv.retrieve(query="Ann Lee Globex", numbered=True))["evidence"]
+        assert {e["source_id"] for e in evidence} == {"notes/a.md"}
+        assert evidence[0]["source_version"] == evidence[0]["id"].rpartition(":chunk:")[0]
+
+
+def test_passages_carry_source_metadata_and_offsets_and_evidence_keeps_labels():
+    graph = fresh_graph("context-place")
+    facts = {
+        "entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}],
+        "relations": [{"from_entity": "person:ann", "type": "RUNS", "to_entity": "company:acme"}],
+    }
+    url = {"url": "https://example.com/1"}
+    text = "Ann runs Acme."
+    stored = run(graph.insert.text(text, source_id="note-1", metadata=url, facts=facts))
+    run(graph.relations.certify(stored.relations[0].id, by="ops"))
+    found = run(graph.retrieve("who runs Acme", numbered=True))
+    passage = next(r for r in found.context_records if r.kind == "passage")
+    assert (passage.metadata, text[passage.start_offset : passage.end_offset]) == (url, text)
+    relation = next(r for r in found.context_records if r.kind == "relation")
+    assert (relation.labels, relation.metadata, relation.start_offset) == (["certified"], None, None)
+    assert [(e.id, e.labels) for e in found.evidence] == [(r.id, r.labels) for r in found.context_records]
+    assert next(e for e in found.evidence if e.kind == "passage").metadata == url
+
+    with mcp_session("context-place") as srv:
+        run(srv.insert_text(text, source_id="note-1", metadata=url, facts=facts))
+        evidence = run(srv.retrieve(query="who runs Acme", numbered=True))["evidence"]
+    first = next(e for e in evidence if e["kind"] == "passage")
+    assert (first["metadata"], first["start_offset"], first["end_offset"]) == (url, 0, len(text))
+    assert all("labels" in e for e in evidence)
 
 
 def test_records_with_no_evidence_are_marked_unsourced():

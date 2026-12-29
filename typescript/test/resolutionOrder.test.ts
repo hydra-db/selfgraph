@@ -79,6 +79,67 @@ function suite(spec: StoreSpec) {
     expect(await clusters(g)).toEqual([["Microsft", "Micrsft"], ["Mikrosft"]]);
   });
 
+  it("reports opposite stances a bridging merge left current", async () => {
+    const left: Record<string, unknown> = {};
+    for (const contradiction of ["off", "warn", "supersede"] as const) {
+      const g = open({ resolver: "fuzzy", contradiction });
+      const companies = ["Micrsft", "Mikrosft"].map((name) => ({ type: "Company", name }));
+      await g.insert.facts({ entities: [...companies, { type: "Database", name: "HydraDB" }] });
+      await g.preferences.create("company:micrsft", "database", "database:hydradb");
+      await g.preferences.create("company:mikrosft", "database", "database:hydradb", { stance: "disinterest" });
+      const joiner = { type: "Company", name: "Microsft" };
+      const result = await g.insert.facts({ entities: [joiner] }, { source_id: "s1" });
+      expect((await g.preferences.list("company:micrsft")).items).toHaveLength(2);
+      left[contradiction] = result.warnings.filter((w) => w.code === "contradiction").map((w) => w.source_id);
+    }
+    expect(left).toEqual({ off: [], warn: ["s1"], supersede: ["s1"] });
+  });
+
+  it("warns after chained bridging merges only about preferences that are left", async () => {
+    const g = open({ resolver: "fuzzy" });
+    const companies = ["Alpha", "Bravo", "Charlie"].map((name) => ({ type: "Company", name }));
+    await g.insert.facts({ entities: [...companies, { type: "Database", name: "HydraDB" }] }, { resolver: "exact" });
+    await g.preferences.create("company:bravo", "database", "database:hydradb");
+    await g.preferences.create("company:charlie", "database", "database:hydradb", { stance: "disinterest" });
+    const entities = [
+      { type: "Company", name: "Yankee", aliases: ["Bravo", "Charlie"] },
+      { type: "Company", name: "Zulu", aliases: ["Alpha", "Bravo"] },
+    ];
+    const result = await g.insert.facts({ entities });
+    expect(result.merges.slice(2).map((m) => m.absorbed_id)).toEqual(["company:charlie", "company:bravo"]);
+    const [first, second] = result.preferences.map((p) => p.id);
+    const left = (await g.preferences.list("company:alpha")).items.map((p) => p.id);
+    expect(left.sort()).toEqual([first, second].sort());
+    expect(result.warnings.filter((w) => w.code === "contradiction").map((w) => w.message)).toEqual([
+      `preference ${second} contradicts current preference ${first}, its opposite stance on the same value`,
+    ]);
+  });
+
+  it("folds more legal forms and inner apostrophes into one id", () => {
+    for (const name of [
+      "Acme SAS",
+      "Acme Pty Ltd",
+      "Acme KK",
+      "Acme B.V.",
+      "Acme AB",
+      "Acme Oy",
+      "Acme S.R.L.",
+      "Acme SpA",
+    ]) {
+      expect(entityId("Company", name)).toBe("company:acme");
+    }
+    expect(entityId("Company", "Acme Pvt. Ltd.")).toBe("company:acme");
+    for (const name of ["Acme S.p.A.", "Acme S.P.A.", "Acme SpA."]) {
+      expect(entityId("Company", name)).toBe("company:acme");
+    }
+    for (const name of ["Day Spa", "DAY SPA", "day spa"]) expect(entityId("Company", name)).toBe("company:day-spa");
+    expect(entityId("Company", "ACME SPA")).toBe("company:acme-spa");
+    expect(entityId("Person", "Acme SAS")).toBe("person:acme-sas");
+    expect(new Set(["O'Reilly", "OReilly", "O\u{2019}Reilly"].map((n) => entityId("Person", n)))).toEqual(
+      new Set(["person:oreilly"]),
+    );
+  });
+
   it("931: the dotted suffix scan is linear in the dotted run", () => {
     /** A new length on each run, so a retry cannot read the id that the cache kept from a failed run. */
     const n = 100000 + dottedRuns++;

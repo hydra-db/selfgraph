@@ -5,9 +5,9 @@ import { join } from "node:path";
 
 import { beforeAll, describe, expect, it } from "vitest";
 
-import type { SelfGraph, SyncResult } from "../src/index.js";
+import type { JsonObject, SelfGraph, SyncResult } from "../src/index.js";
 import { ValidationError } from "../src/index.js";
-import { hookBlock } from "../src/install.js";
+import { hookLine } from "../src/install.js";
 import {
   buildCli,
   cannedLlm,
@@ -63,7 +63,7 @@ function repo(): [string, string, string] {
  * @return (SelfGraph): the same graph.
  */
 async function index(g: SelfGraph, text = V2, path = "stats.py", declarations = true): Promise<SelfGraph> {
-  const entities: Array<{ id: string; type: string; name: string; properties: Record<string, unknown> }> = [
+  const entities: Array<{ id: string; type: string; name: string; properties: JsonObject }> = [
     { id: `file:${path}`, type: "File", name: path, properties: { path, digest: "d" } },
   ];
   for (const [name, line, end] of declarations
@@ -346,11 +346,13 @@ describe("code commits from the CLI and the hook", () => {
   });
 
   it("records commits after indexing when asked", () => {
-    expect(hookBlock(["selfgraph"], {}, ["src", "a b"], "", true).split("\n")[1]).toBe(
-      "(selfgraph code index src 'a b' && selfgraph code commits src 'a b') </dev/null " +
-        '>"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 &',
+    expect(hookLine(["selfgraph"], {}, ["src", "a b"], "/repo", "", true)).toBe(
+      'if [ "$(git rev-parse --show-toplevel)" = /repo ]; then ' +
+        'selfgraph_log="$(git rev-parse --git-dir)/selfgraph-hook.log"; rm -f "$selfgraph_log" || :; ' +
+        "( (selfgraph code index src 'a b' && selfgraph code commits src 'a b' " +
+        '&& echo "exit 0" || echo "exit $?") & ) </dev/null >"$selfgraph_log" 2>&1 || :; fi\n',
     );
-    expect(hookBlock(["selfgraph"], {}, [], "")).not.toContain("code commits");
+    expect(hookLine(["selfgraph"], {}, [], "/repo", "")).not.toContain("code commits");
   });
 });
 

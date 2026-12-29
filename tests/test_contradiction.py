@@ -6,6 +6,7 @@ from helpers import (
     ANN_ACME_GLOBEX,
     as_read,
     cli,
+    employment_graph,
     fresh_graph,
     mcp_session,
     new_graph,
@@ -173,7 +174,7 @@ def test_decision_steps_may_name_a_retired_relation():
     assert [(s.relation_id, s.to_entity) for s in dec.steps] == [(ACME, "company:acme")]
     created = run(g.decisions.create("Left Acme", steps=[ACME, GLOBEX], actor_entity="person:ann"))
     assert [s.relation_id for s in created.steps] == [ACME, GLOBEX]
-    with pytest.raises(ValidationError, match="decision step references unknown relation 'relation:ghost'"):
+    with pytest.raises(ValidationError, match=r"^unknown references \(decisions\[0\]\.steps\[0\]='relation:ghost'\)"):
         run(g.insert.facts({"decisions": [{**decision, "steps": ["relation:ghost"]}]}))
     with pytest.raises(ValidationError, match="decision step references unknown relation 'relation:ghost'"):
         run(g.decisions.create("Joined Acme", steps=["relation:ghost"], actor_entity="person:ann"))
@@ -349,6 +350,7 @@ def test_withdrawn_relations_do_not_trigger_supersede_or_lose_invalidation():
         )
     )
     run(g.insert.text("nothing happened.", source_id="src-withdrawn", replace_source=True))
+    run(g.entities.update(ann_smith, aliases=["Annie"]))
     insert(
         g,
         {"from_entity": ann_smith, "type": "WORKS_AT", "to_entity": "company:globex", "event_time": utc(2024)},
@@ -823,3 +825,56 @@ def test_removed_source_restores_the_displaced_relation_after_the_removed_one_en
     assert [n.entity.id for n in employers.neighbors] == ["company:globex"]
     [ended] = run(g.relations.versions(GLOBEX))
     assert run(g.relations.get(ACME)).event_time == ended.invalidated_at
+
+
+@pytest.mark.parametrize(
+    ("years", "removals", "employers"),
+    [
+        (
+            {"Globex": 2015, "Acme": 2021, "Initech": 2023},
+            [["Acme", "Initech"]],
+            {utc(2022, 6): "acme", None: "globex"},
+        ),
+        (
+            {"Acme": 2017, "Globex": 2019, "Initech": 2020},
+            [["Globex"], ["Initech"]],
+            {utc(2019, 6): "globex", utc(2021, 6): "initech", None: "acme"},
+        ),
+    ],
+    ids=["together", "one_by_one"],
+)
+def test_removed_sources_restore_the_displaced_relation_after_every_removed_one_ends(years, removals, employers):
+    g = fresh_graph("contra", schema=SPEC, contradiction="supersede", extractor=_EmployerLines())
+    files = {}
+    for company, year in years.items():
+        files[f"{company.lower()}.md"] = _employer(company, year)
+        run(g.insert.sync(dict(files)))
+    for gone in removals:
+        for company in gone:
+            del files[f"{company.lower()}.md"]
+        run(g.insert.sync(dict(files), remove_missing=True))
+    for when, company in employers.items():
+        found = run(g.neighbors("person:ann", types=["WORKS_AT"], direction="out", as_of=when))
+        assert [n.entity.id for n in found.neighbors] == [f"company:{company}"]
+
+
+def test_versions_say_why_a_version_ended():
+    g = employment_graph("ended_reason", contradiction="supersede")
+    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2000-01-01"))
+    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time="2001-01-01"))
+    knows = run(g.relations.create("person:ann", "KNOWS", "company:acme"))
+    run(g.relations.end(knows.id))
+    run(
+        g.insert.facts(
+            {"relations": [{"from_entity": "person:ann", "type": "ADVISES", "to_entity": "company:globex"}]},
+            source_id="crm",
+        )
+    )
+    run(g.sources.retire("crm"))
+    advises = ids.relation_id("person:ann", "ADVISES", "company:globex")
+    reasons = {
+        rid: run(g.relations.versions(rid))[0].invalidated_reason for rid in (acme.id, globex.id, knows.id, advises)
+    }
+    assert reasons == {acme.id: "superseded", globex.id: None, knows.id: "ended", advises: "source"}
+    listed = run(g.relations.list(as_of="2100-01-01", include_invalidated=True)).items
+    assert {r.id: r.invalidated_reason for r in listed} == reasons

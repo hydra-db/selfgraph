@@ -54,7 +54,11 @@ _WORDS = [
     "nightly",
     "signs",
     "reports",
+    "manager",
+    "company",
+    "analysis",
 ]
+_VALUES = ["Café manager, companies", "won't report", "zorp\nanalyses 2021", 'York "signs" nightly', "３ funds"]
 _TEXTS = ["Backups run nightly at Acme.", "Ann Lee signs the reports.", "Bob funds the Café Noir."]
 _SCHEMA = Schema.model_validate(
     {
@@ -76,7 +80,7 @@ def fill_graph(rng, open_graph):
         if rng.random() < 0.3:
             ent["aliases"] = rng.sample(_NAMES, rng.randint(1, 2))
         if rng.random() < 0.3:
-            ent["properties"] = {rng.choice(["salary", "founded_year", "headcount"]): 1}
+            ent["properties"] = {rng.choice(["salary", "founded_year", "headcount"]): rng.choice([1, *_VALUES])}
         ents.append(ent)
     run(g.insert.facts({"entities": ents}))
     ids = [e.id for e in run(g.entities.list(limit=1000)).items]

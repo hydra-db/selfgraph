@@ -41,6 +41,25 @@ it("lowercases ids and numbers names that collide by case", async () => {
   expect(twin.declarations.map((d) => d.id)).toEqual(["function:m.py:go", "function:m.py:go#2", "function:m.py:go#3"]);
 });
 
+it("passes the number of a file told apart by case to its declarations and call sites", async () => {
+  const out = await project(
+    ["python", "Util.py", "def run(): pass\n"],
+    ["python", "util.py", "def run(): pass\nrun()\n"],
+  );
+  expect(out.files.map((f) => f.id)).toEqual(["file:util.py", "file:util.py#2"]);
+  expect(out.files.flatMap((f) => f.declarations.map((d) => d.id))).toEqual([
+    "function:util.py:run",
+    "function:util.py#2:run",
+  ]);
+  expect(out.files[1]!.calls.map((c) => c.id)).toEqual(["callsite:util.py#2:run"]);
+  const long = "d/".repeat(600);
+  const deep = await project(
+    ["python", `${long}Util.py`, "def run(): pass\n"],
+    ["python", `${long}util.py`, "def run(): pass\n"],
+  );
+  expect(new Set(deep.files.flatMap((f) => f.declarations.map((d) => d.id))).size).toBe(2);
+});
+
 it("shortens ids over the size limit and ends them in a digest of the whole", async () => {
   const path = `${"\u00e9".repeat(600)}.py`;
   const model = (await project(["python", path, "def f(): pass\n"])).files[0]!;
@@ -68,6 +87,21 @@ it("scopes module ids by language, with TypeScript sharing JavaScript modules", 
     name: "lib",
     properties: { language: "javascript", relative: false },
   });
+});
+
+it("deduplicates call sites and keeps line or lines on relations", async () => {
+  const text = "import os\nimport os\nclass K:\n    def m(self):\n        go()\n        go(); go()\ngo()\n";
+  const facts = fileFacts((await project(["python", "m.py", text])).files[0]!, []);
+  expect(facts.entities.filter((e) => e.type === "CallSite").map((e) => e.id)).toEqual(["callsite:m.py:go"]);
+  expect(relations(facts)).toEqual([
+    ["file:m.py", "CONTAINS", "class:m.py:k", { line: 3 }],
+    ["class:m.py:k", "CONTAINS", "method:m.py:k.m", { line: 4 }],
+    ["file:m.py", "USES_MODULE", "module:python:os", { lines: [1, 2] }],
+    ["method:m.py:k.m", "CALL_SITE", "callsite:m.py:go", { lines: [5, 6], unresolved: 3 }],
+    ["file:m.py", "CALL_SITE", "callsite:m.py:go", { lines: [7], unresolved: 1 }],
+  ]);
+  expect(facts.relations[3]!.evidence).toHaveLength(3);
+  expect(facts.entities[2]!.aliases).toEqual(["m"]);
 });
 
 it("quotes evidence that slices back out of the file text", async () => {

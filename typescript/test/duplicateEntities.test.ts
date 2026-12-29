@@ -130,6 +130,45 @@ async function groups(g: SelfGraph, options: DuplicateEntitiesOptions = {}): Pro
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "dupes");
 
+  it("keeps names ending in different capitals apart", async () => {
+    const g = open({ resolver: "exact" });
+    const teams: EntityInput[] = [
+      ..."ABCDE".split("").map((c) => ({ type: "Team", name: `Team${c}` })),
+      { type: "Team", name: "Team B" },
+      { type: "Team", name: "Server 1" },
+      { type: "Team", name: "Server 2" },
+      { type: "Team", name: "Lovelace" },
+      { type: "Team", name: "Lovelase" },
+      { type: "Team", name: "Widget" },
+      { type: "Team", name: "Widgets" },
+      { id: "team:acme-dot", type: "Team", name: "Acme Corp." },
+      { type: "Team", name: "Acme Corp" },
+      { id: "team:initech-caps", type: "Team", name: "INITECH" },
+      { type: "Team", name: "Initech" },
+    ];
+    await g.insert.facts({ entities: teams });
+    expect(await groups(g)).toEqual([
+      [["team:acme-corp", "team:acme-dot"], "similarity", 0.98],
+      [["team:widget", "team:widgets"], "similarity", 0.9714],
+      [["team:team-b", "team:teamb"], "similarity", 0.9667],
+      [["team:initech", "team:initech-caps"], "alias", 0.95],
+      [["team:lovelace", "team:lovelase"], "similarity", 0.95],
+    ]);
+  });
+
+  it("pairs names that derive one id at any threshold", async () => {
+    const g = open({ resolver: "exact" });
+    await g.insert.facts({
+      entities: [
+        { id: "company:a1", type: "Company", name: "Acme Corp" },
+        { id: "company:a2", type: "Company", name: "Acme Corporation" },
+        { id: "company:b1", type: "Company", name: "Bolt SAS", external_ids: { crm: "1" } },
+        { id: "company:b2", type: "Company", name: "Bolt", external_ids: { crm: "2" } },
+      ],
+    });
+    expect(await groups(g, { threshold: 1 })).toEqual([[["company:a1", "company:a2"], "alias", 0.95]]);
+  });
+
   it("refuses a similarity pass over max_comparisons", async () => {
     const g = open({ resolver: "exact" });
     await g.insert.facts(FACTS, { placeholders: true });
@@ -215,17 +254,15 @@ function suite(spec: StoreSpec) {
     expect(await groups(g)).toEqual([]);
   });
 
-  it.each([
-    [{ threshold: 0 }, undefined],
-    [{ threshold: 1.5 }, undefined],
-    [{ threshold: true as unknown as number }, undefined],
-    [{ limit: 0 }, "limit"],
-  ])("rejects %j", async (options, field) => {
-    const err = await open()
-      .maintenance.duplicateEntities(options)
-      .catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(ValidationError);
-    expect((err as { field?: string }).field).toBe(field);
+  it("names the option it rejects", async () => {
+    const rejected = [{ threshold: 0 }, { threshold: 1.5 }, { threshold: true as unknown as number }, { limit: 0 }];
+    for (const options of rejected) {
+      const err = await open()
+        .maintenance.duplicateEntities(options)
+        .catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(ValidationError);
+      expect((err as { field?: string }).field).toBe(Object.keys(options)[0]);
+    }
   });
 }
 
@@ -247,7 +284,10 @@ it("lists duplicate entities from the CLI", () => {
   });
   expect(insert.code).toBe(0);
   const args = ["maintenance", "duplicate-entities", "--type", "person", "--threshold", "1", "--limit", "5"];
-  expect(runCli([...kuzu, ...args], { env }).out).toEqual([{ entities: ADA, reason: "external_id", confidence: 1 }]);
+  expect(runCli([...kuzu, ...args], { env }).out).toEqual({
+    items: [{ entities: ADA, reason: "external_id", confidence: 1 }],
+    next_cursor: null,
+  });
   const bounded = runCli([...kuzu, "maintenance", "duplicate-entities", "--max-comparisons", "10"], { env });
   expect(bounded.code).not.toBe(0);
   expect(bounded.err).toContain("scan_too_large");

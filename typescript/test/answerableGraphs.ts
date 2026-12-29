@@ -48,6 +48,8 @@ function sample<T>(rand: () => number, items: readonly T[], n: number): T[] {
   return Array.from({ length: Math.min(n, pool.length) }, () => pool.splice(Math.floor(rand() * pool.length), 1)[0]!);
 }
 
+const VALUES = ["Café manager, companies", "won't report", "zorp\nanalyses 2021", 'York "signs" nightly', "３ funds"];
+
 /**
  * Fill a random graph for checkAnswerable comparisons: names, aliases, properties, placeholders, a hub, passages.
  *
@@ -65,7 +67,7 @@ export async function fillGraph(
     name: rand() < 0.3 ? `${pick(NAMES)} ${i}` : pick(NAMES),
     type: pick(TYPES),
     ...(rand() < 0.3 ? { aliases: sample(rand, NAMES, 1 + Math.floor(rand() * 2)) } : {}),
-    ...(rand() < 0.3 ? { properties: { [pick(["salary", "founded_year", "headcount"])]: 1 } } : {}),
+    ...(rand() < 0.3 ? { properties: { [pick(["salary", "founded_year", "headcount"])]: pick([1, ...VALUES]) } } : {}),
   }));
   await g.insert.facts({ entities });
   const ids = (await g.entities.list({ limit: 1000 })).items.map((e) => e.id);

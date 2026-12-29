@@ -21,11 +21,13 @@ export type DeclarationSpec =
       field?: string;
       kinds?: Record<string, string>;
       requires?: string;
+      within?: string[];
       tokens?: Record<string, string>;
       name?: string;
       head?: HeadRule;
       prefix?: string;
       rest?: boolean;
+      patterns?: string[];
     };
 
 export interface CallSpec {
@@ -34,6 +36,7 @@ export interface CallSpec {
   field?: string;
   types?: string[];
   capitalized?: boolean;
+  element?: boolean;
   until?: string;
   prefix?: string[];
 }
@@ -78,6 +81,7 @@ export interface ModuleSpec {
 
 export interface ResolveSpec {
   queries?: string[];
+  possible?: string[];
   self?: string[];
   super?: string[];
   split?: string;
@@ -97,6 +101,7 @@ export interface ResolveSpec {
   suffixes?: string;
   builtins?: string[];
   package_vars?: boolean;
+  structural?: { basic: string; systems: string; machines: string };
   traits?: boolean;
   shadows?: boolean;
   overloads?: boolean;
@@ -106,17 +111,30 @@ export interface ResolveSpec {
   linearized?: boolean;
 }
 
+export interface ExportRule {
+  entry?: string;
+  names?: string;
+  upper?: boolean;
+  needs?: string;
+  hides?: string;
+  local?: string;
+  list?: string;
+  statements?: boolean;
+}
+
 export interface LanguageSpec {
   id: string;
   name: string;
   extensions: string[];
   headers?: { from: string; extensions: string[]; syntax: string };
   macros?: string[];
+  closers?: string[];
   preprocessor?: boolean;
   branches?: boolean;
   grammar: GrammarSpec | null;
   tables?: string;
   modules?: string;
+  exports?: ExportRule;
   declarations?: Record<string, DeclarationSpec>;
   elixir?: { modules: string[]; functions: string[] };
   calls?: Record<string, CallSpec | null>;
@@ -140,12 +158,16 @@ export interface LanguageData {
     slash: string[];
     prefixes: Record<string, string>;
   };
+  tests: { path: string; names: Record<string, string> };
   languages: LanguageSpec[];
 }
 
 export const DATA = data as unknown as LanguageData;
 export const LANGUAGES: ReadonlyMap<string, LanguageSpec> = new Map(DATA.languages.map((lang) => [lang.id, lang]));
 const OWNERS = new Set(DATA.method_owners.map((kind) => DATA.types[kind]));
+const CONSTRUCTED = new Set([DATA.types.class, DATA.types.struct]);
+const TEST_PATH = new RegExp(DATA.tests.path);
+const TEST_NAMES = new Map(Object.entries(DATA.tests.names).map(([language, name]) => [language, new RegExp(name)]));
 const BY_EXTENSION = new Map(DATA.languages.flatMap((lang) => lang.extensions.map((ext) => [ext, lang] as const)));
 
 /**
@@ -187,4 +209,35 @@ export function constructs(owner: Entity, member: Entity): boolean {
     (rules.initializers ?? []).includes(name) ||
     (rules.named_initializers === true && name === owner.name.slice(owner.name.lastIndexOf(".") + 1))
   );
+}
+
+/**
+ * Tell whether a type without a constructor of its own is constructed through its base's.
+ *
+ * @param sub (Entity): the type that extends the base.
+ * @param base (Entity): the type it extends.
+ * @return (boolean): true when both are classes or structs of a language whose constructors the index knows.
+ */
+export function inherits(sub: Entity, base: Entity): boolean {
+  const language = sub.properties.language;
+  if (!CONSTRUCTED.has(sub.type) || !CONSTRUCTED.has(base.type) || typeof language !== "string") return false;
+  if (!LANGUAGES.has(language)) return false;
+  const rules = tables(language).resolve ?? {};
+  return rules.initializers !== undefined || rules.named_initializers === true;
+}
+
+type Check = (from: Entity, to: Entity) => boolean;
+export type Bridge = [holds: string, constructs: Check, extend: string, inherits: Check];
+export const CONSTRUCTION: Bridge = ["CONTAINS", constructs, "EXTENDS", inherits];
+
+/**
+ * Tell whether an indexed entity is test code, by its file's path or its language's test module names.
+ *
+ * @param entity (Entity): a file or declaration.
+ * @return (boolean): true when it is in a test file or a test module.
+ */
+export function inTests(entity: Entity): boolean {
+  const { path, language } = entity.properties;
+  if (typeof path !== "string") return false;
+  return TEST_PATH.test(path) || (TEST_NAMES.get(language as string)?.test(entity.name) ?? false);
 }

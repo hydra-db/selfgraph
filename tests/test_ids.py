@@ -300,8 +300,32 @@ def test_combining_marks_follow_one_pinned_table():
     assert {cp for cp in range(sys.maxunicode + 1) if ids._is_mark(chr(cp))} == marks
 
 
+def test_format_characters_inside_a_name_do_not_split_it():
+    names = ["Ac\u200bme", "Ac\u200dme", "Ac\u00adme", "Ac\u2060me", "Ac\ufeffme", "\ufeffAcme", "Acme\u200f"]
+    names += ["Ac\u180bme", "Acme\u180f"]
+    names += ["Ac\u034fme", "Ac\u115fme", "Acme\u1160", "Acme\u17b4", "Acme\u3164", "Acme\uffa0"]
+    assert [ids.entity_id("Person", name) for name in names] == ["person:acme"] * len(names)
+    assert ids.entity_id("Company", "Acme\u200b Inc\u00ad.") == "company:acme"
+    assert ids.entity_id("Person", "Jane\u200b Doe") == "person:jane-doe"
+    assert ids.entity_id("Comp\u200bany\u3164", "Acme Inc") == "company:acme"
+
+
+def test_a_tatweel_does_not_split_a_name():
+    assert ids.entity_id("Person", "محـمد") == ids.entity_id("Person", "محمد") == "person:محمد"
+    assert ids.entity_id("Person", "\u0640") == "person:\u0640"
+
+
+def test_a_space_between_han_or_kana_does_not_split_a_name():
+    assert {ids.entity_id("Person", name) for name in ("山田太郎", "山田 太郎", "山田\u3000太郎")} == {
+        "person:山田太郎"
+    }
+    assert ids.entity_id("Person", "ﾔﾏﾀﾞ ﾀﾛｳ") == "person:ヤマダタロウ"
+    assert ids.entity_id("Person", "김 철수") == "person:김-철수"
+    assert ids.entity_id("Person", "Li 山田") == "person:li-山田"
+
+
 def test_a_name_made_only_of_format_characters_is_empty():
-    for name in ("\u200b", "\u2060", "\ufeff", " \u200b ", "\u200b\u2060", "\u00ad", "\u180b"):
+    for name in ("\u200b", "\u2060", "\ufeff", " \u200b ", "\u200b\u2060", "\u00ad", "\u180b", "\u3164"):
         with pytest.raises(ValidationError, match="entity name cannot be empty"):
             ids.entity_id("Person", name)
 
@@ -312,7 +336,7 @@ def test_format_characters_follow_one_pinned_table():
     if unicodedata.unidata_version != "15.0.0":
         pytest.skip("the table is checked against the Unicode 15.0 data of Python 3.12")
     formats = {cp for cp in range(sys.maxunicode + 1) if unicodedata.category(chr(cp)) == "Cf"}
-    formats |= set(range(0x180B, 0x1810))
+    formats |= {0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, *range(0x180B, 0x1810), 0x3164, 0xFFA0}
     assert {cp for cp in range(sys.maxunicode + 1) if ids._FORMAT.match(chr(cp))} == formats
 
 

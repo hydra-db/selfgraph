@@ -1,6 +1,6 @@
 from collections.abc import Mapping
 from contextlib import AbstractAsyncContextManager
-from typing import Protocol, TypeVar, runtime_checkable
+from typing import NamedTuple, Protocol, TypeVar, runtime_checkable
 
 from .models import CypherResult, Extraction, JsonValue, ParsedDocument
 
@@ -11,6 +11,7 @@ __all__ = [
     "Reranker",
     "GraphStore",
     "GraphPrimitives",
+    "StorePlan",
     "Provider",
     "EmbeddingVectors",
     "RerankScores",
@@ -20,6 +21,14 @@ EmbeddingVectors = list[list[float]]
 RerankScores = list[float]
 
 T = TypeVar("T")
+
+
+class StorePlan(NamedTuple):
+    relation: bool
+    where: list[tuple[str, str, str, str | list[str]]]
+    select: list[tuple[str, str]]
+    order_by: list[tuple[str, str, bool]]
+    limit: int
 
 
 @runtime_checkable
@@ -139,7 +148,6 @@ class GraphPrimitives(Protocol):
         *,
         equals: dict | None = None,
         any_of: dict | None = None,
-        order_by: str = "id",
         skip: int = 0,
         limit: int = 1000,
         id_gt: str | None = None,
@@ -213,7 +221,6 @@ class GraphPrimitives(Protocol):
         to_in: list[str] | None = None,
         current_only: bool = False,
         equals: dict | None = None,
-        order_by: str = "id",
         skip: int = 0,
         limit: int = 1000,
         id_gt: str | None = None,
@@ -235,8 +242,6 @@ class GraphPrimitives(Protocol):
         edge_type: str,
         child_label: str,
         /,
-        *,
-        order_by: str | None = None,
     ) -> list[dict]:
         """Read the nodes one parent points to along one edge type."""
         ...

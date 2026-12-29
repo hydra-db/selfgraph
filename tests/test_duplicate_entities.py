@@ -118,12 +118,24 @@ def test_duplicate_entities_keeps_names_ending_in_different_capitals_apart():
     ]
     run(g.insert.facts({"entities": teams}))
     assert _groups(g) == [
-        (["team:acme-corp", "team:acme-dot"], "similarity", 1.0),
+        (["team:acme-corp", "team:acme-dot"], "similarity", 0.98),
         (["team:widget", "team:widgets"], "similarity", 0.9714),
         (["team:team-b", "team:teamb"], "similarity", 0.9667),
         (["team:initech", "team:initech-caps"], "alias", 0.95),
         (["team:lovelace", "team:lovelase"], "similarity", 0.95),
     ]
+
+
+def test_duplicate_entities_pairs_names_that_derive_one_id_at_any_threshold():
+    g = fresh_graph("dupes", resolver="exact")
+    companies = [
+        {"id": "company:a1", "type": "Company", "name": "Acme Corp"},
+        {"id": "company:a2", "type": "Company", "name": "Acme Corporation"},
+        {"id": "company:b1", "type": "Company", "name": "Bolt SAS", "external_ids": {"crm": "1"}},
+        {"id": "company:b2", "type": "Company", "name": "Bolt", "external_ids": {"crm": "2"}},
+    ]
+    run(g.insert.facts({"entities": companies}))
+    assert _groups(g, threshold=1.0) == [(["company:a1", "company:a2"], "alias", 0.95)]
 
 
 def test_duplicate_entities_follows_schema_type_compatibility_and_feeds_merge():
@@ -145,9 +157,9 @@ def test_duplicate_entities_follows_schema_type_compatibility_and_feeds_merge():
 @pytest.mark.parametrize(
     "kwargs, field",
     [
-        ({"threshold": 0}, None),
-        ({"threshold": 1.5}, None),
-        ({"threshold": True}, None),
+        ({"threshold": 0}, "threshold"),
+        ({"threshold": 1.5}, "threshold"),
+        ({"threshold": True}, "threshold"),
         ({"limit": 0}, "limit"),
         ({"max_comparisons": 0}, "max_comparisons"),
         ({"max_comparisons": 1.5}, "max_comparisons"),
@@ -265,25 +277,41 @@ def test_a_cancelled_duplicate_scan_stops_and_the_next_call_does_not_wait(monkey
 
 
 def test_overlapping_duplicate_scans_share_two_scoring_threads(monkeypatch):
-    scored = _slow_scores(monkeypatch)
     g = fresh_graph("dupes_slots", resolver="exact")
     run(g.insert.facts({"entities": ANAGRAMS}))
+    scored = []
+    two_scoring, third_refused, resume = threading.Event(), threading.Event(), threading.Event()
+    acquire = resolution._SCAN_SLOTS.acquire
+
+    def held(self, candidate, ent):
+        scored.append(threading.get_ident())
+        if len(set(scored)) == 2:
+            two_scoring.set()
+        resume.wait(60)
+
+    def watched(blocking=True):
+        got = acquire(blocking=blocking)
+        if not got:
+            third_refused.set()
+        return got
+
+    monkeypatch.setattr(DefaultResolver, "score", held)
+    monkeypatch.setattr(resolution._SCAN_SLOTS, "acquire", watched)
 
     async def overlap():
         scans = [asyncio.create_task(g.maintenance.duplicate_entities()) for _ in range(3)]
-        await asyncio.sleep(0.5)
-        running = set(scored)
-        for scan in scans:
-            scan.cancel()
-        await asyncio.gather(*scans, return_exceptions=True)
-        started = time.monotonic()
-        assert await g.maintenance.duplicate_entities(type="Place") == []
-        return running, set(scored), time.monotonic() - started
+        try:
+            assert await asyncio.to_thread(third_refused.wait, 30)
+            assert await asyncio.to_thread(two_scoring.wait, 30)
+            for scan in scans:
+                scan.cancel()
+            await asyncio.gather(*scans, return_exceptions=True)
+        finally:
+            resume.set()
+        return await asyncio.wait_for(g.maintenance.duplicate_entities(type="Place"), 30)
 
-    running, every, waited = run(overlap())
-    assert len(running) == 2
-    assert every == running
-    assert waited < 1
+    assert run(overlap()) == []
+    assert len(scored) == len(set(scored)) == 2
 
 
 def test_a_running_duplicate_scan_does_not_hold_the_process_open(tmp_path):
@@ -319,7 +347,7 @@ def test_a_running_duplicate_scan_does_not_hold_the_process_open(tmp_path):
 def test_cli_duplicate_entities(capsys):
     g = _graph()
     out = cli(g, ["maintenance", "duplicate-entities", "--type", "person", "--threshold", "1", "--limit", "5"], capsys)
-    assert out == [{"entities": ADA, "reason": "external_id", "confidence": 1.0}]
+    assert out == {"items": [{"entities": ADA, "reason": "external_id", "confidence": 1.0}], "next_cursor": None}
     with pytest.raises(ValidationError) as exc:
         cli(g, ["maintenance", "duplicate-entities", "--max-comparisons", "10"], capsys)
     assert exc.value.code == "scan_too_large"

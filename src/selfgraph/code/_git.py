@@ -8,11 +8,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from functools import partial
-from typing import Any
 
 from .. import _ops
 from .._serde import L_SOURCE_VERSION, decode_source_version
 from ..errors import NotFoundError, ValidationError
+from ..protocols import GraphPrimitives
 from ._remote import _HARDENING, GIT_TIMEOUT, _git_env
 
 __all__ = ["COMMIT_SOURCE", "commit_known_at", "git_bytes", "git_output", "user_config", "work_tree_commit"]
@@ -160,13 +160,13 @@ def work_tree_commit(root: str, config: str) -> tuple[str, frozenset[str], froze
     return commit, frozenset(tracked) - frozenset(changed), frozenset(deleted.split("\0")) - {""}
 
 
-async def commit_known_at(runner: Any, ns: str, at_commit: Any, known_at: Any) -> datetime:
+async def commit_known_at(runner: GraphPrimitives, ns: str, at_commit: object, known_at: object) -> datetime:
     """Map a git commit, or its nearest indexed ancestor, to the end of the last clean index run at it.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
-    @param at_commit (Any): a full or unique short commit SHA.
-    @param known_at (Any): the known_at also given, which must be None.
+    @param at_commit (object): a full or unique short commit SHA.
+    @param known_at (object): the known_at also given, which must be None.
     @return (datetime): the knowledge time to read at; raises ValidationError for a bad or ambiguous SHA, and
         NotFoundError when neither the commit nor an ancestor of it was indexed.
     """

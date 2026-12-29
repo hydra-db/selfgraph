@@ -15,11 +15,14 @@ export {
   type CheckAnswerableOptions,
   type DiffOptions,
   type DropNamespaceOptions,
+  type ImportSnapshotOptions,
   SelfGraph,
   type SelfGraphOptions,
+  type SuggestSchemaCountsOptions,
   type SuggestSchemaOptions,
 } from "./client.js";
-export type { Code, CodeIndexOptions } from "./code/index.js";
+export type { Code, CodeCommitsOptions, CodeIndexOptions } from "./code/index.js";
+export type { CodeEndpointsOptions, CodeUnusedOptions } from "./code/unused.js";
 export type { ContextFormat, ContextRenderer } from "./context.js";
 export { Verdict } from "./contradiction.js";
 export { neighborsDot, neighborsMermaid } from "./diagram.js";
@@ -27,8 +30,10 @@ export { diffTimeline } from "./diff.js";
 export {
   ConflictError,
   type ErrorCode,
+  type ErrorFields,
   ExtractionError,
   NotFoundError,
+  type ObjectError,
   PromptTemplateError,
   SelfGraphError,
   SetupError,
@@ -47,6 +52,9 @@ export {
   type LLMExtractorOptions,
   PreferenceOut,
   PreferencesOut,
+  QuotedDecisionsOut,
+  QuotedPreferencesOut,
+  QuotedRelationsOut,
   RelationOut,
   RelationsOut,
   StepOut,
@@ -54,12 +62,13 @@ export {
 export { DEFAULT_PROMPTS } from "./extraction/prompts.js";
 export * as ids from "./ids.js";
 export { decisionId, entityId, normalizeRelType, preferenceId, profileId, relationId } from "./ids.js";
-export type { InsertExtractOptions, InsertFactsOptions, InsertTextOptions, SyncOptions } from "./insert.js";
+export type { Insert, InsertExtractOptions, InsertFactsOptions, InsertTextOptions, SyncOptions } from "./insert.js";
 export type { CypherLimits } from "./internal/cypherGuard.js";
-export { type Logger, type LogLevel, setLogger } from "./internal/log.js";
+export { type LogFields, type Logger, type LogLevel, setLogger } from "./internal/log.js";
 export { buildEmbedder, buildLlmClient, buildProvider, type EmbedderArg, type LLMArg } from "./llm/index.js";
 export type { EmbeddingTask, LLMTask, LLMTasks } from "./llm/tasks.js";
 export {
+  type AmbiguousEntity,
   type AnswerabilityReport,
   type Certification,
   CertificationInput,
@@ -92,17 +101,23 @@ export {
   type DeleteResult,
   type DropNamespaceResult,
   type DuplicateEntityGroup,
+  type EndpointsResult,
+  type EndReason,
   type Entity,
   EntityInput,
+  type EntityLabel,
   type EntityMatch,
+  type EntityUpdate,
   type Evidence,
   EvidenceInput,
+  type EvidenceRecord,
   type ExportFacts,
   Extraction,
   ExtractionInstructions,
   ExtractionPrompts,
   type FactsInput,
   type GraphDiff,
+  type HeldFact,
   type ImpactedEntity,
   type ImpactResult,
   type InsertResult,
@@ -111,9 +126,11 @@ export {
   JsonValue,
   type LintIssue,
   LLMConfig,
+  type MatchedValue,
   type MergeRecord,
   type MergeRewrite,
   type MigrateAttributesResult,
+  type MissingInformation,
   type NamespaceInfo,
   type Neighbor,
   type NeighborsResult,
@@ -129,21 +146,41 @@ export {
   type ParsedRelationInput,
   type PathResult,
   type PathStep,
+  PlanFilter,
+  PlanNode,
+  PlanOrder,
+  PlanRelation,
   type Preference,
   PreferenceInput,
   PromptTemplate,
+  type PropertyChange,
+  type PruneCriterion,
+  type PrunedEntity,
+  type PrunedRelation,
   type PruneResult,
+  QueryPlan,
+  type QueryResult,
+  type QuoteCheck,
+  type QuoteDrift,
+  type ReachedEndpoint,
   type Readiness,
   type ReadinessCounts,
   type Relation,
   type RelationConflict,
   RelationInput,
+  type RelationLabel,
   type RenameTypeResult,
+  type RetrievalReason,
   type RetrievalResult,
   type RetrievalSeed,
   type RetypeResult,
+  type RevisedPreference,
+  type RevisedRelation,
+  type SchemaViolation,
+  type ScoreParts,
   type SearchHit,
   type SearchPassage,
+  type SearchReason,
   type SearchResult,
   SecretStr,
   type SourceDiff,
@@ -158,6 +195,7 @@ export {
   type SyncedSource,
   type SyncResult,
   type SyncStatus,
+  type TermAmbiguity,
   type TermCoverage,
   TIMELINE_CHANGES,
   type TimelineChange,
@@ -165,6 +203,8 @@ export {
   type Tombstone,
   type UnmergeResult,
   type UnsupportedSentence,
+  type UnusedFunction,
+  type UnusedResult,
 } from "./models.js";
 export { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
 export { dumps, toJsonable } from "./output.js";
@@ -185,6 +225,7 @@ export type {
   Provider,
   Reranker,
   RerankScores,
+  StorePlan,
   UpsertNodeOptions,
 } from "./protocols.js";
 export {
@@ -198,29 +239,40 @@ export {
   SameEntity,
 } from "./resolution.js";
 export type {
+  CertifyOptions,
   CorrectOptions,
   DecayOptions,
   DecisionCreateOptions,
   DecisionListOptions,
+  Decisions,
   DecisionUpdateFields,
   DedupeRelationsOptions,
   DuplicateEntitiesOptions,
   EndOptions,
+  Entities,
   EntityCreateOptions,
   EntityFindOptions,
   EntityListOptions,
   EntityUpdateFields,
   GetOptions,
+  Maintenance,
+  MigrateAttributesOptions,
+  PageOptions,
   PreferenceCreateOptions,
   PreferenceListOptions,
+  Preferences,
   PreferenceUpdateOptions,
   PruneOptions,
   RelationCreateOptions,
   RelationListOptions,
+  Relations,
   RelationUpdateOptions,
+  RenameTypeOptions,
+  SourceCheckQuotesOptions,
   SourceEraseOptions,
   SourceListOptions,
   SourceRetireOptions,
+  Sources,
 } from "./resources/index.js";
 export type {
   CodeImpactOptions,
@@ -233,21 +285,26 @@ export type {
   Strategy,
 } from "./retrieval.js";
 export { markPartial } from "./retrieval.js";
-export { DEFAULT_SETTINGS, type GraphSettings, STORES, settingsFromEnv, version } from "./runtime.js";
+export { DEFAULT_SETTINGS, type GraphSettings, migrate, STORES, settingsFromEnv, version } from "./runtime.js";
 export {
   type ContradictionMode,
   Definition,
   EntityType,
+  type EntityTypeCount,
   type ParsedSchema,
   PropertySpec,
   type PropertyType,
   RelationEndpoint,
   RelationType,
+  type RelationTypeCount,
   Schema,
+  type SchemaCounts,
   type SchemaMode,
+  type SchemaSuggestion,
   TermMapping,
 } from "./schema.js";
 export { checkGeneratedProperties, generateSchemaTypes } from "./schemaCodegen.js";
+export { fromOssie, type SchemaImport } from "./schemaImport.js";
 export type {
   SnapshotEdge,
   SnapshotEnd,

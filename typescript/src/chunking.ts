@@ -22,24 +22,148 @@ export interface Encoder {
 }
 
 const CHARS_PER_TOKEN = 4;
+const PAIR_SPAN = 2 ** 32;
 const WS_CHAR = new RegExp(`^[${PY_WS_CLASS}]$`, "u");
 const AS_SPACE = /[\u0085\ufeff]/g;
 const REPLACED = /^(?:\ufffd|[\ud800-\udfff])$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/s;
-const CLOSING = /(?:^|[ \t]+)#+$/;
 const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/;
 const FENCE_END = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const LIST = /^( {0,3})(?:[-*+]|\d{1,9}[.)])(?=[ \t]|$)/;
+const CODE_SPAN = /\0|(`+)(.+?)\1/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: a heading holds no NUL of its own once its code is hidden
+const CODE_MARK = /\0([0-9]+)\0/g;
+const LINK = /!?\[([^\]]*)\]\([^)]*\)/g;
+const STARS = /(\*{1,3})(?=\S)(.+?)(?<=\S)\1/g;
+const UNDERSCORES = /(?<![A-Za-z0-9])(_{1,3})(?=\S)(.+?)(?<=\S)\1(?![A-Za-z0-9])/g;
+const RUN = /([A-Za-z]+)|([0-9]+)|([\x80-\u{10ffff}]+)|(\n)|[!-/:-@[-`{-~]+/gu;
 
 let encoder: Encoder | null | undefined;
 let loading: Promise<void> | null = null;
 
 export interface Tokenizer {
   countTokens: typeof countTokens;
+  contextTokens: typeof contextTokens;
   chunkText: typeof chunkText;
   /** False when counts and chunks use the character estimate in place of a tokenizer. */
   exact: boolean;
 }
+
+interface RankTable {
+  pat_str: string;
+  bpe_ranks: string;
+}
+
+/**
+ * Build an encoder of ordinary text from a rank table, with the tokens js-tiktoken gives in time that does not grow with the square of a long word.
+ *
+ * @param table (RankTable): the split pattern, and lines of "! first-rank token token" with base64 tokens.
+ * @return (Encoder): the encoder.
+ */
+function rankEncoder(table: RankTable): Encoder {
+  const ranks = new Map<string, number>();
+  const bytes: Buffer[] = [];
+  for (const line of table.bpe_ranks.split("\n")) {
+    const [, first, ...tokens] = line.split(" ");
+    tokens.forEach((token, i) => {
+      const rank = Number(first) + i;
+      bytes[rank] = Buffer.from(token, "base64");
+      ranks.set(bytes[rank].toString("latin1"), rank);
+    });
+  }
+  const pattern = new RegExp(table.pat_str, "gu");
+  return {
+    encode: (text) => {
+      const out: number[] = [];
+      for (const [word] of text.matchAll(pattern)) {
+        const piece = Buffer.from(word).toString("latin1");
+        const rank = ranks.get(piece);
+        if (rank !== undefined) out.push(rank);
+        else for (const token of mergePairs(piece, ranks)) out.push(token);
+      }
+      return out;
+    },
+    decode: (tokens) => new TextDecoder().decode(Buffer.concat(tokens.map((token) => bytes[token]!))),
+  };
+}
+
+/**
+ * Join the bytes of a word into tokens, always the adjacent pair of lowest rank first and the leftmost on a tie.
+ *
+ * @param piece (string): the word, one character per byte.
+ * @param ranks (ReadonlyMap<string, number>): the rank of each token.
+ * @return (number[]): the tokens.
+ */
+function mergePairs(piece: string, ranks: ReadonlyMap<string, number>): number[] {
+  const size = piece.length;
+  const next = Int32Array.from({ length: size }, (_, i) => i + 1);
+  const prev = Int32Array.from({ length: size }, (_, i) => i - 1);
+  const pairs = new Int32Array(size).fill(-1);
+  const heap: number[] = [];
+  const rankPair = (at: number): void => {
+    const after = next[at]!;
+    const rank = after < size ? ranks.get(piece.slice(at, next[after])) : undefined;
+    pairs[at] = rank ?? -1;
+    if (rank !== undefined) heapPush(heap, rank * PAIR_SPAN + at);
+  };
+  for (let i = 0; i < size; i++) rankPair(i);
+  while (heap.length) {
+    const lowest = heapPop(heap);
+    const at = lowest % PAIR_SPAN;
+    if (pairs[at] !== Math.floor(lowest / PAIR_SPAN)) continue;
+    const gone = next[at]!;
+    next[at] = next[gone]!;
+    if (next[at]! < size) prev[next[at]!] = at;
+    pairs[gone] = -1;
+    rankPair(at);
+    if (at > 0) rankPair(prev[at]!);
+  }
+  const out: number[] = [];
+  for (let i = 0; i < size; i = next[i]!) out.push(ranks.get(piece.slice(i, next[i]))!);
+  return out;
+}
+
+/**
+ * Add a value to a binary min-heap.
+ *
+ * @param heap (number[]): the heap, changed in place.
+ * @param value (number): the value.
+ */
+function heapPush(heap: number[], value: number): void {
+  let at = heap.length;
+  while (at > 0) {
+    const parent = (at - 1) >> 1;
+    if (heap[parent]! <= value) break;
+    heap[at] = heap[parent]!;
+    at = parent;
+  }
+  heap[at] = value;
+}
+
+/**
+ * Remove the smallest value of a binary min-heap.
+ *
+ * @param heap (number[]): a heap with at least one value, changed in place.
+ * @return (number): the smallest value.
+ */
+function heapPop(heap: number[]): number {
+  const top = heap[0]!;
+  const last = heap.pop()!;
+  const size = heap.length;
+  let at = 0;
+  while (2 * at + 1 < size) {
+    let child = 2 * at + 1;
+    if (child + 1 < size && heap[child + 1]! < heap[child]!) child++;
+    if (heap[child]! >= last) break;
+    heap[at] = heap[child]!;
+    at = child;
+  }
+  if (size) heap[at] = last;
+  return top;
+}
+
+export const TOKENIZER_MISSING =
+  "js-tiktoken is not installed; token counts and chunks fall back to a length estimate that differs from tiktoken; install js-tiktoken for exact counts";
 
 /**
  * The token counter and chunker, after loading the cl100k_base tokenizer from js-tiktoken once; both estimate when it is absent, with one warning.
@@ -48,9 +172,9 @@ export interface Tokenizer {
  */
 export async function loadTokenizer(): Promise<Tokenizer> {
   if (encoder === undefined) {
-    loading ??= runtimeImport<{ getEncoding(name: string): Encoder }>("js-tiktoken").then(
-      (mod: { getEncoding(name: string): Encoder }) => {
-        encoder = mod.getEncoding("cl100k_base");
+    loading ??= runtimeImport<{ default: RankTable }>("js-tiktoken/ranks/cl100k_base").then(
+      (mod: { default: RankTable }) => {
+        encoder = rankEncoder(mod.default);
       },
       (exc: unknown) => {
         if (!isMissing(exc, "js-tiktoken")) {
@@ -58,14 +182,12 @@ export async function loadTokenizer(): Promise<Tokenizer> {
           throw exc;
         }
         encoder = null;
-        log(
-          "js-tiktoken is not installed; token counts and chunks fall back to a length estimate that differs from tiktoken; install js-tiktoken for exact counts",
-        );
+        log(TOKENIZER_MISSING);
       },
     );
     await loading;
   }
-  return { countTokens, chunkText, exact: Boolean(encoder) };
+  return { countTokens, contextTokens, chunkText, exact: Boolean(encoder) };
 }
 
 /**
@@ -101,6 +223,39 @@ export function countTokens(text: string): number {
 }
 
 /**
+ * Count tokens with the tokenizer when loaded, else by estimateTokens, as retrieve's budget counts them.
+ *
+ * @param text (string): the text to measure.
+ * @return (number): the token count, 0 for empty text.
+ */
+export function contextTokens(text: string): number {
+  return encoder ? encode(encoder, text).length : estimateTokens(text);
+}
+
+/**
+ * Estimate tokens per run of text so the count stays above the tokenizer's on most text: a run of ASCII letters counts one token per 4 letters, digits one per 3, punctuation one per 2, a newline one, and other characters one per 2 UTF-8 bytes, an emoji 3.
+ *
+ * @param text (string): the text to measure.
+ * @return (number): the estimate, 0 for empty text.
+ */
+export function estimateTokens(text: string): number {
+  let total = 0;
+  for (const [run, letters, digits, wide, newline] of text.matchAll(RUN)) {
+    if (letters) total += Math.ceil(letters.length / 4);
+    else if (digits) total += Math.ceil(digits.length / 3);
+    else if (wide) {
+      let units = 0;
+      for (const c of wide) {
+        const cp = c.codePointAt(0)!;
+        units += cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 6;
+      }
+      total += Math.ceil(units / 2);
+    } else total += newline ? 1 : Math.ceil(run.length / 2);
+  }
+  return total;
+}
+
+/**
  * Validate a chunking size is an integer no smaller than the minimum.
  *
  * @param field (string): the parameter name, for the message.
@@ -114,7 +269,7 @@ function requireCount(field: string, value: unknown, minimum: number, named = fa
   }
 }
 
-type ChunkSizes = { max_tokens?: number; overlap_tokens?: number };
+type ChunkSizes = { max_tokens?: number | undefined; overlap_tokens?: number | undefined };
 
 /**
  * Validate the chunk size and overlap, defaulting the overlap to min(64, max_tokens / 4) rounded down.
@@ -186,6 +341,41 @@ export function chunkBy(text: string, chunking: Chunking, given: [number, number
 }
 
 /**
+ * Drop the closing `#` marks of a heading, which count only alone or after a space or tab.
+ *
+ * @param title (string): the heading text.
+ * @return (string): the text without them.
+ */
+function withoutClosing(title: string): string {
+  let end = title.length;
+  while (title[end - 1] === "#") end--;
+  return end === 0 || " \t".includes(title[end - 1]!) ? title.slice(0, end) : title;
+}
+
+const MAX_PLAIN_TITLE = 1000;
+
+/**
+ * Drop the inline markup of a heading: emphasis keeps its words, a link or image its text, a code span its code.
+ *
+ * @param title (string): the heading text.
+ * @return (string): the text without markup, or the text unchanged when it is over 1000 characters.
+ */
+function plainTitle(title: string): string {
+  if (cpLen(title) > MAX_PLAIN_TITLE) return title;
+  const code: string[] = [];
+  const hidden = title.replace(CODE_SPAN, (span: string, _marks, inner?: string) => {
+    code.push(inner ?? span);
+    return `\0${code.length - 1}\0`;
+  });
+  let text = hidden.replace(LINK, "$1");
+  for (let plain = ""; ; text = plain) {
+    plain = text.replace(STARS, "$2").replace(UNDERSCORES, "$2");
+    if (plain === text) break;
+  }
+  return text.replace(CODE_MARK, (_mark, at: string) => code[Number(at)]!);
+}
+
+/**
  * Split markdown on ATX headings outside front matter and fenced code into bounded section windows, with code-point offsets.
  *
  * @param text (string): the markdown to split.
@@ -216,7 +406,7 @@ export function chunkMarkdown(text: string, options: ChunkSizes = {}): Chunk[] {
     } else if (heading) {
       const level = (heading[1] as string).length;
       path = path.filter(([depth]) => depth < level);
-      path.push([level, (heading[2] ?? "").replace(CLOSING, "").replace(/^[ \t]+|[ \t]+$/g, "")]);
+      path.push([level, plainTitle(pyStrip(withoutClosing(heading[2] ?? ""), " \t"))]);
       const names = path.map(([, title]) => title).filter((title) => title);
       sections.push([offset, offset + length, names.join(" > ")]);
     } else if (number && row.includes("|") && row.includes("-")) {
@@ -544,7 +734,7 @@ function markdownWindows(text: string, size: number, overlap: number, table = fa
 }
 
 /** Find the first boundary at or beyond an offset. @param values (number[]): boundaries. @param target (number): offset. @return (number): index. */
-function lowerBound(values: number[], target: number): number {
+export function lowerBound(values: number[], target: number): number {
   let low = 0;
   let high = values.length;
   while (low < high) {

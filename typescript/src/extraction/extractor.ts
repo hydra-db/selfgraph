@@ -1,19 +1,20 @@
 import { z } from "zod";
-import { type Chunking, chunkBy, loadTokenizer } from "../chunking.js";
+import { type Chunk, type Chunking, chunkBy, loadTokenizer } from "../chunking.js";
 import { ExtractionError, ValidationError } from "../errors.js";
 import * as ids from "../ids.js";
 import { log } from "../internal/log.js";
-import { comparePy, deepEqual, pyRepr, pySplit, pyStrip } from "../internal/py.js";
+import { comparePy, cpLen, deepEqual, pyRepr, pySplit, pyStrip } from "../internal/py.js";
 import { epochMicros, parseIso, toIso } from "../internal/time.js";
-import { traced } from "../internal/tracing.js";
+import { llmAttributes, traced } from "../internal/tracing.js";
 import { LETTER_CLASS, lower } from "../internal/unicode.js";
 import { EDGE_TYPES, preferenceStanceOf } from "../labels.js";
-import { resolveLlm, summarizeError } from "../llm/index.js";
-import { checkLlmTasks, extractionTasks, type LLMTask } from "../llm/tasks.js";
+import { rateLimited, resolveLlm, summarizeError } from "../llm/index.js";
+import { checkLlmTasks, extractionTasks, type LLMTask, QUOTED_PASSES } from "../llm/tasks.js";
 import {
   Extraction,
   ExtractionInstructions,
   ExtractionPrompts,
+  type HeldFact,
   type InsertWarning,
   insertWarning,
   issueLine,
@@ -22,11 +23,13 @@ import {
   type ParsedDocument,
   type ParsedExtraction,
   parseOrThrow,
+  type QuoteAlignment,
   Stance,
   Status,
 } from "../models.js";
 import { foldWarning, rejectReservedRelType, validateEntityIdentity, validateStrength } from "../ops.js";
 import type { Extractor, LLMClient } from "../protocols.js";
+import { locateQuote } from "../provenance.js";
 import { canonicalEntityType, canonicalizeTypes, type ParsedSchema, renderSchemaCatalog } from "../schema.js";
 import {
   checkOptions,
@@ -38,7 +41,14 @@ import {
   requireOptionalText,
   requireStr,
 } from "../validate.js";
-import { checkPrompts, effectiveInstruction, effectivePrompt, type ObjectType, render } from "./prompts.js";
+import {
+  checkPrompts,
+  effectiveInstruction,
+  effectivePrompt,
+  type ObjectType,
+  QUOTE_INSTRUCTION,
+  render,
+} from "./prompts.js";
 
 /** Accept canonical endpoint fields and their legacy name aliases. @param value (unknown): the raw item. @return (unknown): the item with canonical fields. */
 function endpointAliases(value: unknown): unknown {
@@ -153,6 +163,24 @@ export type DecisionOut = z.output<typeof DecisionOut>;
 export const DecisionsOut = z.object({ decisions: z.array(DecisionOut) });
 export type DecisionsOut = z.output<typeof DecisionsOut>;
 
+const QUOTE = { quote: z.string().nullable().default(null) };
+export const QuotedRelationsOut = z.object({
+  relations: z.array(z.preprocess(endpointAliases, RelationOut.out.extend(QUOTE))),
+});
+export const QuotedPreferencesOut = z.object({
+  preferences: z.array(z.preprocess(endpointAliases, PreferenceOut.out.extend(QUOTE))),
+});
+const CheckedQuotedPreferencesOut = z.object({
+  preferences: z.array(
+    z.preprocess(endpointAliases, CheckedPreferencesOut.shape.preferences.element.out.extend(QUOTE)),
+  ),
+});
+export const QuotedDecisionsOut = z.object({
+  decisions: z.array(z.preprocess(endpointAliases, DecisionOut.out.extend(QUOTE))),
+});
+
+const MIN_QUOTE = 3;
+
 export interface RawEntity {
   type: string;
   name: string;
@@ -169,7 +197,15 @@ export interface RawRelation {
   evidence?: ChunkEvidence | null;
 }
 
-type ChunkEvidence = { source_id: string; chunk_id: string };
+type ChunkEvidence = {
+  source_id: string;
+  chunk_id: string;
+  quote?: string;
+  start_offset?: number;
+  end_offset?: number;
+  alignment?: QuoteAlignment;
+};
+type Placed = { chunk: Chunk; evidence: ChunkEvidence | null };
 
 export interface RawPreference {
   subject_name: string;
@@ -294,7 +330,8 @@ export function lenientTime(value: string | null | undefined): Date | null {
  */
 export function logPartialFailures(warnings: InsertWarning[]): void {
   for (const warning of warnings) {
-    if (warning.code === "extraction_partial_failure") log(`${warning.code}: ${warning.message}`);
+    if (warning.code === "extraction_partial_failure")
+      log(`${warning.code}: ${warning.message}`, "warning", warning.code);
   }
 }
 
@@ -309,8 +346,9 @@ export function logPartialFailures(warnings: InsertWarning[]): void {
  *   relation id, with the schema's types, whose rows give it two event times or two values for one property.
  * @param schema (ParsedSchema | null): endpoint types for resolving ambiguous names, and the types relation ids use.
  * @param lost (string[][]): receives, per relation, preference, or decision dropped with a warning, the names of it that
- *   did resolve.
+ *   did resolve, or for a decision whose actor was dropped its other names, if any.
  * @param stored (ReadonlySet<string>): the lowercased names a stored entity has, which keep the Thing fallback.
+ * @param titles (string[]): receives the title of each decision whose actor was dropped.
  * @return (ParsedExtraction): the assembled facts.
  */
 export function assembleExtraction(
@@ -322,6 +360,7 @@ export function assembleExtraction(
   schema: ParsedSchema | null = null,
   lost: string[][] = [],
   stored: ReadonlySet<string> = new Set(),
+  titles: string[] = [],
 ): ParsedExtraction {
   const registry = new Map<string, RawEntity>();
   const canonical = new Map<boolean, { type: string; names: Map<string, RawEntity[]> }>();
@@ -543,10 +582,7 @@ export function assembleExtraction(
     if (overwrites(relation, props, eventTime)) clashed.add(rid);
     Object.assign(relation.properties, props);
     if (eventTime != null) relation.event_time = eventTime;
-    const cited = relation.evidence;
-    if (evidence && !cited.some((ev) => ev.chunk_id === evidence.chunk_id && ev.source_id === evidence.source_id)) {
-      cited.push(evidence);
-    }
+    if (evidence && !relation.evidence.some((ev) => deepEqual(ev, evidence))) relation.evidence.push(evidence);
     return rid;
   };
 
@@ -634,6 +670,13 @@ export function assembleExtraction(
   for (const dec of tagged(rawDecisions)) {
     const mark = journal.length;
     const actorId = resolve(dec.actor_name);
+    const named = [dec.outcome_name, ...(dec.steps ?? []).flatMap((s) => [s.from_name, s.to_name])];
+    if (dec.actor_name != null && actorId === null && rejected.has(norm(dec.actor_name))) {
+      titles.push(dec.title);
+      const others = named.filter((name): name is string => name != null);
+      if (others.length) lost.push(others);
+      continue;
+    }
     let tid = "";
     const valid = admitted(warnings, "decision", () => {
       requireOptionalText("decision summary", dec.summary, true);
@@ -642,8 +685,7 @@ export function assembleExtraction(
     });
     if (!valid) {
       rollback(mark);
-      const ends = [dec.actor_name, dec.outcome_name, ...(dec.steps ?? []).flatMap((s) => [s.from_name, s.to_name])];
-      lost.push(ends.filter((name): name is string => name != null));
+      lost.push([dec.actor_name, ...named].filter((name): name is string => name != null));
       continue;
     }
     const stepIds: string[] = [];
@@ -718,16 +760,16 @@ export function assembleExtraction(
 }
 
 export interface LLMExtractorOptions {
-  llm_tasks?: Partial<Record<ObjectType, LLMTask>>;
-  prompts?: ExtractionPrompts | null;
-  instructions?: ExtractionInstructions | null;
-  call_prompts?: ExtractionPrompts | null;
-  call_instructions?: ExtractionInstructions | null;
-  schema?: ParsedSchema | null;
-  source_id?: string | null;
-  chunking?: Chunking;
-  sizes?: [number, number] | null;
-  stored?: ((names: string[]) => Promise<string[]>) | null;
+  llm_tasks?: Partial<Record<ObjectType, LLMTask>> | undefined;
+  prompts?: ExtractionPrompts | null | undefined;
+  instructions?: ExtractionInstructions | null | undefined;
+  call_prompts?: ExtractionPrompts | null | undefined;
+  call_instructions?: ExtractionInstructions | null | undefined;
+  schema?: ParsedSchema | null | undefined;
+  source_id?: string | null | undefined;
+  chunking?: Chunking | undefined;
+  sizes?: [number, number] | null | undefined;
+  stored?: ((names: string[]) => Promise<string[]>) | null | undefined;
 }
 
 const OPTION_KEYS = keysOf<LLMExtractorOptions>({
@@ -764,6 +806,9 @@ export class LLMExtractor extends WarningSink implements Extractor {
   private readonly schema: ParsedSchema | null;
   private readonly stored: ((names: string[]) => Promise<string[]>) | null;
   held: Set<string> | null = null;
+  heldTitles: Set<string> = new Set();
+  heldFacts: HeldFact[] = [];
+  private readonly quoted: ReadonlySet<ObjectType>;
 
   /**
    * Extract entities, relations, preferences, and decisions from text with an LLM, chunk by chunk.
@@ -775,7 +820,9 @@ export class LLMExtractor extends WarningSink implements Extractor {
     super();
     checkOptions("LLMExtractor", options, OPTION_KEYS);
     this.llm = typeof llm === "string" ? resolveLlm(llm) : llm;
-    this.models = extractionTasks(checkLlmTasks(options.llm_tasks), this.llm, llm);
+    const tasks = checkLlmTasks(options.llm_tasks);
+    this.models = extractionTasks(tasks, this.llm, llm);
+    this.quoted = new Set(QUOTED_PASSES.filter((name) => tasks[name]?.quotes));
     this.options = {
       prompts: parseOrThrow(ExtractionPrompts.nullish(), options.prompts, "prompts"),
       instructions: parseOrThrow(ExtractionInstructions.nullish(), options.instructions, "instructions"),
@@ -829,6 +876,8 @@ export class LLMExtractor extends WarningSink implements Extractor {
     let instruction = effectiveInstruction(objectType, this.options.instructions, this.options.call_instructions);
     const catalog = this.catalogs[objectType] ?? "";
     if (catalog) instruction = instruction ? `${instruction}\n\n${catalog}` : catalog;
+    if (this.quoted.has(objectType))
+      instruction = instruction ? `${instruction}\n\n${QUOTE_INSTRUCTION}` : QUOTE_INSTRUCTION;
     return render(template, text, instruction, objectType);
   }
 
@@ -847,8 +896,52 @@ export class LLMExtractor extends WarningSink implements Extractor {
     );
   }
 
+  /**
+   * Keep the items of one reply whose quote the chunk holds, citing it, and hold the others.
+   *
+   * @param kind (HeldFact["kind"]): the kind of fact.
+   * @param items (T[]): the extracted items, each with the quote the model gave when the pass asks for one.
+   * @param placed (Placed): the chunk the model read, without a repeated table header, and the evidence that cites it.
+   * @return (Array<T & { evidence: ChunkEvidence | null }>): the items to store with their evidence.
+   */
+  private grounded<T extends object>(
+    kind: HeldFact["kind"],
+    items: T[],
+    { chunk, evidence }: Placed,
+  ): Array<T & { evidence: ChunkEvidence | null }> {
+    if (!this.quoted.has(`${kind}s`)) return items.map((item) => ({ ...item, evidence }));
+    return items.flatMap((item) => {
+      const { quote: given, ...fact } = item as T & { quote: string | null };
+      const quote = pyStrip(given ?? "");
+      const long = cpLen(quote) >= MIN_QUOTE;
+      const found = long ? locateQuote(chunk.text, quote) : null;
+      if (found === null) {
+        const wellFormed = (_: string, value: unknown) =>
+          typeof value === "string" ? value.replace(/\p{Surrogate}/gu, "\ufffd") : value;
+        this.heldFacts.push({
+          kind,
+          reason: long ? "quote_not_found" : quote ? "quote_too_short" : "quote_missing",
+          ...JSON.parse(JSON.stringify({ quote: given, fact }), wellFormed),
+          source_id: this.sourceId,
+          chunk_id: evidence?.chunk_id ?? null,
+        });
+        return [];
+      }
+      const [start, end, alignment] = found;
+      const cited = evidence && {
+        ...evidence,
+        quote: Array.from(chunk.text).slice(start, end).join(""),
+        start_offset: chunk.start_offset + start,
+        end_offset: chunk.start_offset + end,
+        alignment,
+      };
+      return [{ ...item, evidence: cited }];
+    });
+  }
+
   async extract(document: ParsedDocument): Promise<ParsedExtraction> {
     this.warnings = [];
+    this.heldFacts = [];
     await loadTokenizer();
     const chunks = chunkBy(document.text, this.chunking, this.sizes);
     if (!chunks.length) return Extraction.parse({});
@@ -861,14 +954,14 @@ export class LLMExtractor extends WarningSink implements Extractor {
     const step = <T, U = T>(
       kind: ObjectType,
       schema: z.ZodType<T>,
-      sink: (result: U, evidence: ChunkEvidence | null, raw: unknown) => void,
+      sink: (result: U, placed: Placed, raw: unknown) => void,
       checked: z.ZodType<U> = schema as unknown as z.ZodType<U>,
     ) => ({
       kind,
       model: this.models[kind],
       run: async (text: string) => {
         const [system, user] = this.messages(kind, text);
-        const result = await traced("selfgraph.llm", { "selfgraph.llm.task": "extraction" }, () =>
+        const result = await traced("selfgraph.llm", llmAttributes("extraction", this.models[kind]), () =>
           this.models[kind]!.generate({ system, user, output: schema }),
         );
         const parsed = checked.safeParse(result);
@@ -879,43 +972,45 @@ export class LLMExtractor extends WarningSink implements Extractor {
             code: "invalid_llm_output",
           });
         }
-        return (evidence: ChunkEvidence | null) => sink(parsed.data, evidence, result);
+        return (placed: Placed) => sink(parsed.data, placed, result);
       },
     });
     const steps = [
-      step("entities", EntitiesOut, (r, evidence) => rawEntities.push(...r.entities.map((x) => ({ ...x, evidence })))),
-      step("relations", RelationsOut, (r, evidence, raw) =>
+      step("entities", EntitiesOut, (r, { evidence }) =>
+        rawEntities.push(...r.entities.map((x) => ({ ...x, evidence }))),
+      ),
+      step("relations", this.quoted.has("relations") ? QuotedRelationsOut : RelationsOut, (r, placed, raw) => {
+        const items = r.relations.map((x, i) => ({
+          ...x,
+          properties:
+            (raw as { relations: Pick<RawRelation, "properties">[] }).relations[i]!.properties ?? x.properties ?? {},
+        }));
         rawRelations.push(
-          ...r.relations.map((x, i) => ({
+          ...this.grounded("relation", items, placed).map((x) => ({
             ...x,
             from_name: x.from_entity,
             to_name: x.to_entity,
-            properties:
-              (raw as { relations: Pick<RawRelation, "properties">[] }).relations[i]!.properties ?? x.properties,
-            evidence,
           })),
-        ),
-      ),
+        );
+      }),
       step(
         "preferences",
-        PreferencesOut,
-        (r, evidence) =>
+        this.quoted.has("preferences") ? QuotedPreferencesOut : PreferencesOut,
+        (r, placed) =>
           rawPreferences.push(
-            ...r.preferences.map((x) => ({
+            ...this.grounded("preference", r.preferences, placed).map((x) => ({
               ...x,
-              evidence,
               subject_name: x.subject_entity,
               value_name: x.value_entity,
               about_name: x.about_entity,
             })),
           ),
-        CheckedPreferencesOut,
+        this.quoted.has("preferences") ? CheckedQuotedPreferencesOut : CheckedPreferencesOut,
       ),
-      step("decisions", DecisionsOut, (r, evidence) =>
+      step("decisions", this.quoted.has("decisions") ? QuotedDecisionsOut : DecisionsOut, (r, placed) =>
         rawDecisions.push(
-          ...r.decisions.map((x) => ({
+          ...this.grounded("decision", r.decisions, placed).map((x) => ({
             ...x,
-            evidence,
             actor_name: x.actor_entity,
             outcome_name: x.outcome_entity,
             alternative_names: x.alternative_entities,
@@ -927,7 +1022,7 @@ export class LLMExtractor extends WarningSink implements Extractor {
 
     for (const { kind } of steps) this.messages(kind, "");
     const calls = chunks.flatMap((chunk) => steps.map(({ kind, run, model }) => ({ chunk, kind, run, model })));
-    const outcomes: Array<{ apply: (evidence: ChunkEvidence | null) => void } | { error: unknown }> = [];
+    const outcomes: Array<{ apply: (placed: Placed) => void } | { error: unknown }> = [];
     let next = 0;
     let fatal: ExtractionError | null = null;
     const worker = async () => {
@@ -954,12 +1049,16 @@ export class LLMExtractor extends WarningSink implements Extractor {
     if (fatal !== null) throw fatal;
 
     const version = this.sourceId === null ? null : ids.textVersionId(this.sourceId, document.text, this.sizes);
+    const cps = this.quoted.size ? Array.from(document.text) : [];
     calls.forEach(({ chunk, kind, model }, i) => {
       const baseUrl = (model as { base_url?: string | null }).base_url ?? null;
       const outcome = outcomes[i]!;
       const chunkId = version === null ? null : ids.chunkId(version, chunk.index);
       if ("apply" in outcome) {
-        outcome.apply(chunkId === null ? null : { source_id: this.sourceId!, chunk_id: chunkId });
+        outcome.apply({
+          chunk: { ...chunk, text: cps.slice(chunk.start_offset, chunk.end_offset).join("") },
+          evidence: chunkId === null ? null : { source_id: this.sourceId!, chunk_id: chunkId },
+        });
       } else {
         this.warnings.push({
           ...insertWarning(
@@ -974,6 +1073,7 @@ export class LLMExtractor extends WarningSink implements Extractor {
 
     const failed = this.warnings.length;
     const lost: string[][] = [];
+    const titles: string[] = [];
     const facts = assembleExtraction(
       rawEntities,
       rawRelations,
@@ -983,17 +1083,26 @@ export class LLMExtractor extends WarningSink implements Extractor {
       this.schema,
       lost,
       await this.storedNames(rawEntities, rawRelations, rawDecisions),
+      titles,
     );
     const whole = failed > 0 || lost.some((names) => names.length === 0);
     this.held = whole ? null : new Set(lost.flat().map(norm));
+    this.heldTitles = new Set(titles.map(norm));
     const { entities, relations, preferences, decisions } = facts;
     if (failed && !(entities.length || relations.length || preferences.length || decisions.length)) {
+      const busy = outcomes.every((outcome) => "apply" in outcome || rateLimited(outcome.error));
       throw new ExtractionError(
         `extraction failed for the whole input (${failed} of ${calls.length} LLM calls failed); ` +
           `first: ${this.warnings[0]!.message}`,
+        busy ? { code: "llm_rate_limited" } : undefined,
       );
     }
     logPartialFailures(this.warnings);
+    if (this.heldFacts.length) log(`held ${this.heldFacts.length} extracted fact(s) whose quote failed the check`);
+    log(
+      `LLM extraction: ${entities.length} entities, ${relations.length} relations from ${chunks.length} chunks (${this.warnings.length} warnings)`,
+      "debug",
+    );
     return facts;
   }
 }

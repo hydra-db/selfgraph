@@ -2,19 +2,23 @@ import { z } from "zod";
 import { ValidationError } from "./errors.js";
 import { canonicalId, entityId, normalizeRelType, relationId, slug } from "./ids.js";
 import { casefold } from "./internal/casefold.js";
-import { comparePy, pyRepr, pyStrip } from "./internal/py.js";
+import { matchesPattern, patternAtoms } from "./internal/pattern.js";
+import { comparePy, deepEqual, pyRepr, pyStrip } from "./internal/py.js";
 import { L_ENTITY } from "./labels.js";
 import {
   asInput,
+  type DeepReadonly,
   type Entity,
   type InsertWarning,
   insertWarning,
   type JsonObject,
+  type JsonValue,
   type LintIssue,
   optInt,
   optString,
   type ParsedExtraction,
   type Relation,
+  type SchemaViolation,
 } from "./models.js";
 import {
   cleanText,
@@ -27,8 +31,9 @@ import {
   relationOf,
 } from "./ops.js";
 import type { GraphPrimitives } from "./protocols.js";
+import { tokenList } from "./retrieval.js";
 import { decodeEntity } from "./serde.js";
-import { parseTime } from "./validate.js";
+import { didYouMean, parseTime, suggestKey } from "./validate.js";
 
 const PropertyTypeSchema = z.enum(["string", "integer", "float", "boolean", "datetime", "json"]);
 export type PropertyType = z.infer<typeof PropertyTypeSchema>;
@@ -45,11 +50,27 @@ const schemaName = z.string().transform((value, ctx) => {
   return value;
 });
 
+const optBound = z
+  .number()
+  .nullish()
+  .transform((value) => (value == null ? undefined : value + 0));
+
 export const PropertySpec = z.strictObject({
   name: schemaName,
   type: PropertyTypeSchema.default("string"),
   required: z.boolean().default(false),
   description: optString,
+  enum: z
+    .array(z.string())
+    .readonly()
+    .nullish()
+    .transform((value) => value ?? undefined),
+  minimum: optBound,
+  maximum: optBound,
+  pattern: z
+    .string()
+    .nullish()
+    .transform((value) => value ?? undefined),
 });
 
 export const TermMapping = z.strictObject({
@@ -76,6 +97,10 @@ export const EntityType = z.strictObject({
   mappings: z.array(TermMapping).default([]),
   definitions: z.array(Definition).default([]),
   certified: z.boolean().default(false),
+  closed: z
+    .boolean()
+    .optional()
+    .transform((value) => value || undefined),
 });
 
 export const RelationEndpoint = z.strictObject({
@@ -105,6 +130,10 @@ export const RelationType = z.strictObject({
   from: RelationEndpoint.default({ types: [], min_count: null, max_count: null }),
   to: RelationEndpoint.default({ types: [], min_count: null, max_count: null }),
   properties: z.array(PropertySpec).default([]),
+  closed: z
+    .boolean()
+    .optional()
+    .transform((value) => value || undefined),
 });
 
 const SchemaRelationType = RelationType.extend({
@@ -135,7 +164,7 @@ export const Schema = SchemaObject.superRefine((schema, ctx) => {
   if (problem !== null) ctx.addIssue({ code: "custom", path: problem[0], message: problem[1] });
 });
 
-export type Schema = z.input<typeof Schema>;
+export type Schema = DeepReadonly<z.input<typeof Schema>>;
 export type ParsedSchema = z.output<typeof Schema>;
 type ParsedEntityType = z.output<typeof EntityType>;
 type ParsedRelationType = z.output<typeof RelationType>;
@@ -181,7 +210,7 @@ export function asSchema(value: Schema | ParsedSchema | null | undefined): Parse
  */
 export function requireMode(field: string, mode: unknown, modes: readonly string[]): void {
   if (!(modes as readonly unknown[]).includes(mode)) {
-    throw new ValidationError(`${field} must be one of ${modes.join(", ")}, got ${pyRepr(mode)}`);
+    throw new ValidationError(`${field} must be one of ${modes.join(", ")}, got ${pyRepr(mode)}`, { field });
   }
 }
 
@@ -252,6 +281,71 @@ export function outdatedSchema(ns: string, schema: ParsedSchema, stored: JsonObj
 }
 
 /**
+ * Name what differs between a stored schema and a new one: name, version, types, and their properties.
+ *
+ * @param stored (ParsedSchema): the stored schema.
+ * @param schema (ParsedSchema): the new schema.
+ * @return (string): the differences joined with "; ", or "" when only the order differs.
+ */
+export function schemaChanges(stored: ParsedSchema, schema: ParsedSchema): string {
+  const parts: string[] = [];
+  for (const key of ["name", "version"] as const) {
+    const [old, next] = [stored[key] ?? null, schema[key] ?? null];
+    if (old !== next) parts.push(`${key} ${pyRepr(old)} -> ${pyRepr(next)}`);
+  }
+  const sections: Array<[string, Map<string, Record<string, unknown>>, Map<string, Record<string, unknown>>]> = [
+    ["entity type", new Map(stored.entities.map((t) => [t.name, t])), new Map(schema.entities.map((t) => [t.name, t]))],
+    [
+      "relation type",
+      new Map(stored.relations.map((t) => [normalizeRelType(t.type), t])),
+      new Map(schema.relations.map((t) => [normalizeRelType(t.type), t])),
+    ],
+  ];
+  const changed = (what: string, names: string[]): string[] => (names.length ? [`${what} ${pyRepr(names)}`] : []);
+  for (const [label, olds, news] of sections) {
+    parts.push(
+      ...changed(
+        `${label}s added`,
+        [...news.keys()].filter((k) => !olds.has(k)),
+      ),
+      ...changed(
+        `${label}s removed`,
+        [...olds.keys()].filter((k) => !news.has(k)),
+      ),
+    );
+    for (const [key, next] of news) {
+      const old = olds.get(key);
+      if (old === undefined || deepEqual(old, next)) continue;
+      const byName = (t: Record<string, unknown>) =>
+        new Map((t.properties as ParsedPropertySpec[]).map((p) => [p.name, p] as const));
+      const [oldProps, newProps] = [byName(old), byName(next)];
+      const details = [
+        ...changed(
+          "properties added",
+          [...newProps.keys()].filter((k) => !oldProps.has(k)),
+        ),
+        ...changed(
+          "properties removed",
+          [...oldProps.keys()].filter((k) => !newProps.has(k)),
+        ),
+        ...changed(
+          "properties changed",
+          [...newProps.keys()].filter((k) => oldProps.has(k) && !deepEqual(oldProps.get(k), newProps.get(k))),
+        ),
+        ...changed(
+          "fields changed",
+          [...new Set([...Object.keys(old), ...Object.keys(next)])]
+            .filter((k) => k !== "properties" && !deepEqual(old[k], next[k]))
+            .sort(),
+        ),
+      ];
+      if (details.length) parts.push(`${label} ${pyRepr(key)}: ${details.join(", ")}`);
+    }
+  }
+  return parts.join("; ");
+}
+
+/**
  * Refuse to replace a namespace's stored schema with one of a lower version.
  *
  * @param ns (string): the namespace.
@@ -316,8 +410,72 @@ export function entityIndex(schema: ParsedSchema): Map<string, ParsedEntityType>
   return index;
 }
 
+const RULE_TYPES = [
+  ["enum", ["string"]],
+  ["minimum", ["integer", "float"]],
+  ["maximum", ["integer", "float"]],
+  ["pattern", ["string"]],
+] as const;
+
 /**
- * Find a property declared twice on one type, or declared with another type than its parent type gives it.
+ * Fill the value rules a property leaves unset with those of the same property on a parent type.
+ *
+ * @param spec (ParsedPropertySpec): the property.
+ * @param parent (ParsedPropertySpec | undefined): the parent type's property of that name, if any.
+ * @return (ParsedPropertySpec): the property with every rule that applies to it.
+ */
+function inheritRules(spec: ParsedPropertySpec, parent: ParsedPropertySpec | undefined): ParsedPropertySpec {
+  if (parent === undefined) return spec;
+  return {
+    ...spec,
+    enum: spec.enum ?? parent.enum,
+    minimum: spec.minimum ?? parent.minimum,
+    maximum: spec.maximum ?? parent.maximum,
+    pattern: spec.pattern ?? parent.pattern,
+  };
+}
+
+/**
+ * Find a value rule its property's type cannot have, or that no value or no SDK can apply.
+ *
+ * @param path (Array<string | number>): the property's location.
+ * @param declared (ParsedPropertySpec): the property as declared.
+ * @param inherited (ParsedPropertySpec | undefined): the parent type's property of that name, if any.
+ * @return ([Array<string | number>, string] | null): the path and message of the first problem, or null.
+ */
+function ruleProblem(
+  path: Array<string | number>,
+  declared: ParsedPropertySpec,
+  inherited: ParsedPropertySpec | undefined,
+): [Array<string | number>, string] | null {
+  for (const [field, types] of RULE_TYPES) {
+    const value = declared[field];
+    if (value === undefined) continue;
+    if (!(types as readonly string[]).includes(declared.type)) {
+      const wanted = types.map((t) => pyRepr(t)).join(" or ");
+      return [[...path, field], `needs a property of type ${wanted}, got ${pyRepr(declared.type)}`];
+    }
+    if (Array.isArray(value) && !value.length) return [[...path, field], "must list at least one value"];
+    if (typeof value === "string" && patternAtoms(value) === null) {
+      return [
+        [...path, field],
+        `unsupported pattern ${pyRepr(value)}; it matches the whole value and takes characters, ., \\d, \\w, [...] classes, and the repeats *, +, ?, {n}, {n,}, and {n,m}, in at most 100 parts`,
+      ];
+    }
+    if (typeof value === "number" && Math.abs(value) > Number.MAX_SAFE_INTEGER) {
+      const limit = value > 0 ? `<= ${Number.MAX_SAFE_INTEGER}` : `>= ${-Number.MAX_SAFE_INTEGER}`;
+      return [[...path, field], `must be ${limit}`];
+    }
+  }
+  const { minimum, maximum } = inheritRules(declared, inherited);
+  if (minimum !== undefined && maximum !== undefined && minimum > maximum) {
+    return [path, `minimum ${pyRepr(minimum)} is greater than maximum ${pyRepr(maximum)}`];
+  }
+  return null;
+}
+
+/**
+ * Find a property declared twice, declared with another type than its parent type gives it, or with a bad rule.
  *
  * @param path (Array<string | number>): the type's location.
  * @param specs (ParsedPropertySpec[]): the type's own property specs.
@@ -331,36 +489,59 @@ function propertyProblem(
   inherited: ParsedPropertySpec[],
   parent: string | null,
 ): [Array<string | number>, string] | null {
-  const given = new Map(inherited.map((spec) => [spec.name, spec.type]));
+  const given = new Map(inherited.map((spec) => [spec.name, spec]));
   const seen = new Set<string>();
   for (const [j, spec] of specs.entries()) {
     if (seen.has(spec.name)) return [[...path, "properties", j, "name"], `duplicate property ${pyRepr(spec.name)}`];
     seen.add(spec.name);
-    const expected = given.get(spec.name) ?? spec.type;
+    const expected = given.get(spec.name)?.type ?? spec.type;
     if (expected !== spec.type) {
       return [
         [...path, "properties", j, "type"],
         `property ${pyRepr(spec.name)} is ${pyRepr(expected)} in parent type ${pyRepr(parent)}, got ${pyRepr(spec.type)}`,
       ];
     }
+    const problem = ruleProblem([...path, "properties", j], spec, given.get(spec.name));
+    if (problem !== null) return problem;
   }
   return null;
 }
 
 /**
- * Find a blank entity or relation type alias.
+ * Find a blank alias or synonym, a synonym no question word can match, or a mapping with no source or table.
  *
- * @param types (ReadonlyArray<{ aliases: string[] }>): the entity or relation types.
+ * @param types (ReadonlyArray<object>): the entity or relation types.
  * @param kind (string): their key in the schema, entities or relations.
- * @return ([Array<string | number>, string] | null): the path and message of the first blank alias, or null.
+ * @return ([Array<string | number>, string] | null): the path and message of the first problem, or null.
  */
-function blankAlias(
-  types: ReadonlyArray<{ aliases: string[] }>,
+function termProblem(
+  types: ReadonlyArray<{
+    aliases: string[];
+    synonyms: string[];
+    definitions?: ReadonlyArray<{ synonyms: string[] }>;
+    mappings?: ReadonlyArray<{ source?: string | null | undefined; table?: string | null | undefined }>;
+  }>,
   kind: string,
 ): [Array<string | number>, string] | null {
   for (const [i, item] of types.entries()) {
-    for (const [j, alias] of item.aliases.entries()) {
-      if (!pyStrip(alias)) return [[kind, i, "aliases", j], `must be a non-empty string, got ${pyRepr(alias)}`];
+    const lists: Array<[Array<string | number>, string[]]> = [
+      [[kind, i, "aliases"], item.aliases],
+      [[kind, i, "synonyms"], item.synonyms],
+      ...(item.definitions ?? []).map((definition, k): [Array<string | number>, string[]] => [
+        [kind, i, "definitions", k, "synonyms"],
+        definition.synonyms,
+      ]),
+    ];
+    for (const [path, terms] of lists) {
+      for (const [j, term] of terms.entries()) {
+        if (!pyStrip(term)) return [[...path, j], `must be a non-empty string, got ${pyRepr(term)}`];
+        if (path.at(-1) === "synonyms" && !tokenList(term).length) {
+          return [[...path, j], `has no word other than a stopword, so no question can match it, got ${pyRepr(term)}`];
+        }
+      }
+    }
+    for (const [j, mapping] of (item.mappings ?? []).entries()) {
+      if (!mapping.source && !mapping.table) return [[kind, i, "mappings", j], "needs a source or a table"];
     }
   }
   return null;
@@ -391,8 +572,9 @@ function schemaPropertyProblem(
 }
 
 /**
- * Find the first inconsistency in a schema: a duplicate type or property, a blank alias, an alias or synonym of another type,
- * an unknown or cyclic parent, a property retyped from its parent type, an unknown endpoint type, or a bad count.
+ * Find the first inconsistency in a schema: a duplicate type or property, a blank alias or synonym, a synonym of only stopwords,
+ * a mapping with no source or table, an alias or synonym of another type,
+ * an unknown or cyclic parent, a property retyped from its parent type, a value rule that cannot apply, an unknown endpoint type, or a bad count.
  *
  * @param schema (z.output<typeof SchemaObject>): the schema.
  * @return ([Array<string | number>, string] | null): the path and message of the first problem, or null.
@@ -405,7 +587,7 @@ function schemaProblem(schema: z.output<typeof SchemaObject>): [Array<string | n
     }
     names.add(casefold(entity.name));
   }
-  const blank = blankAlias(schema.entities, "entities") ?? blankAlias(schema.relations, "relations");
+  const blank = termProblem(schema.entities, "entities") ?? termProblem(schema.relations, "relations");
   if (blank !== null) return blank;
   const owners = new Map<string, number>(schema.entities.map((entity, i) => [casefold(entity.name), i]));
   for (const [i, entity] of schema.entities.entries()) {
@@ -552,22 +734,21 @@ export function canonicalEntityType(etype: string, schema: ParsedSchema | null):
 }
 
 /**
- * Every type a stored entity can carry and still match a type filter: the type, and its schema type's names.
+ * Every type a stored entity can carry and still match a type filter: the type, and its schema and subtype names.
  *
- * A stored type matches when it names the same schema type, through its name or an alias in any letter case, or when
- * no schema type claims it and it equals the filter ignoring case.
+ * A stored type matches when it names the same schema type or a subtype of it, through its name or an alias in any
+ * letter case, or when no schema type claims it and it equals the filter ignoring case.
  *
  * @param etype (string): the cleaned entity type.
  * @param schema (ParsedSchema | null): the active schema.
- * @return (string[]): the type, then each schema type name and alias that canonicalizes alike.
+ * @return (string[]): the type, then each name and alias of its schema type and that type's subtypes.
  */
 export function entityTypeSpellings(etype: string, schema: ParsedSchema | null): string[] {
   if (schema === null) return [etype];
   const key = casefold(canonicalEntityType(etype, schema));
-  return [
-    etype,
-    ...[...entityIndex(schema)].filter(([, entity]) => casefold(entity.name) === key).map(([name]) => name),
-  ];
+  const index = entityIndex(schema);
+  const names = [...index].filter(([, entity]) => [...lineage(entity, index)].some((t) => casefold(t.name) === key));
+  return [etype, ...names.map(([name]) => name)];
 }
 
 /**
@@ -790,7 +971,7 @@ export function* lineage(entity: ParsedEntityType, index: Map<string, ParsedEnti
 }
 
 /**
- * Collect an entity type's property specs with those inherited through parents, the nearest declaration winning.
+ * Collect an entity type's property specs with those inherited through parents, the nearest declaration of each rule winning.
  *
  * @param entity (ParsedEntityType): the type.
  * @param index (Map<string, ParsedEntityType>): the entity type index.
@@ -799,7 +980,10 @@ export function* lineage(entity: ParsedEntityType, index: Map<string, ParsedEnti
 export function propertySpecs(entity: ParsedEntityType, index: Map<string, ParsedEntityType>): ParsedPropertySpec[] {
   const specs = new Map<string, ParsedPropertySpec>();
   for (const current of lineage(entity, index)) {
-    for (const spec of current.properties) if (!specs.has(spec.name)) specs.set(spec.name, spec);
+    for (const spec of current.properties) {
+      const own = specs.get(spec.name);
+      specs.set(spec.name, own === undefined ? spec : inheritRules(own, spec));
+    }
   }
   return [...specs.values()];
 }
@@ -830,36 +1014,110 @@ function typeOk(value: unknown, expected: PropertyType): boolean {
 }
 
 /**
+ * List the value rules a property declares, each as the text a warning and a prompt share and its check.
+ *
+ * @param spec (Partial<ParsedPropertySpec>): the property.
+ * @return (Array<[string, (value: unknown) => boolean]>): each rule's text with a check of a value of the declared type.
+ */
+function propertyRules(spec: Partial<ParsedPropertySpec>): Array<[string, (value: unknown) => boolean]> {
+  const { enum: allowed, minimum, maximum, pattern } = spec;
+  const rules: Array<[string, (value: unknown) => boolean]> = [];
+  if (allowed !== undefined) rules.push([`one of ${pyRepr(allowed)}`, (value) => allowed.includes(value as string)]);
+  if (minimum !== undefined) rules.push([`>= ${pyRepr(minimum)}`, (value) => (value as number) >= minimum]);
+  if (maximum !== undefined) rules.push([`<= ${pyRepr(maximum)}`, (value) => (value as number) <= maximum]);
+  if (pattern !== undefined) {
+    rules.push([`text matching ${pyRepr(pattern)}`, (value) => matchesPattern(pattern, value as string)]);
+  }
+  return rules;
+}
+
+/**
  * Check an instance's properties against its declared property specs.
  *
  * @param kind (string): the object kind for messages.
  * @param ref (string): the instance identifier for messages.
  * @param properties (Record<string, unknown>): the instance properties.
- * @param specs (readonly Pick<ParsedPropertySpec, "name" | "type" | "required">[]): the declared specs.
- * @return (InsertWarning[]): the warnings.
+ * @param specs (readonly (Pick<ParsedPropertySpec, "name" | "type" | "required"> & Partial<ParsedPropertySpec>)[]): the declared specs.
+ * @param closed (boolean): whether a property the specs do not declare is a violation.
+ * @return (SchemaViolation[]): the violations.
  */
 export function checkProperties(
   kind: string,
   ref: string,
   properties: Record<string, unknown>,
-  specs: readonly Pick<ParsedPropertySpec, "name" | "type" | "required">[],
-): InsertWarning[] {
-  const warnings: InsertWarning[] = [];
+  specs: readonly (Pick<ParsedPropertySpec, "name" | "type" | "required"> & Partial<ParsedPropertySpec>)[],
+  closed = false,
+): SchemaViolation[] {
+  const warnings: SchemaViolation[] = [];
+  const violation = (code: string, message: string, property: string, value: unknown = null): SchemaViolation => ({
+    code,
+    message,
+    item: ref,
+    property,
+    value: value as JsonValue,
+  });
   for (const spec of specs) {
     if (spec.required && (!Object.hasOwn(properties, spec.name) || properties[spec.name] == null)) {
       warnings.push(
-        insertWarning("missing_required_property", `${kind} ${ref} is missing required property ${pyRepr(spec.name)}`),
+        violation(
+          "missing_required_property",
+          `${kind} ${ref} is missing required property ${pyRepr(spec.name)}`,
+          spec.name,
+        ),
       );
     }
   }
   for (const spec of specs) {
-    if (Object.hasOwn(properties, spec.name) && !typeOk(properties[spec.name], spec.type)) {
+    const value = Object.hasOwn(properties, spec.name) ? properties[spec.name] : null;
+    if (value == null) continue;
+    if (!typeOk(value, spec.type)) {
       warnings.push(
-        insertWarning("property_type_mismatch", `${kind} ${ref} property ${pyRepr(spec.name)} should be ${spec.type}`),
+        violation(
+          "property_type_mismatch",
+          `${kind} ${ref} property ${pyRepr(spec.name)} should be ${spec.type}`,
+          spec.name,
+          value,
+        ),
+      );
+      continue;
+    }
+    for (const [text, holds] of propertyRules(spec)) {
+      if (holds(value)) continue;
+      warnings.push(
+        violation(
+          "property_rule_violation",
+          `${kind} ${ref} property ${pyRepr(spec.name)} should be ${text}`,
+          spec.name,
+          value,
+        ),
       );
     }
   }
+  const declared = new Set(specs.map((spec) => spec.name));
+  for (const [name, value] of Object.entries(properties)) {
+    if (!closed || value == null || declared.has(name)) continue;
+    warnings.push(
+      violation("undeclared_property", `${kind} ${ref} property ${pyRepr(name)} is not declared`, name, value),
+    );
+  }
   return warnings;
+}
+
+/**
+ * The suffix naming the declared entity or relation type closest to an unknown one, or "".
+ *
+ * @param kind (string): "entity" or "relation".
+ * @param name (string): the unknown type.
+ * @param schema (ParsedSchema | null): the schema.
+ * @return (string): such as "; did you mean 'Person'?".
+ */
+export function unknownTypeHint(kind: string, name: string, schema: ParsedSchema | null): string {
+  if (schema === null) return "";
+  const names =
+    kind === "entity" ? schema.entities.map((t) => t.name) : schema.relations.map((r) => normalizeRelType(r.type));
+  const folded = new Map(names.map((n) => [casefold(n), n] as const));
+  const match = suggestKey(casefold(name), [...folded.keys()]);
+  return didYouMean(match === null ? null : (folded.get(match) ?? null));
 }
 
 /**
@@ -875,9 +1133,28 @@ export function validateAgainstSchema(
   schema: ParsedSchema,
   options: SchemaCheckOptions = {},
 ): InsertWarning[] {
+  return violations(facts, schema, options).map((v) => insertWarning(v.code, v.message));
+}
+
+/**
+ * Check facts against a schema, as validateAgainstSchema does, keeping each violation's item and value.
+ *
+ * @param facts (SchemaSubject): the facts to check.
+ * @param schema (ParsedSchema): the schema to check against.
+ * @param options (SchemaCheckOptions): as validateAgainstSchema takes.
+ * @return (SchemaViolation[]): the violations, in the order of validateAgainstSchema.
+ */
+function violations(facts: SchemaSubject, schema: ParsedSchema, options: SchemaCheckOptions = {}): SchemaViolation[] {
   const entities = entityIndex(schema);
   const relations = relationIndex(schema);
-  const warnings: InsertWarning[] = [];
+  const warnings: SchemaViolation[] = [];
+  const hints = new Map<string, string>();
+  const typeHint = (kind: string, name: string): string => {
+    const key = `${kind}:${name}`;
+    const hint = hints.get(key) ?? unknownTypeHint(kind, name, schema);
+    hints.set(key, hint);
+    return hint;
+  };
 
   const typeOfId = new Map<string, ParsedEntityType>();
   const rawTypeOfId = new Map<string, string>(options.graphTypes ?? []);
@@ -890,11 +1167,17 @@ export function validateAgainstSchema(
     const ref = entityRef(ent);
     rawTypeOfId.set(ref, ent.type);
     if (matched === undefined) {
-      if (entities.size)
-        warnings.push(insertWarning("unknown_entity_type", `entity ${ref} has unknown type ${pyRepr(ent.type)}`));
+      if (entities.size) {
+        const hint = entities.has(canonicalEntityType(ent.name, schema))
+          ? `; its name ${pyRepr(ent.name)} is a schema type, so name and type look swapped`
+          : typeHint("entity", ent.type);
+        const message = `entity ${ref} has unknown type ${pyRepr(ent.type)}${hint}`;
+        warnings.push({ code: "unknown_entity_type", message, item: ref, property: null, value: ent.type });
+      }
     } else {
       typeOfId.set(ref, matched);
-      warnings.push(...checkProperties("entity", ref, ent.properties, propertySpecs(matched, entities)));
+      const closed = [...lineage(matched, entities)].some((t) => t.closed);
+      warnings.push(...checkProperties("entity", ref, ent.properties, propertySpecs(matched, entities), closed));
     }
   }
 
@@ -904,8 +1187,10 @@ export function validateAgainstSchema(
     const matched = relations.get(rtype);
     const ref = rel.id || `${rel.from_entity} -${rtype}-> ${rel.to_entity}`;
     if (matched === undefined) {
-      if (relations.size)
-        warnings.push(insertWarning("unknown_relation_type", `relation ${ref} has unknown type ${pyRepr(rtype)}`));
+      if (relations.size) {
+        const message = `relation ${ref} has unknown type ${pyRepr(rtype)}${typeHint("relation", rtype)}`;
+        warnings.push({ code: "unknown_relation_type", message, item: ref, property: null, value: rtype });
+      }
       continue;
     }
     const canonical = normalizeRelType(matched.type);
@@ -923,19 +1208,20 @@ export function validateAgainstSchema(
           ? ![...lineage(endType, entities)].some((t) => allowed.has(t.name))
           : rawType !== undefined && !allowed.has(canonicalEntityType(rawType, schema));
       if (endpoint.types.length && mismatch) {
-        warnings.push(
-          insertWarning(
-            "endpoint_type_violation",
-            `relation ${ref} ${side} entity ${eid} is not one of ${pyRepr(endpoint.types)}`,
-          ),
-        );
+        warnings.push({
+          code: "endpoint_type_violation",
+          message: `relation ${ref} ${side} entity ${eid} is not one of ${pyRepr(endpoint.types)}`,
+          item: ref,
+          property: null,
+          value: eid,
+        });
       }
       const key = `${canonical}\x1f${side}\x1f${eid}`;
       const existing = counts.get(key);
       if (existing) existing.ids.add(rid);
       else counts.set(key, { rtype: canonical, side, eid, ids: new Set([rid]) });
     }
-    warnings.push(...checkProperties("relation", ref, rel.properties, matched.properties));
+    warnings.push(...checkProperties("relation", ref, rel.properties, matched.properties, matched.closed));
   }
 
   for (const relation of options.cardinality === false ? [] : schema.relations) {
@@ -952,12 +1238,13 @@ export function validateAgainstSchema(
         ];
         for (const [bound, limit, broken] of bounds) {
           if (broken) {
-            warnings.push(
-              insertWarning(
-                "cardinality_violation",
-                `${eid} has ${n} ${rtype} (${side}) in this insert, ${bound} ${limit}`,
-              ),
-            );
+            warnings.push({
+              code: "cardinality_violation",
+              message: `${eid} has ${n} ${rtype} (${side}) in this insert, ${bound} ${limit}`,
+              item: eid,
+              property: null,
+              value: n,
+            });
           }
         }
       }
@@ -972,7 +1259,7 @@ export function validateAgainstSchema(
  * @param entities (readonly Entity[]): every entity; placeholders are left out.
  * @param relations (readonly Relation[]): every current relation.
  * @param schema (ParsedSchema): the schema.
- * @return (Array<[LintIssue["code"], string[]]>): missing_required_property, property_type_mismatch, endpoint_type_violation, and cardinality_violation, each with the entity or relation ids that break it; for cardinality, the entities over a max_count.
+ * @return (Array<[LintIssue["code"], string[]]>): missing_required_property, property_type_mismatch, property_rule_violation, undeclared_property, endpoint_type_violation, and cardinality_violation, each with the entity or relation ids that break it; for cardinality, the entities over a max_count.
  */
 export function schemaViolations(
   entities: readonly Entity[],
@@ -984,6 +1271,8 @@ export function schemaViolations(
   const found = new Map<string, string[]>([
     ["missing_required_property", []],
     ["property_type_mismatch", []],
+    ["property_rule_violation", []],
+    ["undeclared_property", []],
     ["endpoint_type_violation", []],
     ["cardinality_violation", []],
   ]);
@@ -993,7 +1282,8 @@ export function schemaViolations(
     types.set(ent.id, canonicalEntityType(ent.type, schema));
     const matched = index.get(types.get(ent.id)!);
     const specs = matched === undefined ? [] : propertySpecs(matched, index);
-    for (const code of new Set(checkProperties("entity", ent.id, ent.properties, specs).map((w) => w.code)))
+    const closed = matched !== undefined && [...lineage(matched, index)].some((t) => t.closed);
+    for (const code of new Set(checkProperties("entity", ent.id, ent.properties, specs, closed).map((w) => w.code)))
       found.get(code)!.push(ent.id);
   }
   const counts = new Map<string, { eid: string; n: number; limit: number }>();
@@ -1021,7 +1311,7 @@ export function schemaViolations(
     }
     if (broken) found.get("endpoint_type_violation")!.push(rel.id);
     for (const code of new Set(
-      checkProperties("relation", rel.id, rel.properties, matched.properties).map((w) => w.code),
+      checkProperties("relation", rel.id, rel.properties, matched.properties, matched.closed).map((w) => w.code),
     ))
       found.get(code)!.push(rel.id);
   }
@@ -1108,18 +1398,20 @@ export async function enforceSchema(
 ): Promise<InsertWarning[]> {
   if (schema === null || mode === "off") return [];
   const target = upsert ? await mergedFacts(runner, ns, facts, schema) : facts;
-  const check = async (subject: SchemaSubject): Promise<InsertWarning[]> => {
+  const check = async (subject: SchemaSubject): Promise<SchemaViolation[]> => {
     const graphTypes = await storedTypes(runner, ns, subject);
-    return validateAgainstSchema(subject, schema, { graphTypes, cardinality, maxCount });
+    return violations(subject, schema, { graphTypes, cardinality, maxCount });
   };
   let warnings = await check(target);
   if (before !== null && warnings.length) {
     const known = new Set((await check(before)).map((w) => JSON.stringify([w.code, w.message])));
     warnings = warnings.filter((w) => !known.has(JSON.stringify([w.code, w.message])));
   }
-  if (mode === "strict" && warnings.length)
-    throw new ValidationError(warnings.map((w) => w.message).join("; "), { code: "schema_violation" });
-  return warnings;
+  if (mode === "strict" && warnings.length) {
+    const message = warnings.map((w) => w.message).join("; ");
+    throw new ValidationError(message, { code: "schema_violation", violations: warnings });
+  }
+  return warnings.map((w) => insertWarning(w.code, w.message));
 }
 
 /**
@@ -1209,6 +1501,11 @@ export async function dropOffSchema(
   return [{ ...facts, entities, relations, preferences, decisions }, warnings];
 }
 
+const RELATION_RULES =
+  "Only extract a relationship that the text itself states; do not guess one because two entities appear near each other. " +
+  "Read each triple back as `from_entity` type `to_entity`: it must say the same thing as the text, in the same direction. " +
+  "If no listed type says what the text says, use a short type of your own instead of the nearest listed one.";
+
 /**
  * Render the entity and relation catalogs as compact guidance blocks for extraction prompts.
  *
@@ -1223,13 +1520,42 @@ export function renderSchemaCatalog(schema: ParsedSchema): [string, string] {
   const relationLines = schema.relations.map((relation) => {
     const froms = relation.from.types.join("/") || "any";
     const tos = relation.to.types.join("/") || "any";
-    return `- ${normalizeRelType(relation.type)} (${froms} -> ${tos})`;
+    const ruled = relation.properties.flatMap((spec) => {
+      const rules = propertyRules(spec).map(([text]) => text);
+      return rules.length ? [`${spec.name} (${spec.type}, ${rules.join(", ")})`] : [];
+    });
+    const suffix = ruled.length ? `. properties: ${ruled.join("; ")}` : "";
+    return `- ${normalizeRelType(relation.type)} (${froms} -> ${tos})${suffix}`;
   });
   const entityBlock = entityLines.length
     ? `Extract entities using these known types where they fit:\n${entityLines.join("\n")}`
     : "";
-  const relationBlock = relationLines.length ? `Known relationship types:\n${relationLines.join("\n")}` : "";
+  const relationBlock = relationLines.length
+    ? ["Known relationship types:", ...relationLines, RELATION_RULES].join("\n")
+    : "";
   return [entityBlock, relationBlock];
+}
+
+export interface EntityTypeCount {
+  count: number;
+  properties: Record<string, number>;
+}
+
+export interface RelationTypeCount {
+  count: number;
+  from_types: Record<string, number>;
+  to_types: Record<string, number>;
+  properties: Record<string, number>;
+}
+
+export interface SchemaCounts {
+  entities: Record<string, EntityTypeCount>;
+  relations: Record<string, RelationTypeCount>;
+}
+
+export interface SchemaSuggestion {
+  draft: ParsedSchema;
+  counts: SchemaCounts;
 }
 
 type SuggestedProperty = { name: string; type: PropertyType; required: boolean };
@@ -1286,6 +1612,87 @@ function suggestProperties(items: readonly JsonObject[], minCount: number): Sugg
       const type = found.length === 1 ? found[0]! : (WIDER.get(found.join(",")) ?? "json");
       return { name: key, type, required: held.get(key) === items.length };
     });
+}
+
+/**
+ * Count the items that hold a non-null value for each suggested property.
+ *
+ * @param items (readonly { properties: JsonObject }[]): the items of one type.
+ * @param specs (readonly { name: string }[]): the properties suggested for the type.
+ * @return (Record<string, number>): each property name with its count, in the order given.
+ */
+function heldCounts(
+  items: readonly { properties: JsonObject }[],
+  specs: readonly { name: string }[],
+): Record<string, number> {
+  const held = tally(
+    items.flatMap((i) => Object.keys(i.properties).filter((key) => (i.properties[key] ?? null) !== null)),
+  );
+  return pick(
+    held,
+    specs.map((s) => s.name),
+  );
+}
+
+/**
+ * Count how often each value appears.
+ *
+ * @param values (readonly (string | undefined)[]): the values; undefined is skipped.
+ * @return (Map<string, number>): each value with its count.
+ */
+function tally(values: readonly (string | undefined)[]): Map<string, number> {
+  const found = new Map<string, number>();
+  for (const value of values) if (value !== undefined) found.set(value, (found.get(value) ?? 0) + 1);
+  return found;
+}
+
+/**
+ * Read the counts of the given names, in their order.
+ *
+ * @param found (Map<string, number>): the counts.
+ * @param names (readonly string[]): the names to keep.
+ * @return (Record<string, number>): each name with its count.
+ */
+function pick(found: Map<string, number>, names: readonly string[]): Record<string, number> {
+  return Object.fromEntries(names.map((name) => [name, found.get(name) ?? 0]));
+}
+
+/**
+ * Count the stored items behind each type, property, and endpoint type a suggested schema lists.
+ *
+ * @param draft (ParsedSchema): the suggested schema.
+ * @param entities (Map<string, Entity[]>): the entities of each type by suggested name.
+ * @param relations (Map<string, Relation[]>): the current relations of each type.
+ * @param typeOf (Map<string, string>): the suggested type name of each entity id.
+ * @return (SchemaCounts): the counts, in the order the schema lists them.
+ */
+function suggestionCounts(
+  draft: ParsedSchema,
+  entities: Map<string, Entity[]>,
+  relations: Map<string, Relation[]>,
+  typeOf: Map<string, string>,
+): SchemaCounts {
+  const byType = new Map([...relations].map(([rtype, members]) => [normalizeRelType(rtype), members]));
+  return {
+    entities: Object.fromEntries(
+      draft.entities.map((e) => {
+        const members = entities.get(e.name)!;
+        return [e.name, { count: members.length, properties: heldCounts(members, e.properties) }];
+      }),
+    ),
+    relations: Object.fromEntries(
+      draft.relations.map((rel) => {
+        const members = byType.get(normalizeRelType(rel.type))!;
+        const counted: RelationTypeCount = {
+          count: members.length,
+          from_types: pick(tally(members.map((r) => typeOf.get(r.from_entity))), rel.from.types),
+          to_types: pick(tally(members.map((r) => typeOf.get(r.to_entity))), rel.to.types),
+          properties: heldCounts(members, rel.properties),
+        };
+        return [rel.type, counted];
+      }),
+    ),
+  };
 }
 
 /**
@@ -1349,7 +1756,7 @@ function undeclared(
  * @param schema (ParsedSchema | null): the graph schema; with extend, stored types are first renamed as it names them.
  * @param extend (boolean): return only the types, endpoint types, and properties the schema does not declare.
  * @param minCount (number): the fewest items a type or property needs to be suggested.
- * @return (ParsedSchema): the suggested schema, every list in name order.
+ * @return (SchemaSuggestion): the suggested schema, every list in name order, with its counts.
  */
 export function suggestFromGraph(
   entities: readonly Entity[],
@@ -1357,7 +1764,7 @@ export function suggestFromGraph(
   schema: ParsedSchema | null,
   extend: boolean,
   minCount: number,
-): ParsedSchema {
+): SchemaSuggestion {
   const rename = extend ? schema : null;
   const groups = new Map<string, Array<[string, Entity]>>();
   for (const ent of entities) {
@@ -1370,12 +1777,16 @@ export function suggestFromGraph(
   }
   const typeOf = new Map<string, string>();
   const found = new Map<string, SuggestedEntity>();
+  const named = new Map<string, Entity[]>();
   for (const members of groups.values()) {
     if (members.length < minCount) continue;
-    const spellings = new Map<string, number>();
-    for (const [etype] of members) spellings.set(etype, (spellings.get(etype) ?? 0) + 1);
+    const spellings = tally(members.map(([etype]) => etype));
     const name = [...spellings.keys()].sort((a, b) => spellings.get(b)! - spellings.get(a)! || comparePy(a, b))[0]!;
     for (const [, ent] of members) typeOf.set(ent.id, name);
+    named.set(
+      name,
+      members.map(([, ent]) => ent),
+    );
     found.set(name, {
       name,
       properties: suggestProperties(
@@ -1410,5 +1821,6 @@ export function suggestFromGraph(
   const sorted = <T>(map: Map<string, T>): T[] => [...map.keys()].sort(comparePy).map((k) => map.get(k)!);
   const [ents, rels] =
     schema !== null && extend ? undeclared(schema, found, foundRelations) : [sorted(found), sorted(foundRelations)];
-  return asSchema({ entities: ents, relations: rels })!;
+  const draft = asSchema({ entities: ents, relations: rels })!;
+  return { draft, counts: suggestionCounts(draft, named, byType, typeOf) };
 }

@@ -21,6 +21,7 @@ import {
   kuzuReadOnly,
   kuzuSchemeErrors,
   kuzuStatements,
+  kuzuTokens,
   kuzuValues,
   kuzuVersions,
   localNode,
@@ -107,6 +108,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       big: 1234567,
       neg: { code: "invalid_setting", field: "busy_timeout" },
       locked: { code: "write_conflict" },
+      kuzu_setting: { code: "invalid_setting", field: "kuzu_busy_timeout" },
     });
   });
 
@@ -121,10 +123,13 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     expect(nodePortOrder(folder)).toEqual(py("node_port_order", folder, "-"));
   });
 
-  it("renders code hook blocks and merges them into hook scripts the same way in both languages", () => {
+  it("renders code hook lines and merges them into hook scripts the same way in both languages", () => {
     const result = codeHooks();
-    expect(result.merged[0]![3]).toBeNull();
-    expect(result.merged[2]![3]).toBe("#!/bin/sh\necho mine\n");
+    expect(result.merged[0]![6]).toBeNull();
+    expect(result.merged[2]![6]).toBe("#!/bin/sh\necho mine\n");
+    expect(result.merged[0]![5]).toBe(
+      `#!/bin/sh\n# >>> selfgraph code hook >>>\n${result.lines[2]}# <<< selfgraph code hook <<<\n`,
+    );
     expect(result).toEqual(py("code_hooks", "-", "-"));
   });
 
@@ -169,6 +174,16 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     },
   );
 
+  it.skipIf(!live.get("kuzu"))("reads the write tokens the other language stored in a Kuzu file", async () => {
+    const ns = uniqueNs("conf_tokens");
+    const first = await kuzuTokens(KUZU, ns);
+    const second = py("kuzu_tokens", "kuzu", ns) as typeof first;
+    const third = await kuzuTokens(KUZU, ns);
+    expect([second[0], third[0]]).toEqual([first[1], second[1]]);
+    expect(new Set([null, first[1], second[1], third[1]]).size).toBe(4);
+    expect([first[2], second[2], third[2]]).toEqual([0, 0, 0]);
+  });
+
   it.skipIf(!live.get("kuzu"))("isolates anonymous Kuzu databases in both languages", async () => {
     const result = await kuzuIsolation(KUZU);
     expect(result.slice(0, 4)).toEqual([true, true, true, true]);
@@ -203,6 +218,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     expect((result.readiness as Readiness).lint).toEqual([
       {
         code: "missing_trgm_index",
+        severity: "info",
         count: 1,
         sample: ['CREATE INDEX "people_full_name_trgm" ON "s"."people" USING gin ("full_name" gin_trgm_ops);'],
       },
@@ -262,7 +278,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
   it("counts tokens and splits chunks the same around a NEL or a byte order mark in both languages", async () => {
     const result = await tokenChunks();
     expect(result).toEqual(py("token_chunks", "-", "-"));
-    expect(result[2]).toEqual({ tokens: 2, chunks: [[0, 3]] });
+    expect(result[2]).toEqual({ tokens: 2, estimate: 2, chunks: [[0, 3]] });
   });
 
   it("decides ignore patterns and file languages the same in both languages", () => {
@@ -304,8 +320,8 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     const result = await codeFacts();
     expect(result[1]!.entities.map((e) => e.id)).toEqual([
       "file:app/a.py#2",
-      "function:app/a.py:go",
-      "function:app/a.py:go#2",
+      "function:app/a.py#2:go",
+      "function:app/a.py#2:go#2",
     ]);
     expect(result).toEqual(py("code_facts", "-", "-"));
   });
@@ -326,6 +342,16 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       expect(result.tokens[4]).toEqual(["мой", "дом", "мои", "книги", "the", "a", "la", "menthe"]);
       expect(result.tokens[5]).toEqual(["hydra", "labs"]);
       expect(result.hits[13]).toEqual(result.hits[14]);
+      expect(result.hits.slice(15, 18).map((found) => found.length)).toEqual([1, 1, 1]);
+      expect(result.hits[18]!.map((hit) => hit[1])).toEqual(["project:🚀🔥"]);
+      expect(result.reasons).toEqual([
+        ["no_terms", "no_terms"],
+        ["no_matches", "no_seeds_matched"],
+        ["no_terms", "no_terms"],
+        ["no_terms", "no_terms"],
+        ["no_matches", "no_seeds_matched"],
+        ["no_matches", "no_seeds_matched"],
+      ]);
       expect(result.hits[13]!.map((hit) => hit[0])).toEqual(["passage"]);
       expect((result.answerable as Array<{ missing: string[] }>).map((r) => r.missing)).toEqual([
         [],
@@ -401,10 +427,10 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     expect(exitCodes()).toEqual(py("exit_codes", "-", "-"));
   });
 
-  it("reports an unknown flag, a missing argument, or an unknown command with the same CLI error in both languages, apart from the Python-only studio command", async () => {
+  it("reports an unknown flag, a missing argument, or an unknown command with the same CLI error in both languages, apart from the Python-only studio and TypeScript-only help commands", async () => {
     const result = await cliUsageErrors();
     const shared = JSON.stringify(py("cli_usage_errors", "-", "-")).replaceAll(" studio,", "");
-    expect(result).toEqual(JSON.parse(shared));
+    expect(JSON.parse(JSON.stringify(result).replaceAll(" help,", ""))).toEqual(JSON.parse(shared));
     expect(result[0]).toEqual([
       ["relation", "list", "--from-entity", "person:ann"],
       2,
@@ -444,7 +470,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
       one({ a: "9007199254740993" }),
       one({ 1: "9007199254740993" }),
       one("9007199254740993"),
-      { rows: [{ w: { pk: 1, big: "9007199254740993", u: 1.5, _label: "W", _id: { offset: 0, table: 8 } } }] },
+      { rows: [{ w: { pk: 1, big: "9007199254740993", u: 1.5, _label: "W", _id: { offset: 0, table: 9 } } }] },
       one(1.5),
     ]);
     expect(fromTs.wide.map((outcome) => (outcome as { code: string }).code)).toEqual(
@@ -517,6 +543,26 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
         contradiction: "supersede",
       });
       expect(mask(fromTs)).toEqual(mask(fromPy));
+      expect(fromTs).toMatchObject({
+        scheduled_end: [["person:bob"], ["person:ann"]],
+        scheduled_end_restored: [["person:ann"], []],
+        scheduled_rank: [["person:ann"], ["person:ann"]],
+        scheduled_warnings: ["relation_superseded"],
+        late_end: [["company:two"], "2030-01-01T00:00:00Z", ["company:one"], []],
+      });
+      expect(fromTs).toMatchObject({ retired_before_reassertion: [[1, "2021-01-01T00:00:00Z"]] });
+      expect(fromTs).toMatchObject({
+        retired_on_future_revision: [[1, { role: "retirement:one" }, "2024-01-01T00:00:00Z", false]],
+        retired_before_start: [[1, "2090-01-01T00:00:00Z", "2024-01-01T00:00:00Z", false]],
+      });
+      expect(fromTs).toMatchObject({
+        custom_preference_correction: [
+          ["preference:a-note", "preference:review", "preference:z-survey"],
+          "preference:z-survey",
+          "2020-01-01T00:00:00Z",
+          ["preference:z-survey", "preference:a-note"],
+        ],
+      });
       const ended = Object.values((fromTs as { versions: Record<string, unknown[][]> }).versions).map((v) => v[0]![3]);
       expect(ended.filter((at) => at !== null).sort()).toEqual(["2022-01-01T00:00:00Z", "2026-01-01T00:00:00Z"]);
       expect((fromTs as { undated_correction: unknown[][] }).undated_correction.map((v) => v[2])).toEqual([

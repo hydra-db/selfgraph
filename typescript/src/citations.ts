@@ -1,5 +1,5 @@
 import { ValidationError } from "./errors.js";
-import { normalizeText, wordRuns } from "./ids.js";
+import { FORMAT, normalizeText, wordRuns } from "./ids.js";
 import { MARK_CLASS } from "./internal/marks.js";
 import { PY_WS_CLASS, pyStrip } from "./internal/py.js";
 import { DECIMAL_CLASS, LETTER_CLASS, WORD_CLASS } from "./internal/unicode.js";
@@ -7,8 +7,11 @@ import type { CitationReport, RetrievalResult, UnsupportedSentence } from "./mod
 import {
   CLITIC,
   DASHES,
+  DIGIT_GROUP,
   digitGroups,
   FILLER,
+  FOREIGN_WORDS,
+  FUNCTION,
   figureRuns,
   fold,
   groupSearch,
@@ -24,9 +27,13 @@ import {
 import { stem } from "./terms.js";
 import { typeName } from "./validate.js";
 
+type Term = { term: string; key: string | NumberMarks };
+
 const WS = `[${PY_WS_CLASS}]`;
-const MARKER = `\\[${WS}*[0-9]+(?:${WS}*,${WS}*[0-9]+)*${WS}*\\]`;
+const CITE = `\\^?(?:[0-9]{1,3}${WS}*[-\u2013]${WS}*[0-9]{1,3}|[0-9]+)`;
+const MARKER = `(?:\\[${WS}*${CITE}(?:${WS}*,${WS}*${CITE})*${WS}*\\]|\u3010${WS}*${CITE}(?:${WS}*,${WS}*${CITE})*${WS}*\u3011)`;
 const MARKERS = new RegExp(MARKER, "gu");
+const RANGE = new RegExp(`([0-9]+)(?:${WS}*[-\u2013]${WS}*([0-9]+))?`, "gu");
 const SENTENCE_END = new RegExp(
   `(?<![.!?])([.!?]+)["”'’)»]?((?:${WS}*${MARKER})*)(?=${WS}+([^${PY_WS_CLASS}])|$)|[。！？]+[”’」』）]*(?:${WS}*${MARKER})*`,
   "gu",
@@ -41,28 +48,20 @@ const DIGIT = new RegExp(`[${DECIMAL_CLASS}]`, "u");
 const ENDING = new RegExp(CLITIC.source, "giu");
 const SPLIT = new RegExp(IRREGULAR.source, "giu");
 const ELISION = new RegExp(`(?<![${WORD_CLASS}])(?:l|d|s|qu|j|n|c)['’ʼ](?=[${LETTER_CLASS}])`, "giu");
-const COMMON = new Set([
-  ...STOPWORDS,
-  ...FILLER,
-  ..."also am been being both but each he her here him his if may might must no nor".split(" "),
-  ..."not only she so than then these this those too us very yes yet".split(" "),
-]);
-const FOREIGN = new Set(
-  [
-    "le la les un une des du de au aux et ou en dans sur est sont été être ce cet cette ces qui que",
-    "ne pas se sa ses leur leurs il elle ils elles nous vous je y avec sans sous entre aussi mais",
-    "donc dont où lui ont el los las una unos unas del al es fue ser su sus lo por para como más pero",
-    "este esta estos estas gli di della dei degli delle dello alla agli alle nel nella nei negli ed è",
-    "sono che da dal dalla sul sulla tra fra non anche più os um uma umas do dos das na nas em ao aos",
-    "é são foi seu sua com não pelo pela der dem ein eine einer eines und oder ist sind wird werden",
-    "wurde zu zum zur im vom bei aus von sich nicht auch auf nach wie dass sie",
-    "à par pour notre nos votre vos per für mit einen einem durch über unter aber er wir ihr ihre vor bis",
-  ]
-    .join(" ")
-    .split(" ")
-    .map(fold),
-);
+const COMMON = new Set([...STOPWORDS, ...FILLER, ...FUNCTION]);
+const FOREIGN = new Set([...FOREIGN_WORDS].map(fold));
 const NAMES = new Set(["al", "dal", "ed", "nas", "y"]);
+const NEGATION = new RegExp(
+  `(?<![${WORD_CLASS}])(?:no|not|never|none|nothing|neither|nor|cannot)(?![${WORD_CLASS}])|n['’ʼ]t(?![${WORD_CLASS}])`,
+  "iu",
+);
+const REFUSAL = new Set(
+  (
+    "answer available certain contain context data detail enough evidence find found given graph information know " +
+    "known mention mentioned provide provided record say said show shown source specified state stated sure unclear " +
+    "unknown cannot never none nothing neither"
+  ).split(" "),
+);
 const LINKING = new Set([
   ..."accordingly additionally because consequently furthermore hence however indeed meanwhile".split(" "),
   ..."moreover nevertheless nonetheless therefore thus".split(" "),
@@ -154,20 +153,82 @@ function isCommon(word: string, first: boolean): boolean {
 }
 
 /**
- * The words of a sentence a citation must support: every word that is not a common word, and every number. A currency code or percent word that a number carries is checked with the number, not as a word.
+ * The mark that keeps the digits before a superscript, subscript, or fraction apart from it.
+ *
+ * @param _ (string): the empty RAISED match.
+ * @param superscript (string | undefined): the superscript that follows.
+ * @param subscript (string | undefined): the subscript that follows.
+ * @return (string): ^ before a superscript, ~ before a subscript, and a space before a fraction.
+ */
+const joint = (_: string, superscript?: string, subscript?: string): string =>
+  superscript ? "^" : subscript ? "~" : " ";
+
+/**
+ * Fold an evidence text, with a mark before a superscript, subscript, or fraction that follows a digit.
+ *
+ * @param text (string): the evidence text.
+ * @return (string): the folded text, where 10² reads as 10^2 and not as 102, and 1½ as 1 1/2.
+ */
+function foldEvidence(text: string): string {
+  return fold(text.replace(RAISED, joint));
+}
+
+const plain = (text: string): string => text.replace(DASHES, "-").replaceAll("\u2044", "/");
+
+/**
+ * Fold a sentence like the evidence, and keep where each folded character was written.
+ *
+ * @param text (string): the sentence.
+ * @return ([string, Array<[number, number]>]): the folded text; and for each of its characters the start and end of the text it folds from.
+ */
+function foldedSpans(text: string): [string, Array<[number, number]>] {
+  let folded = "";
+  const spans: Array<[number, number]> = [];
+  const raised = new Map([...text.matchAll(RAISED)].map((m) => [m.index, joint(m[0], m[1], m[2])]));
+  for (const m of text.matchAll(CLUSTER)) {
+    const piece = (raised.get(m.index) ?? "") + fold(m[0]);
+    folded += piece;
+    for (let i = 0; i < piece.length; i++) spans.push([m.index, m.index + m[0].length]);
+  }
+  return [folded, spans];
+}
+
+/**
+ * Replace a match with as many spaces, so the text after it keeps its place.
+ *
+ * @param match (string): the match.
+ * @return (string): the spaces.
+ */
+function blank(match: string): string {
+  return " ".repeat(match.length);
+}
+
+/**
+ * The words of a sentence a citation must support: every word that is not a common word, and every number. A currency code or percent word that a number carries is checked with the number, not as a word. Terms are read from the text folded like the evidence, so a full-width digit, separator, sign, or mark counts as its plain form.
  *
  * @param sentence (string): the sentence, markers included.
- * @return ([string[], Array<[string, NumberMarks]>]): the distinct terms as written, in order, then each digit group such as a date or a time; and each number as written with its sign and marks.
+ * @return (Term[]): the distinct terms, each as written with its key: a word and its folded stem, then a folded digit group such as a date or a time, then a number with a superscript, subscript, or fraction as one folded term, then a number's sign and marks.
  */
-function terms(sentence: string): [string[], Array<[string, NumberMarks]>] {
-  const found = new Set<string>();
+function terms(sentence: string): Term[] {
   const text = normalizeText(sentence.replace(MARKERS, " "));
-  const runs = figureRuns(unmarked(text).replace(SPLIT, " ").replace(ENDING, "").replace(ELISION, ""));
-  for (const [i, word] of runs.entries()) {
-    if (DIGIT.test(word) || !isCommon(word, i === 0)) found.add(word);
+  const [folded, spans] = foldedSpans(text);
+  const written = (start: number, end: number) => text.slice(spans[start]![0], spans[end - 1]![1]);
+  const found = new Map<string, Term>();
+  const add = (term: string, key: Term["key"]) => found.set(JSON.stringify([term, key]), { term, key });
+  let at = 0;
+  const bare = unmarked(folded).replace(SPLIT, blank).replace(ENDING, blank).replace(ELISION, blank);
+  for (const [i, run] of figureRuns(bare).entries()) {
+    const start = bare.indexOf(run[0]!, at);
+    for (let j = 0; j < run.length; j++) at = bare.indexOf(run[j]!, at) + 1;
+    const word = written(start, at).replace(FORMAT, "");
+    if (DIGIT.test(run) || !isCommon(word, i === 0)) add(word, stem(fold(run)));
   }
-  for (const group of digitGroups(text)) found.add(group);
-  return [[...found], numberSpans(text).map(([start, end, number]) => [text.slice(start, end), number])];
+  for (const m of folded.replace(DASHES, "-").matchAll(DIGIT_GROUP)) {
+    add(written(m.index, m.index + m[0].length), m[0]);
+  }
+  for (const [run] of text.matchAll(RAISED_NUMBER)) add(run, plain(foldEvidence(run)));
+  for (const [start, end, number] of numberSpans(folded)) add(written(start, end), number);
+  return [...found.values()];
 }
 
 /**
@@ -181,6 +242,18 @@ function wholeWord(stretch: string): RegExp {
   return new RegExp(`(?<![0-9A-Za-z])${escaped}(?![0-9A-Za-z])`, "u");
 }
 
+const SUPERSCRIPT = "\\xb2\\xb3\\xb9\\u2070-\\u207f";
+const SUBSCRIPT = "\\u2080-\\u208e";
+const FRACTION = "\\xbc-\\xbe\\u2150-\\u215f\\u2189";
+const SEPARATOR = ".,\\ufe50\\ufe52\\uff0c\\uff0e";
+const RAISED = new RegExp(`(?<=[${DECIMAL_CLASS}])(?=([${SUPERSCRIPT}])|([${SUBSCRIPT}])|[${FRACTION}])`, "gu");
+const RAISED_NUMBER = new RegExp(
+  `(?<![${DECIMAL_CLASS}${SUPERSCRIPT}${SUBSCRIPT}${FRACTION}])[${DECIMAL_CLASS}]+(?:[${SEPARATOR}][${DECIMAL_CLASS}]+)*` +
+    `[${SUPERSCRIPT}${SUBSCRIPT}${FRACTION}]+(?![${DECIMAL_CLASS}${SUPERSCRIPT}${SUBSCRIPT}${FRACTION}])`,
+  "gu",
+);
+const JOINT = /[ ^~]/;
+const CLUSTER = new RegExp(`[\\s\\S][${MARK_CLASS}\\uff9e\\uff9f]*`, "gu");
 const ATOM = new RegExp(`${UNSPACED.source}[${MARK_CLASS}]*|[^${UNSPACED.source.slice(1, -1)}]+`, "gu");
 
 /**
@@ -230,33 +303,53 @@ function pieces(run: string, texts: readonly string[]): boolean {
 }
 
 /**
- * List the terms that cited records do not hold: a digit group as written, a word by its stem, an unspaced run by its pieces, a number by its sign and marks.
+ * List the terms that cited records do not hold: a digit group or a number with a superscript, subscript, or fraction as written, a word by its stem, an unspaced run by its pieces, a number by its sign and marks.
  *
- * @param keyed (readonly { term: string; key: string | NumberMarks }[]): each term as written, and its folded stem or its number with sign and marks.
+ * @param keyed (readonly Term[]): each term as written, and its folded stem, its folded digit group, or its number with sign and marks.
  * @param pool (readonly { words: ReadonlySet<string>; text: string; numbers: readonly NumberMarks[] }[]): the cited records in scope.
- * @return ({ term: string; key: string | NumberMarks }[]): the terms not held with their keys, in order.
+ * @return (Term[]): the terms not held with their keys, in order.
  */
 function missingTerms(
-  keyed: readonly { term: string; key: string | NumberMarks }[],
+  keyed: readonly Term[],
   pool: readonly { words: ReadonlySet<string>; text: string; numbers: readonly NumberMarks[] }[],
-): { term: string; key: string | NumberMarks }[] {
+): Term[] {
   const words = new Set(pool.flatMap((r) => [...r.words]));
   const texts = pool.map((r) => r.text);
-  return keyed.filter(({ term, key }) =>
+  return keyed.filter(({ key }) =>
     typeof key !== "string"
       ? !pool.some((r) => holdsNumbers(r.numbers, [key]))
-      : digitGroups(term)[0] === term
-        ? !texts.some((text) => groupSearch(term).test(text))
+      : JOINT.test(key) || digitGroups(key)[0] === key
+        ? !texts.some((text) => groupSearch(key).test(text))
         : !words.has(key) && !(UNSPACED.test(key) && pieces(key, texts)),
   );
 }
 
 /**
+ * Read the numbers a sentence cites, from each [n], [^n], or 【n】, and from a range [n-m] its ends and the numbers between them that the evidence holds.
+ *
+ * @param sentence (string): the sentence.
+ * @param texts (ReadonlyMap<number, unknown>): the evidence records by number.
+ * @return (number[]): the cited numbers, in order.
+ */
+function citedNumbers(sentence: string, texts: ReadonlyMap<number, unknown>): number[] {
+  const cited = new Set<number>();
+  for (const [marker] of sentence.matchAll(MARKERS)) {
+    for (const [, low, high] of marker.matchAll(RANGE)) {
+      const [a, b] = [Number(low), Number(high ?? low)];
+      cited.add(a).add(b);
+      if (high === undefined) continue;
+      for (let n = Math.min(a, b); n <= Math.max(a, b); n++) if (texts.has(n)) cited.add(n);
+    }
+  }
+  return [...cited].sort((a, b) => a - b);
+}
+
+/**
  * Check an answer's [n] citations against numbered retrieve evidence, without an LLM.
  *
- * @param answer (string): the answer, citing context records as [n] or [n, m].
+ * @param answer (string): the answer, citing context records as [n], [n, m], [n-m], [^n], or 【n】.
  * @param evidence (RetrievalResult | unknown): the numbered RetrievalResult, its JSON, or its evidence list.
- * @return (CitationReport): ok (false for an answer with no words), the cited numbers not in the evidence, the sentences with no citation, and the sentences citing a known record with words that none of their cited records hold. When every cited record is an entity record, only the one holding the most of its words (the first on a tie) supports it.
+ * @return (CitationReport): ok (false for an answer with no words), the cited numbers not in the evidence, the sentences with no citation, and the sentences citing a known record with words that none of their cited records hold, with the cited record holding the most of its words (the first on a tie), or null when none holds any. When every cited record is an entity record, only that one supports it. An uncited sentence with a negation and no word beyond common words and words such as graph, context, and say, as in "I don't know.", is a refusal and passes.
  */
 export function checkCitations(answer: string, evidence: RetrievalResult | unknown): CitationReport {
   if (typeof answer !== "string") {
@@ -268,11 +361,13 @@ export function checkCitations(answer: string, evidence: RetrievalResult | unkno
   const unsupported: UnsupportedSentence[] = [];
   let answered = false;
   for (const sentence of sentences(answer)) {
-    const numbers = [...sentence.matchAll(MARKERS)].flatMap((m) => m[0].match(/[0-9]+/g)!.map(Number));
-    const cited = [...new Set(numbers)].sort((a, b) => a - b);
+    const cited = citedNumbers(sentence, texts);
     for (const n of cited) if (!texts.has(n)) unknown.add(n);
     if (!wordRuns(sentence.replace(MARKERS, " ")).length) continue;
     answered = true;
+    if (!cited.length && NEGATION.test(sentence) && terms(sentence).every(({ key }) => REFUSAL.has(key as string))) {
+      continue;
+    }
     if (!cited.length) {
       uncited.push(sentence);
       continue;
@@ -284,29 +379,26 @@ export function checkCitations(answer: string, evidence: RetrievalResult | unkno
         ? [
             {
               entity: record[0],
-              words: new Set(figureRuns(fold(record[1]).replace(ELISION, "").replace(CLITIC, "")).map(stem)),
-              text: fold(record[1]).replace(DASHES, "-"),
-              numbers: textNumbers(fold(record[1])),
+              words: new Set(figureRuns(foldEvidence(record[1]).replace(ELISION, "").replace(CLITIC, "")).map(stem)),
+              text: plain(foldEvidence(record[1])),
+              numbers: textNumbers(foldEvidence(record[1])),
             },
           ]
         : [];
     });
-    const [words, marked] = terms(sentence);
-    const keyed: Array<{ term: string; key: string | NumberMarks }> = [
-      ...words.map((term) => ({ term, key: stem(fold(term)) })),
-      ...marked.map(([term, key]) => ({ term, key })),
-    ];
-    const pool = records.every((r) => r.entity)
-      ? [records.reduce((best, r) => (missingTerms(keyed, [r]).length < missingTerms(keyed, [best]).length ? r : best))]
-      : records;
+    const keyed = terms(sentence);
+    const held = records.map((r) => keyed.length - missingTerms(keyed, [r]).length);
+    const best = held.indexOf(Math.max(...held));
+    const pool = records.every((r) => r.entity) ? [records[best]!] : records;
     const lacking = missingTerms(keyed, pool);
-    const wordsMissing = lacking.filter(({ key }) => typeof key === "string").map(({ term }) => term);
+    const wordsMissing = lacking.filter(({ key }) => typeof key === "string").map(({ key }) => key);
     const missing = [
       ...new Set(
         lacking.filter(({ key }) => typeof key === "string" || !wordsMissing.includes(key[2])).map(({ term }) => term),
       ),
     ];
-    if (missing.length) unsupported.push({ sentence, cited, missing });
+    const closest = held[best] ? cited.filter((n) => texts.has(n))[best]! : null;
+    if (missing.length) unsupported.push({ sentence, cited, missing, closest });
   }
   return {
     ok: answered && !(unknown.size || uncited.length || unsupported.length),

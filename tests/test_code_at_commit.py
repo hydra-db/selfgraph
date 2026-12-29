@@ -1,12 +1,13 @@
 import os
 import shutil
 from contextlib import suppress
+from datetime import timedelta
 
 import pytest
 from helpers import fresh_graph, git, run
 from test_code_change_impact import facts
 
-from selfgraph import NotFoundError, ValidationError
+from selfgraph import NotFoundError, ValidationError, _ops
 from selfgraph.code._changes import git_diff
 from selfgraph.code._languages import LANGUAGES
 from selfgraph.code._model import CallSite, Declaration, FileModel, ResolvedEdge, Span
@@ -91,6 +92,16 @@ def indexed(tmp_path):
     stamped(g, INLINED, shas[1])
     stamped(g, DIRTY, shas[1], dirty=True)
     return g, repo, shas
+
+
+def test_at_commit_reads_a_run_stamped_ahead_of_this_clock(tmp_path, monkeypatch):
+    g, repo, shas = indexed(tmp_path)
+    monkeypatch.chdir(repo)
+    ahead = _ops.now() - timedelta(hours=1)
+    monkeypatch.setattr(_ops, "now", lambda: ahead)
+    assert callers(run(g.code.impact(TOTAL, at_commit=shas[0]))) == ["function:stats.py:avg"]
+    with pytest.raises(ValidationError, match="in the future"):
+        run(g.neighbors(TOTAL, known_at="2999-01-01"))
 
 
 def test_at_commit_reads_the_graph_as_indexed_at_that_commit_or_its_nearest_indexed_ancestor(tmp_path, monkeypatch):

@@ -100,7 +100,7 @@ describe("read-only MCP server", () => {
 
   it("lists only the reads, refuses writes as not served, and says it is read-only", async () => {
     const full = await connect(null, "all", { uri: listed });
-    expect((await full.listTools()).tools).toHaveLength(63);
+    expect((await full.listTools()).tools).toHaveLength(69);
     expect(full.getInstructions()).toBe(INSTRUCTIONS);
     expect((await full.callTool({ name: "check_readiness", arguments: {} })).isError).toBeFalsy();
     await full.close();
@@ -108,7 +108,7 @@ describe("read-only MCP server", () => {
     try {
       const tools = (await client.listTools()).tools;
       const names = new Set(tools.map((t) => t.name));
-      expect(names.size).toBe(30);
+      expect(names.size).toBe(32);
       for (const name of ["list_namespaces", "retrieve", "check_citations"]) expect(names.has(name)).toBe(true);
       for (const name of [
         "insert_facts",
@@ -123,7 +123,10 @@ describe("read-only MCP server", () => {
       }
       expect(tools.every((t) => t.annotations?.readOnlyHint === true || t.name === "use_namespace")).toBe(true);
       expect(client.getInstructions()).toBe(READ_ONLY_INSTRUCTIONS);
-      expect(READ_ONLY_INSTRUCTIONS.startsWith(INSTRUCTIONS)).toBe(true);
+      expect(READ_ONLY_INSTRUCTIONS).toContain("check_answerable");
+      expect(READ_ONLY_INSTRUCTIONS).toContain("read-only");
+      expect(INSTRUCTIONS).toContain("insert_text");
+      expect(READ_ONLY_INSTRUCTIONS).not.toContain("insert_text");
       for (const name of ["insert_facts", "delete_entity", "maintenance_prune"]) {
         const res = await client.callTool({ name, arguments: {} });
         expect(res.isError).toBe(true);
@@ -177,9 +180,11 @@ describe("read-only MCP server", () => {
       "--tools",
       "all",
     ];
-    await client.connect(new StdioClientTransport({ command: process.execPath, args }));
+    await client.connect(
+      new StdioClientTransport({ command: process.execPath, args, env: { ...process.env } as Record<string, string> }),
+    );
     try {
-      expect((await client.listTools()).tools).toHaveLength(30);
+      expect((await client.listTools()).tools).toHaveLength(32);
       expect(client.getInstructions()).toBe(READ_ONLY_INSTRUCTIONS);
     } finally {
       await client.close();
@@ -188,7 +193,12 @@ describe("read-only MCP server", () => {
       const res = runCli(["--store", "kuzu", "--uri", uri, command], { env: { SELFGRAPH_READ_ONLY: "maybe" } });
       expect([res.code, res.err]).toEqual([
         2,
-        cliError("invalid_setting", `${READ_ONLY_MESSAGE} 'maybe'`, `selfgraph ${command}`, "read_only"),
+        cliError(
+          "invalid_setting",
+          `${READ_ONLY_MESSAGE} 'maybe' (from SELFGRAPH_READ_ONLY)`,
+          `selfgraph ${command}`,
+          "read_only",
+        ),
       ]);
     }
   });
@@ -212,7 +222,12 @@ describe("MCP namespace pin", () => {
     const res = runCli(["--store", "kuzu", "--uri", uri, "mcp"], { env: { SELFGRAPH_PIN_NAMESPACE: "maybe" } });
     expect([res.code, res.err]).toEqual([
       2,
-      cliError("invalid_setting", `${PIN_MESSAGE} 'maybe'`, "selfgraph mcp", "pin_namespace"),
+      cliError(
+        "invalid_setting",
+        `${PIN_MESSAGE} 'maybe' (from SELFGRAPH_PIN_NAMESPACE)`,
+        "selfgraph mcp",
+        "pin_namespace",
+      ),
     ]);
   });
 
@@ -265,16 +280,49 @@ describe("MCP namespace pin", () => {
     }
   });
 
+  it("does not name similar namespaces when pinned", async () => {
+    const held = `Proj-A-${Date.now()}`;
+    const namespace = held.toLowerCase().replaceAll("-", "_");
+    const writer = await connect(null, "all", { namespace: held });
+    const facts = { entities: [{ name: "Ann", type: "Person" }] };
+    expect((await writer.callTool({ name: "insert_facts", arguments: { facts } })).isError).toBeFalsy();
+    await writer.close();
+    for (const [readOnly, pin, named] of [
+      [null, "on", false],
+      ["true", null, false],
+      ["true", "off", true],
+    ] as const) {
+      const client = await connect(readOnly, "all", { namespace, pin_namespace: pin });
+      try {
+        const ready = await client.callTool({ name: "check_readiness", arguments: {} });
+        expect((ready.structuredContent as { lint?: unknown[] }).lint ?? []).toEqual(
+          named ? [{ code: "similar_namespace", severity: "warning", count: 1, sample: [held] }] : [],
+        );
+        const found = (await client.callTool({ name: "retrieve", arguments: { query: "Ann" } })).structuredContent;
+        const { reason, similar } = found as { reason: string; similar?: string[] };
+        expect([reason, similar]).toEqual(["empty_graph", named ? [held] : undefined]);
+      } finally {
+        await client.close();
+      }
+    }
+  });
+
   it("takes --pin-namespace and --no-pin-namespace on the CLI", async () => {
     const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
     const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
     for (const [flags, count] of [
-      [["--read-only", "--no-pin-namespace"], 32],
-      [["--pin-namespace"], 61],
+      [["--read-only", "--no-pin-namespace"], 34],
+      [["--pin-namespace"], 67],
     ] as const) {
       const client = new Client({ name: "test", version: "0" });
       const args = [CLI, "--store", "kuzu", "--uri", tempKuzu("selfgraph-mcp-pin-cli-"), "mcp", ...flags];
-      await client.connect(new StdioClientTransport({ command: process.execPath, args: [...args, "--tools", "all"] }));
+      await client.connect(
+        new StdioClientTransport({
+          command: process.execPath,
+          args: [...args, "--tools", "all"],
+          env: { ...process.env } as Record<string, string>,
+        }),
+      );
       try {
         expect((await client.listTools()).tools).toHaveLength(count);
       } finally {
@@ -417,7 +465,9 @@ describe("MCP tool profiles", () => {
     const { StdioClientTransport } = await import("@modelcontextprotocol/sdk/client/stdio.js");
     const client = new Client({ name: "test", version: "0" });
     const args = [CLI, "--store", "kuzu", "--uri", tempKuzu("selfgraph-mcp-tools-cli-"), "mcp", "--tools", "write"];
-    await client.connect(new StdioClientTransport({ command: process.execPath, args }));
+    await client.connect(
+      new StdioClientTransport({ command: process.execPath, args, env: { ...process.env } as Record<string, string> }),
+    );
     try {
       expect((await client.listTools()).tools.map((t) => t.name)).toEqual(
         servedTools(false, "write").map((t) => t.name),
@@ -429,7 +479,7 @@ describe("MCP tool profiles", () => {
       const res = runCli(["--store", "kuzu", "--uri", uri, command], { env: { SELFGRAPH_TOOLS: "every" } });
       expect([res.code, res.err]).toEqual([
         2,
-        cliError("invalid_setting", `${TOOLS_MESSAGE} 'every'`, `selfgraph ${command}`, "tools"),
+        cliError("invalid_setting", `${TOOLS_MESSAGE} 'every' (from SELFGRAPH_TOOLS)`, `selfgraph ${command}`, "tools"),
       ]);
     }
   });

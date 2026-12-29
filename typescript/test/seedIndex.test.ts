@@ -196,8 +196,8 @@ await forEachStore("seed index", (spec) => {
       for (const at of [before, "2000-01-01", "2999-01-01"]) {
         out.push(await g.search("ann card", { as_of: at }));
         out.push(await g.search("billing", { as_of: at, types: ["Person"] }));
-        out.push(await g.search("ann", { known_at: at }));
-        out.push(await g.retrieve("ann acme", { k: 4, depth: 1, as_of: at, known_at: at }));
+        out.push(await g.search("ann", { known_at: at < "2999" ? at : null }));
+        out.push(await g.retrieve("ann acme", { k: 4, depth: 1, as_of: at, known_at: at < "2999" ? at : null }));
       }
       return JSON.parse(JSON.stringify(out));
     };
@@ -212,6 +212,7 @@ await forEachStore("seed index", (spec) => {
     } finally {
       access.seedIndex = index;
     }
+    await expect(g.search("ann", { known_at: "2999-01-01" })).rejects.toThrow("in the future");
   });
 
   it("drops histories over their byte budget", async () => {
@@ -226,8 +227,8 @@ await forEachStore("seed index", (spec) => {
       for (const at of [before, "2000-01-01", "2999-01-01"]) {
         out.push(await g.search("ann card", { as_of: at }));
         out.push(await g.search("billing", { as_of: at, types: ["Person"] }));
-        out.push(await g.search("ann", { known_at: at }));
-        out.push(await g.retrieve("ann acme", { k: 4, depth: 1, as_of: at, known_at: at }));
+        out.push(await g.search("ann", { known_at: at < "2999" ? at : null }));
+        out.push(await g.retrieve("ann acme", { k: 4, depth: 1, as_of: at, known_at: at < "2999" ? at : null }));
       }
       return JSON.parse(JSON.stringify(out));
     };
@@ -247,6 +248,7 @@ await forEachStore("seed index", (spec) => {
     } finally {
       SEED_LIMITS.historyBytes = budget;
     }
+    await expect(g.search("ann", { known_at: "2999-01-01" })).rejects.toThrow("in the future");
   });
 
   it("sees a write cut off after its data landed", async () => {

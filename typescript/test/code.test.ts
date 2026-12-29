@@ -100,6 +100,51 @@ function suite(spec: StoreSpec): void {
     ]);
   });
 
+  it("parses Kotlin bodies on one line and keeps what follows", async () => {
+    const root = tempDir("sg-code-kotlin-");
+    writeFileSync(
+      join(root, "Color.kt"),
+      "enum class Color { RED, GREEN; fun hex() = 1 }\nfun interface Click { fun on(x: Int): Int }\n" +
+        "class After { companion object { const val X = 1 } }\n",
+    );
+    const g = open();
+    const result = await g.code.index(root);
+    expect(result.notices).toEqual([]);
+    const ids = await entityIds(g);
+    const expected = [
+      "class:color.kt:color",
+      "method:color.kt:color.hex",
+      "interface:color.kt:click",
+      "method:color.kt:click.on",
+      "class:color.kt:after",
+    ];
+    expect(expected.filter((id) => !ids.has(id))).toEqual([]);
+  });
+
+  it("still parses valid Kotlin with empty lambdas and comments in braces", async () => {
+    const root = tempDir("sg-code-kotlin-lambda-");
+    writeFileSync(
+      join(root, "Button.kt"),
+      "class Button(val onClick: (Int) -> Unit = { _ -> }) {\n    fun press() = onClick(1)\n}\n",
+    );
+    writeFileSync(
+      join(root, "Noop.kt"),
+      "class A : B { override fun f() { /* no-op */ } }\nobject Noop : L { val cb = { _: Int -> } }\n" +
+        "class After { fun x() = 2 }\n",
+    );
+    const g = open();
+    expect((await g.code.index(root)).notices).toEqual([]);
+    const ids = await entityIds(g);
+    const expected = [
+      "class:button.kt:button",
+      "method:button.kt:button.press",
+      "method:noop.kt:a.f",
+      "class:noop.kt:noop",
+      "method:noop.kt:after.x",
+    ];
+    expect(expected.filter((id) => !ids.has(id))).toEqual([]);
+  });
+
   it("derives the same ids in two namespaces", async () => {
     const [first, second] = [open(), open()];
     await first.code.index(FIXTURE);
@@ -107,6 +152,66 @@ function suite(spec: StoreSpec): void {
     expect(await entityIds(first)).toEqual(await entityIds(second));
     const ids = async (g: SelfGraph) => new Set((await relations(g)).map((r) => r.id));
     expect(await ids(first)).toEqual(await ids(second));
+  });
+
+  it("names a chained call without the arguments and comments of the inner calls", async () => {
+    const files = {
+      "web.js":
+        'fetch("/users", /* all */ { cache: "no-store" }).then((r) => r.json())\n' +
+        "fetch(url) // why\n  .then(done).catch(log)\nplain.go(1)\n",
+      "A.java": "class A { void f() { a.b(1)/* c */.c(2).d(); new B(3).e(); } }",
+      "a.rb": "user.name.upcase\nitems.map { |x| x + 1 }.join(',')\n",
+    };
+    const ids = [
+      "callsite:a.java:a.b",
+      "callsite:a.java:a.b().c",
+      "callsite:a.java:a.b().c().d",
+      "callsite:a.java:b",
+      "callsite:a.java:new-b().e",
+      "callsite:a.rb:items.map",
+      "callsite:a.rb:items.map().join",
+      "callsite:a.rb:user.name",
+      "callsite:a.rb:user.name.upcase",
+      "callsite:web.js:fetch",
+      "callsite:web.js:fetch().then",
+      "callsite:web.js:fetch().then#2",
+      "callsite:web.js:fetch().then().catch",
+      "callsite:web.js:plain.go",
+      "callsite:web.js:r.json",
+    ];
+    const root = tempDir("code-chains-");
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(root, name), text);
+    const g = open();
+    const sites = async () =>
+      new Map((await g.entities.list({ type: "CallSite", limit: 50 })).items.map((e) => [e.id, e.name]));
+    await g.code.index(root);
+    const first = await sites();
+    expect([...first.keys()].sort()).toEqual([...ids].sort());
+    expect(first.get("callsite:web.js:fetch().then#2")).toBe("fetch().then");
+    writeFileSync(join(root, "web.js"), files["web.js"].replace("no-store", "reload").replace("all", "some"));
+    await g.code.index(root);
+    expect([...(await sites()).keys()].sort()).toEqual([...ids].sort());
+  });
+
+  it("moves no chained call to another id when an argument or comment is edited", async () => {
+    const root = tempDir("code-chain-edit-");
+    const g = open();
+    for (const [js, ruby, lines] of [
+      ["fetch(1).then(a);\nfetch(2).then(b);\n", "user.name.upcase\nuser.name.upcase\n", [1, 2]],
+      ["fetch(1).then(a);\nfetch(1).then(b);\n", "user. # who\n  name.upcase\nuser.name.upcase\n", [1, 3]],
+    ] as const) {
+      writeFileSync(join(root, "a.js"), js);
+      writeFileSync(join(root, "a.rb"), ruby);
+      await g.code.index(root);
+      const sites = await relations(g, { type: "CALL_SITE" });
+      expect(Object.fromEntries(sites.map((r) => [r.to_entity, r.properties.lines]))).toEqual({
+        "callsite:a.js:fetch": [1, 2],
+        "callsite:a.js:fetch().then": [1],
+        "callsite:a.js:fetch().then#2": [2],
+        "callsite:a.rb:user.name": lines,
+        "callsite:a.rb:user.name.upcase": lines,
+      });
+    }
   });
 
   it("skips or notices bad files with reasons", async () => {
@@ -155,6 +260,9 @@ function suite(spec: StoreSpec): void {
     expect(ids.has("function:app/main.py:main") && ids.has("function:tools/cli.py:cli")).toBe(true);
     await expect(g.code.index(first, { languages: ["pyton"] })).rejects.toThrow(
       "unknown language 'pyton'; did you mean 'python'",
+    );
+    await expect(g.code.index(first, { languages: ["cobol"] })).rejects.toThrow(
+      /unknown language 'cobol' \(valid languages: typescript, tsx, .*kotlin/,
     );
     await expect(g.code.index(first, { languages: "python" as never })).rejects.toThrow(
       "languages must be a list of strings, got str",

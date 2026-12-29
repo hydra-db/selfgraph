@@ -32,10 +32,15 @@
 (use_declaration argument: (scoped_identifier path: (_) @import.module name: (identifier) @import.name))
 (use_declaration argument: (use_as_clause path: (scoped_identifier path: (_) @import.module name: (identifier) @import.name)
   alias: (identifier) @local.definition.import))
-(use_declaration argument: (scoped_use_list path: (_) @import.module list: (use_list (identifier) @import.name)))
-(use_declaration argument: (scoped_use_list path: (_) @import.module list: (use_list (self))))
-(use_declaration argument: (scoped_use_list path: (_) @import.prefix
-  list: (use_list (scoped_identifier path: (_) @import.module name: (identifier) @import.name))))
-(use_declaration argument: (scoped_use_list path: (_) @import.module
-  list: (use_list (use_as_clause path: (identifier) @import.name alias: (identifier) @local.definition.import))))
 (use_declaration argument: (use_wildcard (_) @import.module @import.star))
+(use_declaration argument: (use_list (identifier) @import.module))
+(scoped_use_list path: (_) @import.module list: (use_list (identifier) @import.name))
+(scoped_use_list path: (_) @import.module list: (use_list (self)))
+(scoped_use_list path: (_) @import.module list: (use_list (use_as_clause path: (self) alias: (identifier) @local.definition.import)))
+(scoped_use_list path: (_) @import.module
+  list: (use_list (use_as_clause path: (identifier) @import.name alias: (identifier) @local.definition.import)))
+(scoped_use_list path: (_) @import.module list: (use_list (use_wildcard . "*") @import.star))
+(use_list (scoped_identifier path: (_) @import.module name: (identifier) @import.name))
+(use_list (use_as_clause path: (scoped_identifier path: (_) @import.module name: (identifier) @import.name)
+  alias: (identifier) @local.definition.import))
+(use_list (use_wildcard (_) @import.module @import.star))

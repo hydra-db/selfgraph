@@ -1,3 +1,5 @@
+from functools import partial
+
 import pytest
 from helpers import (
     AUTO_COMMIT,
@@ -8,9 +10,10 @@ from helpers import (
     interrupt_write,
     new_graph,
     run,
+    store_calls,
 )
 
-from selfgraph import ConflictError, NotFoundError, StoreError, TransientError, ValidationError
+from selfgraph import ConflictError, NotFoundError, StoreError, TransientError, ValidationError, preference_id
 from selfgraph.stores.hydradb import _MAX_WRITE_BYTES
 
 
@@ -159,7 +162,8 @@ def test_a_preference_update_waits_for_a_write_still_running_in_its_transaction_
         assert "concurrent write" in str(caught.value.__cause__)
         assert [(v.revision, v.is_current) for v in await g.preferences.versions(pref.id)] == [(1, False)]
 
-    interrupt_write(g, write, monkeypatch, while_stuck=concurrent)
+    method = "create_edges" if by == "insert" else "create_edge"
+    interrupt_write(g, write, monkeypatch, method=method, while_stuck=concurrent)
     updated = run(g.preferences.update(pref.id, strength=0.9))
 
     assert (updated.revision, updated.is_current, updated.strength) == (2, True, 0.9)
@@ -221,6 +225,13 @@ def test_retrieve_marks_the_current_values_of_a_changed_preference_as_a_conflict
     marked = [r.text for r in run(g.retrieve("Soham")).context_records if r.kind == "preference"][:4]
     assert [t.split(" (")[1][:3] for t in marked] == ["dat", "dat", "ide", "ide"]
     assert "since 1965-01-01" in marked[2] and "since 1960-01-01" in marked[3]
+
+
+def test_retrieve_names_the_entity_a_preference_is_about():
+    g = new_graph()
+    create_entities(g, "Person:Ana", "Tool:bun", "Project:Atlas")
+    run(g.preferences.create("person:ana", "manager", "tool:bun", about_entity="project:atlas"))
+    assert "Ana prefers bun (manager, about Atlas)" in run(g.retrieve("Ana")).context
 
 
 def test_retrieve_seeds_from_decision_text_and_preference_keys_written_as_facts():
@@ -298,6 +309,66 @@ def test_a_value_that_replaced_another_is_no_conflict_over_a_range():
     assert "Soham prefers Neo4j (database)" in ranged.context and ranged.conflicts == []
 
 
+def state_stance(g, source, stance="preference", **fields):
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j", "stance": stance}
+    return run(g.insert.facts({"preferences": [{**pref, **fields}]}, source_id=source))
+
+
+def test_a_new_source_that_states_a_retired_stance_makes_it_current_and_an_old_one_does_not():
+    g = new_graph()
+    seed(g)
+    liked = state_stance(g, "mon").preferences[0]
+    avoided = state_stance(g, "tue", "disinterest").preferences[0]
+    replayed = state_stance(g, "mon")
+    assert replayed.warnings == [] and not replayed.preferences[0].is_current
+    again = state_stance(g, "wed")
+    assert [w.code for w in again.warnings] == ["preference_superseded"]
+    assert again.preferences[0].id == liked.id and again.preferences[0].revision == 2
+    for source, stance in (("mon", "preference"), ("tue", "disinterest"), ("wed", "preference")):
+        assert state_stance(g, source, stance).warnings == []
+    assert run(g.preferences.list("person:soham")).items == [as_read(again.preferences[0])]
+    assert [p.revision for p in run(g.preferences.versions(avoided.id))] == [1]
+    later = state_stance(g, "mon", key="ide").preferences[0]
+    state_stance(g, "tue", "disinterest", key="ide", event_time="2999-01-01")
+    assert state_stance(g, "wed", key="ide").warnings == []
+    assert len(run(g.preferences.versions(later.id))) == 1
+
+
+def test_deleting_a_preference_brings_back_the_opposite_stance_still_stated_from_its_own_start():
+    g = new_graph()
+    seed(g)
+    liked = state_stance(g, "a", event_time="2020-01-01").preferences[0]
+    avoided = state_stance(g, "b", "disinterest", event_time="2022-01-01").preferences[0]
+    assert run(g.preferences.delete(avoided.id)).deleted_preference_versions == 1
+    [back] = run(g.preferences.list("person:soham")).items
+    assert (back.id, back.revision, back.event_time) == (liked.id, 2, liked.event_time)
+    assert "prefers Neo4j" in run(g.retrieve("Soham", as_of="2023-01-01")).context
+    first = state_stance(g, "b", "disinterest", event_time="2022-01-01").preferences[0]
+    second = state_stance(g, "c", "disinterest", id="preference:other", event_time="2023-01-01").preferences[0]
+    run(g.preferences.delete(first.id))
+    assert [p.id for p in run(g.preferences.list("person:soham")).items] == [second.id]
+    run(g.preferences.delete(second.id))
+    assert [p.id for p in run(g.preferences.list("person:soham")).items] == [liked.id]
+    made = run(g.preferences.create("person:soham", "ide", "company:neo4j"))
+    flipped = run(g.preferences.create("person:soham", "ide", "company:neo4j", stance="disinterest"))
+    run(g.preferences.delete(flipped.id))
+    assert run(g.preferences.get(made.id)).is_current
+
+
+@pytest.mark.parametrize("event_time", [None, "2021-01-01"])
+def test_a_stance_whose_rival_was_deleted_is_current_once_a_note_states_it(event_time):
+    g = new_graph()
+    seed(g)
+    liked = state_stance(g, "a").preferences[0]
+    avoided = state_stance(g, "b", "disinterest").preferences[0]
+    run(g.sources.retire("a"))
+    run(g.preferences.delete(avoided.id))
+    assert run(g.preferences.list("person:soham")).items == []
+    stated = state_stance(g, "c", event_time=event_time)
+    assert stated.warnings == [] and stated.preferences[0].id == liked.id
+    assert run(g.preferences.list("person:soham")).items == [as_read(stated.preferences[0])]
+
+
 def test_replays_write_no_preference_revisions_or_warnings_and_merges_keep_both_stances():
     g = new_graph()
     seed(g)
@@ -320,7 +391,7 @@ def test_replays_write_no_preference_revisions_or_warnings_and_merges_keep_both_
     chosen = run(g.preferences.create("person:soham", "editor", "company:neo4j"))
     refused = run(g.preferences.create("person:soham", "editor", aura, stance="disinterest"))
     merged = run(g.entities.merge("company:neo4j", aura))
-    assert [w.code for w in merged.warnings] == ["entity_merged"]
+    assert [w.code for w in merged.warnings] == ["entity_merged", "contradiction"]
     editor = [p for p in run(g.preferences.list("person:soham")).items if p.key == "editor"]
     assert {p.stance for p in editor} == {"preference", "disinterest"}
     run(g.entities.unmerge(merged.merges[0].id))
@@ -349,6 +420,59 @@ def test_correct_moves_a_preference_start_and_resettles_the_opposite_stance():
     with pytest.raises(ValidationError) as err:
         run(g.preferences.correct(avoided.id, event_time="2018-01-01"))
     assert err.value.code == "preference_invalidated"
+
+
+def test_correct_resettles_an_opposite_stance_with_custom_ids():
+    g = new_graph()
+    seed(g)
+    args = ("person:soham", "database", "company:neo4j")
+    liked = run(g.preferences.create(*args, id="preference:survey", event_time="2020-01-01"))
+    avoided = run(g.preferences.create(*args, id="preference:review", stance="disinterest", event_time="2022-01-01"))
+    later = run(g.preferences.correct(avoided.id, event_time="2025-01-01"))
+    assert later.changed == [liked.id]
+    repeated = run(g.preferences.correct(avoided.id, event_time="2025-01-01"))
+    assert repeated.changed == [] and repeated.preference == later.preference
+    assert "prefers Neo4j" in run(g.retrieve("Soham", as_of="2023-06-01")).context
+    early = run(g.preferences.correct(avoided.id, event_time="2019-01-01"))
+    assert early.changed == sorted([liked.id, avoided.id])
+    assert early.preference.invalidated_by == liked.id
+    assert early.preference.invalidated_at.year == 2020
+    assert run(g.preferences.get(liked.id)).is_current
+    assert run(g.preferences.get(avoided.id)) is None
+
+
+def test_correct_resettles_all_matching_rivals_without_reviving_other_preferences():
+    g = new_graph()
+    seed(g)
+    args = ("person:soham", "database", "company:neo4j")
+    sourced = {
+        "id": "preference:withdrawn",
+        "subject_entity": args[0],
+        "key": args[1],
+        "value_entity": args[2],
+        "event_time": "2018-01-01",
+    }
+    run(g.insert.facts({"preferences": [sourced]}, source_id="old-survey"))
+    run(g.sources.retire("old-survey", at="2019-01-01"))
+    withdrawn = run(g.preferences.versions(sourced["id"]))[0]
+    first = run(g.preferences.create(*args, id="preference:z-first", event_time="2020-01-01"))
+    second = run(g.preferences.create(*args, event_time="2021-01-01"))
+    third = run(g.preferences.create(*args, id="preference:a-later", event_time="2021-06-01"))
+    other_key = run(g.preferences.create(args[0], "editor", args[2], event_time="2020-01-01"))
+    other_value = run(g.preferences.create(args[0], args[1], "company:hydradb", event_time="2020-01-01"))
+    run(g.entities.create("Ann", "Person"))
+    other_subject = run(g.preferences.create("person:ann", args[1], args[2], event_time="2020-01-01"))
+    avoided = run(g.preferences.create(*args, stance="disinterest", event_time="2022-01-01"))
+
+    fixed = run(g.preferences.correct(avoided.id, event_time="2019-06-01"))
+    assert fixed.changed == sorted([first.id, second.id, third.id, avoided.id])
+    assert (fixed.preference.invalidated_by, fixed.preference.invalidated_at.year) == (first.id, 2020)
+    assert run(g.preferences.get(avoided.id)) is None
+    for item in (first, second, third, other_key, other_value, other_subject):
+        assert run(g.preferences.get(item.id)).is_current
+    assert run(g.preferences.versions(withdrawn.id))[0] == withdrawn
+    context = run(g.retrieve("Soham", as_of="2023-01-01")).context
+    assert "prefers Neo4j" in context and "avoids Neo4j" not in context
 
 
 def test_an_insert_that_restates_a_corrected_preference_start_keeps_the_correction():
@@ -397,6 +521,40 @@ def test_correct_again_with_the_same_time_finishes_a_preference_cut_after_retiri
     assert "prefers Neo4j" in run(g.retrieve("Soham", as_of="2023-06-01")).context
 
 
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store leaves the gap between retiring and reviving")
+def test_correct_same_time_finishes_an_interrupted_multi_rival_correction(monkeypatch):
+    g = new_graph()
+    seed(g)
+    args = ("person:soham", "database", "company:neo4j")
+    first = run(g.preferences.create(*args, id="preference:first", event_time="2020-01-01"))
+    second = run(g.preferences.create(*args, id="preference:second", event_time="2021-01-01"))
+    avoided = run(g.preferences.create(*args, stance="disinterest", event_time="2022-01-01"))
+    original, calls = g.store.create_edges, []
+
+    async def retire_and_revive_first(ns, from_label, to_label, rows):
+        calls.append(rows)
+        if len(calls) == 2:
+            await original(
+                ns, from_label, to_label, [r for r in rows if r[3].get("is_current") is False or r[3]["id"] == first.id]
+            )
+            raise ConnectionError("dropped")
+        return await original(ns, from_label, to_label, rows)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(g.store, "create_edges", retire_and_revive_first)
+        with pytest.raises(ConnectionError):
+            run(g.preferences.correct(avoided.id, event_time="2019-01-01"))
+    assert run(g.preferences.get(first.id)).is_current
+    assert run(g.preferences.get(second.id)) is None
+    with pytest.raises(ValidationError):
+        run(g.preferences.correct(avoided.id, event_time="2018-01-01"))
+    retry = run(g.preferences.correct(avoided.id, event_time="2019-01-01"))
+    assert retry.changed == [second.id]
+    assert retry.preference.invalidated_by == first.id
+    assert run(g.preferences.get(second.id)).is_current
+    assert len(run(g.preferences.versions(first.id))) == 2
+
+
 def test_correct_sets_a_decision_time_and_needs_one():
     g = new_graph()
     seed(g)
@@ -427,3 +585,43 @@ def test_correct_any_revision_keeps_the_opposite_stance_retired_from_the_prefere
 
     start = 2021 if revision == 1 else 2022
     assert [stances(y) for y in (2020, start, 2023, 2025)] == [(True, False)] + [(False, True)] * 3
+
+
+def test_many_preferences_are_written_together_as_one_at_a_time_writes_them(monkeypatch):
+    def wants(i, key, value, stance="preference", **fields):
+        ends = {"subject_entity": f"person:p{i}", "key": key, "value_entity": f"person:p{value}"}
+        return {**ends, "stance": stance, **fields}
+
+    def graph(size):
+        g = fresh_graph("prefs_batch")
+        run(g.insert.facts({"entities": [{"type": "Person", "name": f"P{i}"} for i in range(size + 6)]}))
+        old = [wants(i, "lead", i + 1) for i in range(size)]
+        against = [wants(i, "peer", 5, "disinterest", event_time=f"202{i}-01-01") for i in (1, 3)]
+        run(g.insert.facts({"preferences": [*old, *against]}))
+        return g
+
+    def batch(size):
+        return [
+            *(wants(i, "lead", i + 1, strength=0.5) for i in range(size)),
+            *(wants(i, "lead", i + 2, about_entity="person:p0") for i in range(size)),
+            *(wants(i, f"topic{i}", i + 3, properties={"i": i}) for i in range(size)),
+        ]
+
+    facts = [*batch(6), *(wants(i, "peer", value, event_time="2022-01-01") for i in (1, 3) for value in (4, 5))]
+    ids = [preference_id(p["subject_entity"], p["stance"], p["key"], p["value_entity"]) for p in facts]
+
+    def written(parts):
+        g = graph(6)
+        warnings = [w for part in parts for w in run(g.insert.facts({"preferences": part})).warnings]
+        kept = {"revision", "is_current", "strength", "about_entity", "properties", "invalidated_by"}
+        versions = {pid: [v.model_dump(include=kept) for v in run(g.preferences.versions(pid))] for pid in ids}
+        return versions, [(w.code, w.message) for w in warnings]
+
+    together = written([facts])
+    assert together == written([[fact] for fact in facts])
+    assert [code for code, _ in together[1]].count("preference_superseded") == 2
+    counts = []
+    for size in (8, 24):
+        g = graph(size)
+        counts.append(len(store_calls(g, monkeypatch, partial(g.insert.facts, {"preferences": batch(size)}))))
+    assert counts[0] == counts[1]

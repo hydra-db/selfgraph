@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from functools import partial
 from hashlib import sha256
 from json import dumps
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel
 
@@ -27,24 +27,39 @@ from ._serde import (
     L_WRITE_GENERATION,
     LABELS,
     R_HAS_PROFILE,
+    _stored_json,
     decode_entity,
     decode_evidence,
     decode_source_version,
     decode_tombstone,
     decode_trace,
+    encode_evidence_props,
     preference_stance_of,
 )
 from .errors import StoreError, ValidationError
-from .ids import type_name
-from .models import SnapshotEdge, SnapshotEnd, SnapshotHeader, SnapshotImport, SnapshotNode, SnapshotRow
+from .ids import evidence_id, type_name
+from .models import Evidence, SnapshotEdge, SnapshotEnd, SnapshotHeader, SnapshotImport, SnapshotNode, SnapshotRow
 from .protocols import GraphPrimitives
+from .schema import Schema, as_schema
 
 SNAPSHOT_VERSION = 1
 _DERIVED_LABELS = (L_WRITE_GENERATION, L_SOURCE_COUNT)
 _SNAPSHOT_LABELS = tuple(label for label in LABELS if label not in (L_EDGE_KEY, L_ENTITY_KEY, *_DERIVED_LABELS))
+
+
+def _decode_schema(props: dict[str, Any]) -> Schema | None:
+    """Decode a schema node.
+
+    @param props (dict[str, Any]): the node's props.
+    @return (Schema | None): the schema, or None when the node holds no document.
+    """
+    return as_schema(_stored_json(props, "schema_json", None, dict))
+
+
 _NODE_DECODERS = {
     L_ENTITY: decode_entity,
     L_EVIDENCE: decode_evidence,
+    L_SCHEMA: _decode_schema,
     L_SOURCE_VERSION: decode_source_version,
     L_TOMBSTONE: decode_tombstone,
     L_TRACE: partial(decode_trace, steps=[]),
@@ -68,10 +83,10 @@ def _local(props: dict) -> dict:
     return {key: value for key, value in props.items() if key != "ns"}
 
 
-async def snapshot_rows(reader: Any, ns: str) -> list[SnapshotRow]:
+async def snapshot_rows(reader: GraphPrimitives, ns: str) -> list[SnapshotRow]:
     """Read every stored node and edge of a namespace, versions and timestamps included, as snapshot rows.
 
-    @param reader (Any): graph runner.
+    @param reader (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @return (list[SnapshotRow]): the header row, nodes by label and id, edges by label pair, then the end row.
     """
@@ -117,10 +132,65 @@ async def snapshot_rows(reader: Any, ns: str) -> list[SnapshotRow]:
     return [*rows, SnapshotEnd(nodes=kinds.count("node"), edges=kinds.count("edge"))]
 
 
-def _valid_row(row: Any) -> bool:
+def with_source_evidence(rows: Sequence[SnapshotRow | dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add the evidence 0.3.0 did not store for the preferences and decisions a source stated, so that editing or
+    retiring the source retires them.
+
+    0.3.0 stamped a source version and all it stated with one created_at, so a fact is matched to the one version
+    with its stamp, and to the current version of that source when it names the same entities. A preference that the
+    current version of another source may also state is left as it is. A decision is also recorded under each later
+    current version that names the same entities, so it stays until none of them may state it.
+
+    @param rows (Sequence[SnapshotRow | dict[str, Any]]): a namespace's snapshot rows.
+    @return (list[dict[str, Any]]): the rows with the missing evidence rows, and the end row's count, added.
+    """
+    out = [row.model_dump() if isinstance(row, BaseModel) else row for row in rows]
+    versions: dict[str, dict[str, Any]] = {}
+    stamped: dict[str | None, list[str]] = {}
+    citing: dict[str | None, set[str | None]] = {}
+    facts: dict[str, tuple[set[str | None], set[str | None]]] = {}
+    decisions: set[str] = set()
+    for row in out:
+        props = row.get("props", {})
+        if row.get("label") == L_SOURCE_VERSION and props.get("source_id") and props.get("created_at"):
+            versions[props["id"]] = props
+            stamped.setdefault(props["created_at"], []).append(props["id"])
+        elif row.get("label") == L_EVIDENCE:
+            citing.setdefault(props.get("target_id"), set()).add(props.get("source_version"))
+        elif row.get("label") == L_TRACE:
+            decisions.add(props["id"])
+            named = {props.get("actor_entity"), props.get("outcome_entity")} - {None}
+            facts[props["id"]] = ({props.get("created_at"), props.get("updated_at")} - {None}, named)
+        elif row.get("from_label") == L_PROFILE and preference_stance_of(row["type"]):
+            named = {props.get("subject_entity"), row["to_id"]}
+            facts.setdefault(props["id"], (set(), named))[0].add(props.get("created_at"))
+    current = {vid for vid, version in versions.items() if version.get("replaced_by") is None}
+    added = []
+    for target, (stamps, named) in facts.items():
+        held = citing.get(target, set())
+        found = [stamped[stamp][0] for stamp in stamps if len(stamped.get(stamp, ())) == 1]
+        stating = set(found) - held
+        if not stating:
+            continue
+        sources = {versions[vid]["source_id"] for vid in stating}
+        naming = current.intersection(*(citing.get(eid, set()) for eid in named)) - held if named else set()
+        if target in decisions:
+            naming = {vid for vid in naming if versions[vid]["created_at"] > min(filter(None, stamps))}
+        elif any(versions[vid]["source_id"] not in sources for vid in naming):
+            continue
+        for vid in sorted(stating | naming):
+            evidence = Evidence(source_id=versions[vid]["source_id"], source_version=vid)
+            eid = evidence_id(target, evidence.source_id, vid, None, None, None, None)
+            props = _local(encode_evidence_props(ns="", id=eid, target_id=target, evidence=evidence))
+            props["created_at"] = versions[vid]["created_at"]
+            added.append({"kind": "node", "label": L_EVIDENCE, "props": props})
+    return [*out[:-1], *added, {**out[-1], "nodes": out[-1]["nodes"] + len(added)}]
+
+
+def _valid_row(row: object) -> bool:
     """Whether a snapshot row is a well-formed node or edge row.
 
-    @param row (Any): the row.
+    @param row (object): the row.
     @return (bool): True for a node or edge row.
     """
     if not isinstance(row, dict) or not isinstance(row.get("props"), dict):
@@ -165,7 +235,7 @@ def _check_decodes(i: int, row: dict) -> None:
     try:
         if decode is not None:
             decode(row)
-    except StoreError:
+    except (StoreError, ValidationError):
         what = f"{row['label']} node" if row["kind"] == "node" else f"{row['type']} edge"
         raise ValidationError(
             f"snapshot row {i} holds a malformed {what} {row['props'].get('id')!r} that reads would reject; "
@@ -198,10 +268,10 @@ def _check_end(rows: list | tuple) -> None:
         )
 
 
-def check_snapshot(rows: Any) -> list[dict[str, Any]]:
+def check_snapshot(rows: object) -> list[dict[str, Any]]:
     """Validate snapshot rows: a version 1 header, node rows, edge rows between those nodes, and a matching end row.
 
-    @param rows (Any): the rows, as export_snapshot returns them or as JSON objects.
+    @param rows (object): the rows, as export_snapshot returns them or as JSON objects.
     @return (list[dict[str, Any]]): the node and edge rows.
     """
     if not isinstance(rows, list | tuple):
@@ -217,7 +287,15 @@ def check_snapshot(rows: Any) -> list[dict[str, Any]]:
     for i, row in enumerate(rows[1:-1], 1):
         if not _valid_row(row):
             raise ValidationError(f"snapshot row {i} is not a valid node or edge row", field="snapshot")
-    held = {(row["label"], row["props"]["id"]) for row in rows[1:-1] if row["kind"] == "node"}
+    held: set[tuple[str, str]] = set()
+    for i, row in enumerate(rows[1:-1], 1):
+        if row["kind"] != "node":
+            continue
+        if (row["label"], row["props"]["id"]) in held:
+            raise ValidationError(
+                f"snapshot row {i} repeats the {row['label']} node {row['props']['id']!r}", field="snapshot"
+            )
+        held.add((row["label"], row["props"]["id"]))
     for i, row in enumerate(rows[1:-1], 1):
         for end in ("from", "to") if row["kind"] == "edge" else ():
             label, node_id = row[f"{end}_label"], row[f"{end}_id"]
@@ -231,10 +309,20 @@ def check_snapshot(rows: Any) -> list[dict[str, Any]]:
     return list(rows[1:-1])
 
 
-async def holds_rows(runner: Any, ns: str) -> bool:
+def snapshot_schema(rows: list[dict[str, Any]]) -> Schema | None:
+    """The schema a graph reads once the snapshot is restored.
+
+    @param rows (list[dict[str, Any]]): node and edge rows from check_snapshot.
+    @return (Schema | None): the schema, or None when the snapshot holds none.
+    """
+    held = (row["props"] for row in rows if row.get("label") == L_SCHEMA and row["props"]["id"] == L_SCHEMA)
+    return next(map(_decode_schema, held), None)
+
+
+async def holds_rows(runner: GraphPrimitives, ns: str) -> bool:
     """Whether a namespace holds any stored row other than its schema, deletion records included.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @return (bool): True when a snapshot could not restore into it.
     """
@@ -244,9 +332,9 @@ async def holds_rows(runner: Any, ns: str) -> bool:
     return False
 
 
-def _fingerprint(*parts: Any) -> bytes:
+def _fingerprint(*parts: object) -> bytes:
     """Ignore top-level null properties, which native Cypher removes on write."""
-    props = {key: value for key, value in parts[-1].items() if value is not None}
+    props = {key: value for key, value in cast(Mapping[str, object], parts[-1]).items() if value is not None}
     return sha256(dumps((*parts[:-1], props), sort_keys=True).encode()).digest()
 
 
@@ -257,7 +345,7 @@ class ImportReceipt:
         self.nodes: set[bytes] = set()
         self.edges: set[bytes] = set()
 
-    async def undo(self, tx: Any, ns: str) -> None:
+    async def undo(self, tx: GraphPrimitives, ns: str) -> None:
         """Remove unchanged imported rows without detaching another writer's edges."""
         if not self.nodes:
             return
@@ -292,17 +380,18 @@ class ImportReceipt:
 migration_receipt: ContextVar[ImportReceipt | None] = ContextVar("migration_receipt", default=None)
 
 
-async def restore_rows(runner: Any, ns: str, rows: list[dict[str, Any]]) -> SnapshotImport:
+async def restore_rows(runner: GraphPrimitives, ns: str, rows: list[dict[str, Any]]) -> SnapshotImport:
     """Write checked snapshot rows into an empty namespace as stored, keeping a schema the namespace already stores.
 
-    @param runner (Any): graph runner, inside a transaction.
+    @param runner (GraphPrimitives): graph runner, inside a transaction.
     @param ns (str): the namespace to restore into.
     @param rows (list[dict[str, Any]]): node and edge rows from check_snapshot.
     @return (SnapshotImport): the nodes and edges written.
     """
     if await holds_rows(runner, ns):
         raise ValidationError(
-            f"cannot import a snapshot into namespace {ns!r}: it already holds data; import into an empty namespace",
+            f"cannot import a snapshot into namespace {ns!r}: it already holds data; import into another namespace "
+            "(--namespace in the CLI), pass replace to swap its data (--replace), or drop it with drop-namespace first",
             field="namespace",
         )
     nodes: dict[tuple[str, str | None], list[tuple[str, dict]]] = {}

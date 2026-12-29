@@ -3,7 +3,8 @@ import { entityId, normalizeRelType } from "../ids.js";
 import { log } from "../internal/log.js";
 import { comparePy, pyRepr } from "../internal/py.js";
 import { countMethods } from "../internal/telemetry.js";
-import { jsonIso, toIso, now as utcNow } from "../internal/time.js";
+import { toIso, now as utcNow } from "../internal/time.js";
+import { traceMethods } from "../internal/tracing.js";
 import * as m from "../maintenance.js";
 import type {
   DateTimeInput,
@@ -12,18 +13,25 @@ import type {
   DedupeResult,
   DuplicateEntityGroup,
   Entity,
+  InsertWarning,
   JsonValue,
   MigrateAttributesResult,
+  PruneCriterion,
+  PrunedEntity,
+  PrunedRelation,
   PruneResult,
   Relation,
+  RelationLabel,
   RenameTypeResult,
 } from "../models.js";
+import { insertWarning } from "../models.js";
 import * as ops from "../ops.js";
-import type { EdgeRow } from "../protocols.js";
+import type { EdgeRow, GraphPrimitives } from "../protocols.js";
 import { DefaultResolver, duplicateEntities } from "../resolution.js";
 import { canonicalEntityType, canonicalRelationType, relationIndex, relationTypeForms } from "../schema.js";
 import {
   checkOptions,
+  didYouMean,
   keysOf,
   parseTime,
   requireBool,
@@ -32,42 +40,43 @@ import {
   requireList,
   requireOptionalText,
   requireStr,
+  suggestKey,
 } from "../validate.js";
 import { Resource } from "./common.js";
 
 export interface DecayOptions {
-  half_life_days?: number;
-  now?: DateTimeInput | null;
-  dry_run?: boolean;
+  half_life_days?: number | undefined;
+  now?: DateTimeInput | null | undefined;
+  dry_run?: boolean | undefined;
 }
 
 export interface PruneOptions {
-  min_relevance?: number | null;
-  older_than?: DateTimeInput | null;
-  types?: readonly string[] | null;
-  relation_types?: readonly string[] | null;
-  orphaned?: boolean;
-  retired_before?: DateTimeInput | null;
-  include_certified?: boolean;
-  max_delete?: number | null;
-  dry_run?: boolean;
+  min_relevance?: number | null | undefined;
+  older_than?: DateTimeInput | null | undefined;
+  types?: readonly string[] | null | undefined;
+  relation_types?: readonly string[] | null | undefined;
+  orphaned?: boolean | undefined;
+  retired_before?: DateTimeInput | null | undefined;
+  include_certified?: boolean | undefined;
+  max_delete?: number | null | undefined;
+  dry_run?: boolean | undefined;
 }
 
 export interface DedupeRelationsOptions {
-  dry_run?: boolean;
+  dry_run?: boolean | undefined;
 }
 
 export interface MigrateAttributesOptions {
-  from_key?: string | null;
-  to_key?: string | null;
-  key?: string | null;
-  value?: JsonValue;
-  dry_run?: boolean;
+  from_key?: string | null | undefined;
+  to_key?: string | null | undefined;
+  key?: string | null | undefined;
+  value?: JsonValue | undefined;
+  dry_run?: boolean | undefined;
 }
 
 export interface RenameTypeOptions {
-  kind?: "entity" | "relation";
-  dry_run?: boolean;
+  kind?: "entity" | "relation" | undefined;
+  dry_run?: boolean | undefined;
 }
 
 const DECAY_KEYS = keysOf<DecayOptions>({ half_life_days: true, now: true, dry_run: true });
@@ -83,11 +92,11 @@ export const PRUNE_KEYS = keysOf<PruneOptions>({
   dry_run: true,
 });
 export interface DuplicateEntitiesOptions {
-  type?: string | null;
-  threshold?: number;
-  limit?: number;
-  max_comparisons?: number | null;
-  signal?: AbortSignal;
+  type?: string | null | undefined;
+  threshold?: number | undefined;
+  limit?: number | undefined;
+  max_comparisons?: number | null | undefined;
+  signal?: AbortSignal | undefined;
 }
 
 const DEDUPE_RELATIONS_KEYS = keysOf<DedupeRelationsOptions>({ dry_run: true });
@@ -98,23 +107,115 @@ const DUPLICATE_ENTITIES_KEYS = keysOf<Omit<DuplicateEntitiesOptions, "signal">>
   limit: true,
   max_comparisons: true,
 });
-const SKEW_MS = 60_000;
 const UNSCORED = `no items have a relevance score yet; ${DECAY_HINT}`;
 const SURVIVOR_RULE =
   "each group keeps its lowest relation id as the survivor and only the survivor's version history; " +
   "every version of each duplicate is deleted (versions_lost)";
 
 /**
- * Reject a reference time more than one minute ahead of now, allowing for clock skew.
+ * Validate the arguments of Maintenance.prune and fill in their defaults.
  *
- * @param name (string): the argument name for the error message.
- * @param at (Date): the reference time.
- * @param action (string): what the operation does relative to the time, for the error message.
+ * @param options (PruneOptions): the arguments.
+ * @return (object): the checked arguments, and in current whether a criterion other than retired_before is set.
  */
-export function requireNotFuture(name: string, at: Date, action: string): void {
-  if (at.getTime() > Date.now() + SKEW_MS) {
-    throw new ValidationError(`${name} ${jsonIso(at)} is in the future; ${action} a past or present time`);
+export function checkPrune(options: PruneOptions) {
+  const minRelevance = options.min_relevance ?? null;
+  if (minRelevance !== null) m.requireNumber("min_relevance", minRelevance, false, 1);
+  const olderThan = parseTime(options.older_than, "older_than");
+  if (olderThan !== null) ops.requireNotFuture("older_than", olderThan, "prune removes items older than");
+  const before = parseTime(options.retired_before, "retired_before");
+  if (before !== null) ops.requireNotFuture("retired_before", before, "prune removes versions retired before");
+  const types = options.types ?? null;
+  const relTypes = options.relation_types ?? null;
+  if (types !== null) requireList("types", types);
+  if (relTypes !== null) requireList("relation_types", relTypes);
+  const orphaned = options.orphaned ?? false;
+  requireBool("orphaned", orphaned);
+  const includeCertified = options.include_certified ?? false;
+  requireBool("include_certified", includeCertified);
+  const dryRun = options.dry_run ?? true;
+  requireBool("dry_run", dryRun);
+  const maxDelete: unknown = options.max_delete ?? null;
+  if (maxDelete !== null) {
+    requireInt("max_delete", maxDelete);
+    if (maxDelete < 0) throw new ValidationError(`max_delete must be >= 0, got ${maxDelete}`, { field: "max_delete" });
   }
+  const current = minRelevance !== null || olderThan !== null || orphaned;
+  if (!current && before === null) {
+    throw new ValidationError(
+      "prune needs min_relevance, older_than, orphaned, or retired_before; types and relation_types only narrow them",
+    );
+  }
+  return { minRelevance, olderThan, before, types, relTypes, orphaned, includeCertified, dryRun, maxDelete, current };
+}
+
+/**
+ * Warn that no stored entity or relation has a type, naming the closest stored type when one is close.
+ *
+ * @param runner (GraphPrimitives): graph runner.
+ * @param ns (string): namespace.
+ * @param kind (string): "entity" or "relation".
+ * @param asked (string): the type the caller named, for the message.
+ * @param wanted (string): the asked type in the form stored types are compared in.
+ * @param key ((type: string) => string): maps a stored type to that form.
+ * @return (InsertWarning[]): a type_not_stored warning, or none when a stored item has the type.
+ */
+async function unstoredType(
+  runner: GraphPrimitives,
+  ns: string,
+  kind: string,
+  asked: string,
+  wanted: string,
+  key: (type: string) => string = String,
+): Promise<InsertWarning[]> {
+  const items = kind === "entity" ? await m.scanEntities(runner, ns) : await m.scanRelations(runner, ns);
+  const held = new Map(items.map((item) => [key(item.type), item.type]));
+  if (held.has(wanted)) return [];
+  const close = suggestKey(wanted, [...held.keys()].sort(comparePy));
+  const message = `no stored ${kind} has type ${pyRepr(asked)}${didYouMean(close && (held.get(close) ?? null))}`;
+  return [insertWarning("type_not_stored", message)];
+}
+
+/**
+ * The endpoints and type of a relation, as a plan lists them.
+ *
+ * @param relation (Relation): the relation version.
+ * @return (RelationLabel): its endpoints and type.
+ */
+const planRelation = (relation: Relation): RelationLabel => ({
+  from_entity: relation.from_entity,
+  type: relation.type,
+  to_entity: relation.to_entity,
+});
+
+/**
+ * The name, type, or endpoints of each entity and relation a prune removes, with the criteria it matched.
+ *
+ * @param ids ({ entity_ids: string[]; relation_ids: string[] }): the entities and relations removed.
+ * @param named (Map<string, Entity>): the entities read, by id.
+ * @param ends (Map<string, RelationLabel>): the relations read, by id.
+ * @param criteria (PruneCriterion[]): the criteria an entity or a directly matched relation met.
+ * @param reasons (Map<string, PruneCriterion[]>): the criteria of each directly matched or compacted relation.
+ * @return (object): entity_details and relation_details.
+ */
+function pruneDetails(
+  ids: { entity_ids: string[]; relation_ids: string[] },
+  named: Map<string, Entity>,
+  ends: Map<string, RelationLabel>,
+  criteria: PruneCriterion[],
+  reasons: Map<string, PruneCriterion[]>,
+): { entity_details: Record<string, PrunedEntity>; relation_details: Record<string, PrunedRelation> } {
+  const entity_details: Record<string, PrunedEntity> = {};
+  for (const eid of ids.entity_ids) {
+    const e = named.get(eid);
+    if (e) entity_details[eid] = { type: e.type, name: e.name, matched: criteria };
+  }
+  const relation_details: Record<string, PrunedRelation> = {};
+  for (const rid of ids.relation_ids) {
+    const label = ends.get(rid);
+    if (label) relation_details[rid] = { ...label, matched: reasons.get(rid) ?? ["endpoint"] };
+  }
+  return { entity_details, relation_details };
 }
 
 export class Maintenance extends Resource {
@@ -127,6 +228,16 @@ export class Maintenance extends Resource {
    * @return (DecayResult): the score per entity and relation id and how many were written.
    */
   async decay(options: DecayOptions = {}): Promise<DecayResult> {
+    return this.graph.tracked(() => this.runDecay(options), false, true);
+  }
+
+  /**
+   * Score and write relevance, for decay, once close waits for the whole call.
+   *
+   * @param options (DecayOptions): as for decay.
+   * @return (DecayResult): as for decay.
+   */
+  private async runDecay(options: DecayOptions): Promise<DecayResult> {
     checkOptions("maintenance.decay", options, DECAY_KEYS);
     const halfLife = options.half_life_days ?? 30;
     m.requireNumber("half_life_days", halfLife, true);
@@ -134,7 +245,7 @@ export class Maintenance extends Resource {
     const dryRun = options.dry_run ?? true;
     requireBool("dry_run", dryRun);
     const at = now ?? utcNow();
-    requireNotFuture("now", at, "decay scores items as of");
+    ops.requireNotFuture("now", at, "decay scores items as of");
     const [relations, entities] = await this.graph.read(async (store, ns) => [
       await m.scanRelations(store, ns),
       await m.scanEntities(store, ns),
@@ -158,6 +269,8 @@ export class Maintenance extends Resource {
       now: at,
       entities: Object.fromEntries(entScores),
       relations: Object.fromEntries(relScores),
+      entity_details: Object.fromEntries(entities.map((e) => [e.id, { type: e.type, name: e.name }])),
+      relation_details: Object.fromEntries(relations.map((r) => [r.id, planRelation(r)])),
       updated_entities: 0,
       updated_relations: 0,
     };
@@ -177,6 +290,12 @@ export class Maintenance extends Resource {
         m.writeRelationRelevance(tx, ns, batch, scores, at),
       );
     }
+    const { updated_entities, updated_relations } = result;
+    const ns = pyRepr(this.graph.namespace);
+    log(
+      `scored relevance on ${updated_entities} entities and ${updated_relations} relations in namespace ${ns}`,
+      "info",
+    );
     return result;
   }
 
@@ -185,39 +304,23 @@ export class Maintenance extends Resource {
    *
    * Every given criterion among min_relevance, older_than, and orphaned must hold. orphaned matches entities that no current relation, current preference, decision, live merge record, or evidence record references, and no relation directly. retired_before also compacts history on its own: a relation a contradiction retired before that time is deleted with every version, and every other relation loses each older version whose successor was written and took effect before it, keeping its newest version. With orphaned and retired_before, a relation version retired at or after that time keeps both its endpoints, so an orphan prune never takes history the compaction keeps. An item never scored by decay, or written since decay last scored it (an entity updated or a relation version created after its relevance_at), never matches min_relevance, and with min_relevance a current relation like that keeps both its endpoints, so a fact added since decay never goes with an entity decay scored low. With older_than, a relation version, current or retired, whose latest timestamp is not before it keeps both its endpoints, so a newer relation is never removed through an old entity; this covers relations only, and newer preferences and decisions still go with their old entities. types narrows the entities to these entity types and relation_types the relations to these relation types; neither is a criterion on its own. Given only one of them, the other kind is not matched directly, so types alone removes no relation except those of a removed entity, and relation_types alone removes no entity. Removal goes through the normal deletes, so a removed entity takes its relations, evidence, preferences, and decisions with it; those cascaded relations, current or retired, are listed too. Without retired_before only current relations are matched: a relation a contradiction invalidated stays as history unless its entity is removed. Removal runs in batches of up to 1000 ids per transaction. A certified relation, and each entity it connects, is kept and listed in certified unless include_certified is set. merge_ids lists the live merge records a removed entity takes with it, whose unmerge is then lost. With max_delete, an applied prune whose plan removes more entities and relations than that fails with delete_limit before it deletes anything; it counts the planned entities and relations, not cascaded preference versions, decisions, or evidence. A relation version that takes effect or is retired later than now is never removed and keeps both its endpoints, so a scheduled relation and the one it displaces stay; such a preference version keeps its subject, value, and about entities. A relation a decision uses as a step is never removed directly or by retired_before and is listed in decision_steps, so a prune deletes a decision only with an entity it removes.
    *
-   * @param options (PruneOptions): min_relevance, older_than (at most one minute ahead), types (entity types, ignoring letter case; with a schema, an alias matches its type), relation_types, orphaned, retired_before (at most one minute ahead), include_certified (false by default), max_delete (the most entities and relations an applied prune may remove, at least 0, or null for no bound), and dry_run (true by default).
+   * @param options (PruneOptions): min_relevance, older_than (at most one minute ahead), types (entity types, not their subtypes, ignoring letter case; with a schema, an alias matches its type), relation_types, orphaned, retired_before (at most one minute ahead), include_certified (false by default), max_delete (the most entities and relations an applied prune may remove, at least 0, or null for no bound), and dry_run (true by default).
    * @return (PruneResult): the entity and relation ids removed, or that would be, the certified relations kept, the relations kept as decision steps, how many versions each trimmed relation loses, the merge records lost, and delete counts (no deleted block on a dry run); with min_relevance and nothing scored yet, a note says to run decay first.
    */
   async prune(options: PruneOptions = {}): Promise<PruneResult> {
+    return this.graph.tracked(() => this.runPrune(options), false, true);
+  }
+
+  /**
+   * Plan and apply a prune, for prune, once close waits for the whole call.
+   *
+   * @param options (PruneOptions): as for prune.
+   * @return (PruneResult): as for prune.
+   */
+  private async runPrune(options: PruneOptions): Promise<PruneResult> {
     checkOptions("maintenance.prune", options, PRUNE_KEYS);
-    const minRelevance = options.min_relevance ?? null;
-    if (minRelevance !== null) m.requireNumber("min_relevance", minRelevance, false, 1);
-    const olderThan = parseTime(options.older_than, "older_than");
-    if (olderThan !== null) requireNotFuture("older_than", olderThan, "prune removes items older than");
-    const before = parseTime(options.retired_before, "retired_before");
-    if (before !== null) requireNotFuture("retired_before", before, "prune removes versions retired before");
-    const types = options.types ?? null;
-    const relTypes = options.relation_types ?? null;
-    if (types !== null) requireList("types", types);
-    if (relTypes !== null) requireList("relation_types", relTypes);
-    const orphaned = options.orphaned ?? false;
-    requireBool("orphaned", orphaned);
-    const includeCertified = options.include_certified ?? false;
-    requireBool("include_certified", includeCertified);
-    const dryRun = options.dry_run ?? true;
-    requireBool("dry_run", dryRun);
-    const maxDelete: unknown = options.max_delete ?? null;
-    if (maxDelete !== null) {
-      requireInt("max_delete", maxDelete);
-      if (maxDelete < 0)
-        throw new ValidationError(`max_delete must be >= 0, got ${maxDelete}`, { field: "max_delete" });
-    }
-    const current = minRelevance !== null || olderThan !== null || orphaned;
-    if (!current && before === null) {
-      throw new ValidationError(
-        "prune needs min_relevance, older_than, orphaned, or retired_before; types and relation_types only narrow them",
-      );
-    }
+    const { minRelevance, olderThan, before, types, relTypes, orphaned, includeCertified, dryRun, maxDelete, current } =
+      checkPrune(options);
     const narrowed = types !== null || relTypes !== null;
     await this.graph.ensureReady();
     const schema = this.graph.schema;
@@ -316,7 +419,19 @@ export class Maintenance extends Resource {
         [...trimmed].map(([rid, edges]) => [rid, history.get(rid)!.length - edges.length]),
       ),
     };
-    if (dryRun) return { ...plan, note };
+    const ends = new Map([...relations, ...touching].map((r) => [r.id, planRelation(r)]));
+    for (const [rid, [edge]] of history) ends.set(rid, planRelation(ops.relationOf(edge!)));
+    const given = [
+      ["min_relevance", minRelevance !== null],
+      ["older_than", olderThan !== null],
+      ["orphaned", orphaned],
+    ] as const;
+    const criteria = given.filter(([, on]) => on).map(([name]) => name);
+    const reasons = new Map<string, PruneCriterion[]>(direct.map((rid) => [rid, criteria]));
+    for (const rid of whole) reasons.set(rid, ["retired_before"]);
+    const describe = (ids: { entity_ids: string[]; relation_ids: string[] }) =>
+      pruneDetails(ids, new Map(entities.map((e) => [e.id, e])), ends, criteria, reasons);
+    if (dryRun) return { ...plan, ...describe(plan), note };
     const planned = doomed.length + relationIds.length;
     if (maxDelete !== null && planned > maxDelete) {
       throw new ValidationError(
@@ -333,7 +448,7 @@ export class Maintenance extends Resource {
     const steppedNow = [...decisionSteps];
     for (const batch of ops.batches(doomed)) {
       const done = await this.graph.write((tx, n) =>
-        m.pruneEntities(tx, n, batch, entityMatches, includeCertified, this.graph.caps(), orphaned, holds),
+        m.pruneEntities(tx, n, batch, entityMatches, includeCertified, this.graph.caps(), orphaned, holds, at),
       );
       ops.addCounts(deleted, done.counts);
       removed.push(...done.entity_ids);
@@ -374,7 +489,7 @@ export class Maintenance extends Resource {
       `pruned ${result.entity_ids.length} entities and ${result.relation_ids.length} relations in namespace '${ns}'`,
       "info",
     );
-    return { ...result, deleted, note };
+    return { ...result, ...describe(result), deleted, note };
   }
 
   /**
@@ -386,6 +501,16 @@ export class Maintenance extends Resource {
    * @return (DedupeResult): each group's survivor, duplicates, conflicting keys, and versions lost per duplicate, the groups left alone as certified, the survivor rule, and delete counts (no deleted block on a dry run).
    */
   async dedupeRelations(options: DedupeRelationsOptions = {}): Promise<DedupeResult> {
+    return this.graph.tracked(() => this.runDedupeRelations(options), false, true);
+  }
+
+  /**
+   * Plan and apply a dedupe of parallel relations, for dedupeRelations, once close waits for the whole call.
+   *
+   * @param options (DedupeRelationsOptions): as for dedupeRelations.
+   * @return (DedupeResult): as for dedupeRelations.
+   */
+  private async runDedupeRelations(options: DedupeRelationsOptions): Promise<DedupeResult> {
     checkOptions("maintenance.dedupeRelations", options, DEDUPE_RELATIONS_KEYS);
     const dryRun = options.dry_run ?? true;
     requireBool("dry_run", dryRun);
@@ -451,6 +576,16 @@ export class Maintenance extends Resource {
    * @return (DuplicateEntityGroup[]): each group's entity ids in id order, reason, and confidence; highest confidence first, then by id.
    */
   async duplicateEntities(options: DuplicateEntitiesOptions = {}): Promise<DuplicateEntityGroup[]> {
+    return this.graph.tracked(() => this.runDuplicateEntities(options), true);
+  }
+
+  /**
+   * The body of duplicateEntities, which close waits for as a whole.
+   *
+   * @param options (DuplicateEntitiesOptions): as for duplicateEntities.
+   * @return (DuplicateEntityGroup[]): as for duplicateEntities.
+   */
+  private async runDuplicateEntities(options: DuplicateEntitiesOptions): Promise<DuplicateEntityGroup[]> {
     const { signal, ...rest } = options;
     checkOptions("maintenance.duplicateEntities", rest, DUPLICATE_ENTITIES_KEYS);
     const type = options.type ?? null;
@@ -463,7 +598,9 @@ export class Maintenance extends Resource {
     if (maxComparisons !== null) {
       requireInt("max_comparisons", maxComparisons);
       if (maxComparisons < 1) {
-        throw new ValidationError(`max_comparisons must be >= 1, got ${maxComparisons}`, { field: "max_comparisons" });
+        throw new ValidationError(`max_comparisons must be >= 1, got ${maxComparisons}`, {
+          field: "max_comparisons",
+        });
       }
     }
     await this.graph.ensureReady();
@@ -491,8 +628,8 @@ export class Maintenance extends Resource {
    */
   async renameType(old: string, type: string, options: RenameTypeOptions = {}): Promise<RenameTypeResult> {
     checkOptions("maintenance.renameType", options, RENAME_TYPE_KEYS);
-    requireStr("old type", old);
-    requireStr("new type", type);
+    requireStr("old type", old, "old");
+    requireStr("new type", type, "new");
     const kind = options.kind ?? "entity";
     ops.requireChoice("kind", kind, ["entity", "relation"]);
     const dryRun = options.dry_run ?? true;
@@ -511,7 +648,7 @@ export class Maintenance extends Resource {
       declared = schema === null || relationIndex(schema).has(renamed);
     }
     const rename = kind === "entity" ? m.renameEntityType : m.renameRelationType;
-    const warnings = this.typeWarnings(kind, renamed, declared, "new");
+    const warnings = this.typeWarnings(kind, renamed, declared, "new", old);
     const result = dryRun
       ? await this.graph.read((store, ns) => rename(store, ns, old, renamed, false))
       : await this.graph.write((tx, ns) => rename(tx, ns, old, renamed, true));
@@ -520,22 +657,28 @@ export class Maintenance extends Resource {
       const ns = this.graph.namespace;
       log(`renamed ${moved} ${noun} of type ${pyRepr(old)} to ${pyRepr(renamed)} in namespace ${pyRepr(ns)}`, "info");
     }
+    if (!(kind === "relation" ? result.relations : result.entities)) {
+      const [wanted, key] =
+        kind === "relation" ? [result.old, String] : [ops.entityTypeKey(old), (t: string) => ops.entityTypeKey(t)];
+      const found = await this.graph.read((store, ns) => unstoredType(store, ns, kind, result.old, wanted, key));
+      warnings.push(...found);
+    }
     return { ...result, warnings };
   }
 
   /**
-   * Rename, drop, or default one property key on every entity of a type, as entities.list({ type }) matches it.
+   * Rename, drop, or default one property key on every entity of a type, leaving its subtypes alone.
    *
    * The changed entities are checked against the schema as entities.update checks them, failing in strict mode.
    *
    * @param type (string): the entity type, ignoring letter case; with a schema, an alias matches its type.
-   * @param action (string): rename, drop, or default.
+   * @param action ("rename" | "drop" | "default"): rename, drop, or default.
    * @param options (MigrateAttributesOptions): keys, literal default, preview.
    * @return (MigrateAttributesResult): how many entities change and the rename targets already taken.
    */
   async migrateAttributes(
     type: string,
-    action: string,
+    action: "rename" | "drop" | "default",
     options: MigrateAttributesOptions = {},
   ): Promise<MigrateAttributesResult> {
     checkOptions("maintenance.migrateAttributes", options, ["from_key", "to_key", "key", "value", "dry_run"]);
@@ -558,11 +701,16 @@ export class Maintenance extends Resource {
     await this.graph.ensureReady();
     const canonical = (t: string) => canonicalEntityType(t, this.graph.schema);
     const normalized = ops.entityTypeKey(type, canonical);
-    if (this.graph.schema !== null && !this.graph.schema.entities.some((t) => ops.entityTypeKey(t.name) === normalized))
-      throw new ValidationError(`entity type ${pyRepr(normalized)} is not in the schema`, {
-        code: "schema_violation",
-        field: "type",
-      });
+    if (this.graph.schema !== null) {
+      const names = new Map(this.graph.schema.entities.map((t) => [ops.entityTypeKey(t.name), t.name]));
+      if (!names.has(normalized)) {
+        const close = suggestKey(normalized, [...names.keys()].sort(comparePy));
+        throw new ValidationError(
+          `entity type ${pyRepr(normalized)} is not in the schema${didYouMean(close && (names.get(close) ?? null))}`,
+          { code: "schema_violation", field: "type" },
+        );
+      }
+    }
     const run = (runner: Parameters<typeof m.migrateAttributes>[0], ns: string) =>
       m.migrateAttributes(
         runner,
@@ -577,8 +725,30 @@ export class Maintenance extends Resource {
         canonical,
         this.graph.schemaCheck,
       );
-    return dry_run ? this.graph.read(run) : this.graph.write(run);
+    const result = dry_run ? await this.graph.read(run) : await this.graph.write(run);
+    if (!dry_run) {
+      const change = `action=${pyRepr(action)}, from_key=${pyRepr(from_key)}, to_key=${pyRepr(to_key)}, key=${pyRepr(key)}`;
+      log(
+        `migrated attributes of ${result.entities} entities of type ${pyRepr(normalized)} ` +
+          `in namespace ${pyRepr(this.graph.namespace)} (${change})`,
+        "info",
+      );
+    }
+    if (!result.entities) {
+      const asked = ops.cleanText(type);
+      const key = (t: string) => ops.entityTypeKey(t, canonical);
+      result.warnings = await this.graph.read((store, ns) => unstoredType(store, ns, "entity", asked, normalized, key));
+    }
+    return result;
   }
 }
 
+traceMethods(Maintenance, "maintenance", [
+  "decay",
+  "prune",
+  "dedupeRelations",
+  "duplicateEntities",
+  "renameType",
+  "migrateAttributes",
+]);
 countMethods(Maintenance, "maintenance");

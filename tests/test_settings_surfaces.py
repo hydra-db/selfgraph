@@ -13,7 +13,6 @@ HYDRADB_ONLY = {"tenant", "sub_tenant"}
 NOT_SETTINGS = {
     "llm",
     "extractor",
-    "extraction",
     "seeds",
     "embedder",
     "rerank",

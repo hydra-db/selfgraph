@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
-
-import { ConflictError, type Extraction, type SelfGraph, ValidationError } from "../src/index.js";
+import { ConflictError, type Extraction, ids, type SelfGraph, ValidationError } from "../src/index.js";
 import { captureLog, forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+
+const WORKS = ids.relationId("person:jane-doe", "WORKS_AT", "company:acme");
 
 const FACTS: Extraction = {
   entities: [{ type: "Company", name: "Acme" }],
@@ -47,6 +48,25 @@ function suite(spec: StoreSpec) {
     );
     const lint = (await g.readiness()).lint.find((issue) => issue.code === "unresolved_placeholder");
     expect(lint?.sample).toEqual(["person:jane-doe"]);
+  });
+
+  it("stores a placeholder typed and named from the id and reports it, and fails without the option", async () => {
+    const g = open();
+    await expect(g.insert.facts(FACTS)).rejects.toThrow("unknown references");
+    expect(await g.entities.get("person:jane-doe")).toBeNull();
+    const result = await g.insert.facts(FACTS, { placeholders: true, source_id: "memo" });
+    expect(result.warnings.map((w) => [w.code, w.message])).toEqual([
+      [
+        "placeholder_created",
+        "entity 'person:jane-doe' is not in the graph yet; stored a placeholder until an entity with this id is inserted",
+      ],
+    ]);
+    expect(result.entities.map((e) => e.id)).toEqual(["company:acme"]);
+    const held = (await g.entities.get("person:jane-doe"))!;
+    expect([held.type, held.name, held.placeholder, held.source_count]).toEqual(["person", "jane doe", true, 0]);
+    expect((await g.entities.evidence("person:jane-doe")).items).toEqual([]);
+    expect((await g.relations.get(WORKS))!.source_count).toBe(1);
+    expect((await g.entities.get("company:acme"))!.placeholder).toBe(false);
   });
 
   it("covers every entity reference in facts", async () => {

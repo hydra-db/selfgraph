@@ -20,13 +20,27 @@ await graph.insert.text(text, resolver="fuzzy")               # one call
 print(graph.tiers)
 ```
 
+```typescript
+import { type LLMConfig, SelfGraph, SQLiteStore } from "@hydradb/selfgraph";
+
+const store = new SQLiteStore("graph.sqlite");
+const llm: LLMConfig = { provider: "anthropic", model: "claude-sonnet-5-5" };
+const text = "Jane Doe works at Acme.";
+let graph = new SelfGraph(store); // level: "balanced"
+graph = new SelfGraph(store, { level: "light" });
+graph = new SelfGraph(store, { llm, level: "max" });
+graph = new SelfGraph(store, { llm, contradiction: "llm" }); // one capability
+await graph.insert.text(text, { resolver: "fuzzy" }); // one call
+console.log(graph.tiers);
+```
+
 ## Ladders
 
 Cheapest tier first.
 
 | Capability | Tiers | Set with |
 |------------|-------|----------|
-| Extraction | `regex`, `spacy`, `llm` | `extraction=` on the graph |
+| Extraction | `off`, `regex`, `spacy`, `llm` | `extraction=` on the graph or an insert |
 | [Resolution](resolution.md) | `exact`, `default`, `fuzzy`, `llm` | `resolver=` on the graph or an insert |
 | [Contradictions](schema.md#contradictions) | `off`, `warn`, `supersede`, `llm` | `contradiction=` on the graph or a write |
 | [Retrieval seeds](retrieval.md#seeding-tiers) | `bm25`, `synonyms`, `embeddings` | `seeds=` on the graph or a `retrieve` |
@@ -44,6 +58,9 @@ Cheapest tier first.
 | Traversal | `bfs` | `bfs` | `ppr` |
 | Reranking | `off` | `off` | `embeddings` with an `embedder=`, else `lexical` |
 
+With `llm=` set, extraction uses the LLM at every level, `light` and `balanced`
+included; pass `extraction="regex"` or `"spacy"` to keep it off (see [Rules](#rules)).
+
 `level="max"` needs an LLM and raises `ValidationError` without one. So do
 `resolver="llm"`, `contradiction="llm"`, and `extraction="llm"`.
 `seeds="embeddings"` and `rerank="embeddings"` need an `embedder=`.
@@ -57,7 +74,8 @@ not switch them on. Passing `provider=` makes its reranker available the same
 way: retrieval calls `provider.rerank` only where reranking would otherwise run
 `embeddings`, such as `level="max"`. The one exception is extraction:
 `insert.text` uses the LLM when one is passed, at any level. Pass
-`extraction="regex"` or `"spacy"` to keep it off.
+`extraction="regex"` or `"spacy"` to keep it off, or `"off"` to
+[extract nothing](inserting.md#without-extraction).
 
 **Cascade.** A higher tier runs the lower ones first and takes only what they
 could not decide. The `llm` resolver asks the model only about names in a middle
@@ -78,6 +96,10 @@ rejected.
 
 ```python
 graph = SelfGraph(store=store, llm=llm, level="max", max_tier="balanced")
+```
+
+```typescript
+const capped = new SelfGraph(store, { llm, level: "max", max_tier: "balanced" });
 ```
 
 | `max_tier` | Extraction | Resolution | Contradictions | Seeds | Reranking |
@@ -121,10 +143,15 @@ uses only its own settings. SDK callers can
 also pass existing client objects or create a library-backed embedder with
 `build_embedder` in Python or `buildEmbedder` in TypeScript.
 
+The `relations`, `preferences`, and `decisions` passes also take `quotes`. Set it to
+`true` to [check each fact against a quote](inserting.md#checking-facts-against-a-quote).
+
 The extraction passes use `llm` as their fallback. On the LLM extraction tier
 all four passes start enabled. Setting any pass to `enabled: true` selects LLM
 extraction by default, so provide a model for each remaining enabled pass or
-set the graph's `llm`. Configure custom extraction through `extractor`.
+set the graph's `llm`. LLM extraction with all four passes disabled raises
+`ValidationError` (`invalid_setting`) when the graph is built; set `extraction`
+to `regex` to extract without an LLM. Configure custom extraction through `extractor`.
 
 Resolution and contradiction also fall back to the graph's `llm`. Seeding and
 reranking fall back to `embedder`, with independent model overrides. For these
@@ -160,6 +187,13 @@ found = await graph.retrieve("Ann")
 found.tiers    # {"seeds": "bm25", "traversal": "bfs", "rerank": "off"}
 ```
 
+```typescript
+const result = await graph.insert.text("Ann works at Acme.");
+result.tiers; // {"extraction": "regex", "resolution": "default", "contradiction": "warn"}
+const found = await graph.retrieve("Ann");
+found.tiers; // {"seeds": "bm25", "traversal": "bfs", "rerank": "off"}
+```
+
 `extraction` reports the engine that ran, so it is `regex` when spaCy is not
 installed. `seeds` is `bm25` when the graph has no schema to take synonyms
 from. A custom extractor, resolver, or reranker reports `custom`. A merge also records its
@@ -174,4 +208,6 @@ it in `invalidated_by`.
 | Cost cap | `--max-tier` | `SELFGRAPH_MAX_TIER` |
 
 The MCP server reads the same settings. The CLI and MCP server take no
-`embedder`, so `embeddings` seeding and reranking are SDK-only.
+`embedder` object, but a `seeds` or `rerank` task with a `model` in
+[`--llm-tasks`](#model-backed-tasks) or `SELFGRAPH_LLM_TASKS` gives them
+`embeddings` seeding and reranking.

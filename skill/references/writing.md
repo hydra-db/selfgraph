@@ -51,8 +51,9 @@ No passages are created, so retrieval over these facts is relationships-only. Un
 facts; did you mean 'entities'?`).
 
 Every entity a relation, preference, or decision names must be in the facts or the graph, or the batch fails
-with `relation endpoint not found`. When another source will describe it later, pass `placeholders=True` (CLI
-`--placeholders`, MCP `placeholders`): each missing reference is stored as an entity with `placeholder: true`,
+with `relation endpoint not found`. When another source will describe it later, pass `placeholders=True` to
+`insert.facts` (CLI `insert facts --placeholders`, MCP insert_facts with `placeholders`; the text inserts do not
+take it): each missing reference is stored as an entity with `placeholder: true`,
 typed and named from its id (`person:jane-doe` is `person` / `jane doe`), and reported as a
 `placeholder_created` warning. Inserting an entity with that id later fills it in and keeps its relations.
 `entities.list(placeholder=True)` and the `unresolved_placeholder` readiness lint show what is still
@@ -110,10 +111,11 @@ keeps both with a `contradiction` warning, `"supersede"` retires the oldest curr
 `invalidated_at`, and `invalidated_by`; `relations.get` returns `None` for it and `relations.list` hides it
 unless `include_invalidated=True`; creating it again reasserts it (ranking details in `docs/schema.md`).
 
-`await graph.suggest_schema(extend=False, min_count=1)` (CLI `selfgraph schema suggest`)
+`await graph.suggest_schema(extend=False, min_count=1, counts=False)` (CLI `selfgraph schema suggest`)
 drafts a schema from the stored entity types, their properties with inferred types and `required` flags, and
 each relation type's endpoint types, leaving out placeholders. `extend=True` returns only what the graph
-schema does not declare yet.
+schema does not declare yet. `counts=True` returns that schema as `draft` beside `counts` of the stored items
+behind each type, property, and endpoint type.
 
 ## Entity resolution (optional)
 
@@ -166,6 +168,7 @@ that alternative.
 r = await graph.relations.create("person:jane", "WORKS_AT", "company:acme", properties={"title": "CEO"})
 await graph.relations.get(r.id)
 await graph.relations.list(from_entity="person:jane", type=None, to_entity=None)
+await graph.relations.list(certified=False)
 await graph.relations.update(r.id, set_properties={"title": "Chair"})
 await graph.relations.update_many([{"id": r.id, "set_properties": {"title": "Chair"}}])
 await graph.relations.versions(r.id)

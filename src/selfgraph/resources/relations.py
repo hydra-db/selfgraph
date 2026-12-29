@@ -2,12 +2,14 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterable, Mapping
 from datetime import date
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from typing_extensions import Unpack
 
 from .. import _ops
+from .._execution import _store_call
 from .._serde import now, to_iso
+from .._tracing import trace_methods
 from ..errors import NotFoundError
 from ..ids import _canonical_id, normalize_rel_type
 from ..models import (
@@ -15,6 +17,7 @@ from ..models import (
     DeleteResult,
     Evidence,
     EvidenceInput,
+    EvidenceRecord,
     JsonValue,
     Page,
     Relation,
@@ -22,19 +25,19 @@ from ..models import (
     check_options,
 )
 from ..schema import ContradictionMode, alias_refs, canonical_relation_type, relation_type_forms
-from ._common import DEFAULT_PAGE_LIMIT, Resource, paginate
+from ._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT, Resource, count_of, paginate
 
 __all__ = ["Relations"]
 
 
 class Relations(Resource):
-    def _evidence(self, inputs: Any) -> list[Evidence]:
+    def _evidence(self, inputs: Iterable[EvidenceInput]) -> list[Evidence]:
         """Convert caller evidence to stored evidence, masking its quotes when the graph redacts.
 
-        @param inputs (Any): the caller's evidence records.
+        @param inputs (Iterable[EvidenceInput]): the caller's evidence records.
         @return (list[Evidence]): the stored evidence.
         """
-        evidence = _ops.evidence_from_inputs(inputs)
+        evidence = _ops.evidence_from_inputs(cast(list[EvidenceInput], inputs))
         return evidence if self._c._redact is None else self._c._redact.mask_evidence(evidence)[0]
 
     async def create(
@@ -52,7 +55,7 @@ class Relations(Resource):
         **options: Unpack[_NoOptions],
     ) -> Relation:
         """Create a relation; fail if its current id exists, except a retired relation is reasserted. Use
-        content.upsert_facts for idempotent upserts.
+        insert.facts for idempotent upserts.
 
         A reassertion carries exactly the given properties and logs a "relation_reasserted" warning naming the
         retired revision. With placeholders, an endpoint the graph does not hold is stored as a placeholder entity
@@ -87,6 +90,7 @@ class Relations(Resource):
             placeholders=placeholders,
         )
 
+    @_store_call
     async def get(
         self,
         id: str,
@@ -108,6 +112,7 @@ class Relations(Resource):
         at = await self._c._read_at(as_of, known_at)
         return await _ops.get_relation_current(await self._c._reader(), self._c.namespace, id, at)
 
+    @_store_call
     async def list(
         self,
         *,
@@ -116,6 +121,7 @@ class Relations(Resource):
         to_entity: str | None = None,
         cursor: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
+        certified: bool | None = None,
         include_invalidated: bool = False,
         as_of: date | str | None = None,
         known_at: date | str | None = None,
@@ -132,6 +138,7 @@ class Relations(Resource):
         @param to_entity (str | None): filter by target entity.
         @param cursor (str | None): the cursor from a previous page, or None to start.
         @param limit (int): page size.
+        @param certified (bool | None): list only certified relations, or with False only those not certified.
         @param include_invalidated (bool): also list relations a contradiction invalidated.
         @param as_of (date | str | None): list instead the versions valid at this time.
         @param known_at (date | str | None): list only what the graph held at this time.
@@ -151,6 +158,7 @@ class Relations(Resource):
                 "to_entity",
                 "cursor",
                 "limit",
+                "certified",
                 "include_invalidated",
                 "as_of",
                 "known_at",
@@ -160,13 +168,16 @@ class Relations(Resource):
             ],
         )
         _ops._require_bool("include_invalidated", include_invalidated)
+        if certified is not None:
+            _ops._require_bool("certified", certified)
         at = await self._c._read_at(as_of, known_at, valid_from, valid_to, valid_mode)
         rtype, forms = type, frozenset[str]()
         if isinstance(type, str) and type.strip():
             rtype = normalize_rel_type(canonical_relation_type(type, self._c.schema))
             forms = relation_type_forms(type, self._c.schema)
         return await self._page(
-            _ops.list_relations,
+            _ops.list_certified,
+            certified=certified,
             from_entity=from_entity,
             type=rtype,
             aliases=forms,
@@ -186,6 +197,7 @@ class Relations(Resource):
                     if as_of is not None or known_at is not None
                     else ()
                 ),
+                *(() if certified is None else (certified,)),
             ],
             include_invalidated=include_invalidated,
             at=at,
@@ -198,6 +210,7 @@ class Relations(Resource):
         type: str | None = None,
         to_entity: str | None = None,
         limit: int = DEFAULT_PAGE_LIMIT,
+        certified: bool | None = None,
         include_invalidated: bool = False,
         as_of: date | str | None = None,
         known_at: date | str | None = None,
@@ -209,6 +222,7 @@ class Relations(Resource):
         @param type (str | None): filter by relation type; with a schema, an alias matches its type.
         @param to_entity (str | None): filter by target entity.
         @param limit (int): the page size per fetch, not a cap; iteration yields every match.
+        @param certified (bool | None): yield only certified relations, or with False only those not certified.
         @param include_invalidated (bool): also yield relations a contradiction invalidated.
         @param as_of (date | str | None): yield instead the versions valid at this time.
         @param known_at (date | str | None): yield only what the graph held at this time.
@@ -217,7 +231,7 @@ class Relations(Resource):
         check_options(
             "relations.iterate",
             options,
-            ["from_entity", "type", "to_entity", "limit", "include_invalidated", "as_of", "known_at"],
+            ["from_entity", "type", "to_entity", "limit", "certified", "include_invalidated", "as_of", "known_at"],
         )
         return paginate(
             self.list,
@@ -225,10 +239,32 @@ class Relations(Resource):
             type=type,
             to_entity=to_entity,
             limit=limit,
+            certified=certified,
             include_invalidated=include_invalidated,
             as_of=as_of,
             known_at=known_at,
         )
+
+    @_store_call
+    async def count(self, *, type: str | None = None, **options: Unpack[_NoOptions]) -> int:
+        """Count the current relations list would return, optionally of one type, with one query where the store
+        groups counts.
+
+        @param type (str | None): filter by relation type as list does; with a schema, a type or alias matches the
+            type and every alias of it.
+        @return (int): how many relations match.
+        """
+        check_options("relations.count", options, ["type"])
+        _ops._require_optional_text("type filter", type)
+        catalog = await self._catalog() if await self._c._read_at() is None else None
+        if catalog is None:
+            return await count_of(self.iterate(type=type, limit=MAX_PAGE_LIMIT))
+        counts = catalog[1]
+        if type is None:
+            return sum(counts.values())
+        schema = self._c.schema
+        types = {normalize_rel_type(canonical_relation_type(type, schema)), *relation_type_forms(type, schema)}
+        return sum(n for t, n in counts.items() if t in types)
 
     async def update(
         self,
@@ -293,7 +329,7 @@ class Relations(Resource):
 
         Every relation is read and every change checked before anything is written, so a missing relation or an
         invalid change leaves the batch unwritten. Each id may appear once. On the auto-commit backends (HydraDB,
-        Kuzu, FalkorDB) a store failure partway through the writes can leave earlier batches written.
+        Kuzu, LadybugDB, FalkorDB) a store failure partway through the writes can leave earlier batches written.
 
         @param updates (list[Mapping[str, Any]]): each relation's id with the options update takes
             (set_properties, remove_properties, event_time, evidence).
@@ -319,18 +355,19 @@ class Relations(Resource):
 
     async def evidence(
         self, id: str, *, cursor: str | None = None, limit: int = DEFAULT_PAGE_LIMIT, **options: Unpack[_NoOptions]
-    ) -> Page[Evidence]:
+    ) -> Page[EvidenceRecord]:
         """List the evidence records supporting a relation across all its versions.
 
         @param id (str): the relation id.
         @param cursor (str | None): the cursor from a previous page, or None to start.
         @param limit (int): page size.
-        @return (Page[Evidence]): evidence ordered by evidence id; raises NotFoundError for an unknown relation.
+        @return (Page[EvidenceRecord]): evidence ordered by evidence id; raises NotFoundError for an unknown relation.
         """
         check_options("relations.evidence", options, ["cursor", "limit"])
         _ops._validate_own_id("relation", id)
         return await self._page(_ops.list_evidence, id, kind="relation", cursor=cursor, limit=limit)
 
+    @_store_call
     async def versions(self, id: str, *, newest_first: bool = True, **options: Unpack[_NoOptions]) -> list[Relation]:
         """List every version of a relation, retired ones included.
 
@@ -357,14 +394,15 @@ class Relations(Resource):
     ) -> Relation:
         """End a relation at a time with nothing replacing it, retiring its current version and keeping its history.
 
-        Reads as_of or over a range after the end no longer return it, and it no longer holds a max_count slot. An
-        insert that states it again with a later event time makes it current again.
+        Reads as_of or over a range after the end no longer return it, and it no longer holds a max_count slot.
+        If a future supersession already ends it earlier, the earlier retirement still applies. An insert that
+        states it again with a later event time makes it current again.
 
         @param id (str): the relation id.
         @param at (date | str | None): when the relation stopped being true, or None for now.
         @param evidence (Iterable[EvidenceInput] | None): evidence for the end, such as the quote saying it ended,
             recorded with the relation's evidence as update records it.
-        @return (Relation): the ended version, with invalidated_at set to the end and no invalidated_by.
+        @return (Relation): the ended version, bounded by an earlier supersession if present.
         """
         check_options("relations.end", options, ["at", "evidence"])
         _ops._validate_own_id("relation", id)
@@ -372,7 +410,7 @@ class Relations(Resource):
         await self._c._ensure_ready()
         return await self._c._write(_ops.end_relation, id, at, cited)
 
-    async def certify(self, id: str, *, by: str, **options: Unpack[_NoOptions]) -> Relation:
+    async def certify(self, id: str, *, by: str, note: str | None = None, **options: Unpack[_NoOptions]) -> Relation:
         """Mark the current version of a relation as verified, in place, without a new version.
 
         A certified relation stays current when a supersede contradiction or insert.text(replace_source=True) would
@@ -381,14 +419,18 @@ class Relations(Resource):
 
         @param id (str): the relation id.
         @param by (str): who verified it.
+        @param note (str | None): why, kept with the mark in certifications.
         @return (Relation): the current version with certified_at and certified_by set.
         """
-        check_options("relations.certify", options, ["by"])
+        check_options("relations.certify", options, ["by", "note"])
         _ops._validate_own_id("relation", id)
-        return await self._c._write(_ops.certify_relation, id, by, now())
+        return await self._c._write(_ops.certify_relation, id, "" if by is None else by, now(), note=note)
 
     async def uncertify(self, id: str, **options: Unpack[_NoOptions]) -> Relation:
         """Remove certification and settle endpoint limits, including retries after a failed settlement.
+
+        In supersede or llm contradiction mode this retires the relation at once when newer facts fill its max_count
+        endpoint.
 
         @param id (str): the relation id.
         @return (Relation): the stored version after removing certification and settling endpoint limits.
@@ -431,3 +473,6 @@ class Relations(Resource):
             return DeleteResult()
         await self._c._ensure_ready()
         return DeleteResult(**await self._c._write(_ops.delete_relations, list(ids), self._c._caps()))
+
+
+trace_methods(Relations, ("create", "list", "update", "delete"))

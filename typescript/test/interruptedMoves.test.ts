@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import type { SelfGraph } from "../src/index.js";
-import { ConflictError, preferenceId } from "../src/index.js";
+
+import { ConflictError, type LLMClient, preferenceId, type SelfGraph } from "../src/index.js";
 import { L_WRITE_GENERATION } from "../src/labels.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
@@ -22,6 +22,31 @@ const OPS: Record<string, (g: SelfGraph) => Promise<unknown>> = {
   merge: (g) => g.entities.merge(ACME, WIDGETS),
   retype: (g) => g.entities.retype(WIDGETS, "Vendor"),
   rename_type: (g) => g.maintenance.renameType("PARTNER_OF", "ALLIED_WITH", { kind: "relation", dry_run: false }),
+  bridge: (g) => g.insert.text("Zeta is Acme, or Acme Widgets.", { source_id: "s4", resolver: "fuzzy" }),
+};
+const ZETA = {
+  entities: [{ type: "Company", name: "Zeta", aliases: ["Acme", "Acme Widgets"] }],
+  relations: [],
+  preferences: [],
+  decisions: [],
+};
+const LLM: LLMClient = { generate: async ({ output }) => output.parse(ZETA) };
+
+const OTHER_MOVES: Record<string, Record<string, (g: SelfGraph) => Promise<unknown>>> = {
+  merge: {
+    reverse: (g) => g.entities.merge(WIDGETS, ACME),
+    "absorbed elsewhere": (g) => g.entities.merge(GLOBEX, WIDGETS),
+    "survivor elsewhere": (g) => g.entities.merge(GLOBEX, ACME),
+    "retype absorbed": (g) => g.entities.retype(WIDGETS, "Supplier"),
+    "retype survivor": (g) => g.entities.retype(ACME, "Supplier"),
+    "rename type": (g) => g.maintenance.renameType("Company", "Supplier", { kind: "entity", dry_run: false }),
+  },
+  retype: {
+    "merge old": (g) => g.entities.merge(GLOBEX, WIDGETS),
+    "merge into old": (g) => g.entities.merge(WIDGETS, GLOBEX),
+    "retype old": (g) => g.entities.retype(WIDGETS, "Supplier"),
+    "retype new": (g) => g.entities.retype("vendor:acme-widgets", "Supplier"),
+  },
 };
 
 const sorted = <T>(items: T[]): T[] => items.sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
@@ -38,9 +63,14 @@ async function state(g: SelfGraph): Promise<unknown> {
     const found = await g.relations.get(r.id);
     const evidence = sorted((await g.relations.evidence(r.id)).items.map((e) => [e.source_id, e.quote]));
     relations.push([r.id, r.from_entity, r.type, r.to_entity, r.revision, r.is_current, r.properties, evidence]);
-    relations.push([r.id, found === null ? null : [found.from_entity, found.to_entity, found.revision]]);
+    relations.push([r.id, found && [found.from_entity, found.to_entity, found.revision, found.source_count]]);
   }
-  const entities = (await g.entities.list({ limit: 1000 })).items.map((e) => [e.id, e.type, [...e.aliases].sort()]);
+  const entities = (await g.entities.list({ limit: 1000 })).items.map((e) => [
+    e.id,
+    e.type,
+    [...e.aliases].sort(),
+    e.source_count,
+  ]);
   const merges: unknown[] = [];
   for (const [id] of sorted(entities)) {
     for (const m of (await g.entities.merges(id as string)).items) {
@@ -87,7 +117,7 @@ function cutAt(g: SelfGraph, k: number): { count: number; restore: () => void } 
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "moves");
   const graph = async (): Promise<SelfGraph> => {
-    const g = open();
+    const g = open({ llm: LLM });
     const entities = [
       { type: "Company", name: "Acme" },
       { type: "Company", name: "Acme Widgets" },
@@ -110,8 +140,35 @@ function suite(spec: StoreSpec) {
     };
     await g.insert.facts(facts, { source_id: "s2" });
     await g.insert.facts({ relations: [{ ...partner, properties: { since: 2021 } }] }, { source_id: "s3" });
+    await g.insert.facts({ relations: [supply] }, { source_id: "s0" });
+    await g.sources.retire("s0");
     return g;
   };
+
+  it.skipIf(!["kuzu", "falkordb", "ladybug"].includes(spec.name)).each([false, true])(
+    "does not count a relation a cut-off merge already moved when the merge runs again: %s",
+    async (ended) => {
+      const schema = { relations: [{ type: "KNOWS", to: { types: ["Person"], max_count: 2 } }] };
+      const merged = async (k: number): Promise<[number, string[]]> => {
+        const g = open({ schema, contradiction: "supersede" });
+        for (const name of ["Ann", "Annie", "Bob", "Carl"]) await g.entities.create(name, "Person");
+        if (ended) await g.relations.create("person:ann", "KNOWS", "person:carl", { event_time: "2017-01-01" });
+        await g.relations.create("person:bob", "KNOWS", "person:carl", { event_time: "2020-01-01" });
+        await g.relations.create("person:annie", "KNOWS", "person:carl", { event_time: "2022-01-01" });
+        const writes = cutAt(g, k);
+        const merge = () => g.entities.merge("person:ann", "person:annie");
+        if (k) await expect(merge()).rejects.toThrow("connection lost");
+        else await merge();
+        writes.restore();
+        if (k) await merge();
+        return [writes.count, (await g.relations.list()).items.map((r) => r.from_entity).sort()];
+      };
+      const [count, kept] = await merged(0);
+      expect(kept).toEqual(["person:ann", "person:bob"]);
+      for (let k = 1; k <= count; k++) expect([k, (await merged(k))[1]]).toEqual([k, kept]);
+    },
+    120_000,
+  );
 
   it.each(Object.keys(OPS).sort())(
     "finishes a %s cut off at any write when it runs again",
@@ -210,6 +267,30 @@ function suite(spec: StoreSpec) {
     600_000,
   );
 
+  it.skipIf(!["kuzu", "falkordb", "ladybug"].includes(spec.name))(
+    "keeps the unfinished move of a placeholder that is filled in",
+    async () => {
+      for (const op of ["merge", "retype"]) {
+        for (const fill of [
+          (g: SelfGraph) => g.insert.facts({ entities: [{ type: "Company", name: "Acme Widgets" }] }),
+          (g: SelfGraph) => g.entities.create("Acme Widgets", "Company"),
+        ]) {
+          const g = open();
+          for (const name of ["Acme", "Globex"]) await g.entities.create(name, "Company");
+          await g.relations.create(GLOBEX, "PARTNER_OF", WIDGETS, { placeholders: true });
+          const counted = cutAt(g, 6);
+          await expect(OPS[op]!(g)).rejects.toThrow("connection lost");
+          counted.restore();
+          await fill(g);
+          await expect(g.entities.merge(GLOBEX, WIDGETS)).rejects.toMatchObject({ code: "unfinished_move" });
+          await OPS[op]!(g);
+          expect(await g.entities.get(WIDGETS)).toBeNull();
+        }
+      }
+    },
+    120_000,
+  );
+
   it.each([undefined, "preference:vendor"])(
     "keeps a retired preference through a merge and an unmerge cut at any write (%s)",
     async (id) => {
@@ -291,6 +372,74 @@ function suite(spec: StoreSpec) {
     },
     600_000,
   );
+
+  it.skipIf(spec.transactional || spec.name === "hydradb").each(Object.keys(OTHER_MOVES))(
+    "refuses a different move until a cut off %s finishes, which an insert does not disturb",
+    async (op) => {
+      const whole = await graph();
+      await OPS[op]!(whole);
+      const want = await state(whole);
+      const g = await graph();
+      const counted = cutAt(g, 7);
+      await expect(OPS[op]!(g)).rejects.toThrow("connection lost");
+      counted.restore();
+      await g.insert.facts({ entities: [{ type: "Company", name: "Acme Widgets", properties: { hq: "Oslo" } }] });
+      if (op === "retype") await g.entities.retype("vendor:acme-widgets", "Vendor");
+      const target = op === "merge" ? ACME : "vendor:acme-widgets";
+      const message = `entity '${WIDGETS}' has an unfinished ${op} into '${target}'; run that ${op} again to finish it first`;
+      for (const [name, other] of Object.entries(OTHER_MOVES[op]!)) {
+        const err = await other(g).then(
+          () => null,
+          (exc: unknown) => exc,
+        );
+        expect(err, name).toMatchObject({ code: "unfinished_move", message });
+      }
+      await OPS[op]!(g);
+      expect(await state(g)).toEqual(want);
+    },
+    600_000,
+  );
+
+  it.skipIf(spec.transactional || spec.name === "hydradb")(
+    "refuses a different merge until a cut off one is unmerged",
+    async () => {
+      const g = await graph();
+      const counted = cutAt(g, 7);
+      await expect(OPS.merge!(g)).rejects.toThrow("connection lost");
+      counted.restore();
+      const [cut] = (await g.entities.merges(ACME)).items;
+      await expect(g.entities.merge(WIDGETS, ACME)).rejects.toMatchObject({ code: "unfinished_move" });
+      await g.entities.unmerge(cut!.id);
+      await g.entities.merge(WIDGETS, ACME);
+      expect((await g.relations.get("relation:supply"))!.to_entity).toBe(WIDGETS);
+    },
+  );
+
+  it.skipIf(spec.transactional)("blocks nothing after a move cut off before it moved anything", async () => {
+    for (const op of ["merge", "retype"]) {
+      const g = await graph();
+      if (op === "merge") {
+        await OPS[op]!(g);
+        await g.entities.create("Acme Widgets", "Company");
+      }
+      const real = g.store.upsertNodes.bind(g.store);
+      let marked = false;
+      g.store.upsertNodes = async (ns, label, rows, options) => {
+        if (marked) throw new Error("connection lost");
+        marked = rows.some(([, props]) => props.move_id);
+        return real(ns, label, rows, options);
+      };
+      await expect(OPS[op]!(g)).rejects.toThrow("connection lost");
+      g.store.upsertNodes = real;
+      if (op === "retype") {
+        await g.entities.create("Acme Widgets", "Vendor", { properties: { by: "hand" } });
+        await expect(OPS[op]!(g)).rejects.toThrow(ConflictError);
+        expect((await g.entities.get("vendor:acme-widgets"))!.properties).toEqual({ by: "hand" });
+      }
+      await g.entities.merge(GLOBEX, WIDGETS);
+      expect(await g.entities.get(WIDGETS)).toBeNull();
+    }
+  });
 
   it("finishes a cut off retype while an identical entity it did not write conflicts", async () => {
     const people = async (): Promise<SelfGraph> => {

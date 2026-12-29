@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 
 import { decisionId, embeddingId, preferenceId, relationId } from "../src/ids.js";
-import { ConflictError, NotFoundError, type SelfGraph } from "../src/index.js";
+import { ConflictError, NotFoundError, SelfGraph } from "../src/index.js";
 import { ANN_AT_ACME, forEachStore, freshGraphs, SINGLE_EMPLOYER, worksAt } from "./helpers.js";
 
 async function staffed(g: SelfGraph): Promise<string> {
@@ -45,6 +45,27 @@ async function state(g: SelfGraph): Promise<unknown> {
 
 await forEachStore("maintenance.renameType", (spec) => {
   const open = freshGraphs(spec, "rename");
+
+  async function checkDecisionHistory(how: "retype" | "renameType") {
+    const g = open();
+    await g.entities.create("Ann", "Person");
+    const hire = await g.decisions.create("Hire", {
+      actor_entity: "person:ann",
+      status: "active",
+      event_time: "2020-01-01",
+    });
+    const reversed = await g.decisions.update(hire.id, { status: "reversed" });
+    const completed = await g.decisions.update(hire.id, { status: "completed" });
+
+    if (how === "retype") await g.entities.retype("person:ann", "Employee");
+    else await g.maintenance.renameType("Person", "Employee", { dry_run: false });
+
+    const moved = (await g.decisions.get(decisionId("employee:ann", "Hire")))!;
+    expect(moved.status).toBe("completed");
+    expect(moved.status_history).toEqual(completed.status_history);
+    expect((await g.decisions.get(moved.id, { known_at: hire.created_at }))!.status).toBe("active");
+    expect((await g.decisions.get(moved.id, { known_at: reversed.updated_at }))!.status).toBe("reversed");
+  }
 
   it("renames a relation type with its versions, evidence, steps, and retirements", async () => {
     const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
@@ -190,6 +211,36 @@ await forEachStore("maintenance.renameType", (spec) => {
     expect(await g.store.getNode(g.namespace, "EntityEmbedding", vector)).toBeNull();
   });
 
+  it("writes nothing on a dry retype and maps every moved id to its new id", async () => {
+    const g = open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
+    const first = await staffed(g);
+    const before = await state(g);
+    const plan = await g.entities.retype("company:acme", "Employer", { dry_run: true });
+    expect(await state(g)).toEqual(before);
+    expect(plan).toMatchObject({
+      entity: { id: "employer:acme", outcome: "updated" },
+      relations: 2,
+      preferences: 1,
+      decisions: 1,
+    });
+    const done = await g.entities.retype("company:acme", "Employer");
+    expect(done.new_ids).toEqual(plan.new_ids);
+    expect(done.new_ids[first]).toBe(relationId("person:ann", "WORKS_AT", "employer:acme"));
+    expect(done.new_ids["relation:own"]).toBe("relation:own");
+    expect(done.new_ids[decisionId("company:acme", "Join")]).toBe(decisionId("employer:acme", "Join"));
+    const [pref] = (await g.preferences.list("person:ann")).items;
+    expect(Object.values(done.new_ids)).toContain(pref!.id);
+    await g.entities.create("Globex", "Startup");
+    await expect(g.entities.retype("startup:globex", "Company", { dry_run: true })).rejects.toThrow(ConflictError);
+    const city = { name: "city", required: true };
+    const schema = { entities: [{ name: "Startup" }, { name: "Firm", properties: [city] }] };
+    const checked = new SelfGraph(g.store, { namespace: g.namespace, schema, schema_mode: "warn" });
+    const plannedFirm = await checked.entities.retype("startup:globex", "Firm", { dry_run: true });
+    const { warnings } = await checked.entities.retype("startup:globex", "Firm");
+    expect(plannedFirm.warnings).toEqual(warnings);
+    expect(warnings.map((w) => w.code)).toEqual(["missing_required_property"]);
+  });
+
   it.each([false, true])("unmerging after a retype retires the moved relation (rename %s)", async (rename) => {
     const g = open({});
     for (const name of ["acme", "acme-corp"]) await g.entities.create(name, "Company", { id: `company:${name}` });
@@ -217,6 +268,29 @@ await forEachStore("maintenance.renameType", (spec) => {
     await expect(g.maintenance.renameType("Company", "Relation")).rejects.toThrow(/reserved/);
     const strict = open({ schema: { entities: [{ name: "Person" }] }, schema_mode: "strict" });
     await expect(strict.maintenance.renameType("person", "Human")).rejects.toMatchObject({ code: "schema_violation" });
+  });
+
+  it("preserves decision status history when the actor changes type (retype)", async () => {
+    await checkDecisionHistory("retype");
+  });
+
+  it("preserves decision status history when the actor changes type (renameType)", async () => {
+    await checkDecisionHistory("renameType");
+  });
+
+  it("warns when no stored entity or relation has the type", async () => {
+    const g = open();
+    await g.entities.create("Acme", "Company");
+    await g.entities.create("Ann", "Person");
+    await g.relations.create("person:ann", "WORKS_AT", "company:acme");
+    expect((await g.maintenance.renameType("Compnay", "Firm")).warnings).toMatchObject([
+      { code: "type_not_stored", message: "no stored entity has type 'Compnay'; did you mean 'Company'?" },
+    ]);
+    const plan = await g.maintenance.renameType("WORK_AT", "EMPLOYED_BY", { kind: "relation" });
+    expect(plan.warnings.map((w) => w.message)).toEqual([
+      "no stored relation has type 'WORK_AT'; did you mean 'WORKS_AT'?",
+    ]);
+    expect((await g.maintenance.renameType("works at", "EMPLOYED_BY", { kind: "relation" })).warnings).toEqual([]);
   });
 
   it.each(["retype", "renameType"])(

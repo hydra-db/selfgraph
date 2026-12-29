@@ -1,8 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { maskUri, ValidationError } from "../errors.js";
-import { canonicalEntityId, contentHash, normalizeSourceText, sourceVersionId } from "../ids.js";
+import { canonicalEntityId, contentHash } from "../ids.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStrip, utf8 } from "../internal/py.js";
 import { L_ENTITY, L_SOURCE_VERSION } from "../labels.js";
 import type { Relation } from "../models.js";
@@ -10,7 +9,7 @@ import * as ops from "../ops.js";
 import type { GraphPrimitives } from "../protocols.js";
 import { decodeEntity } from "../serde.js";
 import { typeName } from "../validate.js";
-import { type Changes, diffChanges, locate } from "./changes.js";
+import { type Changes, diffChanges, fileVersion, locate } from "./changes.js";
 import { gitBytes, gitOutput } from "./git.js";
 
 export interface GitCommit {
@@ -227,14 +226,7 @@ function worktreeBlobs(
   const files = new Map<string, string>();
   for (const path of paths) {
     const name = join(root, path.slice(prefix.length));
-    let data: Buffer;
-    try {
-      data = readFileSync(name);
-    } catch {
-      continue;
-    }
-    const text = normalizeSourceText(data.toString("utf8"));
-    if (sourceVersionId(path, contentHash(utf8(text))) === current.get(path)) files.set(path, name);
+    if (fileVersion(name, path) === current.get(path)) files.set(path, name);
   }
   if (!files.size) return new Map();
   const input = utf8([...files.values()].map((name) => `${name}\n`).join(""));

@@ -6,12 +6,14 @@ import { warnSchema } from "../internal/execution.js";
 import { pyStrip } from "../internal/py.js";
 import { countMethods } from "../internal/telemetry.js";
 import { now, toIso } from "../internal/time.js";
+import { traceMethods } from "../internal/tracing.js";
 import type {
   CorrectedRelation,
   DateTimeInput,
   DeleteResult,
   Evidence,
   EvidenceInput,
+  EvidenceRecord,
   InsertWarning,
   JsonObject,
   Page,
@@ -20,12 +22,14 @@ import type {
 import * as ops from "../ops.js";
 import type { Redactor } from "../redact.js";
 import { aliasRefs, type ContradictionMode, canonicalRelationType, relationTypeForms } from "../schema.js";
-import { checkOptions, keysOf, parseTime, requireBool, requireList } from "../validate.js";
+import { checkOptions, keysOf, parseTime, requireBool, requireList, requireOptionalText } from "../validate.js";
 import {
   CORRECT_KEYS,
   type CorrectOptions,
+  countOf,
   GET_KEYS,
   type GetOptions,
+  MAX_PAGE_LIMIT,
   PAGE_KEYS,
   type PageOptions,
   paginate,
@@ -35,34 +39,35 @@ import {
 } from "./common.js";
 
 export interface RelationCreateOptions {
-  id?: string | null;
-  properties?: JsonObject | null;
-  event_time?: DateTimeInput | null;
-  evidence?: readonly EvidenceInput[];
-  contradiction?: ContradictionMode | null;
-  placeholders?: boolean;
+  id?: string | null | undefined;
+  properties?: JsonObject | null | undefined;
+  event_time?: DateTimeInput | null | undefined;
+  evidence?: readonly EvidenceInput[] | undefined;
+  contradiction?: ContradictionMode | null | undefined;
+  placeholders?: boolean | undefined;
 }
 
 export interface RelationListOptions {
-  from_entity?: string | null;
-  type?: string | null;
-  to_entity?: string | null;
-  cursor?: string | null;
-  limit?: number;
-  include_invalidated?: boolean;
-  as_of?: DateTimeInput | null;
-  known_at?: DateTimeInput | null;
-  valid_from?: DateTimeInput | null;
-  valid_to?: DateTimeInput | null;
-  valid_mode?: ops.ValidMode;
+  from_entity?: string | null | undefined;
+  type?: string | null | undefined;
+  to_entity?: string | null | undefined;
+  cursor?: string | null | undefined;
+  limit?: number | undefined;
+  certified?: boolean | null | undefined;
+  include_invalidated?: boolean | undefined;
+  as_of?: DateTimeInput | null | undefined;
+  known_at?: DateTimeInput | null | undefined;
+  valid_from?: DateTimeInput | null | undefined;
+  valid_to?: DateTimeInput | null | undefined;
+  valid_mode?: ops.ValidMode | undefined;
 }
 
 export interface RelationUpdateOptions {
-  set_properties?: JsonObject | null;
-  remove_properties?: readonly string[];
-  clear?: readonly string[];
-  event_time?: DateTimeInput | null;
-  evidence?: readonly EvidenceInput[] | null;
+  set_properties?: JsonObject | null | undefined;
+  remove_properties?: readonly string[] | undefined;
+  clear?: readonly string[] | undefined;
+  event_time?: DateTimeInput | null | undefined;
+  evidence?: readonly EvidenceInput[] | null | undefined;
 }
 
 const CREATE_KEYS = keysOf<RelationCreateOptions>({
@@ -79,6 +84,7 @@ const LIST_KEYS = keysOf<RelationListOptions>({
   to_entity: true,
   cursor: true,
   limit: true,
+  certified: true,
   include_invalidated: true,
   as_of: true,
   known_at: true,
@@ -86,6 +92,7 @@ const LIST_KEYS = keysOf<RelationListOptions>({
   valid_to: true,
   valid_mode: true,
 });
+const NULL_KEEPS = ["set_properties", "event_time", "evidence"];
 const UPDATE_KEYS = keysOf<RelationUpdateOptions>({
   set_properties: true,
   remove_properties: true,
@@ -93,13 +100,20 @@ const UPDATE_KEYS = keysOf<RelationUpdateOptions>({
   event_time: true,
   evidence: true,
 });
-const CERTIFY_KEYS = keysOf<{ by: string }>({ by: true });
+
+export interface CertifyOptions {
+  /** Who verified it. */
+  by: string;
+  /** Why, kept with the mark in certifications. */
+  note?: string | null | undefined;
+}
+const CERTIFY_KEYS = keysOf<CertifyOptions>({ by: true, note: true });
 
 export interface EndOptions {
   /** When the relation stopped being true; defaults to now. */
-  at?: DateTimeInput | null;
+  at?: DateTimeInput | null | undefined;
   /** Evidence for the end, such as the quote saying it ended, recorded with the relation's evidence. */
-  evidence?: readonly EvidenceInput[] | null;
+  evidence?: readonly EvidenceInput[] | null | undefined;
 }
 const END_KEYS = keysOf<EndOptions>({ at: true, evidence: true });
 
@@ -118,7 +132,7 @@ export class Relations extends Resource {
   }
 
   /**
-   * Create a relation; fail if its current id exists, except a retired relation is reasserted. Use content.upsert_facts for idempotent upserts.
+   * Create a relation; fail if its current id exists, except a retired relation is reasserted. Use insert.facts for idempotent upserts.
    *
    * A reassertion carries exactly the given properties and emits a "relation_reasserted" warning naming the retired revision. With placeholders, an endpoint the graph does not hold is stored as a placeholder entity and reported as a "placeholder_created" warning, instead of failing.
    *
@@ -194,12 +208,24 @@ export class Relations extends Resource {
   /**
    * List current relations, optionally filtered by endpoints and type.
    *
-   * @param options (RelationListOptions): from_entity, type, to_entity, cursor, limit, and include_invalidated; with a schema, a type or alias matches the type and every alias of it, so relations stored under a type that later became an alias are listed too. as_of lists instead the versions valid at that time, and known_at only what the graph held then. valid_from (inclusive) and valid_to (exclusive) list instead the versions valid at some time in that event-time range, either bound alone open on the other side; valid_mode "starts" keeps only those that took effect in it.
+   * @param options (RelationListOptions): from_entity, type, to_entity, cursor, limit, and include_invalidated; certified lists only certified relations, or with false only those not certified; with a schema, a type or alias matches the type and every alias of it, so relations stored under a type that later became an alias are listed too. as_of lists instead the versions valid at that time, and known_at only what the graph held then. valid_from (inclusive) and valid_to (exclusive) list instead the versions valid at some time in that event-time range, either bound alone open on the other side; valid_mode "starts" keeps only those that took effect in it.
    * @return (Page<Relation>): relations ordered by id.
    */
   async list(options: RelationListOptions = {}): Promise<Page<Relation>> {
+    return this.graph.tracked(() => this.readList(options), true);
+  }
+
+  /**
+   * The body of list, which close waits for as a whole.
+   *
+   * @param options (RelationListOptions): as for list.
+   * @return (Page<Relation>): as for list.
+   */
+  private async readList(options: RelationListOptions): Promise<Page<Relation>> {
     checkOptions("relations.list", options, LIST_KEYS);
     requireBool("include_invalidated", options.include_invalidated ?? false);
+    const certified = options.certified ?? null;
+    if (certified !== null) requireBool("certified", certified);
     const given = ops.parseAsOf(
       options.as_of,
       options.known_at,
@@ -221,9 +247,10 @@ export class Relations extends Resource {
       ...((options.as_of ?? options.known_at ?? null) === null
         ? []
         : [options.as_of, options.known_at].map((v) => (typeof v === "string" ? v : toIso(v)))),
+      ...(certified === null ? [] : [certified]),
     ];
     return this.pageById("relation", options, scope, async (store, ns, window) =>
-      ops.listRelations(store, ns, {
+      ops.listCertified(store, ns, certified, {
         from_entity: options.from_entity,
         type: rtype,
         aliases: forms,
@@ -253,6 +280,34 @@ export class Relations extends Resource {
   }
 
   /**
+   * Count the current relations list would return, optionally of one type, with one query where the store groups counts.
+   *
+   * @param options ({ type?: string | null }): the relation type filter as list takes it; with a schema, a type or alias matches the type and every alias of it.
+   * @return (number): how many relations match.
+   */
+  async count(options: { type?: string | null } = {}): Promise<number> {
+    checkOptions("relations.count", options, ["type"]);
+    const type = options.type ?? null;
+    requireOptionalText("type filter", type);
+    return this.graph.tracked(async () => {
+      const held = this.graph.heldSchedule();
+      const scheduled = await this.graph.read(
+        async (store, ns) => (await ops.readAtHeld(store, ns, null, held)) !== null,
+      );
+      const catalog = scheduled ? null : await this.catalog();
+      if (catalog === null) return countOf(this.iterate({ type, limit: MAX_PAGE_LIMIT }));
+      const schema = this.graph.schema;
+      const types =
+        type === null
+          ? null
+          : new Set([normalizeRelType(canonicalRelationType(type, schema)), ...relationTypeForms(type, schema)]);
+      let n = 0;
+      for (const [t, c] of catalog[1]) if (types === null || types.has(t)) n += c;
+      return n;
+    }, true);
+  }
+
+  /**
    * Create a new version of a relation with merged properties; an unchanged update is a no-op.
    *
    * @param id (string): the relation id.
@@ -262,6 +317,7 @@ export class Relations extends Resource {
   async update(id: string, options: RelationUpdateOptions = {}): Promise<Relation> {
     checkOptions("relations.update", options, UPDATE_KEYS);
     ops.validateOwnId("relation", id);
+    ops.requireNonNull(options, NULL_KEEPS);
     const args = updateArgs(options, this.redact);
     await this.graph.ensureReady();
     const { contradiction, caps } = this.graph.contradictionFor(null, this.graph.schema);
@@ -293,8 +349,8 @@ export class Relations extends Resource {
    * Create a new version of many relations in one write, reading and writing them in batches, as update does.
    *
    * Every relation is read and every change checked before anything is written, so a missing relation or an invalid
-   * change leaves the batch unwritten. Each id may appear once. On the auto-commit backends (HydraDB, Kuzu, FalkorDB)
-   * a store failure partway through the writes can leave earlier batches written.
+   * change leaves the batch unwritten. Each id may appear once. On the auto-commit backends (HydraDB, Kuzu, LadybugDB,
+   * FalkorDB) a store failure partway through the writes can leave earlier batches written.
    *
    * @param updates (ReadonlyArray<RelationUpdateOptions & { id: string }>): each relation's id with the options update takes.
    * @return (Relation[]): the new versions, in the order given.
@@ -303,6 +359,7 @@ export class Relations extends Resource {
     const pairs = ops.splitUpdates(updates).map(([id, options]) => {
       checkOptions("relations.updateMany", options, UPDATE_KEYS);
       ops.validateOwnId("relation", id);
+      ops.requireNonNull(options, NULL_KEEPS);
       return [id as string, updateArgs(options as RelationUpdateOptions, this.redact)] as const;
     });
     if (!pairs.length) return [];
@@ -318,9 +375,9 @@ export class Relations extends Resource {
    *
    * @param id (string): the relation id.
    * @param options (PageOptions): the cursor and page size.
-   * @return (Page<Evidence>): evidence ordered by evidence id; throws NotFoundError for an unknown relation.
+   * @return (Page<EvidenceRecord>): evidence ordered by evidence id; throws NotFoundError for an unknown relation.
    */
-  async evidence(id: string, options: PageOptions = {}): Promise<Page<Evidence>> {
+  async evidence(id: string, options: PageOptions = {}): Promise<Page<EvidenceRecord>> {
     checkOptions("relations.evidence", options, PAGE_KEYS);
     ops.validateOwnId("relation", id);
     return this.page(options, (store, ns, window) =>
@@ -335,7 +392,7 @@ export class Relations extends Resource {
    * @param options ({ newest_first?: boolean }): newest_first (default true).
    * @return (Relation[]): the versions; throws NotFoundError when the id has none.
    */
-  async versions(id: string, options: { newest_first?: boolean } = {}): Promise<Relation[]> {
+  async versions(id: string, options: { newest_first?: boolean | undefined } = {}): Promise<Relation[]> {
     checkOptions("relations.versions", options, VERSIONS_KEYS);
     requireBool("newest_first", options.newest_first ?? true);
     ops.validateOwnId("relation", id);
@@ -349,11 +406,13 @@ export class Relations extends Resource {
   /**
    * End a relation at a time with nothing replacing it, retiring its current version and keeping its history.
    *
-   * Reads as_of or over a range after the end no longer return it, and it no longer holds a max_count slot. An insert that states it again with a later event time makes it current again.
+   * Reads as_of or over a range after the end no longer return it, and it no longer holds a max_count slot.
+   * If a future supersession already ends it earlier, the earlier retirement still applies. An insert that
+   * states it again with a later event time makes it current again.
    *
    * @param id (string): the relation id.
    * @param options (EndOptions): at, when the relation stopped being true, or null for now, and evidence for the end, recorded as update records it.
-   * @return (Relation): the ended version, with invalidated_at set to the end and no invalidated_by.
+   * @return (Relation): the ended version, bounded by an earlier supersession if present.
    */
   async end(id: string, options: EndOptions = {}): Promise<Relation> {
     checkOptions("relations.end", options, END_KEYS);
@@ -369,17 +428,21 @@ export class Relations extends Resource {
    * A certified relation stays current when a supersede contradiction or insert.text with replace_source would retire it, and retrieval puts it first among equally close facts, marked "[certified]". A later version of the relation starts uncertified.
    *
    * @param id (string): the relation id.
-   * @param options ({ by: string }): who verified it.
+   * @param options (CertifyOptions): by, who verified it, and note, why, kept with the mark in certifications.
    * @return (Relation): the current version with certified_at and certified_by set.
    */
-  async certify(id: string, options: { by: string }): Promise<Relation> {
+  async certify(id: string, options: CertifyOptions): Promise<Relation> {
     checkOptions("relations.certify", options, CERTIFY_KEYS);
     ops.validateOwnId("relation", id);
-    return this.graph.write((tx, ns) => ops.certifyRelation(tx, ns, id, options.by, now()));
+    return this.graph.write((tx, ns) =>
+      ops.certifyRelation(tx, ns, id, options.by ?? "", now(), "off", null, options.note ?? null),
+    );
   }
 
   /**
    * Remove certification and settle endpoint limits, including retries after a failed settlement.
+   *
+   * In supersede or llm contradiction mode this retires the relation at once when newer facts fill its max_count endpoint.
    *
    * @param id (string): the relation id.
    * @return (Relation): the stored version after removing certification and settling endpoint limits.
@@ -448,4 +511,5 @@ function maskedEvidence(evidence: Evidence[], redact: Redactor | null): Evidence
   return redact === null ? evidence : redact.maskEvidence(evidence)[0];
 }
 
+traceMethods(Relations, "relations", ["create", "list", "update", "delete"]);
 countMethods(Relations, "relations");

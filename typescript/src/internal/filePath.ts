@@ -1,4 +1,5 @@
-import { realpathSync } from "node:fs";
+import { readlinkSync, realpathSync } from "node:fs";
+import { basename, dirname, join, parse, resolve } from "node:path";
 import { SelfGraphError } from "../errors.js";
 import { Lazy } from "./lazy.js";
 import { loadOptional } from "./optional.js";
@@ -8,13 +9,37 @@ export function realPath(path: string): string {
   return process.platform === "win32" ? realpathSync.native(path) : realpathSync(path);
 }
 
+/** Resolve the symlinks of a path whose file or last folders need not exist yet. @param path (string): the absolute path. @param open (readonly string[]): the links being followed, so a loop ends. @return (string): the canonical path. */
+export function realTarget(path: string, open: readonly string[] = []): string {
+  try {
+    return realpathSync.native(path);
+  } catch (exc) {
+    if ((exc as NodeJS.ErrnoException).code !== "ENOENT" || dirname(path) === path) return path;
+  }
+  const parent = realTarget(dirname(path), open);
+  const real = join(parent, basename(path));
+  if (open.includes(real)) return real;
+  let target: string;
+  try {
+    target = readlinkSync(real);
+  } catch {
+    return real;
+  }
+  const { root } = parse(target);
+  const parts = target.slice(root.length).split(process.platform === "win32" ? /[\\/]/ : "/");
+  return parts.reduce(
+    (at, part) => (part === ".." ? dirname(at) : realTarget(join(at, part), [...open, real])),
+    resolve(parent, root),
+  );
+}
+
 export const descriptorPath = new Lazy<(fd: number) => string>(async () => {
   if (process.platform !== "darwin" && process.platform !== "win32") {
     return (fd) => realpathSync(`/proc/self/fd/${fd}`);
   }
   const { default: koffi } = await loadOptional<typeof import("koffi")>(
     "koffi",
-    "sandboxed folder sync on macOS and Windows needs 'koffi'; npm install koffi",
+    "reading files inside one folder only, as MCP does, on macOS and Windows needs 'koffi'; npm install koffi",
     SelfGraphError,
   );
   if (process.platform === "darwin") {

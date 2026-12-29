@@ -13,6 +13,7 @@ import {
 } from "../models.js";
 import { evidenceFromInputs } from "../ops.js";
 import type { GraphPrimitives } from "../protocols.js";
+import { unknownTypeHint } from "../schema.js";
 import { hasControl, keysOf, requireInt, typeName } from "../validate.js";
 
 const MAX_OFFSET = 2 ** 31;
@@ -105,6 +106,40 @@ export function decodeKeyCursor(cursor: unknown, kind: string, scope: unknown[])
 }
 
 /**
+ * Make a page that iterates over its items and has their length, keeping only items and next_cursor as its own keys.
+ *
+ * @param items (T[]): the records on the page.
+ * @param next_cursor (string | null): the cursor of the next page, or null on the last page.
+ * @return (Page<T>): the page.
+ */
+export function pageOf<T>(items: T[], next_cursor: string | null): Page<T> {
+  return Object.defineProperties({ items, next_cursor } as Page<T>, {
+    length: {
+      get(this: Page<T>) {
+        return this.items.length;
+      },
+    },
+    [Symbol.iterator]: {
+      value(this: Page<T>) {
+        return this.items[Symbol.iterator]();
+      },
+    },
+  });
+}
+
+/**
+ * Count the items an iteration yields.
+ *
+ * @param items (AsyncIterable<unknown>): the items.
+ * @return (Promise<number>): how many there are.
+ */
+export async function countOf(items: AsyncIterable<unknown>): Promise<number> {
+  let n = 0;
+  for await (const _ of items) n++;
+  return n;
+}
+
+/**
  * Yield every item across pages by following the list cursor.
  *
  * @param list ((cursor: string | null) => Promise<Page<T>>): a list function taking a cursor.
@@ -143,23 +178,23 @@ export function parseEvidence(inputs: readonly EvidenceInput[]): Evidence[] {
 }
 
 export interface PageOptions {
-  cursor?: string | null;
-  limit?: number;
+  cursor?: string | null | undefined;
+  limit?: number | undefined;
 }
 
 export const PAGE_KEYS = keysOf<PageOptions>({ cursor: true, limit: true });
 export const VERSIONS_KEYS = ["newest_first"];
 
 export interface GetOptions {
-  as_of?: DateTimeInput | null;
-  known_at?: DateTimeInput | null;
+  as_of?: DateTimeInput | null | undefined;
+  known_at?: DateTimeInput | null | undefined;
 }
 
 export const GET_KEYS = keysOf<GetOptions>({ as_of: true, known_at: true });
 
 export interface CorrectOptions {
   event_time: DateTimeInput;
-  revision?: number | null;
+  revision?: number | null | undefined;
 }
 
 export const CORRECT_KEYS = keysOf<CorrectOptions>({ event_time: true, revision: true });
@@ -183,19 +218,36 @@ export abstract class Resource {
   constructor(protected readonly graph: GraphAccess) {}
 
   /**
+   * Read the store's count of each entity type and current relation type, when the store has a catalog read.
+   *
+   * @return ([Map<string, number>, Map<string, number>] | null): the two counts by type, or null without a catalog read.
+   */
+  protected catalog(): Promise<[Map<string, number>, Map<string, number>] | null> {
+    return this.graph.read((store, ns) => {
+      const { catalog } = store as { catalog?: (ns: string) => Promise<[Map<string, number>, Map<string, number>]> };
+      return catalog ? catalog.call(store, ns) : Promise.resolve(null);
+    });
+  }
+
+  /**
    * Check a new type against the schema: warn when it is not declared, or fail in strict mode.
    *
    * @param kind (string): "entity" or "relation".
    * @param type (string): the new type.
    * @param declared (boolean): whether the schema declares it.
    * @param field (string): the argument at fault in strict mode.
+   * @param item (string): the entity id or the type that would change.
    * @return (InsertWarning[]): an unknown_entity_type or unknown_relation_type warning, or none.
    */
-  protected typeWarnings(kind: string, type: string, declared: boolean, field: string): InsertWarning[] {
+  protected typeWarnings(kind: string, type: string, declared: boolean, field: string, item: string): InsertWarning[] {
     if (declared || this.graph.schemaMode === "off") return [];
-    const message = `${kind} type ${pyRepr(type)} is not in the schema`;
-    if (this.graph.schemaMode === "strict") throw new ValidationError(message, { code: "schema_violation", field });
-    return [insertWarning(`unknown_${kind}_type`, message)];
+    const message = `${kind} type ${pyRepr(type)} is not in the schema${unknownTypeHint(kind, type, this.graph.schema)}`;
+    const code = `unknown_${kind}_type`;
+    if (this.graph.schemaMode === "strict") {
+      const violations = [{ code, message, item, property: null, value: type }];
+      throw new ValidationError(message, { code: "schema_violation", field, violations });
+    }
+    return [insertWarning(code, message)];
   }
 
   /**
@@ -212,7 +264,7 @@ export abstract class Resource {
     const limit = pageLimit(options);
     const offset = decodeCursor(options.cursor);
     const rows = await this.graph.read((store, ns) => fetch(store, ns, { skip: offset, limit: limit + 1 }));
-    return { items: rows.slice(0, limit), next_cursor: rows.length > limit ? encodeCursor(offset + limit) : null };
+    return pageOf(rows.slice(0, limit), rows.length > limit ? encodeCursor(offset + limit) : null);
   }
 
   /**
@@ -238,6 +290,6 @@ export abstract class Resource {
     const after = decodeKeyCursor(options.cursor, kind, scope);
     const rows = await this.graph.read((store, ns) => fetch(store, ns, { skip: 0, limit: limit + 1, after }));
     const next = rows.length > limit ? encodeCursor(JSON.stringify([...scope, rows[limit - 1]!.id])) : null;
-    return { items: rows.slice(0, limit), next_cursor: next };
+    return pageOf(rows.slice(0, limit), next);
   }
 }

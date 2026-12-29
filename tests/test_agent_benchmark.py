@@ -24,7 +24,7 @@ SEARCHES = {"Which team owns Ledgerline?": "Ledgerline", "Who leads the Infrastr
 
 def _bench(monkeypatch, name):
     monkeypatch.syspath_prepend(str(BENCH))
-    monkeypatch.setattr(srv, "_settings", srv._settings)
+    monkeypatch.setattr(srv._state, "settings", srv._state.settings)
     return importlib.import_module(name)
 
 
@@ -194,7 +194,7 @@ class ScriptedModel:
 
 def test_agent_benchmark_offers_only_read_only_server_tools(monkeypatch):
     harness = _bench(monkeypatch, "harness")
-    monkeypatch.setattr(srv, "_settings", srv.settings_from_env(tools="all"))
+    monkeypatch.setattr(srv._state, "settings", srv.settings_from_env(tools="all"))
     listed = asyncio.run(srv.build_server().list_tools())
     read_only = {t.name for t in listed if t.annotations and t.annotations.read_only_hint}
 

@@ -10,11 +10,11 @@ from pydantic import ValidationError as PydanticValidationError
 from . import _ops
 from ._payload import context_payload
 from ._serde import L_ENTITY, decode_entity
-from ._tracing import traced
+from ._tracing import llm_attributes, traced
 from .errors import ExtractionError, SelfGraphError
 from .llm.base import summarize_error
 from .models import InsertWarning, Relation
-from .protocols import LLMClient
+from .protocols import GraphPrimitives, LLMClient
 
 __all__ = ["Verdict", "judge_contradictions"]
 
@@ -47,7 +47,7 @@ def _line(edge_type: str, source: str, target: str, properties: Mapping[str, Any
 
 
 async def judge_contradictions(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     llm: LLMClient,
     written: list[Relation],
@@ -61,7 +61,7 @@ async def judge_contradictions(
     (see _ops.rival_relations). A retired relation is invalidated by the written one at its effective time. A
     certified relation is never retired, as with the cardinality rules.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param llm (LLMClient): the LLM to ask.
     @param written (list[Relation]): the planned relation versions.
@@ -101,7 +101,7 @@ async def judge_contradictions(
         try:
             verdict = await traced(
                 "selfgraph.llm",
-                {"selfgraph.llm.task": "contradiction"},
+                llm_attributes("contradiction", llm),
                 llm.generate(system=_SYSTEM, user=user, output=Verdict),
             )
             verdict = Verdict.model_validate(verdict)
@@ -131,7 +131,7 @@ async def judge_contradictions(
 
     async def apply(at: datetime) -> list[InsertWarning]:
         retired = await _ops.retire_relations(
-            runner, ns, [(edge, by, when or at) for edge, by, when in retirements], at
+            runner, ns, [(edge, by, when or at) for edge, by, when in retirements], at, judged=True
         )
         return kept + [
             InsertWarning(

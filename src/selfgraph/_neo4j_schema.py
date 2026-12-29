@@ -8,9 +8,9 @@ from .errors import ValidationError
 from .ids import type_name
 
 if TYPE_CHECKING:
-    from .schema import Schema
+    from .schema import EntityType, RelationType, Schema
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 
 IMPORT_TYPES = {
     "STRING": "string",
@@ -43,17 +43,28 @@ _CAMEL_KEYS = {
 }
 
 
-def _mapping(value: Any, where: str) -> Mapping[str, Any]:
-    """Require a JSON object, reading each camelCase key as its snake_case form; the snake_case key wins a clash.
+def _object(value: object, where: str) -> Mapping[str, Any]:
+    """Require a JSON object.
 
-    @param value (Any): the value.
+    @param value (object): the value.
     @param where (str): its location, for the error message.
-    @return (Mapping[str, Any]): the value with snake_case keys.
+    @return (Mapping[str, Any]): the value unchanged.
     """
     if not isinstance(value, Mapping):
         raise ValidationError(f"{where} must be an object, got {type_name(value)}")
-    out = {_CAMEL_KEYS[k]: v for k, v in value.items() if k in _CAMEL_KEYS}
-    out.update((k, v) for k, v in value.items() if k not in _CAMEL_KEYS)
+    return value
+
+
+def _mapping(value: object, where: str) -> Mapping[str, Any]:
+    """Require a JSON object, reading each camelCase key as its snake_case form; the snake_case key wins a clash.
+
+    @param value (object): the value.
+    @param where (str): its location, for the error message.
+    @return (Mapping[str, Any]): the value with snake_case keys.
+    """
+    data = _object(value, where)
+    out = {_CAMEL_KEYS[k]: v for k, v in data.items() if k in _CAMEL_KEYS}
+    out.update((k, v) for k, v in data.items() if k not in _CAMEL_KEYS)
     return out
 
 
@@ -73,10 +84,10 @@ def _items(data: Mapping[str, Any], key: str, where: str) -> list[Any]:
     return list(value)
 
 
-def _text(value: Any, where: str) -> str:
+def _text(value: object, where: str) -> str:
     """Require a non-empty string.
 
-    @param value (Any): the value.
+    @param value (object): the value.
     @param where (str): its location, for the error message.
     @return (str): the string.
     """
@@ -108,6 +119,11 @@ def _import_type(data: Mapping[str, Any], where: str, dropped: list[str]) -> dic
     if isinstance(data, str):
         data = {"label": data}
     data = _mapping(data, where)
+    if isinstance(data.get("label"), list | tuple):
+        raise ValidationError(
+            f"{where}.label must be one label, got {data['label']!r}; a node type has one label, "
+            "and multi-label nodes are not supported"
+        )
     label = _text(data.get("label"), f"{where}.label")
     _extra(data, _TYPE_KEYS, f"{label}.", dropped)
     properties = []
@@ -115,8 +131,14 @@ def _import_type(data: Mapping[str, Any], where: str, dropped: list[str]) -> dic
         prop = _mapping(raw, f"{label}.properties[{i}]")
         name = _text(prop.get("name"), f"{label}.properties[{i}].name")
         _extra(prop, _PROPERTY_KEYS, f"{label}.{name}.", dropped)
-        neo_type = prop.get("type", "STRING")
-        mapped = IMPORT_TYPES.get(neo_type) if isinstance(neo_type, str) else None
+        if "required" in prop and not isinstance(prop["required"], bool):
+            raise ValidationError(
+                f"{label}.properties[{i}].required must be true or false, got {prop['required']!r}", field="required"
+            )
+        if prop.get("type") is None:
+            _log.warning("neo4j ontology: %s.%s has no type and is read as STRING", label, name)
+        neo_type = "STRING" if prop.get("type") is None else prop["type"]
+        mapped = IMPORT_TYPES.get(neo_type.upper()) if isinstance(neo_type, str) else None
         if mapped is None:
             _log.warning("neo4j ontology: %s.%s type %s maps to json", label, name, neo_type)
             mapped = "json"
@@ -136,10 +158,10 @@ def _import_type(data: Mapping[str, Any], where: str, dropped: list[str]) -> dic
     }
 
 
-def _pattern(raw: Any, where: str) -> tuple[str, str, str]:
+def _pattern(raw: object, where: str) -> tuple[str, str, str]:
     """Read one pattern as (source, relationship, target), from a 3-item list or a source/relationship/target object.
 
-    @param raw (Any): the pattern.
+    @param raw (object): the pattern.
     @param where (str): its location, for the error message.
     @return (tuple[str, str, str]): the source label, relationship label, and target label.
     """
@@ -239,15 +261,17 @@ def from_neo4j(data: Mapping[str, Any]) -> dict[str, Any]:
     return {"entities": entities, "relations": relations}
 
 
-def _export_type(label: str, spec: Any, scope: str, constraints: list, dropped: list[str]) -> dict[str, Any]:
+def _export_type(
+    label: str, spec: EntityType | RelationType, scope: str, constraints: list, dropped: list[str]
+) -> dict[str, Any]:
     """Render one SelfGraph entity or relation type as a Neo4j type, collecting its EXISTENCE constraints.
 
     @param label (str): the type name.
-    @param spec (Any): the EntityType or RelationType; aliases are kept as an extra aliases key when present.
+    @param spec (EntityType | RelationType): the type; aliases are kept as an extra aliases key when present.
     @param scope (str): "node_type" or "relationship_type".
     @param constraints (list): the running constraints, extended with one per required property.
-    @param dropped (list[str]): the running list of dropped fields, extended with each json-typed property and each
-        field Neo4j has no counterpart for.
+    @param dropped (list[str]): the running list of dropped fields, extended with each json-typed property, value
+        rule, and field Neo4j has no counterpart for.
     @return (dict[str, Any]): the Neo4j type.
     """
     out: dict[str, Any] = {"label": label, "description": spec.description or ""}
@@ -260,11 +284,18 @@ def _export_type(label: str, spec: Any, scope: str, constraints: list, dropped: 
         {"type": "EXISTENCE", "property_names": [p.name], scope: label} for p in spec.properties if p.required
     )
     dropped.extend(f"{label}.{p.name} json type (exported as STRING)" for p in spec.properties if p.type == "json")
+    dropped.extend(
+        f"{label}.{p.name} {rule}"
+        for p in spec.properties
+        for rule in ("enum", "minimum", "maximum", "pattern")
+        if getattr(p, rule) is not None
+    )
     for field, value in (
         ("synonyms", spec.synonyms),
         ("mappings", getattr(spec, "mappings", None)),
         ("definitions", getattr(spec, "definitions", None)),
         ("certified flag", spec.certified),
+        ("closed flag", spec.closed),
     ):
         if value:
             dropped.append(f"{label}.{field}")

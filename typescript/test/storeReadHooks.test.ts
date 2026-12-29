@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { unsupportedRead } from "../src/errors.js";
 import { type GraphStore, markPartial, SelfGraph } from "../src/index.js";
 import { PAGE } from "../src/ops.js";
 import type { NodeRow } from "../src/protocols.js";
@@ -123,6 +124,56 @@ function suite(spec: StoreSpec): void {
     expect(ready.lint).toEqual([]);
     expect((await g.maintenance.prune({ orphaned: true, dry_run: true })).entity_ids).toEqual([]);
     expect(skips.filter(([, skip]) => skip > 0)).toEqual([]);
+  });
+
+  it("readiness lints the name indexes a store reports with or without full scans", async () => {
+    const indexes = [6, 5, 4, 3, 2, 1].map(
+      (i) => `CREATE INDEX "t${i}_name_trgm" ON "s"."t${i}" USING gin ("name" gin_trgm_ops);`,
+    );
+    const issue = { code: "missing_trgm_index", severity: "info", count: 6, sample: [...indexes].sort().slice(0, 5) };
+    const base = fresh();
+    await base.insert.facts(FACTS);
+    const inner = base.store;
+    for (const scans of [true, false]) {
+      const unindexed = new Proxy(inner, {
+        get: (target, prop, receiver) => {
+          if (prop === "missingNameIndexes") return async () => indexes;
+          if (prop === "matchNodes" && !scans) {
+            return async (...args: Parameters<GraphStore["matchNodes"]>) => {
+              if (!args[2]?.any_of) throw unsupportedRead("list every entity");
+              return inner.matchNodes(...args);
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+      const ready = await new SelfGraph(unindexed, { namespace: base.namespace }).readiness();
+      expect([ready.ready, ready.reachable, ready.counts !== null]).toEqual([true, true, scans]);
+      expect(ready.lint.at(-1)).toEqual(issue);
+      expect(ready.lint.slice(0, -1).map((i) => i.code)).toEqual(scans ? ["orphan_entity", "unsupported_fact"] : []);
+    }
+  });
+
+  it("readiness reports a store that refuses full scans as reachable", async () => {
+    const base = fresh();
+    const inner = base.store;
+    const noScans = new Proxy(inner, {
+      get: (target, prop, receiver) => {
+        if (prop === "matchNodes") {
+          return async (...args: Parameters<GraphStore["matchNodes"]>) => {
+            if (!args[2]?.any_of) throw unsupportedRead("list every entity");
+            return inner.matchNodes(...args);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const ready = await new SelfGraph(noScans, { namespace: base.namespace }).readiness();
+    expect([ready.ready, ready.reachable, ready.counts]).toEqual([true, true, null]);
+    expect(ready.tiers).toEqual(base.tiers);
+    expect(ready.error?.startsWith("the postgres store cannot list every entity")).toBe(true);
   });
 }
 

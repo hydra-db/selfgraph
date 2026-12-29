@@ -106,8 +106,21 @@ def test_server_schedule_reads_flags_then_environment(monkeypatch):
         with pytest.raises(ValidationError) as bad:
             srv._schedule(GraphSettings(read_only=True), "1h", prune)
         assert (bad.value.field, str(bad.value).splitlines()[0].partition(" (valid")[0]) == (field, message)
+    for prune, message in (
+        ('{"min_relevance": 5}', "min_relevance must be"),
+        ('{"older_than": "2s"}', "invalid older_than: '2s'"),
+        ('{"orphaned": true, "max_delete": -1}', "max_delete must be >= 0, got -1"),
+    ):
+        with pytest.raises(ValidationError, match=message):
+            srv._schedule(settings, "1h", prune)
     with pytest.raises(ValidationError, match="invalid maintenance_every: '0m'"):
         srv._schedule(settings, "0m", None)
+    monkeypatch.setenv("SELFGRAPH_MAINTENANCE_PRUNE", '{"orphan": true}')
+    with pytest.raises(ValidationError, match=r" \(from SELFGRAPH_MAINTENANCE_PRUNE\)$"):
+        srv._schedule(settings, None, None)
+    monkeypatch.setenv("SELFGRAPH_MAINTENANCE_EVERY", "0m")
+    with pytest.raises(ValidationError, match=r" \(from SELFGRAPH_MAINTENANCE_EVERY\)$"):
+        srv._schedule(settings, None, None)
 
 
 def test_server_maintenance_survives_a_failed_run_and_stops_on_shutdown(capsys, monkeypatch):
@@ -145,3 +158,20 @@ def test_cli_mcp_forwards_the_maintenance_flags(monkeypatch):
     flags = ["--maintenance-every", "1h", "--maintenance-prune", '{"orphaned": true}']
     assert main(["--store", "kuzu", "--uri", "x.kuzu", "mcp", *flags]) == 0
     assert seen == [{"maintenance_every": "1h", "maintenance_prune": '{"orphaned": true}'}]
+
+
+def test_server_diagnostics_reach_the_selfgraph_mcp_logger_and_stderr_once(caplog, capsys):
+    before = (list(srv._log.handlers), srv._log.level)
+    with caplog.at_level("INFO"), srv._diagnostics():
+        srv._log.info("prune dry_run=true")
+    assert capsys.readouterr().err == "selfgraph mcp: prune dry_run=true\n"
+    assert [(r.name, r.getMessage()) for r in caplog.records] == [("selfgraph.mcp", "prune dry_run=true")]
+    assert (srv._log.handlers, srv._log.level) == before
+
+
+def test_a_notice_is_dropped_when_the_process_has_no_stderr(monkeypatch, capsys):
+    from selfgraph._human import write_stderr
+
+    monkeypatch.setattr("sys.stderr", None)
+    write_stderr("note: hidden")
+    assert capsys.readouterr().out == ""

@@ -1,10 +1,38 @@
 import { expect, it, vi } from "vitest";
 import { ids, NotFoundError, ValidationError } from "../src/index.js";
 import { L_ENTITY, L_STEP, L_TRACE } from "../src/labels.js";
-import { countStoreWrites, forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
+import { countStoreWrites, forEachStore, freshGraphs, type StoreSpec, storeCalls } from "./helpers.js";
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "step-ids");
+  it("never stores an outcome as an alternative too", async () => {
+    const g = open();
+    await g.entities.create("Neo4j", "Company");
+    await g.entities.create("Core", "Team");
+    const both = { outcome_entity: "company:neo4j", alternative_entities: ["Company:Neo4j", "team:core"] };
+    const refused = expect.objectContaining({
+      message: "alternative_entities lists the outcome_entity 'company:neo4j'; list only the entities not chosen",
+      field: "alternative_entities",
+    });
+    await expect(g.decisions.create("Pick", both)).rejects.toEqual(refused);
+    const dec = await g.decisions.create("Pick", { alternative_entities: ["company:neo4j", "team:core"] });
+    await expect(g.decisions.update(dec.id, { outcome_entity: "company:neo4j" })).rejects.toEqual(refused);
+    for (const facts of [
+      { title: "Pick", outcome_entity: "company:neo4j" },
+      { title: "Pick again", ...both },
+    ]) {
+      const res = await g.insert.facts({ decisions: [facts] });
+      const stored = res.decisions[0]!;
+      expect([stored.outcome_entity, stored.alternative_entities]).toEqual(["company:neo4j", ["team:core"]]);
+      expect(res.warnings.map((w) => [w.code, w.message])).toEqual([
+        [
+          "outcome_in_alternatives",
+          `decision ${stored.id} listed its outcome company:neo4j as an alternative, so that alternative was dropped`,
+        ],
+      ]);
+    }
+  });
+
   for (const steps of [null, [1], [0, 1, 2], [1, 0]]) {
     it.runIf(!spec.transactional)(
       `keeps the steps of a decision update cut off at any write after a retry, steps ${JSON.stringify(steps)}`,
@@ -195,6 +223,22 @@ function suite(spec: StoreSpec): void {
     const want = Array.from({ length: 400 }, (_, k) => k);
     expect(traces.map((t) => t.steps.map((s) => s.order))).toEqual([want, want, want]);
   });
+  it("writes a decision in as many store calls with many steps", async () => {
+    const counts: number[] = [];
+    for (const size of [4, 16]) {
+      const g = open();
+      await g.entities.create("Ann", "Person");
+      await g.entities.create("Bob", "Person");
+      const steps = Array.from({ length: size }, (_, i) => `relation:l${size - i}`);
+      const ends = { from_entity: "person:ann", type: "KNOWS", to_entity: "person:bob" };
+      await g.insert.facts({ relations: steps.map((id) => ({ id, ...ends })) });
+      const decisions = [{ id: "decision:d", title: "D", steps }];
+      counts.push((await storeCalls(g, () => g.insert.facts({ decisions }))).length);
+      expect((await g.decisions.get("decision:d"))!.steps.map((step) => step.relation_id)).toEqual(steps);
+    }
+    expect(counts[0]).toBe(counts[1]);
+  });
+
   it.each(["relation", "preference", "decision", "profile"] as const)(
     "addresses an inserted %s using id helpers with noncanonical references",
     async (kind) => {
@@ -256,6 +300,7 @@ function suite(spec: StoreSpec): void {
     });
   }
 }
+
 await forEachStore("decision step ids", suite);
 
 it("round trips internal step ids", () => {

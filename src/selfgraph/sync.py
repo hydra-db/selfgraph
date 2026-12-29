@@ -11,7 +11,8 @@ from typing_extensions import Unpack
 
 from .client import SelfGraph, _ConnectionOptions, _GraphOptions
 from .code import Code
-from .errors import CLOSED_MESSAGE, StoreError
+from .errors import CLOSED_MESSAGE, StoreError, ValidationError
+from .ids import type_name
 from .insert import Insert
 from .protocols import GraphStore
 from .resources import Decisions, Entities, Maintenance, Preferences, Relations, Sources
@@ -31,7 +32,7 @@ def _sync(
     """Mirror an async method as a blocking one with the same parameters and result type."""
 
     @functools.wraps(method)
-    def call(self: Any, *args: _P.args, **kwargs: _P.kwargs) -> _Result:
+    def call(self: SyncSelfGraph | _SyncResource, *args: _P.args, **kwargs: _P.kwargs) -> _Result:
         return self._run(getattr(self._target, method.__name__)(*args, **kwargs))
 
     return call
@@ -43,12 +44,23 @@ def _sync_iter(
     """Mirror a method that returns an async iterator as one that returns a blocking iterator."""
 
     @functools.wraps(method)
-    def call(self: Any, *args: _P.args, **kwargs: _P.kwargs) -> Iterator[_Item]:
+    def call(self: SyncSelfGraph | _SyncResource, *args: _P.args, **kwargs: _P.kwargs) -> Iterator[_Item]:
         return _drain(self._run, getattr(self._target, method.__name__)(*args, **kwargs))
 
     sig = inspect.signature(method)
     call.__signature__ = sig.replace(return_annotation=str(sig.return_annotation).removeprefix("Async"))  # type: ignore[attr-defined]
     return call
+
+
+async def _cancel_tasks() -> None:
+    """Cancel every other task on the running loop and wait for each to end, so the loop can close.
+
+    @return (None): nothing.
+    """
+    tasks = asyncio.all_tasks() - {asyncio.current_task()}
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _drain(run: Callable[[Coroutine[Any, Any, _Item]], _Item], items: AsyncIterator[_Item]) -> Iterator[_Item]:
@@ -61,7 +73,7 @@ def _drain(run: Callable[[Coroutine[Any, Any, _Item]], _Item], items: AsyncItera
 
 
 class _SyncResource:
-    def __init__(self, target: Any, run: Callable[[Coroutine[Any, Any, Any]], Any]) -> None:
+    def __init__(self, target: object, run: Callable[[Coroutine[Any, Any, Any]], Any]) -> None:
         self._target = target
         self._run = run
 
@@ -69,6 +81,8 @@ class _SyncResource:
 class _SyncEntities(_SyncResource):
     create = _sync(Entities.create)
     get = _sync(Entities.get)
+    get_many = _sync(Entities.get_many)
+    count = _sync(Entities.count)
     list = _sync(Entities.list)
     find = _sync(Entities.find)
     evidence = _sync(Entities.evidence)
@@ -88,6 +102,7 @@ class _SyncRelations(_SyncResource):
     get = _sync(Relations.get)
     list = _sync(Relations.list)
     iterate = _sync_iter(Relations.iterate)
+    count = _sync(Relations.count)
     update = _sync(Relations.update)
     correct = _sync(Relations.correct)
     end = _sync(Relations.end)
@@ -124,6 +139,7 @@ class _SyncDecisions(_SyncResource):
 class _SyncSources(_SyncResource):
     list = _sync(Sources.list)
     get = _sync(Sources.get)
+    check_quotes = _sync(Sources.check_quotes)
     retire = _sync(Sources.retire)
     erase = _sync(Sources.erase)
 
@@ -151,12 +167,14 @@ class _SyncCode(_SyncResource):
     commits = _sync(Code.commits)
     impact = _sync(Code.impact)
     change_impact = _sync(Code.change_impact)
+    unused = _sync(Code.unused)
+    endpoints = _sync(Code.endpoints)
 
 
 class SyncSelfGraph:
     """Build and query a knowledge graph through synchronous methods."""
 
-    def __init__(self, store: GraphStore, **kwargs: Unpack[_GraphOptions]) -> None:
+    def __init__(self, store: GraphStore | None = None, **kwargs: Unpack[_GraphOptions]) -> None:
         self._bind(SelfGraph(store, **kwargs))
 
     @classmethod
@@ -184,6 +202,22 @@ class SyncSelfGraph:
         return cls._of(SelfGraph.connect(**settings))
 
     @classmethod
+    def from_graph(cls, graph: SelfGraph) -> SyncSelfGraph:
+        """Wrap an existing SelfGraph, which keeps its store, namespace and options.
+
+        Calls run on this wrapper's own event loop. Closing either one closes the graph.
+
+        Args:
+            graph: the SelfGraph to wrap.
+
+        Returns:
+            The blocking graph.
+        """
+        if not isinstance(graph, SelfGraph):
+            raise ValidationError(f"graph must be a SelfGraph, got {type_name(graph)}", field="graph")
+        return cls._of(graph)
+
+    @classmethod
     def _of(cls, graph: SelfGraph) -> SyncSelfGraph:
         obj = cls.__new__(cls)
         obj._bind(graph)
@@ -204,6 +238,14 @@ class SyncSelfGraph:
         self.insert = _SyncInsert(graph.insert, self._run)
         self.content = self.insert
         self.code = _SyncCode(graph.code, self._run)
+
+    @property
+    def graph(self) -> SelfGraph:
+        """The SelfGraph behind this one, for async code that shares it.
+
+        @return (SelfGraph): the graph.
+        """
+        return self._target
 
     @property
     def schema(self) -> Schema | None:
@@ -261,9 +303,11 @@ class SyncSelfGraph:
                 self._run(self._target.close())
             finally:
                 if not self._loop.is_closed():
+                    self._run(_cancel_tasks())
                     self._loop.close()
 
     run_cypher = _sync(SelfGraph.run_cypher)
+    query = _sync(SelfGraph.query)
     retrieve = _sync(SelfGraph.retrieve)
     check_citations = _sync(SelfGraph.check_citations)
     search = _sync(SelfGraph.search)

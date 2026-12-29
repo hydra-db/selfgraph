@@ -1,8 +1,8 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-import { checkCitations, type SelfGraph, ValidationError } from "../src/index.js";
+import { checkCitations, SelfGraph, ValidationError } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
@@ -50,8 +50,8 @@ function suite(spec: StoreSpec): void {
       unknown: [9, 99],
       uncited: ["Yes."],
       unsupported: [
-        { sentence: "It is in Berlin [1, 9]!", cited: [1, 9], missing: ["Berlin"] },
-        { sentence: "Bob runs it [1].", cited: [1], missing: ["Bob", "runs"] },
+        { sentence: "It is in Berlin [1, 9]!", cited: [1, 9], missing: ["Berlin"], closest: null },
+        { sentence: "Bob runs it [1].", cited: [1], missing: ["Bob", "runs"], closest: null },
       ],
     });
     const good = `Ann is CEO of Acme since 2019 [${ceo}].\n\nAcme has 40 engineers [1].`;
@@ -96,7 +96,39 @@ it("prints numbered evidence and checks an answer file against it", () => {
   const answer = join(dir, "answer.txt");
   writeFileSync(answer, "Acme hired 40 engineers [1]. Globex did too [1].");
   const report = cli(["check-citations", answer, "--evidence", evidence]).out as { unsupported: unknown };
-  expect(report.unsupported).toEqual([{ sentence: "Globex did too [1].", cited: [1], missing: ["Globex"] }]);
+  expect(report.unsupported).toEqual([
+    { sentence: "Globex did too [1].", cited: [1], missing: ["Globex"], closest: null },
+  ]);
+});
+
+it("passes a refusal and reads ranges, footnotes, and lenticular brackets", () => {
+  const evidence = [
+    { n: 1, kind: "relation", id: "r1", text: "Ann -[WORKS_AT]-> Acme" },
+    { n: 2, kind: "relation", id: "r2", text: "Bob -[WORKS_AT]-> Acme" },
+    { n: 3, kind: "passage", id: "p3", text: "Bob lives in Berlin." },
+  ];
+  for (const [answer, uncited, unsupported] of [
+    ["I don't know.", [], []],
+    ["The graph does not say.", [], []],
+    ["I cannot answer. Nothing is known. None of the sources say.", [], []],
+    ["Ann never answered.", ["Ann never answered."], []],
+    ["Ann does not work at Acme.", ["Ann does not work at Acme."], []],
+    ["Ann and Bob work at Acme [1-2]. Ann works at Acme [^1]. Bob works at Acme 【2】。", [], []],
+    ["It ran in [2021-2022].", ["It ran in [2021-2022]."], []],
+    ["Bob lives in Paris [1, 3].", [], [[[1, 3], ["Paris"], 3]]],
+    ["Ann lives in Rome [1–3].", [], [[[1, 2, 3], ["Rome"], 1]]],
+    ["Carol is in Rome [1].", [], [[[1], ["Carol", "Rome"], null]]],
+  ] as Array<[string, string[], Array<[number[], string[], number | null]>]>) {
+    const report = checkCitations(answer, evidence);
+    const got = report.unsupported.map((u) => [u.cited, u.missing, u.closest]);
+    expect([report.ok, report.uncited, got], answer).toEqual([
+      !uncited.length && !unsupported.length,
+      uncited,
+      unsupported,
+    ]);
+  }
+  expect(checkCitations("Ann works at Acme [1-900].", evidence).unknown).toEqual([900]);
+  expect(checkCitations(`Ann works at Acme [${2n ** 70n}].`, evidence).unknown).toEqual([2 ** 70]);
 });
 
 it("exits 1 when the report is not ok, and an empty answer is not ok", () => {
@@ -130,7 +162,7 @@ it("continues MCP numbering across retrieves and resets it on a namespace switch
     answer: `Ann is CEO of Acme [${last}]. Ann leads Acme [${last}].`,
   });
   expect((leads.result as { unsupported: unknown }).unsupported).toEqual([
-    { sentence: `Ann leads Acme [${last}].`, cited: [last], missing: ["leads"] },
+    { sentence: `Ann leads Acme [${last}].`, cited: [last], missing: ["leads"], closest: last },
   ]);
   expect(await checked()).toMatchObject({ result: { ok: true } });
   await callTool("use_namespace", { namespace: uniqueNs("cite-other") });
@@ -158,6 +190,43 @@ it("never gives concurrent MCP retrieves in one session the same number", async 
   const checked = await callTool("check_citations", { answer: `Ann is CEO of Acme [${a}]. Ann runs Acme [${b}].` });
   const report = checked.result as { unknown: number[]; unsupported: Array<{ missing: string[] }> };
   expect([report.unknown, report.unsupported.map((u) => u.missing)]).toEqual([[], [["runs"]]]);
+});
+
+it("keeps no evidence from MCP retrieves overtaken by a namespace switch", async () => {
+  const first = uniqueNs("cite");
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-cite-switch-"), namespace: first });
+  type Evidence = { evidence: Array<{ n: number; text: string }> };
+  await callTool("insert_facts", { facts: FACTS });
+  const retrieve = SelfGraph.prototype.retrieve;
+  let begin = () => {};
+  let release = () => {};
+  const started = new Promise<void>((resolve) => (begin = resolve));
+  const released = new Promise<void>((resolve) => (release = resolve));
+  const spy = vi.spyOn(SelfGraph.prototype, "retrieve").mockImplementation(async function (this: SelfGraph, ...args) {
+    begin();
+    await released;
+    return retrieve.apply(this, args);
+  });
+  try {
+    const calls = ["Ann", "Acme"].map((query) => callTool("retrieve", { query, numbered: true }));
+    await started;
+    await callTool("use_namespace", { namespace: uniqueNs("cite-other") });
+    await callTool("use_namespace", { namespace: first });
+    release();
+    for (const { result } of await Promise.all(calls)) expect((result as Evidence).evidence).not.toEqual([]);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(await callTool("check_citations", { answer: "Ann is CEO of Acme [1]." })).toMatchObject({
+    isError: true,
+    result: { error: "no numbered retrieve in this session; call retrieve with numbered true first" },
+  });
+  const fresh = ((await callTool("retrieve", { query: "Ann", numbered: true })).result as Evidence).evidence;
+  expect(fresh[0]!.n).toBe(1);
+  const cited = fresh.find((r) => r.text.includes("CEO_OF"))!.n;
+  expect(await callTool("check_citations", { answer: `Ann is CEO of Acme [${cited}].` })).toMatchObject({
+    result: { ok: true },
+  });
 });
 
 it("keeps abbreviations inside cited sentences while splitting real sentence ends", () => {

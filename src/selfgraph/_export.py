@@ -26,9 +26,9 @@ from .models import (
 )
 
 if TYPE_CHECKING:
-    from .schema import Schema
+    from .schema import PropertySpec, Schema
 
-_log = logging.getLogger("selfgraph")
+_log = logging.getLogger(__name__)
 
 OSSIE_VERSION = "0.3.0.dev0"
 _OSSIE_TYPES = {
@@ -56,6 +56,17 @@ def _left_out(kind: str, name: str, fields: dict[str, Any]) -> None:
         _log.warning("ossie export: the %s of %s %s are left out", ", ".join(lost), kind, name)
 
 
+def _ossie_range(prop: PropertySpec) -> dict[str, list[str]]:
+    """Render a property's minimum and maximum as the constraints of its Ossie relationship.
+
+    @param prop (PropertySpec): the property.
+    @return (dict[str, list[str]]): the requires key with one expression per bound, or nothing.
+    """
+    bounds = ((">=", prop.minimum), ("<=", prop.maximum))
+    requires = [f"{_OSSIE_TYPES[prop.type]} {op} {bound}" for op, bound in bounds if bound is not None]
+    return {"requires": requires} if requires else {}
+
+
 def to_ossie(schema: Schema) -> dict[str, Any]:
     """Render a schema as an Apache Ossie ontology document (spec 0.3.0.dev0).
 
@@ -64,8 +75,9 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
     its from types, one per to type (Any when it lists none), named by its type plus the to type when there are
     several; it is ManyToOne when from max_count is 1 and OneToOne when to max_count is 1 too. A relation type with
     no from types is left out, as Ossie declares a relationship under a concept. Relation properties, aliases,
-    synonyms, definitions, mappings, certified flags, required flags, min counts, and OneToMany multiplicities have
-    no Ossie form and are left out too; each omission is logged.
+    synonyms, definitions, mappings, certified and closed flags, required flags, enums, patterns, min counts, and
+    OneToMany multiplicities have no Ossie form and are left out too; each omission is logged. A property's minimum
+    and maximum become requires expressions on its relationship.
 
     @param schema (Schema): the schema.
     @return (dict[str, Any]): the Ossie document; JSON is valid YAML, so it can be written as either.
@@ -74,7 +86,7 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
         raise ValidationError("an Ossie ontology needs at least one concept; the schema declares no entity types")
     concepts: dict[str, dict[str, Any]] = {}
     for entity in schema.entities:
-        concept: dict[str, Any] = {"concept": entity.name, "type": "EntityType"}
+        concept: dict[str, Any] = {"name": entity.name, "type": "EntityType"}
         if entity.description:
             concept["description"] = entity.description
         if entity.parent:
@@ -86,6 +98,7 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
                 "roles": [{"concept": _OSSIE_TYPES[prop.type]}],
                 "multiplicity": "ManyToOne",
                 "verbalizes": [f"{{{entity.name}}} has {prop.name} {{{_OSSIE_TYPES[prop.type]}}}"],
+                **_ossie_range(prop),
             }
             for prop in entity.properties
         ]
@@ -99,7 +112,10 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
                 "mappings": entity.mappings,
                 "definitions": entity.definitions,
                 "certified flag": entity.certified,
+                "closed flag": entity.closed,
                 "required flags": any(p.required for p in entity.properties),
+                "enums": any(p.enum is not None for p in entity.properties),
+                "patterns": any(p.pattern is not None for p in entity.properties),
             },
         )
     for relation in schema.relations:
@@ -115,6 +131,7 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
                 "aliases": relation.aliases,
                 "synonyms": relation.synonyms,
                 "certified flag": relation.certified,
+                "closed flag": relation.closed,
                 "min counts": relation.from_.min_count is not None or relation.to.min_count is not None,
                 "OneToMany multiplicity": relation.from_.max_count != 1 and relation.to.max_count == 1,
             },
@@ -131,7 +148,7 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
                 if target == source:
                     role["name"] = "other"
                     placeholder = f"{target}:other"
-                concepts.setdefault(source, {"concept": source, "type": "EntityType", "relationships": []})
+                concepts.setdefault(source, {"name": source, "type": "EntityType", "relationships": []})
                 concepts[source]["relationships"].append(
                     {
                         "name": rtype if len(targets) == 1 else f"{rtype}_{target}",
@@ -141,12 +158,12 @@ def to_ossie(schema: Schema) -> dict[str, Any]:
                         "verbalizes": [f"{{{source}}} {words} {{{placeholder}}}"],
                     }
                 )
-    ontology = []
+    components = []
     for concept in concepts.values():
         if not concept["relationships"]:
             del concept["relationships"]
-        ontology.append(concept)
-    return {"version": OSSIE_VERSION, "name": schema.name or "selfgraph", "ontology": ontology}
+        components.append(concept)
+    return {"version": OSSIE_VERSION, "name": schema.name or "selfgraph", "concepts": components}
 
 
 def _stem(text: str) -> str:
@@ -265,10 +282,10 @@ def obsidian_vault(
     return vault
 
 
-def _set(**fields: Any) -> dict[str, Any]:
+def _set(**fields: object) -> dict[str, Any]:
     """Keep the fields that hold a value, so an export lists only what is set.
 
-    @param fields (Any): each field with its value.
+    @param fields (object): each field with its value.
     @return (dict[str, Any]): the fields that are not None, empty lists, or empty mappings.
     """
     return {k: v for k, v in fields.items() if v is not None and v != [] and v != {}}
@@ -289,6 +306,7 @@ def facts_document(
     evidence: Mapping[str, list[Evidence]],
     preferences: list[Preference],
     decisions: list[DecisionTrace],
+    exported_at: datetime,
 ) -> ExportFacts:
     """Render a graph's current state as facts that insert.facts reads back, each list ordered by id.
 
@@ -301,6 +319,7 @@ def facts_document(
     @param evidence (Mapping[str, list[Evidence]]): each target id's evidence records, in stored order.
     @param preferences (list[Preference]): the current preferences.
     @param decisions (list[DecisionTrace]): the decisions.
+    @param exported_at (datetime): the time the reads began.
     @return (ExportFacts): the facts, with only the fields each record sets.
     """
     current = {r.id for r in relations}
@@ -320,6 +339,7 @@ def facts_document(
                     start_offset=ev.start_offset,
                     end_offset=ev.end_offset,
                     confidence=ev.confidence,
+                    alignment=ev.alignment,
                 )
             )
             for _, ev in sorted(unique.items())
@@ -347,7 +367,9 @@ def facts_document(
                     event_time=_utc(r.event_time),
                     evidence=cited(r.id),
                     certifications=[
-                        CertificationInput.model_construct(**_set(by=c.by, at=_utc(c.at), until=_utc(c.until)))
+                        CertificationInput.model_construct(
+                            **_set(by=c.by, at=_utc(c.at), until=_utc(c.until), note=c.note)
+                        )
                         for c in r.certifications
                     ],
                 ),
@@ -387,4 +409,5 @@ def facts_document(
             )
             for d in sorted(decisions, key=lambda d: d.id)
         ],
+        exported_at=_utc(exported_at),
     )

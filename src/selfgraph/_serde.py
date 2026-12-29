@@ -6,12 +6,13 @@ import threading
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache, wraps
-from typing import Any, NoReturn
+from typing import Any, NoReturn, TypeVar, cast
 
 from .errors import ValidationError, stored_data_error
 from .models import (
     DecisionStep,
     DecisionTrace,
+    EndReason,
     Entity,
     Evidence,
     Preference,
@@ -21,6 +22,7 @@ from .models import (
     Tombstone,
 )
 
+_T = TypeVar("_T")
 _ISO_TIME = re.compile(
     r"([0-9]{4})(?:-([0-9]{2})(?:-([0-9]{2})"
     r"(?:[Tt ]([0-9]{2})(?::([0-9]{2})(?::([0-9]{2})(?:[.,]([0-9]{1,9}))?)?)?)?"
@@ -202,18 +204,18 @@ def _parse_iso(text: str) -> datetime:
 _cached_iso = lru_cache(maxsize=1024)(_parse_iso)
 
 
-def from_iso(value: Any) -> datetime | None:
+def from_iso(value: object) -> datetime | None:
     """Parse an ISO 8601 datetime, honoring a trailing Z/z as UTC.
 
-    @param value (Any): the value to parse.
+    @param value (object): the value to parse.
     @return (datetime | None): the parsed datetime, or None.
     """
     if value is None or isinstance(value, datetime):
         return value
-    return _cached_iso(value) if isinstance(value, str) and len(value) <= 40 else _parse_iso(value)
+    return _cached_iso(value) if isinstance(value, str) and len(value) <= 40 else _parse_iso(cast(str, value))
 
 
-def _dumps(value: Any) -> str:
+def _dumps(value: object) -> str:
     try:
         return json.dumps(value, sort_keys=True, allow_nan=False)
     except ValueError as exc:
@@ -222,21 +224,21 @@ def _dumps(value: Any) -> str:
         raise ValidationError(f"value is not JSON-serializable: {exc}") from exc
 
 
-def _loads(value: Any, fallback: Any) -> Any:
+def _loads(value: object, fallback: _T) -> _T:
     """Decode JSON text this process serialized itself, falling back on anything else.
 
     Stored data goes through _stored_json, which reports corruption instead of hiding it.
 
-    @param value (Any): the value to decode.
-    @param fallback (Any): the value to use when it is absent or does not decode.
-    @return (Any): the decoded value.
+    @param value (object): the value to decode.
+    @param fallback (_T): the value to use when it is absent or does not decode.
+    @return (_T): the decoded value.
     """
     if value is None:
         return fallback
     if isinstance(value, dict | list):
-        return value
+        return cast(_T, value)
     try:
-        return json.loads(value)
+        return json.loads(cast(str, value))
     except (TypeError, ValueError):
         return fallback
 
@@ -253,7 +255,7 @@ def _reject_json_constant(value: str) -> NoReturn:
     raise ValueError(f"non-standard JSON constant: {value}")
 
 
-def _stored_json(props: Mapping[str, Any], key: str, fallback: Any, expect: type | None = None) -> Any:
+def _stored_json(props: Mapping[str, Any], key: str, fallback: _T, expect: type | None = None) -> _T:
     """Decode a persisted *_json field, taking the fallback only when the field is absent or null.
 
     A field that is present but does not parse, or holds another JSON shape than the caller expects, is
@@ -261,9 +263,9 @@ def _stored_json(props: Mapping[str, Any], key: str, fallback: Any, expect: type
 
     @param props (Mapping[str, Any]): the stored record.
     @param key (str): the stored field, named in the error when it is malformed.
-    @param fallback (Any): the value an absent or null field takes.
+    @param fallback (_T): the value an absent or null field takes.
     @param expect (type | None): the container the field must hold, dict or list, or None to accept any JSON value.
-    @return (Any): the decoded value; raises StoreError when the field is present but does not hold expect.
+    @return (_T): the decoded value; raises StoreError when the field is present but does not hold expect.
     """
     if key not in props:
         return fallback
@@ -280,7 +282,7 @@ def _stored_json(props: Mapping[str, Any], key: str, fallback: Any, expect: type
         raise stored_data_error(props, key, holds)
     if expect is not None and type(value) is not expect:
         raise stored_data_error(props, key, holds)
-    return value
+    return cast(_T, value)
 
 
 def encode_evidence_props(*, ns: str, id: str, target_id: str, evidence: Evidence) -> dict[str, Any]:
@@ -355,6 +357,22 @@ def _relevance_of(props: dict[str, Any]) -> float | None:
     return None if value is None else float(value)
 
 
+def end_reason(props: dict[str, Any]) -> EndReason | None:
+    """Why a stored relation or preference version was retired, read from its invalidated_by and judge mark.
+
+    @param props (dict[str, Any]): the stored edge properties.
+    @return (EndReason | None): ended, superseded, judge, or source, or None when the version is not retired.
+    """
+    if props.get("invalidated_at") is None:
+        return None
+    by = props.get("invalidated_by")
+    if by is None:
+        return "ended"
+    if str(by).startswith("sv:"):
+        return "source"
+    return "judge" if props.get("invalidated_reason") == "judge" else "superseded"
+
+
 @_stored_decode
 def decode_entity(props: dict[str, Any]) -> Entity:
     return Entity(
@@ -386,6 +404,7 @@ def encode_relation_props(
     invalidated_at: datetime | None = None,
     invalidated_by: str | None = None,
     invalidated_known_at: datetime | None = None,
+    invalidated_reason: str | None = None,
 ) -> dict[str, Any]:
     return {
         "id": id,
@@ -399,6 +418,7 @@ def encode_relation_props(
         "invalidated_at": to_iso(invalidated_at),
         "invalidated_by": invalidated_by,
         "invalidated_known_at": to_iso(invalidated_known_at),
+        **({"invalidated_reason": "judge"} if invalidated_reason == "judge" else {}),
     }
 
 
@@ -418,6 +438,7 @@ def decode_relation(props: dict[str, Any], *, from_entity: str, to_entity: str, 
         invalidated_at=from_iso(props.get("invalidated_at")),
         invalidated_by=props.get("invalidated_by"),
         invalidated_known_at=from_iso(props.get("invalidated_known_at")),
+        invalidated_reason=end_reason(props),
         relevance=_relevance_of(props),
         relevance_at=from_iso(props.get("relevance_at")),
         certified_at=from_iso(props.get("certified_at")),
@@ -495,6 +516,7 @@ def decode_preference(props: dict[str, Any], *, value_entity: str, profile_id: s
         invalidated_at=from_iso(props.get("invalidated_at")),
         invalidated_by=props.get("invalidated_by"),
         invalidated_known_at=from_iso(props.get("invalidated_known_at")),
+        invalidated_reason=end_reason(props),
         corrections=_stored_json(props, "corrections_json", [], list),
     )
 

@@ -279,7 +279,7 @@ class GraphTools:
         """
         from selfgraph.mcp import server as srv
 
-        srv._settings = replace(srv._settings or srv.settings_from_env(), tools="all")
+        srv._state.settings = replace(srv._state.settings or srv.settings_from_env(), tools="all")
         server = srv.build_server()
         tools = await server.list_tools()
         return cls(

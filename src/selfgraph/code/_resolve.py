@@ -1,22 +1,24 @@
 from __future__ import annotations
 
-import json
 import os
 import posixpath
 import re
 from bisect import bisect_right
-from collections.abc import Iterator
-from typing import Any
+from collections.abc import Callable, Iterator
+from typing import Any, TypeVar
 
 from ..models import CodeNotice
+from ._go import satisfied
 from ._languages import tables
 from ._model import Binding, Declaration, FileModel, ModuleRef, ProjectModel, Request, ResolvedEdge
+from ._possible import possible_calls
+from ._projects import Projects, norm
 
-__all__ = ["CONFIG_FILES", "PLACES", "clean_type", "resolve", "shape_type"]
+__all__ = ["PLACES", "clean_type", "resolve", "shape_type"]
 
-CONFIG_FILES = ("tsconfig.json", "jsconfig.json", "package.json", "go.mod", "Cargo.toml")
 TYPE_KINDS = frozenset({"class", "struct", "interface", "enum", "type"})
 FUNC_KINDS = frozenset({"function", "method"})
+_T = TypeVar("_T")
 _DEPTH = 6
 PLACES = {"root": "", "lib": "lib", "src": "src"}
 _IDENT = re.compile(r"(?a)^[$@#]?[A-Za-z_][A-Za-z0-9_$]*$")
@@ -32,6 +34,7 @@ _ELEMS = re.compile(
 _SPACES = re.compile(r"(?a)\s+")
 _NULLS = frozenset({"None", "null", "undefined", "nil"})
 _SLOT = re.compile(r"(?a)\{\w+\}")
+_GO_ALIAS = re.compile(r"(?:type\s+)?[^\s=\[]+\s*(?:\[[^\]]*\]\s*)?=")
 _CLASS = re.compile(r"(?a)^(?:typeof\s+([\w$.]+)|(?:typing\.)?(?:type|Type)\s*\[\s*([\w$.]+)\s*\])$")
 _TUPLE = re.compile(r"(?a)^(?:typing\.)?(?:tuple|Tuple)\s*\[(.*)\]$", re.S)
 _MEMBER = re.compile(r"(?a)^(?:readonly\s+)?([A-Za-z_$][A-Za-z0-9_$]*)\??\s*:(.*)$", re.S)
@@ -185,70 +188,6 @@ def shape_type(text: str) -> list[tuple[str, str]]:
     return [(key, desc) for key, desc in ((k, clean_type(v)) for k, v in pairs) if desc]
 
 
-def _norm(path: str) -> str:
-    """Collapse "." and ".." segments of a slash-separated path.
-
-    @param path (str): the path.
-    @return (str): the normalized path, "" for the root itself.
-    """
-    parts: list[str] = []
-    for part in path.split("/"):
-        if part in ("", "."):
-            continue
-        if part == ".." and parts and parts[-1] != "..":
-            parts.pop()
-        else:
-            parts.append(part)
-    return "/".join(parts)
-
-
-def _json(text: str) -> Any:
-    """Parse a JSON file that may hold comments and trailing commas, as tsconfig.json does.
-
-    @param text (str): the file text.
-    @return (Any): the parsed value, or None.
-    """
-    out: list[str] = []
-    i, n = 0, len(text)
-    while i < n:
-        if text[i] == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            out.append(text[i : j + 1])
-            i = j + 1
-        elif text.startswith("//", i):
-            i = n if text.find("\n", i) < 0 else text.find("\n", i)
-        elif text.startswith("/*", i):
-            i = n if text.find("*/", i) < 0 else text.find("*/", i) + 2
-        else:
-            out.append(text[i])
-            i += 1
-    try:
-        return json.loads(re.sub(r"(?a),(\s*[}\]])", r"\1", "".join(out)))
-    except ValueError:
-        return None
-
-
-def _crates(text: str) -> list[tuple[str, str]]:
-    """Read the names a Cargo.toml gives its library crate and the file that is the crate's root.
-
-    @param text (str): the Cargo.toml text.
-    @return (list[tuple[str, str]]): (crate name as code writes it, root file) pairs, the package name first.
-    """
-    section, values = "", {}
-    for line in text.split("\n"):
-        head = re.match(r"(?a)^\s*\[([^\]]*)\]", line)
-        found = re.match(r'(?a)^\s*(name|path)\s*=\s*"([^"]+)"', line)
-        if head:
-            section = head.group(1).strip()
-        elif found and section in ("package", "lib"):
-            values.setdefault((section, found.group(1)), found.group(2))
-    lib = values.get(("lib", "path"), "src/lib.rs")
-    names = [values.get(("package", "name")), values.get(("lib", "name"))]
-    return [(name.replace("-", "_"), lib) for name in dict.fromkeys(n for n in names if n)]
-
-
 def _counts(text: str) -> tuple[int, int]:
     """Count the arguments a written parameter list accepts: the fewest and the most, a variadic one unbounded.
 
@@ -289,7 +228,7 @@ def _extends(text: str) -> bool:
     return re.match(r"(?a)^\(\s*(?:\[[^\]]*\]\s*)*this\s", text.strip()) is not None
 
 
-def _param_types(sym: Any) -> str:
+def _param_types(sym: _Sym) -> str:
     """The parameter types a declaration's first parameter list writes, without names, defaults, or modifiers.
 
     @param sym (_Sym): the declaration.
@@ -326,6 +265,24 @@ def _fits(request: Request, method: str, template: tuple[str, ...]) -> bool:
     return all(t == s or (s != "" and _SLOT.fullmatch(t) is not None) for t, s in zip(template, segs, strict=True))
 
 
+def _stands_in(sym: _Sym) -> bool:
+    """Whether a type with a written target is only another name for it, as every one is but a Go type definition.
+
+    @param sym (_Sym): the type.
+    @return (bool): False for a Go type such as "type A B", which has none of the methods of B.
+    """
+    return not sym.file.r.get("structural") or _GO_ALIAS.match(sym.decl.signature) is not None
+
+
+def _strongest(kinds: set[str]) -> str:
+    """Pick the best settled of the ways a caller's client calls reached one endpoint.
+
+    @param kinds (set[str]): the resolution kinds, at least one.
+    @return (str): the kind to record.
+    """
+    return next(kind for kind in ("route", "host", "method", "name") if kind in kinds)
+
+
 def _dotted(name: str) -> str:
     """Write a qualified name with dots between its segments.
 
@@ -349,13 +306,13 @@ def _join_member(cls: _Sym, sym: _Sym) -> None:
     cls.overloads.setdefault(sym.name, []).append(sym)
 
 
-def _pick(entries: list[tuple[str, Any]], types: bool) -> Any:
+def _pick(entries: list[tuple[str, Any]], types: bool) -> _Sym | None:
     """The declaration a scope binds under a name: the type in a type position, else the value, so a function or
     constant wins over an interface or type alias of the same name.
 
     @param entries (list[tuple[str, Any]]): what the scope binds under the name.
     @param types (bool): whether the name is in a type position.
-    @return (Any): the declaration, or None when there is none or a value position finds only a type beside a
+    @return (_Sym | None): the declaration, or None when there is none or a value position finds only a type beside a
         variable or an import of the same name.
     """
     syms = [value for kind, value in entries if kind == "sym"]
@@ -406,6 +363,10 @@ class _File:
         self.selfs: list[str] = self.r.get("self", [])
         self.supers: list[str] = self.r.get("super", [])
         self.syms = [_Sym(self, decl) for decl in model.declarations]
+        self.exports: dict[str, list[_Sym]] = {}
+        for sym in self.syms:
+            if sym.decl.exported:
+                self.exports.setdefault(sym.name, []).append(sym)
         self.order = sorted(self.syms, key=lambda s: (s.decl.span.start, -s.decl.span.end))
         self.arities = {(c.span.start, c.callee): c.args for c in model.calls}
         self.narrows: list[Binding] = []
@@ -427,14 +388,14 @@ class _File:
         self.top = self.scopes[0]
 
 
-def _innermost(starts: list[int], items: list[Any], offset: int, up: Any) -> Any:
+def _innermost(starts: list[int], items: list[_T], offset: int, up: Callable[[_T], tuple[int, _T | None]]) -> _T | None:
     """The innermost of nested spans that holds an offset.
 
     @param starts (list[int]): the span starts, sorted.
-    @param items (list[Any]): the spans, in the same order.
+    @param items (list[_T]): the spans, in the same order.
     @param offset (int): the offset.
-    @param up (Any): a function that returns a span's end and its enclosing span.
-    @return (Any): the span, or None.
+    @param up (Callable[[_T], tuple[int, _T | None]]): a function that returns a span's end and its enclosing span.
+    @return (_T | None): the span, or None.
     """
     i = bisect_right(starts, offset) - 1
     current = items[i] if i >= 0 else None
@@ -449,7 +410,7 @@ def _innermost(starts: list[int], items: list[Any], offset: int, up: Any) -> Any
 class _Resolver:
     def __init__(self, project: ProjectModel) -> None:
         self.roots = project.roots
-        self.configs = project.configs or [{} for _ in project.roots]
+        self.projects = Projects(project.configs or [{} for _ in project.roots])
         self.files = [_File(m) for m in sorted(project.files, key=lambda m: m.source.source_id)]
         self.by_path = {(f.root, f.path): f for f in self.files}
         self.cache: dict[Any, Any] = {}
@@ -493,10 +454,10 @@ class _Resolver:
                     if cls is not None:
                         cls.bases.append((f, b))
 
-    def _hit(self, key: Any, depth: int) -> tuple[bool, Any]:
+    def _hit(self, key: object, depth: int) -> tuple[bool, Any]:
         """Read a cached type-flow result, unless the depth limit cut it short at a depth deeper than a request's.
 
-        @param key (Any): the cache key.
+        @param key (object): the cache key.
         @param depth (int): the type-flow depth of the request.
         @return (tuple[bool, Any]): whether the cache holds a result for the depth, and the result.
         """
@@ -505,24 +466,24 @@ class _Resolver:
         self.deep = self.deep or self.cache[key][1] is not None
         return True, self.cache[key][0]
 
-    def _begin(self, key: Any) -> bool:
+    def _begin(self, key: object) -> bool:
         """Start computing a type-flow result: guard it against cycles and watch for the depth limit below it.
 
-        @param key (Any): the cache key.
+        @param key (object): the cache key.
         @return (bool): whether the depth limit already cut the computations that enclose it.
         """
         self.active.add(key)
         outer, self.deep = self.deep, False
         return outer
 
-    def _finish(self, key: Any, outer: bool, depth: int, result: Any) -> Any:
+    def _finish(self, key: object, outer: bool, depth: int, result: _T) -> _T:
         """Cache a type-flow result, marked with its depth when the depth limit cut it short.
 
-        @param key (Any): the cache key.
+        @param key (object): the cache key.
         @param outer (bool): whether the depth limit cut the enclosing computations.
         @param depth (int): the type-flow depth it was computed at.
-        @param result (Any): the result.
-        @return (Any): the result.
+        @param result (_T): the result.
+        @return (_T): the result.
         """
         self.active.discard(key)
         self.cache[key] = (result, depth if self.deep else None)
@@ -546,7 +507,12 @@ class _Resolver:
             if own is not None:
                 own.decl = sym
             parted = sym.parent is not None and sym.parent.kind in TYPE_KINDS
-            if decl.owner_type or (sym.kind == "method" and not parted and not loose) or (parted and f.r.get("traits")):
+            if (
+                decl.exported
+                or decl.owner_type
+                or (sym.kind == "method" and not parted and not loose)
+                or (parted and (f.r.get("traits") or f.r.get("structural")))
+            ):
                 continue
             if parted and f.r.get("package") == "declared" and sym.kind == "method" and sym.name == sym.parent.name:
                 continue
@@ -711,12 +677,19 @@ class _Resolver:
         return sym.local or sym.decl.signature.startswith("static ")
 
     def _reopened(self, sym: _Sym) -> list[_Sym]:
-        """The other declarations that reopen a class or module, in languages whose classes and modules are open.
+        """The other declarations that reopen a class or module, in languages whose classes and modules are open, the
+        type a Go alias stands for, and the interface a Go type is defined from.
 
-        @param sym (_Sym): the class or module.
-        @return (list[_Sym]): the declarations of the same name in the other files of its root.
+        @param sym (_Sym): the class, module, or type.
+        @return (list[_Sym]): the declarations of the same name in the other files of its root, or the Go type.
         """
         f = sym.file
+        if f.r.get("structural"):
+            if sym.kind == "type" and sym.returns.startswith("type:") and _stands_in(sym):
+                found = self._type(f, sym.decl.span.start, sym.returns[5:])
+                return [found[0]] if found is not None and found[0] is not sym else []
+            held = self._defined(sym)
+            return [held] if held is not None and held.kind == "interface" else []
         if f.r.get("companions") and sym.kind in TYPE_KINDS:
             return [
                 o
@@ -731,6 +704,35 @@ class _Resolver:
                 o.spaces[sym.key] for o in self.files if o.root == f.root and o.r is f.r and sym.key in o.spaces
             ]
         return [o for o in self.cache[key] if o is not sym]
+
+    def _defined(self, sym: _Sym) -> _Sym | None:
+        """The struct or interface a Go type is defined from, through other defined types.
+
+        @param sym (_Sym): the type.
+        @return (_Sym | None): the struct or interface, or None for an alias or when the chain does not reach one.
+        """
+        if not sym.file.r.get("structural") or _stands_in(sym):
+            return None
+        held = sym
+        for _ in range(_DEPTH):
+            if held.kind != "type" or not held.returns.startswith("type:"):
+                break
+            found = self._type(held.file, held.decl.span.start, held.returns[5:])
+            if found is None:
+                return None
+            held = found[0]
+        return held if held is not sym and held.kind in ("struct", "interface") else None
+
+    def _lent(self, sym: _Sym) -> list[_Sym]:
+        """Where a type finds methods besides itself and its bases: what reopens it, and for a Go type defined from a
+        struct, the types that struct embeds.
+
+        @param sym (_Sym): the class, module, or type.
+        @return (list[_Sym]): the declarations.
+        """
+        held = self._defined(sym)
+        embedded = self._bases(held) if held is not None and held.kind == "struct" else []
+        return [*self._reopened(sym), *(base[0] for base in embedded)]
 
     def _near(self, f: _File, key: str) -> _Sym | None:
         """Find a namespace member by its dotted path in a file or the files it includes, a global in a C header too.
@@ -1090,7 +1092,7 @@ class _Resolver:
         if not inline or anchors.get(head) not in ("module", "parent"):
             return module
         lead = [k for k, v in anchors.items() if v == "module"]
-        return f.m["separator"].join([lead[0], *rest]) if anchors[head] == "parent" and inline == 1 else None
+        return f.m.get("separator", "/").join([lead[0], *rest]) if anchors[head] == "parent" and inline == 1 else None
 
     def _join(self, f: _File, module: str, name: str) -> str:
         """The name of a submodule.
@@ -1138,7 +1140,7 @@ class _Resolver:
         for m in files:
             if name == "default":
                 exported = [b.name for b in m.model.bindings if b.kind == "default"]
-                held = exported[0] if exported else name if name in m.top.names else None
+                held = exported[0] if exported else name if name in m.top.names or name in m.exports else None
                 hit = self._top(m, held, types) if held is not None else None
             else:
                 hit = self._top(m, name, types)
@@ -1149,14 +1151,16 @@ class _Resolver:
         return found[0] if len(found) == 1 else None
 
     def _top(self, m: _File, name: str, types: bool = False) -> tuple[str, Any] | None:
-        """What a file's top level binds under a name, including what it imports or re-exports and a returned
-        table's fields.
+        """What a file gives another under a name: a function assigned to its CommonJS exports, else what its top
+        level binds, including what it imports or re-exports and a returned table's fields.
 
         @param m (_File): the file.
         @param name (str): the name.
         @param types (bool): whether the name is in a type position.
         @return (tuple[str, Any] | None): the binding, or None.
         """
+        if not types and name in m.exports:
+            return ("sym", m.exports[name][0]) if len(m.exports[name]) == 1 else None
         entries = m.top.names.get(name, [])
         sym = _pick(entries, types)
         if sym is not None:
@@ -1250,28 +1254,33 @@ class _Resolver:
                     bases.append((f.root, place if place is not None else self._anchor(f, where)))
             if "root" in search:
                 bases.extend((i, "") for i in range(len(self.roots)) if i != f.root)
-        candidates = [(root, _norm(f"{base}/{path}")) for root, base in bases] + self._configured(f, text)
+        candidates = [(root, norm(f"{base}/{path}")) for root, base in bases] + self._configured(f, text)
         candidates += self._own(f, text)
-        out: list[_File] = []
-        for root, full in candidates:
-            if full.startswith(".."):
-                continue
-            if m.get("directory"):
-                out = [o for o in self.files if o.root == root and o.dir == full and o.r is f.r]
-            else:
-                suffixes = m.get("suffixes", [""])
-                if text in (".", ".."):
-                    suffixes = [s for s in suffixes if s.startswith("/")]
-                names = [(full + s).removeprefix("/") for s in suffixes]
-                compiled = m.get("compiled")
-                if compiled and re.search(compiled, full):
-                    stem = re.sub(compiled, "", full)
-                    names = [stem + s for s in m["suffixes"] if s and "/" not in s] + names
-                out = [self.by_path[(root, n)] for n in names if (root, n) in self.by_path][:1]
-            if out:
-                break
+        out = next(filter(None, (self._at(f, root, full, text in (".", "..")) for root, full in candidates)), [])
         self.cache[key] = out
         return out
+
+    def _at(self, f: _File, root: int, full: str, folder: bool = False) -> list[_File]:
+        """The indexed files a path stands for in a language, through its file suffixes or as a package directory.
+
+        @param f (_File): a file of the language.
+        @param root (int): the root's position.
+        @param full (str): the path, relative to the root.
+        @param folder (bool): whether the path can only name a directory.
+        @return (list[_File]): the files, empty for a path outside the root.
+        """
+        m = f.m
+        if full.startswith(".."):
+            return []
+        if m.get("directory"):
+            return [o for o in self.files if o.root == root and o.dir == full and o.r is f.r]
+        suffixes = [s for s in m.get("suffixes", [""]) if not folder or s.startswith("/")]
+        names = [(full + s).removeprefix("/") for s in suffixes]
+        compiled = m.get("compiled")
+        if compiled and re.search(compiled, full):
+            stem = re.sub(compiled, "", full)
+            names = [stem + s for s in m["suffixes"] if s and "/" not in s] + names
+        return [self.by_path[(root, n)] for n in names if (root, n) in self.by_path][:1]
 
     def _own(self, f: _File, text: str) -> list[tuple[int, str]]:
         """The paths a module name maps to when its first segment names a root that is itself a package.
@@ -1309,52 +1318,25 @@ class _Resolver:
         return ""
 
     def _configured(self, f: _File, text: str) -> list[tuple[int, str]]:
-        """The paths a module name maps to through the project files the language reads: tsconfig paths and
-        baseUrl, package.json names, the go.mod module path, and the Cargo package name.
+        """The paths a module name maps to through the project files the language reads.
 
         @param f (_File): the file.
         @param text (str): the module name.
         @return (list[tuple[int, str]]): (root index, path) pairs to try.
         """
-        out: list[tuple[int, str]] = []
-        for kind in f.m.get("configs", []):
-            if kind == "tsconfig":
-                config = self.configs[f.root]
-                data = _json(config.get("tsconfig.json") or config.get("jsconfig.json") or "")
-                options = data.get("compilerOptions") if isinstance(data, dict) else None
-                if not isinstance(options, dict):
-                    continue
-                base = options["baseUrl"] if isinstance(options.get("baseUrl"), str) else "."
-                paths = options.get("paths") if isinstance(options.get("paths"), dict) else {}
-                for pattern, targets in paths.items():
-                    head, star, tail = pattern.partition("*")
-                    if text == pattern or (star and text.startswith(head) and text.endswith(tail)):
-                        middle = text[len(head) : len(text) - len(tail)] if star else ""
-                        for target in targets if isinstance(targets, list) else []:
-                            if isinstance(target, str):
-                                out.append((f.root, _norm(f"{base}/{target.replace('*', middle)}")))
-                if "baseUrl" in options:
-                    out.append((f.root, _norm(f"{base}/{text}")))
-                continue
-            for index, config in enumerate(self.configs):
-                if kind == "package.json":
-                    data = _json(config.get("package.json", ""))
-                    name = data.get("name") if isinstance(data, dict) else None
-                    if isinstance(name, str) and name and (text == name or text.startswith(name + "/")):
-                        sub = text[len(name) + 1 :]
-                        entries = [sub, "src/" + sub] if sub else [data.get(k) for k in ("source", "module", "main")]
-                        out.extend((index, _norm(e)) for e in [*entries, "index", "src/index"] if isinstance(e, str))
-                elif kind == "go.mod":
-                    found = re.search(r"(?am)^\s*module\s+(\S+)", config.get("go.mod", ""))
-                    if found and (text == found.group(1) or text.startswith(found.group(1) + "/")):
-                        out.append((index, text[len(found.group(1)) + 1 :]))
-                elif kind == "Cargo.toml":
-                    head, _, rest = text.partition("::")
-                    for crate, lib in _crates(config.get("Cargo.toml", "")):
-                        if crate == head:
-                            where = posixpath.join(posixpath.dirname(lib), rest.replace("::", "/"))
-                            out.append((index, _norm(where if rest else posixpath.splitext(lib)[0])))
-        return out
+
+        def find(root: int, full: str) -> str | None:
+            """The first indexed file a path stands for.
+
+            @param root (int): the root's position.
+            @param full (str): the path, relative to the root.
+            @return (str | None): the file's path, or None.
+            """
+            return next((o.path for o in self._at(f, root, full)), None)
+
+        sep = f.m.get("separator", "/")
+        kinds = f.m.get("configs", [])
+        return [c for kind in kinds for c in self.projects.candidates(kind, f.root, f.dir, text, sep, find)]
 
     def _type(self, f: _File, offset: int, text: str) -> tuple[_Sym, str] | None:
         """Resolve a type name, plain or qualified, written at an offset.
@@ -1384,7 +1366,8 @@ class _Resolver:
             if found is not None and found[0][0] == "sym" and found[0][1].kind in TYPE_KINDS:
                 sym = found[0][1]
                 alias = self._type(sym.file, sym.decl.span.start, sym.returns[5:]) if sym.kind == "type" else None
-                result = (alias[0] if alias is not None and sym.returns[:5] == "type:" else sym, found[1])
+                follows = sym.returns[:5] == "type:" and _stands_in(sym)
+                result = (alias[0] if alias is not None and follows else sym, found[1])
             elif found is None and len(segs) == 1 and f.r.get("traits"):
                 bound = self._bound(f, offset, segs[0])
                 result = (bound, "scope") if bound is not None else None
@@ -1485,7 +1468,9 @@ class _Resolver:
                 return "sym", child
         held = [k for k, v in sym.file.m.get("anchors", {}).items() if v == "module"]
         if sym.kind == "namespace" and held and sym.parent is None:
-            return self._member(self._module(sym.file, held[0] + sym.file.m["separator"] + sym.name), seg, types)
+            return self._member(
+                self._module(sym.file, held[0] + sym.file.m.get("separator", "/") + sym.name), seg, types
+            )
         return None
 
     def _bases(self, cls: _Sym) -> list[tuple[_Sym, _File, Binding, str]]:
@@ -1657,7 +1642,7 @@ class _Resolver:
                 return None
             fits, group = self._fitting(current, name, args)
             fits = [s for s in fits if static is None or s.decl.signature.startswith("static ") == static]
-            pending.extend([*(base[0] for base in bases), *self._reopened(current)])
+            pending.extend([*(base[0] for base in bases), *self._lent(current)])
             if fits:
                 return None if self._rival(pending, seen, name, args, fits) else fits[0]
             nearest = nearest or group
@@ -1684,13 +1669,14 @@ class _Resolver:
                 return None
             fits, group = self._fitting(current, name, args)
             if fits:
-                later = [*pending, *(base[0] for base in bases), *self._reopened(current)]
+                later = [*pending, *(base[0] for base in bases), *self._lent(current)]
                 return None if self._rival(later, seen, name, args, fits) else fits[0]
             if group:
                 nearest = nearest or group
-                pending.extend([*(base[0] for base in bases), *self._reopened(current)])
+                pending.extend([*(base[0] for base in bases), *self._lent(current)])
                 continue
-            held = current.fields.get(name)
+            under = self._defined(current)
+            held = current.fields.get(name) or (under.fields.get(name) if under is not None else None)
             if held:
                 key = ("method", current.id, name)
                 if key in self.active:
@@ -1700,7 +1686,7 @@ class _Resolver:
                 self.active.discard(key)
                 found = self._declared([b for _, b in held], outcomes) or self._agree(outcomes)
                 return found[1] if found is not None and found[0] == "sym" and found[1].kind in FUNC_KINDS else None
-            pending.extend([*(base[0] for base in bases), *self._reopened(current)])
+            pending.extend([*(base[0] for base in bases), *self._lent(current)])
         return nearest[0] if len(nearest) == 1 else None
 
     def _lineage(self, cls: _Sym) -> Iterator[_Sym]:
@@ -1745,7 +1731,13 @@ class _Resolver:
         @param depth (int): the type-flow depth so far.
         @return (tuple[str, Any] | None): ("obj", class) or ("elems", class), or None.
         """
-        for current in self._lineage(cls):
+        seen: list[_Sym] = []
+        pending = [cls]
+        while pending and len(seen) < 64:
+            current = pending.pop(0)
+            if current in seen:
+                continue
+            seen.append(current)
             held = current.fields.get(name, [])
             getter = current.members.get(name)
             outcomes = [
@@ -1757,6 +1749,10 @@ class _Resolver:
             found = self._declared([b for _, b in held], outcomes) or self._agree(outcomes)
             if held:
                 return found if found is not None and found[0] in ("obj", "elems") else None
+            pending.extend(base[0] for base in self._bases(current))
+            if current.file.r.get("structural"):
+                under = self._defined(current)
+                pending.extend([*self._reopened(current), *([under] if under is not None else [])])
         return None
 
     def _declared(self, held: list[Binding], outcomes: list[tuple[str, Any] | None]) -> tuple[str, Any] | None:
@@ -1990,7 +1986,7 @@ class _Resolver:
                 outcomes.append(("obj", found) if found is not None else None)
         return self._agree(outcomes) if outcomes and None not in outcomes else None
 
-    def _hook(self, f: _File, offset: int, kind: str, position: int, names: dict[str, Any], depth: int) -> Any:
+    def _hook(self, f: _File, offset: int, kind: str, position: int, names: dict[str, Any], depth: int) -> _Sym | None:
         """Find the class a function type gives one of its parameters, through unions and type aliases.
 
         @param f (_File): the file the type is written in.
@@ -2000,7 +1996,7 @@ class _Resolver:
         @param names (dict[str, Any]): the type parameters in scope, each mapped to (text, file, offset, names) for
             the argument or default it stands for, or None when that is not known.
         @param depth (int): the type-flow depth so far.
-        @return (Any): the class, or None when the type gives the parameter no one known class.
+        @return (_Sym | None): the class, or None when the type gives the parameter no one known class.
         """
         if position < 0:
             desc = clean_type(kind)
@@ -2407,10 +2403,40 @@ class _Resolver:
                 out.append(ResolvedEdge(f.sid, source, "REFERENCES", found[0].id, ref.span, ref.excerpt, found[1]))
         return out
 
-    def edges(self) -> list[ResolvedEdge]:
-        """Resolve every import, base, call, function reference, route handler, and client call of the project.
+    def _requested(self, f: _File, request: Request) -> str:
+        """Say how well a client call settles the endpoint it matches, by the weakest thing it leaves open.
 
-        @return (list[ResolvedEdge]): the edges, file by file in path order, each in document order.
+        @param f (_File): the file.
+        @param request (Request): the client call.
+        @return (str): "name" when the client is a parameter, variable, or indexed declaration that only shares the
+            library's name, "method" when the method is unknown, "host" when the URL names a host, or "route".
+        """
+        scope: _Scope | None = self._scope_at(f, request.at)
+        while scope is not None and (
+            request.client not in scope.names or (scope.decl is not None and scope.decl.kind in TYPE_KINDS)
+        ):
+            scope = scope.parent
+        entries = scope.names[request.client] if request.client and scope is not None else []
+        if entries and not any(kind == "import" and self._import(f, b) is None for kind, b in entries):
+            return "name"
+        return "method" if not request.method else "host" if request.host else "route"
+
+    def _go_package(self, model: FileModel, path: str) -> list[FileModel] | None:
+        """The indexed files of the Go package an import path names.
+
+        @param model (FileModel): the importing file.
+        @param path (str): the import path.
+        @return (list[FileModel] | None): the files, or None when several roots hold the module it is in.
+        """
+        f = self.by_path[(model.source.root, model.source.path)]
+        if len({root for root, _ in self._configured(f, path)}) > 1:
+            return None
+        return [other.model for other in self._files(f, path, False)]
+
+    def _heritage(self) -> dict[str, list[ResolvedEdge]]:
+        """Link each type to the bases it names, and each Go type to the interfaces its methods satisfy.
+
+        @return (dict[str, list[ResolvedEdge]]): the edges, by the source id of the file that states them.
         """
         heritage: dict[str, list[ResolvedEdge]] = {}
         for owner in self.files:
@@ -2421,6 +2447,18 @@ class _Resolver:
                     heritage.setdefault(f.sid, []).append(
                         ResolvedEdge(f.sid, sym.id, rtype, base.id, b.span, quote, how)
                     )
+        named = {(e.from_id, e.type, e.to_id) for held in heritage.values() for e in held}
+        for edge in satisfied([f.model for f in self.files], self._go_package):
+            if (edge.from_id, edge.type, edge.to_id) not in named:
+                heritage.setdefault(edge.source_id, []).append(edge)
+        return heritage
+
+    def edges(self) -> list[ResolvedEdge]:
+        """Resolve every import, base, call, function reference, route handler, and client call of the project.
+
+        @return (list[ResolvedEdge]): the edges, file by file in path order, each in document order.
+        """
+        heritage = self._heritage()
         mappings = {
             f.syms[b.owner]: b
             for f in self.files
@@ -2541,14 +2579,19 @@ class _Resolver:
                 handler = found[0] if found is not None and how else self._decl_at(f, route.at)
                 source = handler.id if handler is not None else model.id
                 out.append(ResolvedEdge(f.sid, source, "EXPOSES", route.id, route.span, route.excerpt, how))
+            settled: dict[tuple[str, str], set[str]] = {}
+            requested: list[tuple[str, str, Request]] = []
             for request in model.requests:
                 reached = {eid for eid, method, segs in endpoints if _fits(request, method, segs)}
                 if len(reached) == 1:
                     caller = self._decl_at(f, request.at)
                     source = caller.id if caller is not None else model.id
-                    out.append(
-                        ResolvedEdge(f.sid, source, "REQUESTS", reached.pop(), request.span, request.excerpt, "")
-                    )
+                    target = reached.pop()
+                    settled.setdefault((source, target), set()).add(self._requested(f, request))
+                    requested.append((source, target, request))
+            for source, target, request in requested:
+                how = _strongest(settled[(source, target)])
+                out.append(ResolvedEdge(f.sid, source, "REQUESTS", target, request.span, request.excerpt, how))
         return out
 
 
@@ -2557,9 +2600,10 @@ def resolve(project: ProjectModel) -> list[ResolvedEdge]:
 
     A module reference is linked to the indexed files it names, and a call only when lexical scopes, imports, and
     declared or inferred types determine its target; any other call stays a call site. Nothing is matched by a name's
-    spelling alone.
+    spelling alone. A call through an event name or a struct field gives a MAY_CALL edge instead.
 
     @param project (ProjectModel): the parsed project, with entity ids assigned.
     @return (list[ResolvedEdge]): the resolved edges, each attributed to the file whose text states it.
     """
-    return _Resolver(project).edges()
+    resolver = _Resolver(project)
+    return [*resolver.edges(), *possible_calls(resolver)]

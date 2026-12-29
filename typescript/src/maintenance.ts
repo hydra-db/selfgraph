@@ -58,6 +58,21 @@ import { decodeEntity, decodeEvidence, encodeEntityProps, relevanceProps } from 
 const DAY_MS = 86_400_000;
 const SCALE = 1_000_000;
 const LINT_SAMPLE = 5;
+const LINT_SEVERITY: Record<LintIssue["code"], LintIssue["severity"]> = {
+  orphan_entity: "info",
+  unsupported_fact: "warning",
+  stale_decision_step: "warning",
+  type_off_schema: "warning",
+  missing_required_property: "error",
+  property_type_mismatch: "error",
+  property_rule_violation: "error",
+  undeclared_property: "error",
+  endpoint_type_violation: "error",
+  cardinality_violation: "error",
+  unresolved_placeholder: "warning",
+  missing_trgm_index: "info",
+  similar_namespace: "warning",
+};
 
 /**
  * The most recent of the given timestamps, ignoring missing ones.
@@ -416,7 +431,7 @@ async function currentTouching(
  * @return (Set<string>): the entity ids.
  */
 export async function scheduledStanceEntities(runner: GraphPrimitives, ns: string, at: Date): Promise<Set<string>> {
-  const scheduled = await ops.scheduledVersions(runner, ns, at);
+  const scheduled = await ops.scheduledVersions(runner, ns, at, false);
   const stances = [...(scheduled?.values() ?? [])].flat().filter((p) => "stance" in p && ops.pending(p, at));
   return new Set(
     (stances as Preference[]).flatMap((p) => [p.subject_entity, p.value_entity, p.about_entity ?? ""]).filter(Boolean),
@@ -460,7 +475,7 @@ export function takenBy(versions: readonly Relation[], doomed: Iterable<string>)
 /**
  * Delete the entities a prune planned, after checking the plan again under their locks.
  *
- * Each entity is read again with the current relations that touch it, and those relations' source entities are locked too, so a concurrent certify or edit either lands before the check or waits for the delete. An entity that no longer matches, or that a certified relation (unless includeCertified) or a current or retired relation version holds keeps now connects, is kept. The relations listed are those with a current or retired version the deleted entities took with them, including any created since the scan, and the merges listed are the live merge records they took with them, including any made since the scan.
+ * Each entity is read again with the current relations that touch it, and those relations' source entities are locked too, so a concurrent certify or edit either lands before the check or waits for the delete. An entity that no longer matches, or that a certified relation (unless includeCertified) or a current or retired relation version holds keeps now connects, or a scheduled preference version now names, is kept. The relations listed are those with a current or retired version the deleted entities took with them, including any created since the scan, and the merges listed are the live merge records they took with them, including any made since the scan.
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
@@ -468,8 +483,9 @@ export function takenBy(versions: readonly Relation[], doomed: Iterable<string>)
  * @param stillMatches ((e: Entity) => boolean): the prune criteria, applied to the entity as stored now.
  * @param includeCertified (boolean): also delete entities a certified relation connects.
  * @param caps (ReadonlyMap<string, ops.RelationCap>): the schema's max_count limits, to settle endpoints after deletes.
- * @param orphaned (boolean): also keep an entity that a current relation or an evidence record now references.
+ * @param orphaned (boolean): also keep an entity that something now references (see referencedEntities).
  * @param holds ((r: Relation) => boolean): whether a relation version, current or retired, keeps both its endpoints.
+ * @param at (Date): a preference version that takes effect or ends after this keeps the entities it names.
  * @return (PruneBatch): the delete counts, the entities, relations, and live merge records deleted, and the certified relations kept.
  */
 export async function pruneEntities(
@@ -481,6 +497,7 @@ export async function pruneEntities(
   caps: ReadonlyMap<string, ops.RelationCap>,
   orphaned: boolean,
   holds: (r: Relation) => boolean,
+  at: Date,
 ): Promise<PruneBatch> {
   for (const eid of eids) await runner.lockNode(ns, L_ENTITY, eid);
   const planned = new Set(eids);
@@ -497,14 +514,10 @@ export async function pruneEntities(
   const certified = includeCertified ? [] : [...touching.values()].filter((r) => r.certified_at !== null);
   const versions = await versionsTouching(runner, ns, live);
   const held = new Set([...certified, ...versions.filter(holds)].flatMap((r) => [r.from_entity, r.to_entity]));
+  for (const eid of await scheduledStanceEntities(runner, ns, at)) held.add(eid);
   const doomed = live.filter((eid) => !held.has(eid)).sort(comparePy);
   const taken = [...takenBy(versions, doomed)].sort(comparePy);
-  const merges = new Set<string>();
-  for (const side of ["survivor_id", "absorbed_id"]) {
-    for (const row of await ops.nodesWhere(runner, ns, L_MERGE, side, doomed)) {
-      if (row.reverted_at == null) merges.add(row.id as string);
-    }
-  }
+  const merges = new Set((await liveMergesOf(runner, ns, doomed)).map((row) => row.id as string));
   const counts = await ops.deleteEntities(runner, ns, doomed, caps, "prune");
   return {
     counts,
@@ -517,7 +530,23 @@ export async function pruneEntities(
 }
 
 /**
- * Keep the entities that no current relation touches and no evidence record supports.
+ * Read the merge records not reverted that some entities survived or were absorbed in.
+ *
+ * @param runner (GraphPrimitives): the graph runner.
+ * @param ns (string): the namespace.
+ * @param eids (readonly string[]): the entity ids.
+ * @return (Props[]): the stored merge records; one that names two of the entities is listed twice.
+ */
+async function liveMergesOf(runner: GraphPrimitives, ns: string, eids: readonly string[]): Promise<Props[]> {
+  const found: Props[] = [];
+  for (const side of ["survivor_id", "absorbed_id"]) {
+    found.push(...(await ops.nodesWhere(runner, ns, L_MERGE, side, eids)).filter((row) => row.reverted_at == null));
+  }
+  return found;
+}
+
+/**
+ * Keep the entities that nothing referencedEntities counts references, reading only what touches them.
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
@@ -525,9 +554,24 @@ export async function pruneEntities(
  * @return (string[]): the ids still orphaned, in the given order.
  */
 async function unreferenced(runner: GraphPrimitives, ns: string, eids: readonly string[]): Promise<string[]> {
-  const used = new Set(
-    [...(await currentTouching(runner, ns, eids)).values()].flatMap((r) => [r.from_entity, r.to_entity]),
-  );
+  if (!eids.length) return [];
+  const relations = [...(await currentTouching(runner, ns, eids)).values()];
+  const current = { from_label: L_PROFILE, to_label: L_ENTITY, current_only: true };
+  const stances = [
+    ...(await ops.edgesAt(runner, ns, current, "from_in", eids.map(profileId))),
+    ...(await ops.edgesAt(runner, ns, current, "to_in", eids)),
+    ...(await ops.preferencesAbout(runner, ns, new Set(eids))),
+  ];
+  const traces = new Set([
+    ...(await ops.tracesTouchingEntities(runner, ns, eids)).keys(),
+    ...(await ops.tracesNamingEntities(runner, ns, eids)),
+  ]);
+  const merged = (await liveMergesOf(runner, ns, eids)).flatMap((m) => [
+    m.survivor_id as string,
+    m.absorbed_id as string,
+  ]);
+  const decisions = await ops.getTraces(runner, ns, [...traces].sort(comparePy));
+  const used = referenced(relations, stances.map(ops.preferenceOf), decisions, merged);
   for (const row of await ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", eids)) used.add(row.target_id as string);
   return eids.filter((eid) => !used.has(eid));
 }
@@ -869,7 +913,7 @@ export async function renameEntityType(
 ): Promise<RenameTypeResult> {
   const key = ops.entityTypeKey(old);
   const entities = (await scanEntities(runner, ns)).filter((e) => ops.entityTypeKey(e.type) === key);
-  return retype(runner, ns, entities, ops.cleanText(old), type, apply);
+  return (await retype(runner, ns, entities, ops.cleanText(old), type, apply))[0];
 }
 
 /**
@@ -880,7 +924,8 @@ export async function renameEntityType(
  * @param eid (string): the entity id.
  * @param type (string): the new type, already validated.
  * @param schemaCheck (ops.SchemaCheck | undefined): checks the entity under its new type against the schema before the write.
- * @return (RetypeResult): the entity under its new id, its old id and type, and what moved.
+ * @param apply (boolean): write the change; false only plans it, and throws the ConflictError the write would.
+ * @return (RetypeResult): the entity under its new id, its old id and type, what moved, and each moved id's new id.
  */
 export async function retypeEntity(
   runner: GraphPrimitives,
@@ -888,6 +933,7 @@ export async function retypeEntity(
   eid: string,
   type: string,
   schemaCheck?: ops.SchemaCheck,
+  apply = true,
 ): Promise<RetypeResult> {
   const id = canonicalEntityId(eid);
   const entity = await ops.getEntity(runner, ns, id);
@@ -895,8 +941,9 @@ export async function retypeEntity(
   const nid = `${slug(type)}:${id.slice(id.indexOf(":") + 1)}`;
   const subject = { id: nid, type, name: entity.name, properties: entity.properties };
   await schemaCheck?.(runner, { entities: [subject], relations: [] });
-  const moved = await retype(runner, ns, [entity], entity.type, type, true);
-  const retyped = (await ops.getEntity(runner, ns, nid))!;
+  const [moved, newIds] = await retype(runner, ns, [entity], entity.type, type, apply);
+  if (moved.conflicts.length) throw new ConflictError("Entity", moved.conflicts[0]!);
+  const retyped = apply ? (await ops.getEntity(runner, ns, nid))! : { ...entity, id: nid, type };
   retyped.outcome = retyped.id !== id || retyped.type !== entity.type ? "updated" : "unchanged";
   return {
     entity: retyped,
@@ -905,6 +952,7 @@ export async function retypeEntity(
     relations: moved.relations,
     preferences: moved.preferences,
     decisions: moved.decisions,
+    new_ids: newIds,
     warnings: [],
   };
 }
@@ -912,7 +960,7 @@ export async function retypeEntity(
 /**
  * Give some entities a new type and id, and move everything that references them to the new ids.
  *
- * Each old entity is first marked with its new id, everything is written at its new id before the old one is deleted, and the old entities go last, so a run cut off part way leaves them for the next run to finish; the new id of a marked entity is that unfinished run, not a conflict.
+ * Each old entity is first marked with its new id, everything is written at its new id before the old one is deleted, and the old entities go last, so a run cut off part way leaves them for the next run to finish; the new id of a marked entity is that unfinished run, not a conflict. Another unfinished move of one of them is refused.
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
@@ -920,7 +968,7 @@ export async function retypeEntity(
  * @param old (string): the type reported as renamed.
  * @param type (string): the new type, already validated.
  * @param apply (boolean): write the change; false only plans it.
- * @return (RenameTypeResult): what moves, and the new ids already stored; throws ConflictError on apply when any is.
+ * @return ([RenameTypeResult, Record<string, string>]): what moves, and the new ids already stored, with each moved relation, preference, and decision id to its new id; throws ConflictError on apply when a new id is stored.
  */
 async function retype(
   runner: GraphPrimitives,
@@ -929,7 +977,7 @@ async function retype(
   old: string,
   type: string,
   apply: boolean,
-): Promise<RenameTypeResult> {
+): Promise<[RenameTypeResult, Record<string, string>]> {
   await ops.lockNodes(runner, ns, L_ENTITY, apply ? entities.map((e) => e.id) : []);
   const renamed = entities.map((e) => [e.id, `${slug(type)}:${e.id.slice(e.id.indexOf(":") + 1)}`] as const);
   for (const [, nid] of renamed) ops.requireIdSize("entity", nid);
@@ -968,13 +1016,27 @@ async function retype(
     ).keys(),
     ...considered.map((e) => e.from_id),
   ]);
+  const pids = new Map(prefs.map((e) => [e.props.id as string, preferenceIdAfter(e, swap)]));
+  const dids = decisionIds(await ops.getTraces(runner, ns, [...tids].sort(comparePy)), swap);
+  const newIds = Object.fromEntries([...rids, ...pids, ...dids].sort(([a], [b]) => comparePy(a, b)));
   const stored = await ops.nodesById(
     runner,
     ns,
     L_ENTITY,
     entities.map((e) => e.id),
   );
+  await ops.requireFinished(
+    runner,
+    ns,
+    stored,
+    new Map([...moved].map(([eid, nid]) => [eid, ["retype_to", nid] as const])),
+  );
   const taken = await ops.nodesById(runner, ns, L_ENTITY, [...moved.values()]);
+  const begun = new Map([...moved].map(([eid, nid]) => [eid, ops.beginMove(stored.get(eid)!, "retype_to", nid)]));
+  const own = (eid: string, found: Props): boolean => {
+    const from = stored.get(eid)!;
+    return from.retype_to === found.id && (from.move_id ?? null) === (found.moved_in ?? null);
+  };
   const result: RenameTypeResult = {
     dry_run: !apply,
     old,
@@ -984,36 +1046,33 @@ async function retype(
     preferences: new Set(prefs.map((e) => e.props.id)).size,
     decisions: tids.size,
     conflicts: [...moved]
-      .filter(([eid, nid]) => taken.has(nid) && stored.get(eid)?.retype_to !== nid)
+      .filter(([eid, nid]) => taken.has(nid) && !own(eid, taken.get(nid)!))
       .map(([, nid]) => nid)
       .sort(comparePy),
     warnings: [],
   };
-  if (!apply) return result;
+  if (!apply) return [result, newIds];
   if (result.conflicts.length) throw new ConflictError("Entity", result.conflicts[0]!);
   for (const e of entities) if (!moved.has(e.id)) await runner.removeNodeLabel(ns, L_ENTITY, e.id, e.type);
-  const rows: NodeRow[] = entities.map((e) => [
-    swap(e.id),
-    { ...encodeEntityProps({ ...e, ns, id: swap(e.id), type }), ...ops.propertyHistory(stored.get(e.id)) },
-  ]);
+  const rows: NodeRow[] = entities.map((e) => {
+    const kept = ops.propertyHistory(stored.get(e.id));
+    if (begun.has(e.id)) {
+      for (const mark of Object.keys(ops.moveMarks(kept))) delete kept[mark];
+      kept.moved_in = begun.get(e.id)!.move_id;
+    }
+    return [swap(e.id), { ...encodeEntityProps({ ...e, ns, id: swap(e.id), type }), ...kept }];
+  });
   ops.precheckNodes(runner, ns, L_ENTITY, rows);
-  await runner.upsertNodes(
-    ns,
-    L_ENTITY,
-    [...moved].map(([eid, nid]) => [eid, { ...stored.get(eid), retype_to: nid }]),
-  );
+  await runner.upsertNodes(ns, L_ENTITY, [...begun]);
   await runner.upsertNodes(ns, L_ENTITY, rows, { extra_label: type });
   rids = await moveRelations(runner, ns, edges, moved);
   await moveEvidence(runner, ns, moved);
   for (const row of (await ops.nodesById(runner, ns, L_PROFILE, profiles)).values()) {
     await ops.ensureProfile(runner, ns, swap(row.subject_entity as string), fromIso(row.created_at)!);
   }
-  const pids = new Map<string, string>();
   const links: EdgeWrite[] = prefs.map((e) => {
     const p = e.props as { id: string; subject_entity: string; key: string; about_entity?: string | null };
-    const [stance, subject, value] = [preferenceStanceOf(e.type)!, swap(p.subject_entity), swap(e.to_id)];
-    const derived = p.id === preferenceId(p.subject_entity, stance, p.key, e.to_id);
-    pids.set(p.id, derived ? preferenceId(subject, stance, p.key, value) : p.id);
+    const [subject, value] = [swap(p.subject_entity), swap(e.to_id)];
     const props = { ...p, id: pids.get(p.id)!, subject_entity: subject, about_entity: swap(p.about_entity ?? null) };
     return [e.type, profileId(subject), value, props];
   });
@@ -1027,7 +1086,7 @@ async function retype(
     links.map(([, , , props]) => props),
   );
   await runner.createEdges(ns, L_PROFILE, L_ENTITY, links);
-  const dids = await moveTraces(runner, ns, tids, swap, rids);
+  await moveTraces(runner, ns, tids, swap, rids);
   await moveEvidence(runner, ns, new Map([...pids, ...dids]));
   const merges = await ops.nodesWhere(runner, ns, L_MERGE, "survivor_id", eids);
   await runner.upsertNodes(
@@ -1056,7 +1115,40 @@ async function retype(
   await moveTraces(runner, ns, (await ops.tracesTouchingEntities(runner, ns, eids)).keys(), swap, rids);
   await runner.deleteNodes(ns, L_PROFILE, profiles);
   await ops.deleteEntityNodes(runner, ns, eids);
-  return result;
+  return [result, newIds];
+}
+
+/**
+ * The id a preference takes when its entities move: derived again when it was derived, else kept.
+ *
+ * @param edge (EdgeRow): the preference edge.
+ * @param swap (<T extends string | null>(eid: T) => T): each entity id to its new id.
+ * @return (string): its new id.
+ */
+function preferenceIdAfter(edge: EdgeRow, swap: <T extends string | null>(eid: T) => T): string {
+  const p = edge.props as { id: string; subject_entity: string; key: string };
+  const stance = preferenceStanceOf(edge.type)!;
+  if (p.id !== preferenceId(p.subject_entity, stance, p.key, edge.to_id)) return p.id;
+  return preferenceId(swap(p.subject_entity), stance, p.key, swap(edge.to_id));
+}
+
+/**
+ * The id each decision takes when its actor moves: derived again when it was derived, else kept.
+ *
+ * @param traces (readonly DecisionTrace[]): the decisions.
+ * @param swap (<T extends string | null>(eid: T) => T): each entity id to its new id.
+ * @return (Map<string, string>): each decision id to its new id.
+ */
+function decisionIds(
+  traces: readonly DecisionTrace[],
+  swap: <T extends string | null>(eid: T) => T,
+): Map<string, string> {
+  return new Map(
+    traces.map((d) => [
+      d.id,
+      d.id === decisionId(d.actor_entity, d.title) ? decisionId(swap(d.actor_entity), d.title) : d.id,
+    ]),
+  );
 }
 
 /**
@@ -1076,10 +1168,9 @@ async function moveTraces(
   swap: <T extends string | null>(eid: T) => T,
   rids: ReadonlyMap<string, string>,
 ): Promise<Map<string, string>> {
-  const dids = new Map<string, string>();
-  for (const d of await ops.getTraces(runner, ns, [...tids].sort(comparePy))) {
-    const derived = d.id === decisionId(d.actor_entity, d.title);
-    dids.set(d.id, derived ? decisionId(swap(d.actor_entity), d.title) : d.id);
+  const traces = await ops.getTraces(runner, ns, [...tids].sort(comparePy));
+  const dids = decisionIds(traces, swap);
+  for (const d of traces) {
     await ops.upsertTrace(runner, ns, {
       ...d,
       tid: dids.get(d.id)!,
@@ -1267,7 +1358,7 @@ function referenced(
 /**
  * Find what makes a graph a weak source of answers, without changing it.
  *
- * orphan_entity: an entity no current relation, preference, decision, or live merge record references; a merge survivor is kept off it, since deleting it would delete the merge and lose its unmerge. unsupported_fact: a current relation with no evidence record. stale_decision_step: a decision with a step whose relation is no longer current. type_off_schema: with a schema, an entity other than a placeholder, or a relation, whose type it does not declare. missing_required_property, property_type_mismatch, endpoint_type_violation, and cardinality_violation: with a schema, a stored entity or current relation that the insert warning of that code would name, counting current relations against max_count only. unresolved_placeholder: a placeholder entity that no insert has filled in yet.
+ * orphan_entity: an entity no current relation, preference, decision, or live merge record references; a merge survivor is kept off it, since deleting it would delete the merge and lose its unmerge. unsupported_fact: a current relation with no evidence record. stale_decision_step: a decision with a step whose relation is no longer current. type_off_schema: with a schema, an entity other than a placeholder, or a relation, whose type it does not declare. missing_required_property, property_type_mismatch, property_rule_violation, undeclared_property, endpoint_type_violation, and cardinality_violation: with a schema, a stored entity or current relation that the insert warning of that code would name, counting current relations against max_count only. unresolved_placeholder: a placeholder entity that no insert has filled in yet.
  *
  * @param entities (Entity[]): every entity.
  * @param relations (Relation[]): every current relation.
@@ -1311,15 +1402,20 @@ export function lint(
 }
 
 /**
- * Turn each lint code's findings into an issue with their count and the first five in order, skipping empty ones.
+ * Turn each lint code's findings into an issue with its severity, their count and the first five in order.
  *
  * @param found (Array<[LintIssue["code"], string[]]>): each lint code with what it found.
- * @return (LintIssue[]): the issues, in code order.
+ * @return (LintIssue[]): the issues, in code order, empty ones skipped.
  */
 function issues(found: Array<[LintIssue["code"], string[]]>): LintIssue[] {
   return found
     .filter(([, ids]) => ids.length)
-    .map(([code, ids]) => ({ code, count: ids.length, sample: [...ids].sort(comparePy).slice(0, LINT_SAMPLE) }));
+    .map(([code, ids]) => ({
+      code,
+      severity: LINT_SEVERITY[code],
+      count: ids.length,
+      sample: [...ids].sort(comparePy).slice(0, LINT_SAMPLE),
+    }));
 }
 
 /**
@@ -1341,6 +1437,21 @@ export async function indexLint(runner: GraphPrimitives): Promise<LintIssue[]> {
  */
 export async function namespaceLint(runner: GraphPrimitives, ns: string): Promise<LintIssue[]> {
   return issues([["similar_namespace", ops.similarNamespaces(ns, await ops.listNamespaces(runner))]]);
+}
+
+/**
+ * The type of each entity, a placeholder's spelled as a stored entity of the same type, ignoring case, spells it.
+ *
+ * @param entities (Entity[]): the entities.
+ * @return (Array<{ type: string }>): their types, in order.
+ */
+function entityTypes(entities: Entity[]): Array<{ type: string }> {
+  const spelled = new Map<string, string>();
+  for (const e of entities) {
+    const key = ops.entityTypeKey(e.type);
+    if (!e.placeholder && !spelled.has(key)) spelled.set(key, e.type);
+  }
+  return entities.map((e) => ({ type: e.placeholder ? (spelled.get(ops.entityTypeKey(e.type)) ?? e.type) : e.type }));
 }
 
 /**
@@ -1388,7 +1499,7 @@ export async function inspect(
     preferences: preferences.length,
     decisions: inEffect.length,
     sources: sources.filter((row) => live.has(row.source_id)).length,
-    entity_types: byType(entities),
+    entity_types: byType(entityTypes(entities)),
     relation_types: byType(relations),
   };
   const supported = new Set(evidence.map((row) => row.target_id as string));
@@ -1425,7 +1536,7 @@ export async function migrateAttributes(
   canonical?: (type: string) => string,
   schemaCheck?: ops.SchemaCheck,
 ): Promise<MigrateAttributesResult> {
-  const result: MigrateAttributesResult = { dry_run: !apply, entities: 0, conflicts: [] };
+  const result: MigrateAttributesResult = { dry_run: !apply, entities: 0, conflicts: [], warnings: [] };
   const planned: Array<{ id: string; updates: JsonObject; removes: string[]; row: NodeRow; type: string }> = [];
   const subjects: SchemaSubject["entities"][number][] = [];
   const befores: SchemaSubject["entities"][number][] = [];
@@ -1475,7 +1586,14 @@ export async function migrateAttributes(
   if (subjects.length)
     await schemaCheck?.(runner, { entities: subjects, relations: [] }, { entities: befores, relations: [] });
   if (!apply) return result;
-  if (result.conflicts.length) throw new ConflictError("Entity", result.conflicts[0]!);
+  const taken = result.conflicts[0];
+  if (taken !== undefined) {
+    throw new ConflictError(
+      "Entity",
+      taken,
+      `cannot rename property ${pyRepr(fromKey)} to ${pyRepr(toKey)}: entity ${pyRepr(taken)} already has ${pyRepr(toKey)}`,
+    );
+  }
   ops.precheckNodes(
     runner,
     ns,

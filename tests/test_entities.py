@@ -120,15 +120,13 @@ def test_property_values_and_keys_are_checked_and_null_clears_a_key():
     assert run(g.preferences.update(pref.id, properties={"x": None})).properties == {}
 
     assert run(g.entities.create("Max", "Person", properties={"n": 2**53 - 1})).properties == {"n": 2**53 - 1}
-    with pytest.raises(
-        ValidationError, match=r"integer 9007199254740993 is outside the safe range; store it as a string"
-    ):
+    with pytest.raises(ValidationError, match=r"integer is outside the safe range; store 'n' as a string"):
         run(g.entities.create("Bob", "Person", properties={"n": 2**53 + 1}))
     with pytest.raises(ValidationError, match="outside the safe range"):
         run(g.entities.update("person:ann", properties={"deep": [-(2**60)]}))
     with pytest.raises(ValidationError, match="outside the safe range"):
         run(g.insert.text("Ann met Bob.", source_id="s", metadata={"n": 2**64}))
-    with pytest.raises(ValidationError, match=r"properties integer 1000000000000000000000 is outside the safe range"):
+    with pytest.raises(ValidationError, match=r"properties integer is outside the safe range; store 'p' as a string"):
         run(g.entities.create("Huge", "Person", properties={"p": 1e21}))
     with pytest.raises(ValidationError, match="outside the safe range"):
         run(g.entities.create("HugeNeg", "Person", properties={"p": -1e20}))
@@ -177,7 +175,9 @@ def test_entity_types_and_ids_are_validated():
     )
     for call in calls:
         with pytest.raises(
-            ValidationError, match=r"^entity id must be 'type:name', e.g. 'person:jane', got 'nocolon'$"
+            ValidationError,
+            match=r"^entity id must be 'type:name', e.g. 'person:jane', got 'nocolon'; to look one up by name, "
+            r"use entities.find$",
         ):
             run(call("nocolon"))
 
@@ -197,6 +197,21 @@ def test_the_type_filter_ignores_case_and_follows_schema_aliases():
     expected = ["human:cy", "person:ann", "person:bob"]
     for given in ("person", "HUMAN"):
         assert [e.id for e in run(s.entities.list(type=given)).items] == expected
+
+
+def test_the_type_filter_includes_schema_subtypes_and_pages_across_them():
+    staff = [
+        {"name": "Person", "aliases": ["Human"]},
+        {"name": "Manager", "aliases": ["Boss"], "parent": "Person"},
+        {"name": "Director", "parent": "Manager"},
+        {"name": "Company"},
+    ]
+    g = fresh_graph("ent", schema={"entities": staff})
+    create_entities(g, "Person:Zoe", "Manager:Ann", "Director:Bea", "Company:Acme")
+    for given in ("Person", "human"):
+        assert _page_ids(g, given) == ["director:bea", "manager:ann", "person:zoe"]
+    assert _page_ids(g, "boss") == ["director:bea", "manager:ann"]
+    assert _page_ids(g, "Director") == ["director:bea"]
 
 
 def _page_ids(graph, type):
@@ -286,6 +301,13 @@ def test_aliases_are_trimmed_and_an_alias_equal_to_the_name_is_dropped():
     ent = run(g.entities.create("Ann", "Person", aliases=[" Other", "Other ", "\u0041nnie\u0301 ", "  ", " ann "]))
     assert ent.aliases == ["Other", "Annié"]
     assert run(g.entities.update(ent.id, aliases=[" More "], remove_aliases=[" Other "])).aliases == ["Annié", "More"]
+
+
+def test_aliases_that_differ_only_in_case_are_kept_once_preferring_a_capital():
+    g = fresh_graph("ent")
+    assert run(g.entities.create("Bob", "Person", aliases=["ZZ", "zz", "Zz"])).aliases == ["ZZ"]
+    assert run(g.entities.create("Ann", "Person", aliases=["zz", "Zz", "ZZ", "yy"])).aliases == ["Zz", "yy"]
+    assert run(g.entities.update("person:ann", aliases=["YY"])).aliases == ["Zz", "YY"]
 
 
 @pytest.mark.parametrize("kind", ["entities", "relations", "preferences", "decisions"])

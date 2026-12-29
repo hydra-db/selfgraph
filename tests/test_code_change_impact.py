@@ -6,6 +6,7 @@ from helpers import cli, fresh_graph, mcp_session, run
 
 from selfgraph import Extraction, ValidationError
 from selfgraph.code._changes import diff_changes, git_diff
+from selfgraph.code._languages import LANGUAGES
 
 STATS = "stats.py\ntotal 1 2\navg 5 6 total\nhelper 8 12\nhelper.inner 9 10 total\n"
 APP = "app.py\nreport 4 5 function:stats.py:avg\n"
@@ -121,6 +122,21 @@ def test_unknown_paths_and_deleted_declarations():
     )
 
 
+def test_a_past_read_places_a_deleted_declaration_where_it_was_by_then():
+    g = graph()
+    gone = run(g.insert.text("stats.py\ntotal 1 2\n", source_id="stats.py", replace_source=True)).created_at
+    assert run(g.entities.get("function:stats.py:helper")).properties == {}
+    run(g.insert.text("stats.py\ntotal 1 2\nhelper 20 24\n", source_id="stats.py", replace_source=True))
+    run(g.insert.text("stats.py\ntotal 1 2\navg 5 6\n", source_id="stats.py", replace_source=True))
+    first, second = (f"--- a/stats.py\n+++ b/stats.py\n@@ -{at},5 +3,0 @@\n" + "-x\n" * 5 for at in (8, 20))
+    for diff, as_of, deleted in (
+        (first, gone, ["function:stats.py:helper", "function:stats.py:helper.inner"]),
+        (second, gone, []),
+        (second, None, ["function:stats.py:helper"]),
+    ):
+        assert run(g.code.change_impact(diff, as_of=as_of)).deleted == deleted
+
+
 def test_unified_diff_parsing_keeps_added_lines_deletion_points_and_removed_lines():
     text = (
         "--- a/x.py\n+++ b/x.py\n@@ -3,5 +3,3 @@ ctx\n a\n-b\n--- not a header\n+c\n d\n-e\n\\ No newline at end of file\n"
@@ -197,6 +213,62 @@ def test_git_diff_honours_the_users_global_safe_directory(tmp_path, monkeypatch)
     assert "+    return sum(x for x in xs if x)" in git_diff("HEAD~1...HEAD", "diff", str(repo))
 
 
+SHIFTED = "def beta():\n    return 2\n\n\ndef gamma():\n    return 3\n"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+def test_a_work_tree_diff_names_the_files_whose_present_text_is_not_indexed(capsys, tmp_path, monkeypatch):
+    pytest.importorskip(LANGUAGES["python"]["grammar"]["module"])
+    monkeypatch.chdir(tmp_path)
+    git = ["git", "-c", "user.email=dev@example.com", "-c", "user.name=dev"]
+    subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+    (tmp_path / "m.py").write_text(SHIFTED)
+    (tmp_path / "gone.py").write_text("def old():\n    pass\n")
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "init"], check=True)
+    g = fresh_graph("change-stale")
+    run(g.code.index(".", languages=["python"]))
+    (tmp_path / "m.py").write_text("def new():\n    pass\n\n\n" + SHIFTED.replace("3", "30"))
+    (tmp_path / "gone.py").unlink()
+    stale = cli(g, ["code", "impact", "--diff"], capsys)["notices"]
+    assert [(n["path"], n["line"], n["code"]) for n in stale[:2]] == [
+        ("gone.py", None, "stale_index"),
+        ("m.py", None, "stale_index"),
+    ]
+    assert stale[0]["message"] == (
+        "the index does not have this file's present text, so lines may map wrong; run code index first"
+    )
+    assert "stale_index" not in [n["code"] for n in cli(g, ["code", "impact", "--since", "HEAD"], capsys)["notices"]]
+    run(g.code.index(".", languages=["python"]))
+    fresh = cli(g, ["code", "impact", "--diff"], capsys)
+    assert [e["id"] for e in fresh["changed"]] == ["function:m.py:gamma", "function:m.py:new"]
+    assert "stale_index" not in [n["code"] for n in fresh["notices"]]
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_cli_change_impact_prints_one_page_of_deleted_ids_and_notices(capsys, tmp_path, monkeypatch):
+    g = fresh_graph("change-impact-page", extractor=Declarations())
+    for stats in ("stats.py\n" + "".join(f"f{i:02} {i + 1} {i + 1}\n" for i in range(60)), "stats.py\n"):
+        run(g.insert.text(stats, source_id="stats.py", replace_source=True))
+    monkeypatch.chdir(tmp_path)
+    git = ["git", "-c", "user.email=dev@example.com", "-c", "user.name=dev"]
+    subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+    (tmp_path / "stats.py").write_text("x = 1\n" * 60)
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "init"], check=True)
+    (tmp_path / "stats.py").unlink()
+    for i in range(60):
+        (tmp_path / f"m{i:02}.py").write_text("x = 1\n")
+    subprocess.run([*git, "add", "."], check=True)
+    subprocess.run([*git, "commit", "-qm", "split"], check=True)
+    out = cli(g, ["code", "impact", "--since", "HEAD~1"], capsys)
+    full = cli(g, ["code", "impact", "--since", "HEAD~1", "--full-result"], capsys)
+    assert (len(full["deleted"]), len(full["notices"]), full["truncated"]) == (60, 60, False)
+    assert (out["deleted"], out["notices"]) == (full["deleted"][:50], full["notices"][:50])
+    assert out["counts"] == {"changed": 0, "reached": 0, "deleted": 60, "notices": 60}
+    assert out["truncated"] is True
+
+
 def test_change_impact_from_the_cli_and_mcp(capsys, tmp_path, monkeypatch):
     g = graph()
     with pytest.raises(ValidationError, match="code impact takes an id, --diff, or --since"):
@@ -217,6 +289,10 @@ def test_change_impact_from_the_cli_and_mcp(capsys, tmp_path, monkeypatch):
             out = cli(g, ["code", "impact", *flags], capsys)
             assert [e["id"] for e in out["changed"]] == ["function:stats.py:total"]
             assert [r["entity"]["id"] for r in out["reached"]][-1] == "function:app.py:report"
+        assert cli(g, ["code", "impact", "--diff"], capsys)["changed"] == []
+        (tmp_path / "stats.py").write_text("def total(xs):\n    return sum(xs) or 0\n")
+        out = cli(g, ["code", "impact", "--diff", "--tests"], capsys)
+        assert ([e["id"] for e in out["changed"]], out["reached"]) == (["function:stats.py:total"], [])
         with pytest.raises(ValidationError, match="git diff .* failed: ") as caught:
             cli(g, ["code", "impact", "--since", "nope"], capsys)
         assert caught.value.field == "since"
@@ -228,6 +304,10 @@ def test_change_impact_from_the_cli_and_mcp(capsys, tmp_path, monkeypatch):
             "function:stats.py:avg",
             "function:stats.py:helper.inner",
         ]
+        run(srv.insert_facts(facts("test_stats.py\ncheck 1 2 function:stats.py:avg\n"), source_id="test_stats.py"))
+        for asked in ({"changes": {"stats.py": [[2, 2]]}}, {"entity_id": "function:stats.py:total"}):
+            tests = run(srv.code_impact(**asked, tests=True))["reached"]
+            assert [(r["entity"]["id"], r["distance"]) for r in tests] == [("function:test_stats.py:check", 2)]
         with pytest.raises(ValidationError, match="code_impact takes entity_id or changes, exactly one of them"):
             run(srv.code_impact("function:stats.py:avg", changes=DIFF))
         with pytest.raises(ValidationError, match="code_impact takes entity_id or changes, exactly one of them"):

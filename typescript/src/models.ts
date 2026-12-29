@@ -2,14 +2,16 @@ import { z } from "zod";
 import { ValidationError } from "./errors.js";
 import { canonicalEntityId, entityId, normalizeRelType } from "./ids.js";
 import { comparePy, cpLen, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
-import { parseIso, toIso } from "./internal/time.js";
+import { epochMicros, parseIso, toIso } from "./internal/time.js";
 import { STANCES } from "./labels.js";
 import { Redactor } from "./redact.js";
 import {
   didYouMean,
+  hasControl,
   isBlank,
   isUnstorable,
   keyHint,
+  LISTED_KEYS,
   PROTO_KEY_ERROR,
   rejectProtoKeys,
   requireCleanJson,
@@ -17,6 +19,7 @@ import {
   requireNoControl,
   requireUnit,
   suggestKey,
+  typeName,
 } from "./validate.js";
 
 export type JsonValue =
@@ -27,6 +30,9 @@ export type JsonValue =
   | JsonValue[]
   | readonly JsonValue[]
   | { [key: string]: JsonValue };
+
+/** Some settings of T, where an undefined one counts as not given. */
+export type Given<T> = { [K in keyof T]?: T[K] | undefined };
 
 export type DeepReadonly<T> = T extends Date
   ? T
@@ -52,23 +58,27 @@ export const DEFAULT_STATUS: Status = "completed";
 
 export const LLM_DEFAULTS = { temperature: 0, max_retries: 3, timeout: 120, concurrency: 4, max_tokens: 8192 } as const;
 
-export const DateTimeInput = z.union([z.date(), z.string()]).transform((value, ctx) => {
-  if (value instanceof Date) {
-    if (Number.isNaN(value.getTime())) {
-      ctx.addIssue({ code: "custom", message: "invalid date" });
+export const DateTimeInput = z
+  .union([z.date(), z.string()], {
+    error: (issue) => `expected an ISO 8601 string or a datetime, got ${typeName(issue.input)}`,
+  })
+  .transform((value, ctx) => {
+    if (value instanceof Date) {
+      if (Number.isNaN(value.getTime())) {
+        ctx.addIssue({ code: "custom", message: "invalid date" });
+        return z.NEVER;
+      }
+      return value;
+    }
+    try {
+      const parsed = parseIso(value);
+      toIso(parsed);
+      return parsed;
+    } catch {
+      ctx.addIssue({ code: "custom", message: `Invalid ISO 8601 string: ${JSON.stringify(value)}` });
       return z.NEVER;
     }
-    return value;
-  }
-  try {
-    const parsed = parseIso(value);
-    toIso(parsed);
-    return parsed;
-  } catch {
-    ctx.addIssue({ code: "custom", message: `Invalid ISO 8601 string: ${JSON.stringify(value)}` });
-    return z.NEVER;
-  }
-});
+  });
 export type DateTimeInput = z.input<typeof DateTimeInput>;
 
 const nullable = <T extends z.ZodType>(schema: T) => schema.nullish().transform((v) => v ?? null);
@@ -78,7 +88,17 @@ const optNumber = nullable(z.number());
 const optUnit = nullable(z.custom<number>((value) => typeof value === "number", { error: "Expected number" }));
 export const optInt = nullable(z.number().int());
 const optDate = nullable(DateTimeInput);
-const props = <V extends z.ZodType<JsonValue>>(label: string, values?: V) =>
+/** Any defined value without a Date, left to requireCleanJson, so a property takes what entities.update takes, a bigint included. */
+const PropertyValue = z
+  .custom<JsonValue>((value) => value !== undefined)
+  .superRefine((value, ctx) => {
+    for (const path of datePaths(value, []))
+      ctx.addIssue({ code: "custom", path, message: "cannot hold Date values; use an ISO 8601 string" });
+  });
+const props = <V extends z.ZodType<JsonValue, JsonValue> = z.ZodType<JsonValue, JsonValue>>(
+  label: string,
+  values?: V,
+) =>
   z.preprocess(
     (value: Record<string, z.input<V>> | undefined) => {
       rejectProtoKeys(value);
@@ -86,7 +106,7 @@ const props = <V extends z.ZodType<JsonValue>>(label: string, values?: V) =>
       return value;
     },
     z
-      .record(z.string(), values ?? (JsonValue as unknown as V))
+      .record(z.string(), values ?? (PropertyValue as unknown as V))
       .default({})
       .transform((value) => {
         requireCleanJson(label, value);
@@ -109,6 +129,9 @@ const noControl = (label: string) =>
     return value;
   });
 
+export const QuoteAlignment = z.enum(["exact", "normalized"]);
+export type QuoteAlignment = z.output<typeof QuoteAlignment>;
+
 export interface Evidence {
   /** The source the fact was read from. */
   source_id: string;
@@ -124,6 +147,13 @@ export interface Evidence {
   end_offset: number | null;
   /** How sure the extractor was, from 0 to 1. */
   confidence: number | null;
+  /** How the quote matched the source text: exact, normalized when only case or whitespace differed, or null when it was not checked. */
+  alignment: QuoteAlignment | null;
+}
+
+export interface EvidenceRecord extends Evidence {
+  /** False once the source was retired or its text replaced, so it no longer states the fact. */
+  is_current: boolean;
 }
 
 export const EvidenceSchema = z.object({
@@ -134,6 +164,7 @@ export const EvidenceSchema = z.object({
   start_offset: optNumber,
   end_offset: optNumber,
   confidence: optNumber,
+  alignment: QuoteAlignment.nullable(),
 });
 
 export interface Entity {
@@ -174,6 +205,8 @@ export interface Certification {
   at: Date;
   /** When the certification ended; null while it is in force. */
   until: Date | null;
+  /** Why the relation was certified, if a reason was given. */
+  note: string | null;
 }
 
 export interface Correction {
@@ -189,6 +222,8 @@ export interface StatusChange {
   /** When the new status was written. */
   at: Date;
 }
+
+export type EndReason = "ended" | "superseded" | "judge" | "source";
 
 export interface Relation {
   /** Warnings this write call raised; empty when the record is read back. */
@@ -221,6 +256,8 @@ export interface Relation {
   invalidated_by: string | null;
   /** When the retirement was written. */
   invalidated_known_at: Date | null;
+  /** Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no longer stated by its source; null while not retired. */
+  invalidated_reason: EndReason | null;
   /** The last stored relevance score; null until maintenance decay runs. */
   relevance: number | null;
   /** When relevance was stored. */
@@ -233,6 +270,18 @@ export interface Relation {
   certifications: Certification[];
   /** Earlier event times this version had, oldest first. */
   corrections: Correction[];
+}
+
+export interface PropertyChange {
+  /** The value before, or null when the key was not set. */
+  old: JsonValue;
+  /** The value after, or null when the key was removed. */
+  new: JsonValue;
+}
+
+export interface RevisedRelation extends Relation {
+  /** Each property key whose value differs from the previous revision; null when that is not stored. */
+  changes: Record<string, PropertyChange> | null;
 }
 
 export interface CorrectedRelation {
@@ -279,8 +328,15 @@ export interface Preference {
   invalidated_by: string | null;
   /** When the retirement was written. */
   invalidated_known_at: Date | null;
+  /** Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no longer stated by its source; null while not retired. */
+  invalidated_reason: EndReason | null;
   /** Earlier event times this version had, oldest first. */
   corrections: Correction[];
+}
+
+export interface RevisedPreference extends Preference {
+  /** Each property key whose value differs from the previous revision; null when that is not stored. */
+  changes: Record<string, PropertyChange> | null;
 }
 
 export interface CorrectedPreference {
@@ -358,6 +414,19 @@ export function insertWarning(code: string, message: string): InsertWarning {
   return { code, message, source_id: null, chunk_id: null, merge_id: null };
 }
 
+export interface SchemaViolation {
+  /** The warning code the write would raise in warn mode. */
+  code: string;
+  /** The same text as the warning. */
+  message: string;
+  /** The entity or relation id, from -TYPE-> to for a relation without one, or the type to rename. */
+  item: string;
+  /** The property at fault, if any. */
+  property: string | null;
+  /** What the item has: the property value, the unknown type, the endpoint id, or the relation count. */
+  value: JsonValue;
+}
+
 export interface MergeRewrite {
   /** relation, preference, or decision. */
   kind: "relation" | "preference" | "decision";
@@ -394,12 +463,20 @@ export interface MergeRecord {
   reason: string;
   /** How sure the resolver was, from 0 to 1. */
   confidence: number;
+  /** The two names or aliases, the external id, or the id that matched; empty for a manual merge. */
+  matched: string[];
+  /** Why the merge was made by hand, as given to entities.merge. */
+  note: string | null;
+  /** Who made the merge by hand, as given to entities.merge. */
+  actor: string | null;
   /** The first source that caused the merge. */
   source_id: string | null;
   /** Every source that caused the merge. */
   source_ids: string[];
   /** The aliases the merge added to the survivor. */
   added_aliases: string[];
+  /** The survivor's aliases the merge respelled with a capital letter. */
+  replaced_aliases: string[];
   /** The external id keys the merge added to the survivor. */
   added_external_ids: string[];
   /** The property keys the merge added to the survivor. */
@@ -449,6 +526,20 @@ export interface SourceRetireResult {
   warnings: InsertWarning[];
 }
 
+export interface QuoteDrift {
+  relation_id: string;
+  status: "moved" | "ambiguous" | "changed" | "gone";
+  evidence: Evidence;
+  start_offset: number | null;
+  end_offset: number | null;
+}
+
+export interface QuoteCheck {
+  source_id: string;
+  intact: number;
+  drifted: QuoteDrift[];
+}
+
 export interface Tombstone {
   id: string;
   kind: "entity" | "relation";
@@ -459,8 +550,22 @@ export interface Tombstone {
   to_entity: string | null;
 }
 
+export interface EntityUpdate {
+  /** The entity id. */
+  id: string;
+  /** The entity type. */
+  type: string;
+  /** The display name. */
+  name: string;
+  /** When the edit was written. */
+  at: Date;
+  /** Each property key the edit changed. */
+  changes: Record<string, PropertyChange>;
+}
+
 export const TIMELINE_CHANGES = [
   "entity_created",
+  "entity_updated",
   "relation_added",
   "relation_revised",
   "relation_retired",
@@ -482,7 +587,7 @@ export type TimelineChange = (typeof TIMELINE_CHANGES)[number];
 export interface TimelineEvent {
   at: Date;
   change: TimelineChange;
-  record: Entity | Relation | Preference | DecisionTrace | MergeRecord | SourceVersion | Tombstone;
+  record: Entity | EntityUpdate | Relation | Preference | DecisionTrace | MergeRecord | SourceVersion | Tombstone;
 }
 
 export interface GraphDiff {
@@ -490,12 +595,13 @@ export interface GraphDiff {
   until: Date;
   relations_added: Relation[];
   relations_retired: Relation[];
-  relations_revised: Relation[];
+  relations_revised: RevisedRelation[];
   entities_created: Entity[];
+  entities_updated: EntityUpdate[];
   relations_certified: Relation[];
   relations_uncertified: Relation[];
   preferences_added: Preference[];
-  preferences_revised: Preference[];
+  preferences_revised: RevisedPreference[];
   preferences_retired: Preference[];
   decisions_created: DecisionTrace[];
   decisions_updated: DecisionTrace[];
@@ -505,6 +611,7 @@ export interface GraphDiff {
   entities_deleted: Tombstone[];
   relations_deleted: Tombstone[];
   limitations: string[];
+  limitation_codes: string[];
   next_cursor: string | null;
 }
 
@@ -520,6 +627,21 @@ export function noOutcomes(): Record<string, Record<Outcome, number>> {
       { created: 0, updated: 0, unchanged: 0 },
     ]),
   );
+}
+
+export interface HeldFact {
+  /** The kind of fact that was held. */
+  kind: "relation" | "preference" | "decision";
+  /** Why its quote failed the check. */
+  reason: "quote_missing" | "quote_too_short" | "quote_not_found";
+  /** The quote the model gave, if any. */
+  quote: string | null;
+  /** The fact as extracted, with entities by name. */
+  fact: JsonObject;
+  /** The source the fact was extracted from. */
+  source_id: string | null;
+  /** The chunk the fact was extracted from. */
+  chunk_id: string | null;
 }
 
 export interface InsertResult {
@@ -539,6 +661,8 @@ export interface InsertResult {
   decisions: DecisionTrace[];
   /** What went wrong or was changed, with a code each. */
   warnings: InsertWarning[];
+  /** The extracted facts not written because their quote failed the check. */
+  held: HeldFact[];
   /** The entity merges entity resolution made. */
   merges: MergeRecord[];
   /** The engine that ran, by capability, such as extraction. */
@@ -549,9 +673,11 @@ export interface InsertResult {
   status: Outcome;
   /** Per record kind, how many records were created, updated, or unchanged. */
   outcomes: Record<string, Record<Outcome, number>>;
+  /** The input_tokens and output_tokens of the LLM calls, when the provider reported them. */
+  usage: Record<string, number> | null;
 }
 
-export type SyncStatus = "unchanged" | "added" | "updated" | "removed" | "failed";
+export type SyncStatus = "unchanged" | "added" | "updated" | "moved" | "removed" | "failed";
 
 export interface SyncedSource {
   source_id: string;
@@ -559,6 +685,7 @@ export interface SyncedSource {
   source_version: string | null;
   source_diff: SourceDiff | null;
   result: InsertResult | null;
+  moved_from: string | null;
 }
 
 export interface SyncResult {
@@ -610,6 +737,8 @@ export interface CodeFile {
 export interface CodeTotals {
   files: Record<string, number>;
   skipped: number;
+  skipped_by_reason: Record<string, number>;
+  calls: Record<string, number>;
   entities: number;
   relations: number;
   retired: number;
@@ -634,8 +763,10 @@ export interface UnmergeResult {
   decisions: DecisionTrace[];
 }
 
-export interface Page<T> {
+export interface Page<T> extends Iterable<T>, Pick<readonly T[], "length"> {
+  /** The records on this page. */
   items: T[];
+  /** The cursor of the next page; null on the last page. */
   next_cursor: string | null;
 }
 
@@ -657,12 +788,42 @@ export interface SourceEraseResult extends DeleteResult {
   evidence: number;
 }
 
+export interface EntityLabel {
+  /** The entity type. */
+  type: string;
+  /** The display name. */
+  name: string;
+}
+
+export interface RelationLabel {
+  /** The id of the entity the relation starts at. */
+  from_entity: string;
+  /** The relation type. */
+  type: string;
+  /** The id of the entity the relation ends at. */
+  to_entity: string;
+}
+
+export type PruneCriterion = "min_relevance" | "older_than" | "orphaned" | "retired_before" | "endpoint";
+
+export interface PrunedEntity extends EntityLabel {
+  /** The criteria the entity matched. */
+  matched: PruneCriterion[];
+}
+
+export interface PrunedRelation extends RelationLabel {
+  /** The criteria the relation matched; endpoint when it goes with a removed entity. */
+  matched: PruneCriterion[];
+}
+
 export interface DecayResult {
   dry_run: boolean;
   half_life_days: number;
   now: Date;
   entities: Record<string, number>;
   relations: Record<string, number>;
+  entity_details: Record<string, EntityLabel>;
+  relation_details: Record<string, RelationLabel>;
   updated_entities: number;
   updated_relations: number;
 }
@@ -679,6 +840,10 @@ export interface PruneResult {
   merge_ids: string[];
   /** Each relation that keeps its newest version with how many older versions retired_before removes. */
   retired_versions: Record<string, number>;
+  /** The name, type, and matched criteria of each entity removed. */
+  entity_details: Record<string, PrunedEntity>;
+  /** The endpoints, type, and matched criteria of each relation removed. */
+  relation_details: Record<string, PrunedRelation>;
   /** The delete counts; absent on a dry run. */
   deleted?: DeleteResult;
   note: string | null;
@@ -708,6 +873,7 @@ export interface MigrateAttributesResult {
   dry_run: boolean;
   entities: number;
   conflicts: string[];
+  warnings: InsertWarning[];
 }
 
 export interface RenameTypeResult {
@@ -730,6 +896,7 @@ export interface RetypeResult {
   relations: number;
   preferences: number;
   decisions: number;
+  new_ids: Record<string, string>;
   warnings: InsertWarning[];
 }
 
@@ -749,6 +916,45 @@ export interface CypherResult {
   warnings: string[];
 }
 
+export const PlanNode = z.strictObject({ var: z.string(), type: optString });
+export type PlanNode = z.input<typeof PlanNode>;
+
+export const PlanRelation = z.strictObject({
+  var: z.string(),
+  from_node: z.string(),
+  to_node: z.string(),
+  type: optString,
+});
+export type PlanRelation = z.input<typeof PlanRelation>;
+
+export const PlanFilter = z.strictObject({
+  field: z.string(),
+  op: z.enum(["eq", "ne", "lt", "lte", "gt", "gte", "in", "starts_with"]).default("eq"),
+  value: z.custom<string | string[]>((value) => value !== undefined, { error: "field required" }),
+});
+export type PlanFilter = z.input<typeof PlanFilter>;
+
+export const PlanOrder = z.strictObject({ field: z.string(), descending: z.boolean().default(false) });
+export type PlanOrder = z.input<typeof PlanOrder>;
+
+export const QueryPlan = z.strictObject({
+  nodes: z.array(PlanNode),
+  relations: z.array(PlanRelation).default([]),
+  where: z.array(PlanFilter).default([]),
+  select: z.array(z.string()),
+  order_by: z.array(PlanOrder).default([]),
+  limit: z.custom<number>().default(50),
+});
+export type QueryPlan = DeepReadonly<z.input<typeof QueryPlan>>;
+export type ParsedQueryPlan = z.output<typeof QueryPlan>;
+
+export interface QueryResult {
+  columns: string[];
+  rows: CypherRow[];
+  query: string;
+  params: Record<string, unknown>;
+}
+
 const EntityInputObject = z.strictObject({
   id: optString,
   type: entityText,
@@ -758,7 +964,11 @@ const EntityInputObject = z.strictObject({
   properties: props("entity property and external id"),
 });
 export const EntityInput = z.preprocess(
-  (value: Omit<z.input<typeof EntityInputObject>, "type"> & { type?: string }) => {
+  (
+    value:
+      | z.input<typeof EntityInputObject>
+      | (Omit<z.input<typeof EntityInputObject>, "id" | "type"> & { id: string; type?: string | undefined }),
+  ) => {
     if (isPlainObject(value) && value.type === undefined && typeof value.id === "string") {
       const id = canonicalEntityId(value.id);
       return { ...value, type: id.slice(0, id.indexOf(":")) };
@@ -785,6 +995,7 @@ export const EvidenceInput = z.strictObject({
     if (value !== null) requireUnit("evidence confidence", value, true);
     return value;
   }),
+  alignment: nullable(QuoteAlignment),
 });
 export type EvidenceInput = DeepReadonly<z.input<typeof EvidenceInput>>;
 export type ParsedEvidenceInput = z.output<typeof EvidenceInput>;
@@ -798,10 +1009,23 @@ export const CertificationInput = z
     }),
     at: optDate,
     until: optDate,
+    note: nullable(z.string()).transform((value) => {
+      if (value !== null && !pyStrip(value)) {
+        throw new ValidationError("certification note must be a non-empty string");
+      }
+      if (value !== null && hasControl(value, true)) {
+        throw new ValidationError("certification note cannot contain control or surrogate characters");
+      }
+      return value;
+    }),
   })
   .transform((value) => {
     if (value.at === null) throw new ValidationError("certification at must be a datetime or ISO 8601 text");
     if (value.at.getTime() > Date.now()) throw new ValidationError("certification at must not be in the future");
+    if (value.until !== null && value.until.getTime() > Date.now())
+      throw new ValidationError("certification until must not be in the future");
+    if (value.until !== null && epochMicros(value.until) < epochMicros(value.at))
+      throw new ValidationError("certification until must not be before at");
     return value as typeof value & { at: Date };
   });
 export type CertificationInput = DeepReadonly<z.input<typeof CertificationInput>>;
@@ -865,6 +1089,7 @@ export const Extraction = z.strictObject({
   preferences: z.array(PreferenceInput).default([]),
   decisions: z.array(DecisionTraceInput).default([]),
   extraction_fingerprint: nullable(z.string()),
+  exported_at: optDate,
 });
 export type Extraction = DeepReadonly<z.input<typeof Extraction>>;
 export type ParsedExtraction = z.output<typeof Extraction>;
@@ -949,10 +1174,10 @@ function requireProvider(config: { provider: string; base_url?: string | null })
   const provider = config.provider.toLowerCase();
   if (KNOWN_PROVIDERS.includes(provider) || config.base_url != null) return;
   const hint = didYouMean(suggestKey(provider, [...KNOWN_PROVIDERS].sort(comparePy), cpLen(provider) < 5 ? 1 : 2));
-  throw new ValidationError(`unknown LLM provider ${pyRepr(config.provider)}: use a supported provider${hint}`, {
-    code: "invalid_setting",
-    field: "provider",
-  });
+  throw new ValidationError(
+    `unknown LLM provider ${pyRepr(config.provider)}: use a supported provider, such as anthropic, gemini, ollama, or openai${hint}`,
+    { code: "invalid_setting", field: "provider" },
+  );
 }
 
 const MASK = "**********";
@@ -983,12 +1208,20 @@ export class SecretStr {
   }
 }
 
+const unwrapSecret = (v: string | SecretStr) => (v instanceof SecretStr ? v.getSecretValue() : v);
 const optSecret = nullable(
   z
-    .preprocess((v: string | SecretStr) => (v instanceof SecretStr ? v.getSecretValue() : v), z.string())
+    .preprocess(unwrapSecret, z.string())
     .refine((v) => v !== MASK, "the masked placeholder is not a key; pass the real key")
     .transform((v) => new SecretStr(v)),
 );
+const secretHeaders = z
+  .record(z.string(), z.preprocess(unwrapSecret, z.string()))
+  .refine(
+    (headers) => !Object.values(headers).includes(MASK),
+    "the masked placeholder is not a header value; pass the real value",
+  )
+  .transform((headers) => Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, new SecretStr(v)])));
 
 export const LLMConfig = z
   .strictObject({
@@ -1001,6 +1234,9 @@ export const LLMConfig = z
     timeout: z.number().positive().nullable().default(LLM_DEFAULTS.timeout),
     concurrency: z.number().int().min(1).default(LLM_DEFAULTS.concurrency),
     max_tokens: z.number().int().min(1).nullable().default(null),
+    requests_per_minute: z.number().int().min(1).nullable().default(null),
+    extra_headers: secretHeaders.nullable().default(null),
+    extra_body: z.record(z.string(), z.unknown()).nullable().default(null),
   })
   .superRefine((config) => {
     requireMatchingPrefix(config.provider, config.model, config.base_url);
@@ -1038,10 +1274,20 @@ export interface ParsedDocument {
   metadata: JsonObject;
 }
 
+export interface ScoreParts {
+  words: number | null;
+  substring: number | null;
+  phrase: number | null;
+  embedding: number | null;
+  rerank: number | null;
+}
+
 export interface RetrievalSeed {
   id: string;
   score: number;
+  matched: string[];
   entity: Entity | null;
+  parts?: ScoreParts;
 }
 
 export interface Subgraph {
@@ -1056,9 +1302,13 @@ export interface ContextEvidence {
   kind: "passage" | "relation" | "preference" | "decision" | "entity";
   id: string;
   text: string;
+  labels?: ContextLabel[];
   source_id: string | null;
   source_version: string | null;
   source_ids: string[];
+  metadata?: JsonObject | null;
+  start_offset?: number | null;
+  end_offset?: number | null;
 }
 
 export type CitationEvidence =
@@ -1069,7 +1319,7 @@ export type CitationEvidence =
 
 type CitationRecord = Pick<ContextEvidence, "n" | "text"> & Partial<Pick<ContextEvidence, "kind" | "id">>;
 
-export type ContextLabel = "certified" | "conflict" | "unsourced" | "via_hub" | "reversed";
+export type ContextLabel = "certified" | "conflict" | "unsourced" | "via_hub" | "reversed" | "superseded";
 
 export interface ContextRecord {
   kind: ContextEvidence["kind"];
@@ -1080,6 +1330,10 @@ export interface ContextRecord {
   source_id: string | null;
   source_version: string | null;
   source_ids: string[];
+  metadata?: JsonObject | null;
+  start_offset?: number | null;
+  end_offset?: number | null;
+  score?: number | null;
 }
 
 export interface ContextData {
@@ -1094,8 +1348,11 @@ export interface RelationConflict {
   relations: string[];
 }
 
+export type RetrievalReason = "empty_graph" | "no_terms" | "stored_later" | "no_seeds_matched" | "no_visible_context";
+export type SearchReason = "empty_graph" | "no_terms" | "no_matches";
+
 export interface RetrievalResult {
-  reason: string | null;
+  reason: RetrievalReason | null;
   query: string;
   strategy: string;
   seeds: RetrievalSeed[];
@@ -1108,12 +1365,19 @@ export interface RetrievalResult {
   conflicts: RelationConflict[];
   truncated?: boolean;
   similar?: string[];
+  /** Tokens in context, by the same count as budget_tokens. */
+  context_tokens: number;
+  /** Context records the budget left out. */
+  omitted_records: number;
+  /** True when max_nodes stopped the walk with more entities to reach. */
+  max_nodes_reached?: boolean;
 }
 
 export interface UnsupportedSentence {
   sentence: string;
   cited: number[];
   missing: string[];
+  closest: number | null;
 }
 
 export interface CitationReport {
@@ -1137,18 +1401,22 @@ export interface SearchHit {
   matched: string[];
   entity: Entity | null;
   passage: SearchPassage | null;
+  parts?: ScoreParts;
 }
 
 export interface SearchResult {
-  reason: string | null;
+  reason: SearchReason | null;
   query: string;
   hits: SearchHit[];
   tiers: Record<string, string>;
 }
 
 export interface EntityMatch {
+  /** The matched entity. */
   entity: Entity;
+  /** How well it matched, from 0 to 1. */
   score: number;
+  /** What the lookup matched. */
   matched: "name" | "alias" | "similarity" | "external_id";
 }
 
@@ -1173,6 +1441,7 @@ export interface ImpactedEntity {
 export interface ImpactResult {
   start: Entity;
   reached: ImpactedEntity[];
+  notices: CodeNotice[];
   truncated: boolean;
 }
 
@@ -1181,6 +1450,28 @@ export interface ChangeImpactResult {
   reached: ImpactedEntity[];
   deleted: string[];
   notices: CodeNotice[];
+  truncated: boolean;
+}
+
+export interface UnusedFunction {
+  entity: Entity;
+  unresolved_calls: number;
+}
+
+export interface UnusedResult {
+  unused: UnusedFunction[];
+  truncated: boolean;
+}
+
+export interface ReachedEndpoint {
+  endpoint: Entity;
+  handler: Entity;
+  distance: number;
+}
+
+export interface EndpointsResult {
+  start: Entity;
+  endpoints: ReachedEndpoint[];
   truncated: boolean;
 }
 
@@ -1200,9 +1491,43 @@ export interface PathResult {
 
 export interface TermCoverage {
   term: string;
-  status: "entity" | "type" | "definition" | "relation" | "property" | "passage" | "schema_only" | "missing";
+  status: "entity" | "type" | "definition" | "relation" | "property" | "passage" | "value" | "schema_only" | "missing";
   matches: string[];
   certified: boolean;
+  matched: "name" | "alias" | null;
+}
+
+export interface MatchedValue {
+  term: string;
+  entity_id: string;
+  property: string;
+  value: string;
+}
+
+export interface MissingInformation {
+  reason:
+    | "no_terms"
+    | "not_stored"
+    | "stored_later"
+    | "schema_only"
+    | "not_connected"
+    | "hub_only"
+    | "no_shared_passage"
+    | "empty_graph";
+  terms: string[];
+  suggestion: string | null;
+}
+
+export interface AmbiguousEntity {
+  id: string;
+  name: string;
+  type: string;
+}
+
+export interface TermAmbiguity {
+  term: string;
+  count: number;
+  entities: AmbiguousEntity[];
 }
 
 export interface AnswerabilityReport {
@@ -1211,7 +1536,11 @@ export interface AnswerabilityReport {
   terms: TermCoverage[];
   missing: string[];
   connected: boolean;
+  hops: number | null;
   hub_only: string[][];
+  matched_values: MatchedValue[];
+  missing_information: MissingInformation[];
+  ambiguities: TermAmbiguity[];
   /** Set when the check cannot rule out what embedding seeds would find. */
   note: string | null;
   truncated?: boolean;
@@ -1225,11 +1554,14 @@ export interface LintIssue {
     | "type_off_schema"
     | "missing_required_property"
     | "property_type_mismatch"
+    | "property_rule_violation"
+    | "undeclared_property"
     | "endpoint_type_violation"
     | "cardinality_violation"
     | "unresolved_placeholder"
     | "missing_trgm_index"
     | "similar_namespace";
+  severity: "error" | "warning" | "info";
   count: number;
   sample: string[];
 }
@@ -1240,8 +1572,10 @@ export interface Readiness {
   namespace: string;
   reachable: boolean;
   error: string | null;
+  error_code: string | null;
   has_schema: boolean;
-  counts: Partial<ReadinessCounts>;
+  tiers: Record<string, string>;
+  counts: ReadinessCounts | null;
   lint: LintIssue[];
 }
 
@@ -1259,6 +1593,12 @@ export interface NamespaceInfo {
   namespace: string;
   entities: number;
   relations: number;
+  relation_history: number;
+  preferences: number;
+  preference_history: number;
+  decisions: number;
+  sources: number;
+  passages: number;
 }
 
 export interface DropNamespaceResult {
@@ -1312,28 +1652,21 @@ function shapeOf(schema: z.core.$ZodType): Record<string, z.core.$ZodType> | nul
 }
 
 /**
- * Walk raw input against an object schema and report the first unknown key, depth first in declared order.
+ * Walk raw input against an object schema and collect every unknown key, depth first in declared order.
  *
  * @param schema (z.core.$ZodType): the schema the value should match.
  * @param value (unknown): the raw input.
- * @param label (string): what the input is, for the message.
  * @param path (string): the location of the value inside the input, such as "entities[0]".
- * @return (ValidationError | null): the error, or null when every key is known.
+ * @return ([string, string, string[]][]): the [path, key, accepted keys] of each unknown key.
  */
-function unknownKey(schema: z.core.$ZodType, value: unknown, label: string, path = ""): ValidationError | null {
+function unknownKeys(schema: z.core.$ZodType, value: unknown, path = ""): [string, string, string[]][] {
   const shape = shapeOf(unwrapSchema(schema));
-  if (shape === null || !isPlainObject(value)) return null;
+  if (shape === null || !isPlainObject(value)) return [];
   const keys = Object.keys(shape);
-  const unknown = Object.keys(value)
+  const found = Object.keys(value)
     .filter((k) => !keys.includes(k))
-    .sort(comparePy);
-  if (unknown.length) {
-    const where = path ? `${label}.${path}` : label;
-    return new ValidationError(`unknown key ${pyRepr(unknown[0])} in ${where}${keyHint(unknown[0]!, keys)}`, {
-      code: "unknown_key",
-      field: path ? `${path}.${unknown[0]}` : unknown[0]!,
-    });
-  }
+    .sort(comparePy)
+    .map((k): [string, string, string[]] => [path, k, keys]);
   for (const key of keys) {
     if (!Object.hasOwn(value, key)) continue;
     const field = unwrapSchema(shape[key]!);
@@ -1342,16 +1675,35 @@ function unknownKey(schema: z.core.$ZodType, value: unknown, label: string, path
     if (def.type === "array" && def.element) {
       const items = value[key];
       if (!Array.isArray(items)) continue;
-      for (const [i, item] of items.entries()) {
-        const found = unknownKey(def.element, item, label, `${at}[${i}]`);
-        if (found !== null) return found;
-      }
+      for (const [i, item] of items.entries())
+        for (const unknown of unknownKeys(def.element, item, `${at}[${i}]`)) found.push(unknown);
     } else {
-      const found = unknownKey(field, value[key], label, at);
-      if (found !== null) return found;
+      for (const unknown of unknownKeys(field, value[key], at)) found.push(unknown);
     }
   }
-  return null;
+  return found;
+}
+
+/**
+ * Report the unknown keys of raw input in one error at the first of them, listing up to eight more by path.
+ *
+ * @param schema (z.core.$ZodType): the schema the value should match.
+ * @param value (unknown): the raw input.
+ * @param label (string): what the input is, for the message.
+ * @return (ValidationError | null): the error, or null when every key is known.
+ */
+function unknownKey(schema: z.core.$ZodType, value: unknown, label: string): ValidationError | null {
+  const found = unknownKeys(schema, value);
+  if (!found.length) return null;
+  const [path, key, valid] = found[0]!;
+  const where = path ? `${label}.${path}` : label;
+  let message = `unknown key ${pyRepr(key)} in ${where}${keyHint(key, valid)}`;
+  const more = found.slice(1).map(([at, name]) => (at ? `${at}.${name}` : name));
+  if (more.length) {
+    const rest = more.length - LISTED_KEYS;
+    message += `; also unknown: ${more.slice(0, LISTED_KEYS).join(", ")}${rest > 0 ? ` and ${rest} more` : ""}`;
+  }
+  return new ValidationError(message, { code: "unknown_key", field: path ? `${path}.${key}` : key });
 }
 
 /**
@@ -1460,6 +1812,9 @@ function issueMessage(issue: z.core.$ZodIssue, value: unknown): string {
   for (const part of issue.path)
     at = isPlainObject(at) || Array.isArray(at) ? (at as Record<PropertyKey, unknown>)[part as string] : undefined;
   if (at === undefined && issue.path.length && issue.code !== "custom") return "field required";
+  if (!issue.path.length && issue.code === "invalid_type" && issue.expected === "object" && typeof at === "string") {
+    return "expected object, got a string; parse the JSON first";
+  }
   if (issue.code === "invalid_type") return `expected ${JSON_TYPES[issue.expected] ?? issue.expected}`;
   if (issue.code === "invalid_value") return `expected ${choices(issue.values)}`;
   if (
@@ -1484,6 +1839,19 @@ export function issueLine(issue: z.core.$ZodIssue, value: unknown): string {
   const path = errorPath(issue.path);
   const message = issueMessage(issue, value);
   return path ? `${path}: ${message}` : message;
+}
+
+/**
+ * The path of every Date inside a value, which a JSON value cannot hold.
+ *
+ * @param value (unknown): the value.
+ * @param path (PropertyKey[]): the value's own path.
+ * @return (PropertyKey[][]): the paths, in input order.
+ */
+function datePaths(value: unknown, path: PropertyKey[]): PropertyKey[][] {
+  if (value instanceof Date) return [path];
+  const entries = Array.isArray(value) ? [...value.entries()] : isPlainObject(value) ? Object.entries(value) : [];
+  return entries.flatMap(([key, item]) => datePaths(item, [...path, key]));
 }
 
 /**

@@ -1,15 +1,17 @@
 import type { Driver, Session, Transaction } from "neo4j-driver";
 
-import { errorMessage, maskUri, SelfGraphError, StoreError, TransientError } from "../errors.js";
+import { errorMessage, escapeControls, maskUri, SelfGraphError, StoreError, TransientError } from "../errors.js";
 import { contentHash } from "../ids.js";
 import { type CypherLimits, cypherTimeoutError, timeoutMs } from "../internal/cypherGuard.js";
+import { log } from "../internal/log.js";
 import { utf8 } from "../internal/py.js";
 import { sleep } from "../internal/time.js";
 import { L_EDGE_KEY, LABELS } from "../labels.js";
 import { type CypherResult, type JsonValue, SecretStr } from "../models.js";
 import type { GraphPrimitives, GraphStore } from "../protocols.js";
-import { requireArgStr } from "../validate.js";
+import { checkOptions, requireArgStr } from "../validate.js";
 import {
+  BOLT_KEYS,
   type BoltDriverConfig,
   type BoltStoreOptions,
   boltError,
@@ -21,7 +23,14 @@ import {
   syntaxDetail,
   toBoltParams,
 } from "./bolt.js";
-import { CypherPrimitives, checkReadTimeout, LOOKUP_INDEXES, READ_TIMEOUT, within } from "./cypherPrimitives.js";
+import {
+  CypherPrimitives,
+  checkReadTimeout,
+  LOOKUP_INDEXES,
+  MAX_WRITE_BYTES,
+  READ_TIMEOUT,
+  within,
+} from "./cypherPrimitives.js";
 
 const INIT_ATTEMPTS = 5;
 const INIT_BASE_DELAY_MS = 50;
@@ -36,6 +45,7 @@ const SYNTAX_MARKERS = ["syntaxerror", "parsing error"];
 const HYDRADB_HINT = "; if this is a HydraDB server use store 'hydradb'";
 const CONFLICT_MARKERS = ["constraintvalidationfailed", "unique constraint violation"];
 const OWN_KEY_MARKERS = ["(id, ns)", "(ns, id)"];
+const OUT_OF_MEMORY = "memorypooloutofmemory";
 
 /**
  * Report whether index DDL failed only because another client created the same index first.
@@ -72,7 +82,9 @@ export function cypherTransient(lowered: string): boolean {
   if (CONFLICT_MARKERS.some((k) => lowered.includes(k))) return ownKeyConflict(lowered);
   return (
     (lowered.includes("constraint") && lowered.includes("already exists")) ||
-    ["transient", "serializ", "conflicting transactions", "cannot get"].some((k) => lowered.includes(k))
+    ["transient", "serializ", "conflicting transactions", "cannot get", "entitynotfound"].some((k) =>
+      lowered.includes(k),
+    )
   );
 }
 
@@ -87,8 +99,40 @@ async function settle(closing: Promise<unknown>, stalled: boolean): Promise<void
   if (!stalled) await quiet;
 }
 
-const translateCypherError = (exc: unknown, uri: string, database: string | null): StoreError =>
-  queryError(exc, uri, database, "Cypher", cypherTransient);
+/**
+ * Map a Bolt error as queryError does, and a server out of transaction memory to write_too_large.
+ *
+ * @param exc (unknown): the driver error.
+ * @param uri (string): the Bolt URI, for connection errors.
+ * @param database (string | null): the database name, for a missing-database error.
+ * @param hasAuth (boolean): whether the store was given a login, for a rejected one.
+ * @return (StoreError): the library error to throw.
+ */
+function translateCypherError(exc: unknown, uri: string, database: string | null, hasAuth = true): StoreError {
+  if (errorCode(exc).toLowerCase().includes(OUT_OF_MEMORY)) {
+    return new StoreError(
+      `the server ran out of transaction memory: ${escapeControls(errorMessage(exc))}; split the write into smaller calls, read less in one query, or raise the server's transaction memory limit`,
+      { code: "write_too_large", cause: exc },
+    );
+  }
+  return queryError(exc, uri, database, "Cypher", cypherTransient, hasAuth);
+}
+
+/**
+ * The error for a refused constraint statement, wrong_engine when the server could not parse it.
+ *
+ * @param label (string): the label the constraint is on.
+ * @param exc (unknown): the driver error.
+ * @return (StoreError): the error to throw.
+ */
+function constraintError(label: string, exc: unknown): StoreError {
+  const lowered = `${errorCode(exc)} ${errorMessage(exc)}`.toLowerCase();
+  const hint = lowered.includes("syntax") || lowered.includes("parse error") ? HYDRADB_HINT : "";
+  return new StoreError(`failed creating constraint on ${label}: ${errorMessage(exc)}${hint}`, {
+    cause: exc,
+    code: hint ? "wrong_engine" : "query_failed",
+  });
+}
 
 /**
  * The labels carrying an (id, ns) uniqueness constraint, from Neo4j or Memgraph constraint listing rows.
@@ -109,13 +153,14 @@ export function uniqueLabels(rows: Record<string, unknown>[]): Set<string> {
 }
 
 export interface CypherStoreOptions extends BoltStoreOptions {
-  read_only?: boolean;
-  read_timeout?: number | null;
+  read_only?: boolean | undefined;
+  read_timeout?: number | null | undefined;
 }
 
 class CypherWriter extends CypherPrimitives {
   protected override readonly nodePageMaps = true;
   protected override readonly countedNodeDelete = true;
+  protected override readonly maxWriteBytes = MAX_WRITE_BYTES;
   private readonly keys = new Map<string, Set<string>>();
   constructor(
     private readonly tx: Transaction,
@@ -186,9 +231,11 @@ class CypherWriter extends CypherPrimitives {
 export class CypherStore extends CypherPrimitives implements GraphStore {
   protected override readonly nodePageMaps = true;
   protected override readonly countedNodeDelete = true;
+  protected override readonly maxWriteBytes = MAX_WRITE_BYTES;
   protected readonly driver: Driver;
   protected readonly uri: SecretStr;
   protected readonly database: string | null;
+  private readonly hasAuth: boolean;
   private readonly readOnly: boolean;
   private memgraph = false;
 
@@ -201,6 +248,7 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
   constructor(uri: string, options: CypherStoreOptions = {}) {
     super();
     requireArgStr(new.target.name, "uri", uri);
+    checkOptions(new.target.name, options, ["read_only", "read_timeout", ...BOLT_KEYS]);
     const { auth, database, read_only = false, read_timeout = READ_TIMEOUT, ...config } = options;
     this.readTimeout = checkReadTimeout(read_timeout);
     const withQuietNotifications: BoltDriverConfig = {
@@ -210,6 +258,7 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
     this.driver = hiddenDriver(this, uri, auth, withQuietNotifications);
     this.uri = new SecretStr(uri);
     this.database = database ?? null;
+    this.hasAuth = Boolean(auth);
     this.readOnly = read_only;
   }
 
@@ -249,11 +298,32 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
         throw cypherTimeoutError(timeout, exc);
       }
       throw await confirmLost(
-        translateCypherError(exc, this.uri.getSecretValue(), this.database),
+        translateCypherError(exc, this.uri.getSecretValue(), this.database, this.hasAuth),
         this.driver,
         this.uri.getSecretValue(),
         this.database,
       );
+    } finally {
+      await settle(session.close(), stalled);
+    }
+  }
+
+  /**
+   * The name and version the server reports, such as Neo4j/5.26.0.
+   *
+   * @return (Promise<string>): the server agent.
+   */
+  async _serverVersion(): Promise<string> {
+    const uri = this.uri.getSecretValue();
+    const session = this.session();
+    let stalled = false;
+    try {
+      const { summary } = await within(session.run("RETURN 1").then(), this.deadline(null), maskUri(uri), () => {
+        stalled = true;
+      });
+      return String(summary.server.agent);
+    } catch (exc) {
+      throw exc instanceof SelfGraphError ? exc : translateCypherError(exc, uri, this.database);
     } finally {
       await settle(session.close(), stalled);
     }
@@ -306,6 +376,7 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
         if (attempt < INIT_ATTEMPTS - 1) await sleep(INIT_BASE_DELAY_MS * 2 ** attempt);
       }
     }
+    log("skipping constraint setup: the store is busy with another client", "debug");
     return null;
   }
 
@@ -329,15 +400,13 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
           await session.run(query);
           break;
         } catch (exc) {
-          const err = translateCypherError(exc, this.uri.getSecretValue(), this.database);
+          const err = translateCypherError(exc, this.uri.getSecretValue(), this.database, this.hasAuth);
           if (err instanceof TransientError && attempt < INIT_ATTEMPTS - 1) {
             await sleep(INIT_BASE_DELAY_MS * 2 ** attempt);
             continue;
           }
           if (err instanceof TransientError || boltError(exc, this.uri.getSecretValue(), this.database)) throw err;
-          const lowered = `${errorCode(exc)} ${errorMessage(exc)}`.toLowerCase();
-          const hint = lowered.includes("syntax") || lowered.includes("parse error") ? HYDRADB_HINT : "";
-          throw new StoreError(`failed creating constraint on ${label}: ${errorMessage(exc)}${hint}`, { cause: exc });
+          throw constraintError(label, exc);
         } finally {
           await session.close().catch(() => undefined);
         }
@@ -463,12 +532,14 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
         await within(tx.commit(), this.deadline(), server, onStall);
       } catch (exc) {
         if (exc instanceof SelfGraphError) throw exc;
-        throw await confirmLost(
-          translateCypherError(exc, this.uri.getSecretValue(), this.database),
-          this.driver,
-          this.uri.getSecretValue(),
-          this.database,
-        );
+        const err = translateCypherError(exc, this.uri.getSecretValue(), this.database, this.hasAuth);
+        if (err instanceof TransientError && err.code === "connection_lost") {
+          throw new StoreError(
+            `${err.message}; it dropped during the commit, so the write may already be stored: read it back before running it again`,
+            { code: "connection_lost", cause: exc },
+          );
+        }
+        throw err;
       }
       return result;
     } finally {

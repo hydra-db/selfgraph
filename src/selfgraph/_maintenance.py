@@ -5,7 +5,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
 from functools import partial
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from . import _ops
 from . import ids as _ids
@@ -46,12 +46,28 @@ from .models import (
     RenameTypeResult,
     RetypeResult,
 )
+from .protocols import GraphPrimitives
 from .schema import Schema, _relation_index, canonical_entity_type, canonical_relation_type, schema_violations
 
 _MS = timedelta(milliseconds=1)
 _DAY_MS = 86_400_000
 _SCALE = 1_000_000
 _LINT_SAMPLE = 5
+_LINT_SEVERITY: dict[str, Literal["error", "warning", "info"]] = {
+    "orphan_entity": "info",
+    "unsupported_fact": "warning",
+    "stale_decision_step": "warning",
+    "type_off_schema": "warning",
+    "missing_required_property": "error",
+    "property_type_mismatch": "error",
+    "property_rule_violation": "error",
+    "undeclared_property": "error",
+    "endpoint_type_violation": "error",
+    "cardinality_violation": "error",
+    "unresolved_placeholder": "warning",
+    "missing_trgm_index": "info",
+    "similar_namespace": "warning",
+}
 
 
 def epoch_ms(dt: datetime) -> int:
@@ -103,11 +119,11 @@ def relevance_score(timestamps: Iterable[datetime | None], now: datetime, half_l
     return min(math.floor(recency * (1 + frequency) / 2 * _SCALE + 0.5) / _SCALE, 0.999999)
 
 
-def require_number(field: str, value: Any, *, positive: bool = False, upper: float | None = None) -> None:
+def require_number(field: str, value: object, *, positive: bool = False, upper: float | None = None) -> None:
     """Validate a value is a finite real number, optionally strictly positive or within [0, upper].
 
     @param field (str): the field name for the error message.
-    @param value (Any): the value to check.
+    @param value (object): the value to check.
     @param positive (bool): also require the value to be greater than zero.
     @param upper (float | None): also require the value to be between 0 and this, inclusive.
     @return (None): nothing; raises ValidationError otherwise.
@@ -120,20 +136,20 @@ def require_number(field: str, value: Any, *, positive: bool = False, upper: flo
         raise ValidationError(f"{field} must be between 0 and {upper}, got {number_text(value)}")
 
 
-async def scan_entities(runner: Any, ns: str) -> list[Entity]:
+async def scan_entities(runner: GraphPrimitives, ns: str) -> list[Entity]:
     """Read every entity in the namespace, in one store read when the store has iter_nodes.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @return (list[Entity]): the entities in id order.
     """
     return [decode_entity(row) async for rows in _ops.scan_nodes(runner, ns, L_ENTITY) for row in rows]
 
 
-async def scan_live_merges(runner: Any, ns: str) -> list[dict]:
+async def scan_live_merges(runner: GraphPrimitives, ns: str) -> list[dict]:
     """Read every merge record in the namespace that has not been reverted, a page at a time.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @return (list[dict]): the stored merge records, in id order.
     """
@@ -141,10 +157,10 @@ async def scan_live_merges(runner: Any, ns: str) -> list[dict]:
     return [row async for rows in pages for row in rows if row.get("reverted_at") is None]
 
 
-async def scan_relations(runner: Any, ns: str, at: _ops.AsOf | None = None) -> list[Relation]:
+async def scan_relations(runner: GraphPrimitives, ns: str, at: _ops.AsOf | None = None) -> list[Relation]:
     """Read the current version of every relation in the namespace, in one store read when the store has iter_edges.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param at (AsOf | None): read the versions valid at this time (see read_at) instead of the current ones.
     @return (list[Relation]): the current relations in id order.
@@ -161,10 +177,10 @@ async def scan_relations(runner: Any, ns: str, at: _ops.AsOf | None = None) -> l
     return _ops.with_scheduled([_ops._relation_of(edge) async for edges in pages for edge in edges], at, Relation)
 
 
-async def write_entity_relevance(runner: Any, ns: str, scores: dict[str, float], at: datetime) -> int:
+async def write_entity_relevance(runner: GraphPrimitives, ns: str, scores: dict[str, float], at: datetime) -> int:
     """Store relevance on entities in place, rereading each under its lock so a concurrent edit is kept.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param scores (dict[str, float]): the relevance per entity id.
     @param at (datetime): when the scores were computed.
@@ -187,14 +203,14 @@ async def write_entity_relevance(runner: Any, ns: str, scores: dict[str, float],
 
 
 async def write_relation_relevance(
-    runner: Any, ns: str, relations: list[Relation], scores: dict[str, float], at: datetime
+    runner: GraphPrimitives, ns: str, relations: list[Relation], scores: dict[str, float], at: datetime
 ) -> int:
     """Store relevance on the current version of relations in place, without a new version, in batched writes.
 
     Each current version is read again in a batch and rewritten with its revision, so a relation retired or deleted
     since the scan is skipped.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param relations (list[Relation]): the scanned relations to score.
     @param scores (dict[str, float]): the relevance per relation id.
@@ -222,10 +238,10 @@ class PruneBatch(NamedTuple):
     decision_steps: list[str]
 
 
-async def _current_touching(runner: Any, ns: str, eids: list[str]) -> dict[str, Relation]:
+async def _current_touching(runner: GraphPrimitives, ns: str, eids: list[str]) -> dict[str, Relation]:
     """Read the current relations that start or end at some entities.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param eids (list[str]): the entity ids.
     @return (dict[str, Relation]): the current relations by id.
@@ -238,10 +254,10 @@ async def _current_touching(runner: Any, ns: str, eids: list[str]) -> dict[str, 
     return found
 
 
-async def versions_touching(runner: Any, ns: str, eids: list[str]) -> list[Relation]:
+async def versions_touching(runner: GraphPrimitives, ns: str, eids: list[str]) -> list[Relation]:
     """Read every relation version, current or retired, that starts or ends at some entities.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param eids (list[str]): the entity ids.
     @return (list[Relation]): the relation versions.
@@ -254,15 +270,15 @@ async def versions_touching(runner: Any, ns: str, eids: list[str]) -> list[Relat
     ]
 
 
-async def scheduled_stance_entities(runner: Any, ns: str, at: datetime) -> set[str]:
+async def scheduled_stance_entities(runner: GraphPrimitives, ns: str, at: datetime) -> set[str]:
     """List the subject, value, and about entities of each preference version that takes effect or ends after a time.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param at (datetime): the time.
     @return (set[str]): the entity ids.
     """
-    scheduled = await _ops.scheduled_versions(runner, ns, at) or {}
+    scheduled = await _ops.scheduled_versions(runner, ns, at, relations=False) or {}
     stances = [p for group in scheduled.values() for p in group if isinstance(p, Preference) and _ops.pending(p, at)]
     return {eid for p in stances for eid in (p.subject_entity, p.value_entity, p.about_entity) if eid}
 
@@ -279,7 +295,7 @@ def taken_by(versions: list[Relation], doomed: Iterable[str]) -> set[str]:
 
 
 async def prune_entities(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     eids: list[str],
     still_matches: Callable[[Entity], bool],
@@ -287,24 +303,26 @@ async def prune_entities(
     caps: Mapping[str, _ops.RelationCap],
     orphaned: bool,
     holds: Callable[[Relation], bool],
+    at: datetime,
 ) -> PruneBatch:
     """Delete the entities a prune planned, after checking the plan again under their locks.
 
     Each entity is read again with the current relations that touch it, and those relations' source entities are locked
     too, so a concurrent certify or edit either lands before the check or waits for the delete. An entity that no longer
     matches, or that a certified relation (unless include_certified) or a current or retired relation version holds
-    keeps now connects, is kept. The relations listed are those with a current or retired version the deleted entities
-    took with them, including any created since the scan, and the merges listed are the live merge records they took
-    with them, including any made since the scan.
+    keeps now connects, or a scheduled preference version now names, is kept. The relations listed are those with a
+    current or retired version the deleted entities took with them, including any created since the scan, and the merges
+    listed are the live merge records they took with them, including any made since the scan.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param eids (list[str]): the planned entity ids.
     @param still_matches (Callable[[Entity], bool]): the prune criteria, applied to the entity as stored now.
     @param include_certified (bool): also delete entities a certified relation connects.
     @param caps (Mapping[str, RelationCap]): the schema's max_count limits, to settle endpoints after deletes.
-    @param orphaned (bool): also keep an entity that a current relation or an evidence record now references.
+    @param orphaned (bool): also keep an entity that something now references (see referenced_entities).
     @param holds (Callable[[Relation], bool]): whether a relation version, current or retired, keeps both its endpoints.
+    @param at (datetime): a preference version that takes effect or ends after this keeps the entities it names.
     @return (PruneBatch): the delete counts, the entities, relations, and live merge records deleted, and the
         certified relations kept.
     """
@@ -321,35 +339,62 @@ async def prune_entities(
     certified = [] if include_certified else [r for r in touching.values() if r.certified_at is not None]
     versions = await versions_touching(runner, ns, live)
     held = {eid for r in [*certified, *filter(holds, versions)] for eid in (r.from_entity, r.to_entity)}
+    held |= await scheduled_stance_entities(runner, ns, at)
     doomed = sorted(eid for eid in live if eid not in held)
     taken = sorted(taken_by(versions, doomed))
-    merges = {
-        row["id"]
-        for side in ("survivor_id", "absorbed_id")
-        for row in await _ops._nodes_where(runner, ns, L_MERGE, side, doomed)
-        if row.get("reverted_at") is None
-    }
+    merges = {row["id"] for row in await _live_merges_of(runner, ns, doomed)}
     counts = await _ops.delete_entities(runner, ns, doomed, caps, "prune")
     return PruneBatch(counts, doomed, taken, sorted(r.id for r in certified), sorted(merges), [])
 
 
-async def _unreferenced(runner: Any, ns: str, eids: list[str]) -> list[str]:
-    """Keep the entities that no current relation touches and no evidence record supports.
+async def _live_merges_of(runner: GraphPrimitives, ns: str, eids: list[str]) -> list[dict]:
+    """Read the merge records not reverted that some entities survived or were absorbed in.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param eids (list[str]): the entity ids.
+    @return (list[dict]): the stored merge records; one that names two of the entities is listed twice.
+    """
+    return [
+        row
+        for side in ("survivor_id", "absorbed_id")
+        for row in await _ops._nodes_where(runner, ns, L_MERGE, side, eids)
+        if row.get("reverted_at") is None
+    ]
+
+
+async def _unreferenced(runner: GraphPrimitives, ns: str, eids: list[str]) -> list[str]:
+    """Keep the entities that nothing referenced_entities counts references, reading only what touches them.
+
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param eids (list[str]): the entity ids.
     @return (list[str]): the ids still orphaned, in the given order.
     """
-    used = {eid for r in (await _current_touching(runner, ns, eids)).values() for eid in (r.from_entity, r.to_entity)}
+    if not eids:
+        return []
+    relations = list((await _current_touching(runner, ns, eids)).values())
+    profiles = [_ids.profile_id(eid) for eid in eids]
+    stances = [
+        *await _ops._edges_into(runner, ns, L_PROFILE, L_ENTITY, "from_in", profiles, current_only=True),
+        *await _ops._edges_into(runner, ns, L_PROFILE, L_ENTITY, "to_in", eids, current_only=True),
+        *await _ops._preferences_about(runner, ns, set(eids)),
+    ]
+    traces = {
+        *await _ops._traces_touching_entities(runner, ns, eids),
+        *await _ops._traces_naming_entities(runner, ns, eids),
+    }
+    merged = {m[side] for m in await _live_merges_of(runner, ns, eids) for side in ("survivor_id", "absorbed_id")}
+    preferences = [_ops._preference_of(edge) for edge in stances]
+    used = referenced(relations, preferences, await _ops.get_traces(runner, ns, sorted(traces)), merged)
     used.update(row["target_id"] for row in await _ops._nodes_where(runner, ns, L_EVIDENCE, "target_id", eids))
     return [eid for eid in eids if eid not in used]
 
 
-async def referenced_entities(runner: Any, ns: str, relations: list[Relation]) -> set[str]:
+async def referenced_entities(runner: GraphPrimitives, ns: str, relations: list[Relation]) -> set[str]:
     """Read which entities a current relation, current preference, decision, live merge record, or evidence references.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param relations (list[Relation]): every current relation.
     @return (set[str]): the referenced entity ids; every other entity is orphaned.
@@ -417,10 +462,10 @@ def plan_history(
     return whole, certified, keep
 
 
-async def stepped_relations(runner: Any, ns: str, rids: list[str]) -> set[str]:
+async def stepped_relations(runner: GraphPrimitives, ns: str, rids: list[str]) -> set[str]:
     """Find which of some relations a decision uses as a step, so a prune keeps them and deletes no decision.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param rids (list[str]): relation ids.
     @return (set[str]): the ids among them that some decision step points at.
@@ -428,10 +473,10 @@ async def stepped_relations(runner: Any, ns: str, rids: list[str]) -> set[str]:
     return {step["relation_id"] for step in await _ops._nodes_where(runner, ns, L_STEP, "relation_id", rids)}
 
 
-async def scan_history(runner: Any, ns: str) -> dict[str, list[dict]]:
+async def scan_history(runner: GraphPrimitives, ns: str) -> dict[str, list[dict]]:
     """Read every version of every relation in the namespace, a page at a time.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @return (dict[str, list[dict]]): the versions of each relation, by id in id order.
     """
@@ -444,7 +489,7 @@ async def scan_history(runner: Any, ns: str) -> dict[str, list[dict]]:
 
 
 async def compact_history(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     rids: list[str],
     before: datetime,
@@ -457,7 +502,7 @@ async def compact_history(
     relation loses only the versions it drops, so a run cut off part way never touches a version it keeps, and running
     it again finishes the rest.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param rids (list[str]): the planned relation ids.
     @param before (datetime): the cutoff.
@@ -483,7 +528,7 @@ async def compact_history(
 
 
 async def prune_relations(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     rids: list[str],
     still_matches: Callable[[Relation], bool],
@@ -495,7 +540,7 @@ async def prune_relations(
     A relation that is gone, no longer current, no longer matches, is now certified (unless include_certified), or
     that a decision now uses as a step is kept.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param rids (list[str]): the planned relation ids.
     @param still_matches (Callable[[Relation], bool]): the prune criteria, applied to the relation as stored now.
@@ -555,7 +600,7 @@ def fold_properties(survivor: Relation, duplicates: list[Relation]) -> tuple[dic
 
 
 async def merge_relations(
-    runner: Any, ns: str, survivor: str, duplicates: list[str], ends: tuple[str, str, str]
+    runner: GraphPrimitives, ns: str, survivor: str, duplicates: list[str], ends: tuple[str, str, str]
 ) -> tuple[dict[str, int], bool, DedupeGroup | None]:
     """Fold duplicate parallel relations into a survivor: merge properties, event time, and evidence, then delete.
 
@@ -566,7 +611,7 @@ async def merge_relations(
     The group is read again under its source entity's lock, and left alone when any of it is now certified. Only
     relations that still have the planned endpoints and type are folded, and none when the survivor lost them.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param survivor (str): the relation id that is kept.
     @param duplicates (list[str]): the relation ids folded into it.
@@ -653,10 +698,10 @@ def evidence_at(row: dict[str, Any], target: str) -> tuple[str, dict[str, Any]]:
     return evid, {**row, "id": evid, "target_id": target}
 
 
-async def _move_evidence(runner: Any, ns: str, moved: Mapping[str, str]) -> None:
+async def _move_evidence(runner: GraphPrimitives, ns: str, moved: Mapping[str, str]) -> None:
     """Move the evidence of any targets that changed id onto their new ids, rederiving each evidence id.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param moved (Mapping[str, str]): each old target id to its new id.
     @return (None): nothing.
@@ -705,7 +750,7 @@ def _moved_rows(
 
 
 async def move_relations(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     edges: list[dict],
     ends: Mapping[str, str],
@@ -717,7 +762,7 @@ async def move_relations(
     The old versions stay for the caller to delete once everything that names them has moved, so a move cut off part
     way leaves them for the next run to move again.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param edges (list[dict]): every version of the relations that move.
     @param ends (Mapping[str, str]): each entity id that changes to its new id.
@@ -735,7 +780,7 @@ async def move_relations(
     return moved
 
 
-async def rename_entity_type(runner: Any, ns: str, old: str, new: str, apply: bool) -> RenameTypeResult:
+async def rename_entity_type(runner: GraphPrimitives, ns: str, old: str, new: str, apply: bool) -> RenameTypeResult:
     """Give every entity of one type a new type and id, and move everything that references it to the new id.
 
     An entity keeps the name part of its id under the new type's prefix. Its relations keep every version, and a
@@ -743,7 +788,7 @@ async def rename_entity_type(runner: Any, ns: str, old: str, new: str, apply: bo
     survivor and rewrites of merge records follow. Nothing is written when a new id is already stored by another
     entity.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param old (str): the type to rename, ignoring letter case.
     @param new (str): the new type, already validated.
@@ -752,20 +797,26 @@ async def rename_entity_type(runner: Any, ns: str, old: str, new: str, apply: bo
     """
     key = _ops.entity_type_key(old)
     entities = [e for e in await scan_entities(runner, ns) if _ops.entity_type_key(e.type) == key]
-    return await _retype(runner, ns, entities, _ops._clean_text(old), new, apply)
+    return (await _retype(runner, ns, entities, _ops._clean_text(old), new, apply))[0]
 
 
 async def retype_entity(
-    runner: Any, ns: str, eid: str, new: str, schema_check: _ops.SchemaCheck | None = None
+    runner: GraphPrimitives,
+    ns: str,
+    eid: str,
+    new: str,
+    schema_check: _ops.SchemaCheck | None = None,
+    apply: bool = True,
 ) -> RetypeResult:
     """Give one entity a new type and id, and move everything that references it to the new id, as a rename does.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param eid (str): the entity id.
     @param new (str): the new type, already validated.
     @param schema_check (SchemaCheck | None): checks the entity under its new type against the schema before the write.
-    @return (RetypeResult): the entity under its new id, its old id and type, and what moved.
+    @param apply (bool): write the change; False only plans it, and raises the ConflictError the write would.
+    @return (RetypeResult): the entity under its new id, its old id and type, what moved, and each moved id's new id.
     """
     eid = _ids.canonical_entity_id(eid)
     entity = await _ops.get_entity(runner, ns, eid)
@@ -775,11 +826,14 @@ async def retype_entity(
     if schema_check is not None:
         subject = EntityInput.model_construct(id=nid, type=new, name=entity.name, properties=entity.properties)
         await schema_check(runner, Extraction(entities=[subject]))
-    moved = await _retype(runner, ns, [entity], entity.type, new, True)
+    moved, new_ids = await _retype(runner, ns, [entity], entity.type, new, apply)
+    if moved.conflicts:
+        raise ConflictError("Entity", moved.conflicts[0])
     result = RetypeResult(
-        entity=await _ops.get_entity(runner, ns, nid),
+        entity=await _ops.get_entity(runner, ns, nid) if apply else entity.model_copy(update={"id": nid, "type": new}),
         old_id=eid,
         old_type=entity.type,
+        new_ids=new_ids,
         **moved.model_dump(include={"relations", "preferences", "decisions"}),
     )
     changed = (result.entity.id, result.entity.type) != (eid, entity.type)
@@ -787,20 +841,23 @@ async def retype_entity(
     return result
 
 
-async def _retype(runner: Any, ns: str, entities: list[Entity], old: str, new: str, apply: bool) -> RenameTypeResult:
+async def _retype(
+    runner: GraphPrimitives, ns: str, entities: list[Entity], old: str, new: str, apply: bool
+) -> tuple[RenameTypeResult, dict[str, str]]:
     """Give some entities a new type and id, and move everything that references them to the new ids.
 
     Each old entity is first marked with its new id, everything is written at its new id before the old one is deleted,
     and the old entities go last, so a run cut off part way leaves them for the next run to finish; the new id of a
-    marked entity is that unfinished run, not a conflict.
+    marked entity is that unfinished run, not a conflict. Another unfinished move of one of them is refused.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param entities (list[Entity]): the entities that change type.
     @param old (str): the type reported as renamed.
     @param new (str): the new type, already validated.
     @param apply (bool): write the change; False only plans it.
-    @return (RenameTypeResult): what moves, and the new ids already stored; raises ConflictError on apply when any is.
+    @return (tuple[RenameTypeResult, dict[str, str]]): what moves, and the new ids already stored, with each moved
+        relation, preference, and decision id to its new id; raises ConflictError on apply when a new id is stored.
     """
     await _ops._lock_nodes(runner, ns, L_ENTITY, [e.id for e in entities] if apply else [])
     renamed = {e.id: f"{_ids.slug(new)}:{e.id.split(':', 1)[1]}" for e in entities}
@@ -809,7 +866,7 @@ async def _retype(runner: Any, ns: str, entities: list[Entity], old: str, new: s
     moved = {eid: nid for eid, nid in renamed.items() if eid != nid}
     eids = list(moved)
 
-    def swap(eid: Any) -> Any:
+    def swap(eid: str) -> str:
         return moved.get(eid, eid)
 
     edges = [
@@ -834,8 +891,18 @@ async def _retype(runner: Any, ns: str, entities: list[Entity], old: str, new: s
             for e in await _ops._edges_into(runner, ns, L_TRACE, L_ENTITY, "to_in", eids, type=R_CONSIDERED)
         ),
     }
+    pids = {e["props"]["id"]: _preference_id_after(e, swap) for e in prefs}
+    dids = _decision_ids(await _ops.get_traces(runner, ns, sorted(tids)), swap)
+    new_ids = dict(sorted({**rids, **pids, **dids}.items()))
     stored = await _ops._nodes_by_id(runner, ns, L_ENTITY, [e.id for e in entities])
+    await _ops.require_finished(runner, ns, stored, {eid: ("retype_to", nid) for eid, nid in moved.items()})
     taken = await _ops._nodes_by_id(runner, ns, L_ENTITY, list(moved.values()))
+
+    def own(eid: str, found: dict) -> bool:
+        return stored[eid].get("retype_to") == found["id"] and stored[eid].get("move_id") == found.get("moved_in")
+
+    begun = {eid: _ops.begin_move(stored[eid], "retype_to", nid) for eid, nid in moved.items()}
+    gone = {eid: _ops.move_marks(stored[eid]) for eid in moved}
     result = RenameTypeResult(
         dry_run=not apply,
         old=old,
@@ -844,10 +911,10 @@ async def _retype(runner: Any, ns: str, entities: list[Entity], old: str, new: s
         relations=len(rids),
         preferences=len({e["props"]["id"] for e in prefs}),
         decisions=len(tids),
-        conflicts=sorted(nid for eid, nid in moved.items() if nid in taken and stored[eid].get("retype_to") != nid),
+        conflicts=sorted(nid for eid, nid in moved.items() if nid in taken and not own(eid, taken[nid])),
     )
     if not apply:
-        return result
+        return result, new_ids
     if result.conflicts:
         raise ConflictError("Entity", result.conflicts[0])
     for e in entities:
@@ -859,27 +926,21 @@ async def _retype(runner: Any, ns: str, entities: list[Entity], old: str, new: s
             encode_entity_props(
                 ns=ns, **{**e.model_dump(exclude={"warnings", "outcome"}), "id": swap(e.id), "type": new}
             )
-            | _ops.property_history(stored.get(e.id)),
+            | {k: v for k, v in _ops.property_history(stored[e.id]).items() if k not in gone.get(e.id, ())}
+            | ({"moved_in": begun[e.id]["move_id"]} if e.id in begun else {}),
         )
         for e in entities
     ]
     await _ops._precheck_nodes(runner, ns, L_ENTITY, rows)
-    await runner.upsert_nodes(ns, L_ENTITY, [(eid, {**stored[eid], "retype_to": nid}) for eid, nid in moved.items()])
+    await runner.upsert_nodes(ns, L_ENTITY, list(begun.items()))
     await runner.upsert_nodes(ns, L_ENTITY, rows, extra_label=new)
     rids = await move_relations(runner, ns, edges, moved)
     await _move_evidence(runner, ns, moved)
     for row in (await _ops._nodes_by_id(runner, ns, L_PROFILE, profiles)).values():
         await _ops._ensure_profile(runner, ns, swap(row["subject_entity"]), from_iso(row["created_at"]))
-    pids, rows = {}, []
+    rows = []
     for e in prefs:
-        p, stance, subject, value = (
-            e["props"],
-            preference_stance_of(e["type"]),
-            swap(e["props"]["subject_entity"]),
-            swap(e["to_id"]),
-        )
-        derived = p["id"] == _ids.preference_id(p["subject_entity"], stance, p["key"], e["to_id"])
-        pids[p["id"]] = _ids.preference_id(subject, stance, p["key"], value) if derived else p["id"]
+        p, subject, value = e["props"], swap(e["props"]["subject_entity"]), swap(e["to_id"])
         props = {**p, "id": pids[p["id"]], "subject_entity": subject, "about_entity": swap(p.get("about_entity"))}
         rows.append((e["type"], _ids.profile_id(subject), value, props))
     for *_, props in rows:
@@ -904,25 +965,52 @@ async def _retype(runner: Any, ns: str, entities: list[Entity], old: str, new: s
     await _move_traces(runner, ns, await _ops._traces_touching_entities(runner, ns, eids), swap, rids)
     await runner.delete_nodes(ns, L_PROFILE, profiles)
     await _ops.delete_entity_nodes(runner, ns, eids)
-    return result
+    return result, new_ids
+
+
+def _preference_id_after(edge: dict, swap: Callable[[Any], Any]) -> str:
+    """The id a preference takes when its entities move: derived again when it was derived, else kept.
+
+    @param edge (dict): the preference edge.
+    @param swap (Callable[[Any], Any]): each entity id to its new id.
+    @return (str): its new id.
+    """
+    p, stance = edge["props"], preference_stance_of(edge["type"])
+    if p["id"] != _ids.preference_id(p["subject_entity"], stance, p["key"], edge["to_id"]):
+        return p["id"]
+    return _ids.preference_id(swap(p["subject_entity"]), stance, p["key"], swap(edge["to_id"]))
+
+
+def _decision_ids(traces: Iterable[DecisionTrace], swap: Callable[[Any], Any]) -> dict[str, str]:
+    """The id each decision takes when its actor moves: derived again when it was derived, else kept.
+
+    @param traces (Iterable[DecisionTrace]): the decisions.
+    @param swap (Callable[[Any], Any]): each entity id to its new id.
+    @return (dict[str, str]): each decision id to its new id.
+    """
+    return {
+        d.id: _ids.decision_id(swap(d.actor_entity), d.title)
+        if d.id == _ids.decision_id(d.actor_entity, d.title)
+        else d.id
+        for d in traces
+    }
 
 
 async def _move_traces(
-    runner: Any, ns: str, tids: Iterable[str], swap: Callable[[Any], Any], rids: Mapping[str, str]
+    runner: GraphPrimitives, ns: str, tids: Iterable[str], swap: Callable[[Any], Any], rids: Mapping[str, str]
 ) -> dict[str, str]:
     """Write some decisions at their new ids with their references moved, rereading each step's relation ends.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param tids (Iterable[str]): the decision ids.
     @param swap (Callable[[Any], Any]): each entity id to its new id.
     @param rids (Mapping[str, str]): each moved relation id to its new id.
     @return (dict[str, str]): each decision id to its new id.
     """
-    dids = {}
-    for d in await _ops.get_traces(runner, ns, sorted(tids)):
-        derived = d.id == _ids.decision_id(d.actor_entity, d.title)
-        dids[d.id] = _ids.decision_id(swap(d.actor_entity), d.title) if derived else d.id
+    traces = await _ops.get_traces(runner, ns, sorted(tids))
+    dids = _decision_ids(traces, swap)
+    for d in traces:
         await _ops.upsert_trace(
             runner,
             ns,
@@ -933,6 +1021,7 @@ async def _move_traces(
             alternative_entities=[swap(a) for a in d.alternative_entities],
             created_at=d.created_at,
             updated_at=d.updated_at,
+            status_history=d.status_history,
             **d.model_dump(include={"title", "summary", "rationale", "status", "event_time"}),
         )
     return dids
@@ -961,11 +1050,11 @@ def _moved_rewrite(rw: dict, ents: Mapping[str, str], ids: Mapping[str, Mapping[
 
 
 async def _move_merge_rewrites(
-    runner: Any, ns: str, ents: Mapping[str, str], ids: Mapping[str, Mapping[str, str]]
+    runner: GraphPrimitives, ns: str, ents: Mapping[str, str], ids: Mapping[str, Mapping[str, str]]
 ) -> None:
     """Point the rewrites of every live merge at the new ids of what a retype moved, so an unmerge undoes them there.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param ents (Mapping[str, str]): each entity id that changes to its new id.
     @param ids (Mapping[str, Mapping[str, str]]): each moved relation, preference, and decision id by kind.
@@ -986,14 +1075,14 @@ async def _move_merge_rewrites(
         await runner.upsert_nodes(ns, L_MERGE_ENTRY, rows)
 
 
-async def rename_relation_type(runner: Any, ns: str, old: str, new: str, apply: bool) -> RenameTypeResult:
+async def rename_relation_type(runner: GraphPrimitives, ns: str, old: str, new: str, apply: bool) -> RenameTypeResult:
     """Give every relation of one type, with every version, a new type, deriving its id again when it was derived.
 
     Evidence, decision steps, and the relations each one retired follow the new ids before the old versions are
     deleted, so a run cut off part way leaves them for the next run to finish. Nothing is written when a new id is
     already stored by another relation.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param old (str): the relation type to rename, in any spelling normalize_rel_type accepts.
     @param new (str): the new relation type, already normalized and validated.
@@ -1026,12 +1115,14 @@ async def rename_relation_type(runner: Any, ns: str, old: str, new: str, apply: 
     return result
 
 
-async def _taken_relations(runner: Any, ns: str, rows: list[tuple[str, str, str, dict]], ids: set[str]) -> list[str]:
+async def _taken_relations(
+    runner: GraphPrimitives, ns: str, rows: list[tuple[str, str, str, dict]], ids: set[str]
+) -> list[str]:
     """The ids among some new relation ids that hold a stored version other than the rows a move writes there.
 
     A version a move already wrote is the move's own unfinished run, not a conflict.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param rows (list[tuple[str, str, str, dict]]): the rows the move writes, as create_edges takes them.
     @param ids (set[str]): the new ids to check.
@@ -1081,10 +1172,10 @@ def lint(
     survivor is kept off it, since deleting it would delete the merge and lose its unmerge. unsupported_fact: a current
     relation with no evidence record. stale_decision_step: a decision with a step whose relation is no longer
     current. type_off_schema: with a schema, an entity other than a placeholder, or a relation, whose type it does not
-    declare. missing_required_property, property_type_mismatch, endpoint_type_violation, and cardinality_violation:
-    with a schema, a stored entity or current relation that the insert warning of that code would name, counting
-    current relations against max_count only. unresolved_placeholder: a placeholder entity that no insert has filled in
-    yet.
+    declare. missing_required_property, property_type_mismatch, property_rule_violation, undeclared_property,
+    endpoint_type_violation, and cardinality_violation: with a schema, a stored entity or current relation that the
+    insert warning of that code would name, counting current relations against max_count only. unresolved_placeholder:
+    a placeholder entity that no insert has filled in yet.
 
     @param entities (list[Entity]): every entity.
     @param relations (list[Relation]): every current relation.
@@ -1116,29 +1207,44 @@ def lint(
 
 
 def _issues(found: Mapping[str, list[str]]) -> list[LintIssue]:
-    """Turn each lint code's findings into an issue with their count and the first five in order, skipping empty ones.
+    """Turn each lint code's findings into an issue with its severity, their count and the first five in order.
 
     @param found (Mapping[str, list[str]]): each lint code with what it found.
-    @return (list[LintIssue]): the issues, in code order.
+    @return (list[LintIssue]): the issues, in code order, empty ones skipped.
     """
     return [
-        LintIssue(code=code, count=len(ids), sample=sorted(ids)[:_LINT_SAMPLE]) for code, ids in found.items() if ids
+        LintIssue(code=code, severity=_LINT_SEVERITY[code], count=len(ids), sample=sorted(ids)[:_LINT_SAMPLE])
+        for code, ids in found.items()
+        if ids
     ]
 
 
-def _by_type(items: Iterable[Entity | Relation]) -> dict[str, int]:
+def _by_type(types: Iterable[str]) -> dict[str, int]:
     """Count items by type, keys sorted.
 
-    @param items (Iterable[Entity | Relation]): the entities or relations.
+    @param types (Iterable[str]): the type of each entity or relation.
     @return (dict[str, int]): each type with its count, in type order.
     """
-    return dict(sorted(Counter(item.type for item in items).items()))
+    return dict(sorted(Counter(types).items()))
 
 
-async def inspect(runner: Any, ns: str, schema: Schema | None) -> tuple[dict[str, Any], list[LintIssue]]:
+def _entity_types(entities: list[Entity]) -> list[str]:
+    """The type of each entity, a placeholder's spelled as a stored entity of the same type, ignoring case, spells it.
+
+    @param entities (list[Entity]): the entities.
+    @return (list[str]): their types, in order.
+    """
+    spelled: dict[str, str] = {}
+    for e in entities:
+        if not e.placeholder:
+            spelled.setdefault(_ops.entity_type_key(e.type), e.type)
+    return [spelled.get(_ops.entity_type_key(e.type), e.type) if e.placeholder else e.type for e in entities]
+
+
+async def inspect(runner: GraphPrimitives, ns: str, schema: Schema | None) -> tuple[dict[str, Any], list[LintIssue]]:
     """Count what a namespace holds and lint it, reading every item a page at a time.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param schema (Schema | None): the schema to check types against, or None.
     @return (tuple[dict[str, Any], list[LintIssue]]): the counts of entities, current relations, current
@@ -1167,18 +1273,18 @@ async def inspect(runner: Any, ns: str, schema: Schema | None) -> tuple[dict[str
         "preferences": len(preferences),
         "decisions": len(in_effect),
         "sources": sum(row["source_id"] in live for row in sources),
-        "entity_types": _by_type(entities),
-        "relation_types": _by_type(relations),
+        "entity_types": _by_type(_entity_types(entities)),
+        "relation_types": _by_type(r.type for r in relations),
     }
     supported = {row["target_id"] for row in evidence}
     merged = {m[side] for m in await scan_live_merges(runner, ns) for side in ("survivor_id", "absorbed_id")}
     return counts, lint(entities, relations, preferences, decisions, supported, schema, merged)
 
 
-async def index_lint(runner: Any) -> list[LintIssue]:
+async def index_lint(runner: GraphPrimitives) -> list[LintIssue]:
     """Lint a store's name lookups: display columns that have no pg_trgm index, for a store that reports them.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @return (list[LintIssue]): a missing_trgm_index issue whose sample holds the CREATE INDEX statements, or none.
     """
     missing = getattr(runner, "missing_name_indexes", None)
@@ -1186,10 +1292,10 @@ async def index_lint(runner: Any) -> list[LintIssue]:
     return _issues({"missing_trgm_index": statements})
 
 
-async def namespace_lint(runner: Any, ns: str) -> list[LintIssue]:
+async def namespace_lint(runner: GraphPrimitives, ns: str) -> list[LintIssue]:
     """Lint an empty namespace: the namespaces holding data whose names differ from it only by case or separators.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): the namespace.
     @return (list[LintIssue]): a similar_namespace issue whose sample holds their names, or none.
     """
@@ -1197,28 +1303,28 @@ async def namespace_lint(runner: Any, ns: str) -> list[LintIssue]:
 
 
 async def migrate_attributes(
-    runner: Any,
+    runner: GraphPrimitives,
     ns: str,
     type: str,
     action: str,
     from_key: str | None,
     to_key: str | None,
     key: str | None,
-    value: Any,
+    value: object,
     apply: bool,
     canonical: Callable[[str], str] | None = None,
     schema_check: _ops.SchemaCheck | None = None,
 ) -> MigrateAttributesResult:
     """Rename, drop, or default one property key on every entity of a type, checking the result against the schema.
 
-    @param runner (Any): graph runner.
+    @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param type (str): the type key to match, as entity_type_key gives it.
     @param action (str): "rename", "drop", or "default".
     @param from_key (str | None): the key rename moves.
     @param to_key (str | None): the key rename moves it to.
     @param key (str | None): the key drop removes or default sets.
-    @param value (Any): the value default sets.
+    @param value (object): the value default sets.
     @param apply (bool): write the change; False only plans it.
     @param canonical (Callable[[str], str] | None): maps a stored type to its schema type name, as entities.list does.
     @param schema_check (SchemaCheck | None): checks the changed entities against the schema, counting only new
@@ -1277,7 +1383,12 @@ async def migrate_attributes(
     if not apply:
         return result
     if result.conflicts:
-        raise ConflictError("Entity", result.conflicts[0])
+        taken = result.conflicts[0]
+        raise ConflictError(
+            "Entity",
+            taken,
+            f"cannot rename property {from_key!r} to {to_key!r}: entity {taken!r} already has {to_key!r}",
+        )
     await _ops._precheck_nodes(runner, ns, L_ENTITY, [(eid, encoded) for eid, _, _, encoded, _ in planned])
     for eid, updates, removes, encoded, etype in planned:
         await _ops.preserve_entity_writes(runner, ns, [(eid, {"properties": updates, "remove_properties": removes})])

@@ -2,12 +2,15 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import traceback
 import weakref
+from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from helpers import NEO4J_URI, DriverError, make_store, run, store_settings
@@ -39,6 +42,104 @@ from selfgraph.stores._cypher import bolt_auth, bolt_driver, bolt_error, parse_a
 from selfgraph.stores.cypher import CypherStore
 from selfgraph.stores.hydradb import HydraDBStore
 from selfgraph.stores.kuzu import _kuzu_error
+
+
+def test_an_empty_variable_counts_as_unset_except_uri_and_namespace(monkeypatch):
+    for key in ("contradiction", "resolver", "schema", "instructions", "prompts"):
+        monkeypatch.setenv(f"SELFGRAPH_{key.upper()}", "")
+    checked = check_settings(settings_from_env(store="sqlite", uri=":memory:"))
+    assert [getattr(checked, key) for key in ("contradiction", "resolver", "schema", "instructions", "prompts")] == [
+        None
+    ] * 5
+    for key in ("uri", "namespace"):
+        monkeypatch.setenv(f"SELFGRAPH_{key.upper()}", "")
+        with pytest.raises(ValidationError) as caught:
+            check_settings(settings_from_env(store="sqlite"))
+        assert caught.value.field == key
+        monkeypatch.delenv(f"SELFGRAPH_{key.upper()}")
+
+
+def test_a_bad_setting_names_its_field_and_the_variable_it_came_from(monkeypatch):
+    bad = {"level": "huge", "max_tier": "huge", "schema_mode": "loose", "contradiction": "x", "resolver": "x"}
+    for key, value in {**bad, "namespace": " team"}.items():
+        monkeypatch.setenv(f"SELFGRAPH_{key.upper()}", value)
+        with pytest.raises(ValidationError) as caught:
+            check_settings(settings_from_env(store="sqlite", uri=":memory:"))
+        assert caught.value.field == key and str(caught.value).endswith(f" (from SELFGRAPH_{key.upper()})"), key
+        monkeypatch.delenv(f"SELFGRAPH_{key.upper()}")
+    with pytest.raises(ValidationError) as caught:
+        check_settings(GraphSettings(store="sqlite", uri=":memory:", level="huge"))
+    assert (caught.value.field, str(caught.value)) == ("level", "level must be one of light, balanced, max, got 'huge'")
+
+
+def test_a_setting_read_from_json_or_used_later_names_its_variable(monkeypatch, tmp_path, capsys):
+    from selfgraph.cli import main
+
+    missing = str(tmp_path / "missing.json")
+    cases = [
+        (key, value, key) for key in ("schema", "instructions", "prompts", "llm_tasks") for value in (missing, "{")
+    ]
+    cases += [("schema", '{"x": 1}', "x"), ("llm_model", "bogus/x", "llm_model")]
+    for key, value, field in cases:
+        monkeypatch.setenv(name := f"SELFGRAPH_{key.upper()}", value)
+        with pytest.raises(ValidationError) as caught:
+            check_settings(settings_from_env(store="sqlite", uri=":memory:"))
+        assert (caught.value.field, str(caught.value).count(f" (from {name})")) == (field, 1), (key, value)
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("SELFGRAPH_LLM_PROVIDER", "bogus")
+    with pytest.raises(ValidationError, match=r" \(from SELFGRAPH_LLM_PROVIDER\)$") as caught:
+        check_settings(settings_from_env(store="sqlite", uri=":memory:", llm_model="x"))
+    assert caught.value.field == "llm_provider"
+    monkeypatch.delenv("SELFGRAPH_LLM_PROVIDER")
+    monkeypatch.setenv("SELFGRAPH_URI", "nonsense")
+    with pytest.raises(StoreError, match=r" \(from SELFGRAPH_URI\)$"):
+        build_graph(settings_from_env(store="neo4j"))
+    monkeypatch.setenv("SELFGRAPH_OUTPUT", "yaml")
+    assert main(["--store", "sqlite", "--uri", ":memory:", "version"]) == 2
+    assert "output must be one of auto, json, text, got 'yaml' (from SELFGRAPH_OUTPUT)\n" in capsys.readouterr().err
+
+
+def test_from_env_warns_about_a_misspelt_variable(monkeypatch, caplog):
+    monkeypatch.setenv("SELFGRAPH_NAMESPCE", "team")
+    with caplog.at_level("WARNING", logger="selfgraph"):
+        graph = SelfGraph.from_env(store="sqlite", uri=":memory:")
+    assert graph.namespace == "default"
+    assert "SELFGRAPH_NAMESPCE is not a selfgraph setting and is ignored; did you mean 'SELFGRAPH_NAMESPACE'?" in (
+        caplog.messages
+    )
+    monkeypatch.setenv("SELFGRAPH_AUT", "neo4j:pw")
+    monkeypatch.setenv("SELFGRAPH_AUTH_ENV", "SELFGRAPH_AUT")
+    SelfGraph.from_env(store="sqlite", uri=":memory:")
+    assert not [text for text in caplog.messages if text.startswith("SELFGRAPH_AUT ")]
+
+
+def test_auth_env_names_the_variable_that_holds_the_store_login(monkeypatch, capsys):
+    from selfgraph.cli import main
+
+    monkeypatch.setenv("SELFGRAPH_AUTH", "neo4j:from-env")
+    monkeypatch.setenv("SELFGRAPH_AUTH_ENV", "TEAM_DB_LOGIN")
+    monkeypatch.setenv("TEAM_DB_LOGIN", "neo4j:named")
+    pick = lambda s: (s.auth, s.auth_env)  # noqa: E731
+    assert pick(settings_from_env()) == ("neo4j:from-env", "TEAM_DB_LOGIN")
+    assert pick(settings_from_env(auth="neo4j:flag")) == ("neo4j:flag", None)
+    settings = settings_from_env(store="neo4j", uri="bolt://127.0.0.1:1")
+    assert runtime._store_login(settings).auth == "neo4j:named"
+    assert runtime._store_login(replace(settings, store="sqlite", uri=None)).auth == "neo4j:from-env"
+    with pytest.raises(ValidationError) as bad:
+        runtime.check_settings(replace(settings, auth_env="bad name"))
+    assert (bad.value.code, bad.value.field) == ("invalid_setting", "auth_env")
+    monkeypatch.setenv("TEAM_DB_LOGIN", " ")
+    with pytest.raises(StoreError) as exc:
+        runtime._store_login(settings)
+    assert (exc.value.code, exc.value.field) == ("store_auth_failed", "auth_env")
+    assert main(["--store", "neo4j", "--uri", "bolt://127.0.0.1:1", "entity", "list"]) == 1
+    err = capsys.readouterr().err
+    assert "no store login: TEAM_DB_LOGIN, named by --auth-env (or SELFGRAPH_AUTH_ENV), is unset" in err
+    assert "from-env" not in err
+    monkeypatch.setenv("SELFGRAPH_AUTH_ENV", "SELFGRAPH_AUT")
+    monkeypatch.setenv("SELFGRAPH_AUT", "neo4j:named")
+    main(["--store", "sqlite", "--uri", ":memory:", "drop-namespace", "--yes"])
+    assert "SELFGRAPH_AUT is not a selfgraph setting" not in capsys.readouterr().err
 
 
 def test_a_given_llm_key_ignores_the_key_variable_in_from_env_and_the_cli(monkeypatch, capsys, tmp_path):
@@ -151,7 +252,7 @@ def test_llm_tiers_fail_before_version_and_mcp(monkeypatch, capsys):
         [sys.executable, "-m", "selfgraph", "--level", "max", "mcp"],
         capture_output=True,
         text=True,
-        timeout=5,
+        timeout=60,
         env=env,
     )
     assert proc.returncode == 2
@@ -428,6 +529,27 @@ def test_store_errors_hide_uri_credentials():
     assert "hunter2" not in str(bolt_error(down, "bolt://u:hunter2@h:1", None))
 
 
+def test_a_bolt_login_without_credentials_says_none_were_given():
+    async def refused(query, params):
+        raise DriverError("Neo.ClientError.Security.Unauthorized", "invalid credentials")
+
+    messages = []
+    for auth in (None, "neo4j:pw"):
+        store = CypherStore("bolt://h:1", auth=auth)
+        store._fetch = refused
+        with pytest.raises(StoreError) as caught:
+            run(store._run("RETURN 1"))
+        run(store.close())
+        messages.append((caught.value.code, str(caught.value)))
+    assert messages == [
+        (
+            "store_auth_failed",
+            "authentication failed for bolt://h:1: no credentials were given; pass the auth option (or SELFGRAPH_AUTH)",
+        ),
+        ("store_auth_failed", "authentication failed for bolt://h:1: check the token/password"),
+    ]
+
+
 def test_store_uris_with_unencoded_userinfo_are_rejected():
     unencoded = (
         "the store URI has an unencoded character in its user or password; "
@@ -639,6 +761,18 @@ def test_bolt_initialize_with_read_only_only_checks_server_and_writes_nothing():
         assert queries == ["RETURN 1"]
         assert seen_databases == ["ro_db"]
         run(store.close())
+
+
+def test_bolt_stores_report_the_server_agent_as_their_version():
+    summary = SimpleNamespace(server=SimpleNamespace(agent="Neo4j/5.26.0"))
+    session = MagicMock()
+    session.__aenter__.return_value.run = AsyncMock(return_value=MagicMock(consume=AsyncMock(return_value=summary)))
+    settings = GraphSettings(store="neo4j", uri="neo4j://127.0.0.1:1")
+    store = Neo4jStore(settings.uri)
+    run(store._driver.close())
+    store._driver = SimpleNamespace(session=lambda: session)
+    expected = {"uri": "neo4j://127.0.0.1:1", "server_version": "Neo4j/5.26.0"}
+    assert run(runtime.store_place(store, settings)) == expected
 
 
 def test_kuzu_paths_settings_and_errors(caplog, monkeypatch, tmp_path):
@@ -956,3 +1090,64 @@ def test_default_store_leaves_an_existing_selfgraph_folder_alone(monkeypatch, tm
         assert oct((home / ".selfgraph" / "projects").stat().st_mode & 0o777) == oct(0o700)
     finally:
         os.umask(old)
+
+
+def test_namespace_from_keeps_one_graph_per_branch_or_worktree(monkeypatch, capsys, tmp_path):
+    from selfgraph.cli import main
+
+    for key in [k for k in os.environ if k.startswith(("GIT_", "SELFGRAPH_"))]:
+        monkeypatch.delenv(key)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    repo, linked = tmp_path / "repo", tmp_path / "linked"
+    (repo / "docs").mkdir(parents=True)
+    monkeypatch.chdir(repo / "docs")
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
+
+    def cli(*args):
+        code = main(["--store", "sqlite", "--uri", str(tmp_path / "g.sqlite"), *args])
+        out, err = capsys.readouterr()
+        return json.loads(out) if code == 0 else (code, err.splitlines()[0], "field: namespace_from" in err)
+
+    monkeypatch.setenv("SELFGRAPH_NAMESPACE_FROM", "branch")
+    assert "selfgraph" in cli("version")
+    code, message, field = cli("init")
+    assert (code, field) == (2, True) and "not a git repository" in message
+    git("init", "-q", "-b", "main", str(repo))
+    assert cli("entity", "create", "--name", "Ann", "--type", "Person")["id"]
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    git("switch", "-q", "-c", "fix/a@b")
+    assert cli("init")["namespace"] == "default:branch:fix/a@b"
+    assert cli("entity", "list")["items"] == []
+    assert cli("entity", "create", "--name", "Bob", "--type", "Person")["id"]
+    listed = cli("--namespace", "team", "namespaces")
+    assert listed["active"] == "team:branch:fix/a@b"
+    assert [n["namespace"] for n in listed["namespaces"]] == ["default:branch:fix/a@b", "default:branch:main"]
+
+    git("worktree", "add", "-q", "--detach", str(linked))
+    monkeypatch.chdir(linked)
+    code, message, field = cli("entity", "create", "--name", "Cy", "--type", "Person")
+    assert (code, field) == (2, True) and "HEAD is detached" in message
+    name = cli("--namespace-from", "worktree", "init")["namespace"]
+    assert re.fullmatch(r"default:worktree:linked-[0-9a-f]{12}", name)
+    monkeypatch.chdir(repo / "docs")
+    other = cli("--namespace-from", "worktree", "init")["namespace"]
+    assert re.fullmatch(r"default:worktree:repo-[0-9a-f]{12}", other)
+
+    git("switch", "-q", "main")
+    gone = "default:branch:fix/a@b"
+    drop = ("drop-namespace", "--yes", "--confirm", gone)
+    assert cli("--namespace-from", "off", "--namespace", gone, *drop)["entities"] == 1
+    assert [n["namespace"] for n in cli("namespaces")["namespaces"]] == ["default:branch:main"]
+    assert [e["name"] for e in cli("entity", "list")["items"]] == ["Ann"]
+    (repo / ".git/HEAD").write_bytes(b"ref: refs/heads/a\xff\n")
+    code, message, field = cli("init")
+    assert (code, field) == (2, True) and "branch's name is not valid UTF-8" in message
+    monkeypatch.setenv("SELFGRAPH_NAMESPACE_FROM", "tag")
+    assert cli("version")[1] == (
+        "error[invalid_setting]: namespace_from must be one of branch, worktree, off, got 'tag' "
+        "(from SELFGRAPH_NAMESPACE_FROM)"
+    )

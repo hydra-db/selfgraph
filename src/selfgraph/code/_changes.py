@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 import sys
 from collections.abc import Callable, Mapping
@@ -8,17 +9,17 @@ from typing import TYPE_CHECKING, Any
 
 from .. import _ops
 from .._ops import AsOf
-from .._serde import L_ENTITY, L_EVIDENCE, decode_entity
+from .._serde import L_ENTITY, L_EVIDENCE, _parse_iso, _stored_json, decode_entity
 from ..errors import ValidationError
-from ..ids import type_name
+from ..ids import content_hash, normalize_source_text, source_version_id, type_name
 from ..models import ChangeImpactResult, CodeNotice, Entity, ImpactedEntity
-from ..retrieval import _flags_partial, _neighbors, _walk
+from ..retrieval import Bridge, _flags_partial, _neighbors, _walk
 from ._git import git_output
 
 if TYPE_CHECKING:
     from ..client import SelfGraph
 
-__all__ = ["Changes", "change_impact", "diff_changes", "git_diff", "read_changes"]
+__all__ = ["Changes", "change_impact", "diff_changes", "file_version", "git_diff", "read_changes", "stale_files"]
 
 _HUNK = re.compile(r"^@@ -([0-9]+)(?:,([0-9]+))? \+([0-9]+)(?:,([0-9]+))? @@")
 _QUOTED = re.compile(r'"((?:[^"\\]|\\.)*)"')
@@ -176,10 +177,10 @@ def diff_changes(text: str) -> Changes:
     )
 
 
-def read_changes(changes: Any) -> Changes:
+def read_changes(changes: object) -> Changes:
     """Read the changes code.change_impact takes: unified diff text, or line ranges by path.
 
-    @param changes (Any): a unified diff, or a mapping of each path to [start, end] line ranges.
+    @param changes (object): a unified diff, or a mapping of each path to [start, end] line ranges.
     @return (Changes): the changes; raises ValidationError when they are neither.
     """
     if isinstance(changes, str):
@@ -235,6 +236,39 @@ def git_diff(revisions: str, field: str, cwd: str | None = None) -> str:
     return git_output(args, field, cwd)
 
 
+def file_version(name: str, path: str) -> str | None:
+    """Read the version id code.index gives a file's present text.
+
+    @param name (str): the file to read.
+    @param path (str): its indexed path.
+    @return (str | None): the version id, or None when the file cannot be read.
+    """
+    try:
+        with open(name, "rb") as handle:
+            text = normalize_source_text(handle.read().decode("utf-8", "replace"))
+    except OSError:
+        return None
+    return source_version_id(path, content_hash(text.encode("utf-8")))
+
+
+async def stale_files(graph: SelfGraph, diff: str) -> list[CodeNotice]:
+    """List the indexed files a work tree diff changes whose present text is not the indexed one.
+
+    @param graph (SelfGraph): the open graph.
+    @param diff (str): what git_diff printed for the current directory.
+    @return (list[CodeNotice]): a stale_index notice per file, by path.
+    """
+    changes = diff_changes(diff)
+    notices: list[CodeNotice] = []
+    for path in sorted({*changes.lines, *changes.gaps, *changes.removed}):
+        info = await graph.sources.get(path)
+        if info is None or info.source_version in (None, file_version(os.path.join(os.curdir, path), path)):
+            continue
+        message = "the index does not have this file's present text, so lines may map wrong; run code index first"
+        notices.append(CodeNotice(path=path, code="stale_index", message=message))
+    return notices
+
+
 def _span(entity: Entity) -> tuple[int, int] | None:
     """Read the first and last line of a declaration.
 
@@ -245,6 +279,24 @@ def _span(entity: Entity) -> tuple[int, int] | None:
     if type(line) is int and type(end) is int:
         return line, end
     return None
+
+
+def _placed(entity: Entity, row: Mapping[str, Any], at: AsOf | None) -> Entity:
+    """Give a declaration whose file does not state its place at a time the last properties before then that did.
+
+    @param entity (Entity): an entity of an indexed file.
+    @param row (Mapping[str, Any]): the entity as stored.
+    @param at (AsOf | None): the time the graph is read at, or None for now.
+    @return (Entity): the entity, with its last properties that have a path when it has none now.
+    """
+    if "path" in entity.properties:
+        return entity
+    history = _stored_json(row, "history_json", [], list)
+    if at is not None:
+        cutoff = at.valid if at.known is None else min(at.valid, at.known)
+        history = [h for h in history if _parse_iso(h["until"]) <= cutoff]
+    last = next((h["properties"] for h in reversed(history) if "path" in h["properties"]), entity.properties)
+    return entity.model_copy(update={"properties": last})
 
 
 def _innermost(decls: list[tuple[Entity, tuple[int, int]]], start: int, end: int) -> list[Entity]:
@@ -325,9 +377,9 @@ async def _locate(
     rows = await _ops._nodes_where(graph.store, ns, L_EVIDENCE, "source_id", paths)
     stored = await _ops._nodes_by_id(graph.store, ns, L_ENTITY, list(dict.fromkeys(r["target_id"] for r in rows)))
     found = sorted((decode_entity(p) for p in stored.values()), key=lambda e: e.id)
-    found = [e for e in found if e.properties.get("path") in paths]
     if (asked := _ops.explicit(at)) is not None:
         found = await _ops.entities_as_of(graph.store, ns, found, asked)
+    found = [e for e in (_placed(e, stored[e.id], asked) for e in found) if e.properties.get("path") in paths]
     decls = [(e, s) for e in found if (s := _span(e)) is not None]
     adjacency = await _neighbors(graph, ns, [e.id for e, _ in decls], at)
     live = {e.id for e, _ in decls if any(r.type == "CONTAINS" and r.to_entity == e.id for r in adjacency[e.id])}
@@ -357,7 +409,8 @@ async def change_impact(
     max_depth: int | None,
     limit: int,
     as_of: AsOf | None,
-    bridge: tuple[str, Callable[[Entity, Entity], bool]] | None,
+    bridge: Bridge | None,
+    keep: Callable[[Entity], bool] | None,
 ) -> ChangeImpactResult:
     """Map changed lines to the declarations they touch and follow relations of the given types from all of them.
 
@@ -368,13 +421,15 @@ async def change_impact(
     @param max_depth (int | None): the most hops, or None for no bound.
     @param limit (int): the most entities to return, not counting the changed ones.
     @param as_of (AsOf | None): the time to read the graph at, or None for now.
-    @param bridge (tuple[str, Callable[[Entity, Entity], bool]] | None): a relation type also followed between an
-        owner and a member when the check on (owner, member) holds, or None for none.
+    @param bridge (Bridge | None): the relations that lead through a constructor, also followed, or None for none.
+    @param keep (Callable[[Entity], bool] | None): list only the entities reached that pass this check, or None for all.
     @return (ChangeImpactResult): the changed entities, each entity reached from them, the deleted declarations,
         the notices, and whether limit cut the list.
     """
     changed, deleted, notices = await _locate(graph, changes, as_of)
-    entities, dist, _, via, truncated = await _walk(graph, changed, max_depth, direction, types, limit, as_of, bridge)
+    entities, dist, _, via, truncated = await _walk(
+        graph, changed, max_depth, direction, types, limit, as_of, bridge, keep
+    )
     return ChangeImpactResult(
         changed=entities[: len(changed)],
         reached=[ImpactedEntity(entity=e, distance=dist[e.id], via=via[e.id]) for e in entities[len(changed) :]],

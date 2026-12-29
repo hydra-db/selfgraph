@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { KuzuStore, type LLMClient, SelfGraph, SQLiteStore, TransientError } from "../src/index.js";
 import { storePackage } from "../src/install.js";
+import { pyRepr } from "../src/internal/py.js";
 import { sleep } from "../src/internal/time.js";
 import { writeGeneration } from "../src/ops.js";
 import { DEFAULT_PAGE_LIMIT } from "../src/resources/common.js";
@@ -68,6 +69,14 @@ function otherProcess(path: string) {
   };
 }
 
+it.skipIf(sqlite === undefined)("refuses a read-only open of a missing file with database_not_found", () => {
+  const path = join(dir, "none-read-only.sqlite");
+  expect(() => new SQLiteStore(path, { read_only: true })).toThrow(
+    expect.objectContaining({ code: "database_not_found", field: "uri" }),
+  );
+  expect(existsSync(path)).toBe(false);
+});
+
 it("raises missing_package on a Node older than 22.13", () => {
   vi.stubGlobal("process", { ...process, versions: { ...process.versions, node: "22.12.0" } });
   expect(() => new SQLiteStore(":memory:")).toThrow(
@@ -75,7 +84,19 @@ it("raises missing_package on a Node older than 22.13", () => {
       code: "missing_package",
       message:
         "SQLiteStore needs node:sqlite, built into Node 22.13 and later; upgrade Node to use it, " +
-        'or pass store: "kuzu" (or SELFGRAPH_STORE=kuzu)',
+        'or use new KuzuStore(path), or pass store: "kuzu" (or SELFGRAPH_STORE=kuzu)',
+    }),
+  );
+});
+
+it("does not tell a Bun user to upgrade Node when node:sqlite is missing", () => {
+  vi.stubGlobal("process", { ...process, versions: { ...process.versions, node: "22.12.0", bun: "1.2.0" } });
+  expect(() => new SQLiteStore(":memory:")).toThrow(
+    expect.objectContaining({
+      code: "missing_package",
+      message:
+        "SQLiteStore needs node:sqlite, which Bun does not provide; " +
+        'use new KuzuStore(path), or pass store: "kuzu" (or SELFGRAPH_STORE=kuzu)',
     }),
   );
 });
@@ -105,6 +126,76 @@ it("does not make a home folder that is a git repo every folder's project", () =
 });
 
 describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
+  it("reads only the entities whose values hold a term on checkAnswerable", async () => {
+    const store = new SQLiteStore(join(dir, "values.sqlite"));
+    const graph = new SelfGraph(store, { namespace: "sq" });
+    await graph.initialize();
+    try {
+      const notes = ["Café Noir", "张伟在东京", "thé vert"];
+      const entities = notes.map((note, i) => ({ type: "Person", name: `P${i}`, properties: { note } }));
+      await graph.insert.facts({ entities });
+      const held = async (spellings: string[][]) => (await store.valueCandidates("sq", spellings)).map((e) => e.id);
+      expect(await held([["cafe"]])).toEqual(["person:p0"]);
+      expect(await held([["absent"], ["张伟"]])).toEqual(["person:p1"]);
+      expect(await held([["x"]])).toEqual([]);
+      expect((await graph.checkAnswerable("x".repeat(60_000))).verdict).toBe("not_answerable");
+      Object.assign(store, { valueCandidates: undefined });
+      const report = await graph.checkAnswerable("x", { terms: ["cafe noir"] });
+      expect([report.verdict, report.terms[0]!.status]).toEqual(["answerable", "value"]);
+    } finally {
+      await graph.close();
+    }
+  });
+
+  it("reuses vocabulary on checkAnswerable until the database changes", async () => {
+    const path = join(dir, "vocabulary.sqlite");
+    const store = new SQLiteStore(path);
+    const graph = new SelfGraph(store, { namespace: "sq" });
+    await graph.initialize();
+    try {
+      await graph.insert.facts({ entities: [{ type: "Person", name: "Ann", properties: { team: "A" } }] });
+      const question = "Is region recorded?";
+      const terms = ["region"];
+      const seen = await recorded(store, async () => {
+        const first = await graph.checkAnswerable(question, { terms });
+        expect(first.missing).toEqual(["region"]);
+        expect(await graph.checkAnswerable(question, { terms })).toEqual(first);
+      });
+      expect(seen.filter(([sql]) => sql.includes("json_each(CASE"))).toHaveLength(2);
+
+      await graph.insert.facts({ entities: [{ type: "Person", name: "Bob", properties: { role: "B" } }] });
+      expect(new Set((await store.answerVocabulary("sq")).keys)).toEqual(new Set(["team", "role"]));
+
+      const writer = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
+      try {
+        await writer.insert.facts({ entities: [{ type: "Person", name: "Cam", properties: { region: "C" } }] });
+      } finally {
+        await writer.close();
+      }
+      const refreshed = await recorded(store, async () => {
+        const updated = await graph.checkAnswerable(question, { terms });
+        expect(updated.missing).toEqual([]);
+        expect(updated.verdict).toBe("answerable");
+        expect(await graph.checkAnswerable(question, { terms })).toEqual(updated);
+      });
+      expect(refreshed.filter(([sql]) => sql.includes("json_each(CASE"))).toHaveLength(2);
+      const expected = new Set(["team", "role", "region"]);
+      expect(new Set((await store.answerVocabulary("sq")).keys)).toEqual(expected);
+
+      await expect(
+        store.transaction(async (tx) => {
+          await tx.upsertNode("sq", "Entity", "person:dev", { type: "Person", properties_json: '{"temporary":true}' });
+          expect(new Set((await store.answerVocabulary("sq")).keys)).toEqual(new Set([...expected, "temporary"]));
+          throw new Error("rollback");
+        }),
+      ).rejects.toThrow(/^rollback$/);
+      expect(new Set((await store.answerVocabulary("sq")).keys)).toEqual(expected);
+      expect((await store.answerVocabulary("other")).keys).toEqual([]);
+    } finally {
+      await graph.close();
+    }
+  });
+
   it("reads the write generation through the label index", async () => {
     const store = new SQLiteStore(":memory:");
     const g = new SelfGraph(store, { namespace: "sq" });
@@ -345,6 +436,56 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     }
   });
 
+  it("does not let an empty SQLite file hide the Kuzu graph, and names the stores of same-named folders", async () => {
+    const home = join(dir, "hidden");
+    const [app, moved] = [join(home, "a", "shop"), join(home, "b", "shop")];
+    for (const folder of [app, moved]) mkdirSync(join(folder, ".git"), { recursive: true });
+    for (const key of ["HOME", "USERPROFILE"]) vi.stubEnv(key, home);
+    for (const key of ["SELFGRAPH_STORE", "SELFGRAPH_URI"]) vi.stubEnv(key, undefined);
+    const chunks: string[] = [];
+    const write = (chunk: unknown, ...rest: unknown[]) => {
+      chunks.push(String(chunk));
+      (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
+      return true;
+    };
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
+    const streams = [process.stdout, process.stderr].map((s) => vi.spyOn(s, "write").mockImplementation(write));
+    const run = async (...args: string[]) => {
+      chunks.length = 0;
+      return [await main(args), chunks.join("")] as const;
+    };
+    const create = ["entity", "create", "--type", "Person", "--name"];
+    try {
+      const [kuzu, sqlite] = [defaultStorePath(), defaultStorePath("sqlite")];
+      const [, first] = await run("--store", "kuzu", ...create, "Ann");
+      expect(first).toContain(`selfgraph: this folder has no default kuzu store yet, so SelfGraph creates '${kuzu}'\n`);
+      expect((await run("--store", "sqlite", "entity", "list"))[0]).toBe(0);
+      expect(existsSync(sqlite)).toBe(true);
+      const [code, refused] = await run("entity", "list");
+      expect([code, refused.includes("error[store_migration_required]")]).toEqual([2, true]);
+      const [, migrated] = await run("migrate", "--to", join(home, "copy.sqlite"));
+      expect(JSON.parse(migrated)).toMatchObject({ from: kuzu, namespaces: [{ namespace: "default" }] });
+      vi.stubEnv("SELFGRAPH_KUZU_BUSY_TIMEOUT", "soon");
+      const [bad, named] = await run("migrate", "--to", join(home, "late.sqlite"));
+      vi.stubEnv("SELFGRAPH_KUZU_BUSY_TIMEOUT", undefined);
+      expect(bad).toBe(2);
+      expect(named).toContain(
+        "kuzu_busy_timeout must be a non-negative number of seconds, got 'soon' (from SELFGRAPH_KUZU_BUSY_TIMEOUT)",
+      );
+      await run("--store", "sqlite", ...create, "Zed");
+      expect((await run("entity", "list"))[1]).toContain('"Zed"');
+      cwd.mockReturnValue(moved);
+      const [, listed] = await run("--store", "sqlite", "entity", "list");
+      expect(listed).toContain(
+        `creates '${defaultStorePath("sqlite")}'; stores of folders named 'shop' exist: '${kuzu}', '${sqlite}'; a moved ` +
+          "project or another worktree does not find its earlier graph, so to open one of the files, set the store and the uri to it\n",
+      );
+    } finally {
+      for (const stream of [...streams, cwd]) stream.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("finds the shared Kuzu file of earlier releases from any project", async () => {
     const home = join(dir, "shared");
     const app = join(home, "app");
@@ -536,7 +677,12 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       chunks.out.length = 0;
       chunks.err.length = 0;
       expect(await main(["--database", "other", "init"])).toBe(0);
-      expect(JSON.parse(chunks.out.join(""))).toEqual({ ok: true, store: "sqlite", namespace: "default" });
+      expect(JSON.parse(chunks.out.join(""))).toEqual({
+        ok: true,
+        store: "sqlite",
+        namespace: "default",
+        path: defaultStorePath("sqlite"),
+      });
       const warned = chunks.err.join("");
       expect([
         warned.startsWith("warning: --database is ignored by store sqlite\n"),
@@ -626,6 +772,23 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     expect(await store.edgeVersions("ev", null, null, [])).toEqual([]);
     expect(await store.edgeVersions("ev", null, null, Array.from({ length: 257 }, String))).toBeNull();
     await g.close();
+  });
+
+  it("says why a database cannot be opened", () => {
+    const folder = tempDir("sg-sqlite-open-");
+    writeFileSync(join(folder, "file"), "x");
+    const sub = join(folder, "file", "sub");
+    for (const [path, reason] of [
+      [join(sub, "x.db"), `cannot create directory ${pyRepr(sub)} (ENOTDIR)`],
+      [folder, "unable to open database file"],
+    ] as const) {
+      expect(() => new SQLiteStore(path)).toThrow(
+        expect.objectContaining({
+          message: `could not open SQLite database ${pyRepr(path)}: ${reason}`,
+          code: "store_unreachable",
+        }),
+      );
+    }
   });
 
   it("rolls back a failed transaction and refuses Cypher and server URIs", async () => {
@@ -778,7 +941,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     raw.exec("DROP INDEX IF EXISTS nodes_target_id");
     raw.prepare("UPDATE nodes SET doc = '{' WHERE id = 'person:bo'").run();
     raw.close();
-    expect(await store.catalog("sq")).toEqual([["Drink"], []]);
+    expect(await store.catalog("sq")).toEqual([new Map([["Drink", 1]]), new Map()]);
     await store.close();
   });
 

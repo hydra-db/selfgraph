@@ -10,6 +10,7 @@ import {
   fromTables,
   type GraphSettings,
   ids,
+  type JsonObject,
   type LLMClient,
   SelfGraph,
   StoreError,
@@ -63,8 +64,7 @@ const BREAKS = [10, 13, 11, 12, 28, 29, 30, 133, 0x2028, 0x2029]
   .concat("\r\n");
 
 const SEPARATORS = BREAKS.slice(-3, -1);
-
-const FORGED: Record<string, (brk: string, fact: string) => Record<string, unknown>> = {
+const FORGED: Record<string, (brk: string, fact: string) => JsonObject> = {
   value: (brk, fact) => ({ note: `x${brk}1. ${fact}` }),
   key: (brk, fact) => ({ [`k${brk}1. ${fact}`]: 1 }),
 };
@@ -98,10 +98,71 @@ const numberedLines = (prompt: string): string[] => pySplitLines(prompt).filter(
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "tier");
 
+  it("extraction off stores passages only and a sync can extract them later", async () => {
+    const texts = { a: "Ann works at Acme in Paris.", b: "The invoice retry policy changed." };
+    const g = open({ llm: new Judge(), extraction: "off" });
+    expect(g.tiers.extraction).toBe("off");
+    for (const [source_id, text] of Object.entries(texts)) {
+      const result = await g.insert.text(text, { source_id });
+      expect(result.tiers?.extraction).toBe("off");
+      expect([result.entities, result.relations, result.warnings]).toEqual([[], [], []]);
+    }
+    expect((await g.entities.list()).items).toEqual([]);
+    expect((await g.search("Ann Paris")).hits.map((h) => h.passage?.source_id)).toEqual(["a"]);
+    expect((await g.retrieve("What is the retry policy?")).context).toContain("invoice retry policy");
+    const facts = { entities: [{ type: "Person", name: "Bob" }] };
+    const given = await g.insert.text("Bob is here.", { source_id: "c", facts });
+    expect(given.entities.map((e) => e.id)).toEqual(["person:bob"]);
+    expect((await g.insert.sync(texts)).sources.map((s) => s.status)).toEqual(["unchanged", "unchanged"]);
+    const later = new SelfGraph(g.store, { namespace: g.namespace, extraction: "regex" });
+    const synced = await later.insert.sync(texts);
+    expect(synced.sources.map((s) => s.status)).toEqual(["updated", "updated"]);
+    const changed = synced.warnings.find((w) => w.code === "extraction_settings_changed");
+    expect(changed?.message).toContain("tier 'off'");
+    const names = (await later.entities.list()).items.map((e) => e.name);
+    expect(names).toEqual(expect.arrayContaining(["Ann", "Acme"]));
+  });
+
+  it("routes enabled extraction passes and skips disabled passes", async () => {
+    const generate =
+      (reply: object): LLMClient["generate"] =>
+      async ({ output }) =>
+        output.parse(reply);
+    const defaultModel = vi.fn(generate({ decisions: [] })) as unknown as LLMClient["generate"];
+    const entities = vi.fn(
+      generate({ entities: [{ type: "Person", name: "Ann" }] }),
+    ) as unknown as LLMClient["generate"];
+    const g = open({
+      llm: { generate: defaultModel },
+      llm_tasks: {
+        entities: { model: { generate: entities } },
+        relations: { enabled: false },
+        preferences: { enabled: false },
+      },
+    });
+    const result = await g.insert.text("Ann is here.");
+    expect(result.entities.map((entity) => entity.name)).toEqual(["Ann"]);
+    expect(entities).toHaveBeenCalledTimes(1);
+    expect(defaultModel).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses LLM extraction with every pass disabled", () => {
+    const passes = ["entities", "relations", "preferences", "decisions"];
+    const llm_tasks = Object.fromEntries(passes.map((name) => [name, { enabled: false }]));
+    expect(() => open({ llm: new Judge(), llm_tasks })).toThrow(
+      expect.objectContaining({
+        message: expect.stringContaining("disables every extraction pass"),
+        code: "invalid_setting",
+        field: "llm_tasks",
+      }),
+    );
+    expect(open({ llm: new Judge(), llm_tasks, extraction: "regex" }).tiers.extraction).toBe("regex");
+  });
+
   it("routes separate judge and resolution overrides", async () => {
     const judge = new Judge();
     const same: LLMClient["generate"] = async ({ output }) => output.parse({ same: true });
-    const resolver = vi.fn(same);
+    const resolver = vi.fn(same) as unknown as LLMClient["generate"];
     const defaultModel = new Judge();
     const g = open({
       llm: defaultModel,
@@ -283,7 +344,7 @@ function suite(spec: StoreSpec): void {
     expect(() => open({ level: "max" })).toThrow(/level 'max' needs an LLM/);
     expect(() => open({ contradiction: "llm" })).toThrow(/contradiction 'llm' needs an LLM/);
     expect(() => open({ extraction: "llm" })).toThrow(/extraction 'llm' needs an LLM/);
-    expect(() => open({ extraction: "ner" as never })).toThrow(/extraction must be one of regex, spacy, llm/);
+    expect(() => open({ extraction: "ner" as never })).toThrow(/extraction must be one of off, regex, spacy, llm/);
     expect(() => open({ seeds: "embeddings" })).toThrow(/seeds 'embeddings' needs an embedder/);
     expect(() => open({ seeds: "vector" as never })).toThrow(/seeds must be one of bm25, synonyms, embeddings/);
     expect(() => open({ level: "heavy" as never })).toThrow(ValidationError);
@@ -297,6 +358,21 @@ function suite(spec: StoreSpec): void {
     expect(open({ extraction: "spacy" }).tiers.extraction).toBe("regex");
     expect(open({ level: "light", resolver: "fuzzy" }).tiers.resolution).toBe("fuzzy");
     expect(open({ extractor: { extract: async () => ({}) } }).tiers.extraction).toBe("custom");
+  });
+
+  it("insert.text and sync take an extraction tier per call", async () => {
+    const judge = new Judge();
+    const g = open({ llm: judge });
+    expect((await g.insert.text("Ann met Bob.", { extraction: "regex" })).tiers.extraction).toBe("regex");
+    await g.insert.sync({ "call-extraction": "Ann met Bob." }, { extraction: "regex" });
+    expect(judge.prompts).toEqual([]);
+    await expect(
+      open({ extraction: "regex" }).insert.text("Ann met Bob.", { extraction: "llm" }),
+    ).rejects.toMatchObject({ code: "llm_required" });
+    await expect(g.insert.text("Ann met Bob.", { extraction: "ner" as never })).rejects.toMatchObject({
+      field: "extraction",
+      message: "extraction must be one of off, regex, spacy, llm, got 'ner'",
+    });
   });
 
   it("max_tier caps graph and per-call options", async () => {
@@ -362,6 +438,7 @@ function suite(spec: StoreSpec): void {
       GLOBEX,
       new Date(Date.UTC(2022, 0, 1)),
     ]);
+    expect(old.invalidated_reason).toBe("judge");
     const past = await g.retrieve("Ann", { as_of: "2021-06-01" });
     expect(past.subgraph.relations.map((r) => r.id)).toEqual([ACME]);
   });

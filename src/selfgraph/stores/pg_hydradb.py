@@ -32,9 +32,9 @@ from ..errors import (
     require_encoded_userinfo,
     unsupported_read,
 )
-from ..ids import normalize_rel_type, slug
+from ..ids import normalize_rel_type, number_text, slug
 from ..models import as_input
-from ..retrieval import mark_partial
+from ..retrieval import bare_arabic, mark_partial
 from ..schema import Schema
 
 __all__ = ["PgHydraDBStore"]
@@ -149,11 +149,11 @@ class _Table:
     target_label: str = ""
     kind: str | None = None
 
-    def key_of(self, text: str) -> Any:
+    def key_of(self, text: str) -> object:
         """Read one key from the text after an id's colon, typed as the key column is.
 
         @param text (str): the key text.
-        @return (Any): an int, a uuid string, or the text with its escapes read; None when the text cannot be a key
+        @return (object): an int, a uuid string, or the text with its escapes read; None when the text cannot be a key
             of this table.
         """
         if self.cast == "bigint":
@@ -186,7 +186,7 @@ def _refuse(name: str):
     @return (Callable[..., Awaitable[NoReturn]]): the refusing method.
     """
 
-    async def refuse(self: PgHydraDBStore, *args: Any, **kwargs: Any) -> NoReturn:
+    async def refuse(self: PgHydraDBStore, *args: object, **kwargs: object) -> NoReturn:
         """Refuse the write."""
         raise read_only_store(name)
 
@@ -205,6 +205,7 @@ class PgHydraDBStore:
         seed_limit: int = 200,
         pool_size: int = 4,
         namespace: str = "default",
+        connect_timeout: float = 60.0,
     ) -> None:
         """A read-only store over tables a pg_hydradb graph registers: rows are entities, edge rows relations.
 
@@ -218,24 +219,20 @@ class PgHydraDBStore:
         @param seed_limit (int): the most rows one name lookup returns per table and query word.
         @param pool_size (int): the most connections the store opens.
         @param namespace (str): the one namespace the rows are read under; a read for another raises ValidationError.
+        @param connect_timeout (float): seconds a connection attempt waits for the server.
         """
         require_encoded_userinfo(uri)
         if isinstance(pool_size, bool) or not isinstance(pool_size, int) or pool_size < 1:
             raise ValidationError(f"pool_size must be an integer >= 1, got {pool_size!r}", field="pool_size")
-        if (
-            isinstance(statement_timeout, bool)
-            or not isinstance(statement_timeout, (int, float))
-            or not 0 < statement_timeout < math.inf
-        ):
-            raise ValidationError(
-                f"statement_timeout must be a positive number of seconds, got {statement_timeout!r}",
-                field="statement_timeout",
-            )
+        for name, seconds in (("statement_timeout", statement_timeout), ("connect_timeout", connect_timeout)):
+            if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not 0 < seconds < math.inf:
+                raise ValidationError(f"{name} must be a positive number of seconds, got {seconds!r}", field=name)
         if isinstance(seed_limit, bool) or not isinstance(seed_limit, int) or seed_limit < 1:
             raise ValidationError(f"seed_limit must be an integer >= 1, got {seed_limit!r}", field="seed_limit")
         self._uri, self._graph, self._names = uri, graph, dict(names or {})
         self._timeout_ms = str(max(1, int(min(statement_timeout * 1000, _MAX_TIMEOUT_MS))))
         self._seed_limit, self._pool_size, self._namespace = seed_limit, pool_size, namespace
+        self._connect_timeout = connect_timeout
         self._pool: Any = None
         self._closed = self._ready = self._changed = self._loading = False
         self._starting = asyncio.Lock()
@@ -263,7 +260,12 @@ class PgHydraDBStore:
             settings = {"default_transaction_read_only": "on", "statement_timeout": self._timeout_ms}
             try:
                 pool = self._pool = await asyncpg.create_pool(
-                    self._uri, min_size=1, max_size=self._pool_size, reset=_keep_session, server_settings=settings
+                    self._uri,
+                    min_size=1,
+                    max_size=self._pool_size,
+                    reset=_keep_session,
+                    server_settings=settings,
+                    timeout=self._connect_timeout,
                 )
             except Exception as exc:  # noqa: BLE001
                 raise self._error(exc) from None
@@ -392,21 +394,21 @@ class PgHydraDBStore:
         if pool is not None:
             await pool.close()
 
-    async def _fetch(self, query: str, *args: Any) -> list:
+    async def _fetch(self, query: str, *args: object) -> list:
         """Run one fixed, parameterised read and return its rows, mapping a driver error to a coded one.
 
         @param query (str): the statement.
-        @param args (Any): its parameters.
+        @param args (object): its parameters.
         @return (list): the rows.
         """
         await self.initialize()
         return await self._query(query, *args)
 
-    async def _query(self, query: str, *args: Any) -> list:
+    async def _query(self, query: str, *args: object) -> list:
         """Run one statement on the pool, mapping a driver error to a coded one.
 
         @param query (str): the statement.
-        @param args (Any): its parameters.
+        @param args (object): its parameters.
         @return (list): the rows.
         """
         if self._pool is None:
@@ -426,9 +428,10 @@ class PgHydraDBStore:
         reason = self._redact(error_reason(exc))
         if state is None:
             shown = mask_uri(self._uri.split("?", 1)[0])
-            return StoreError(
-                f"cannot reach Postgres at {shown!r}: {self._redact(connection_reason(exc))}", code="store_unreachable"
-            )
+            failure = self._redact(connection_reason(exc))
+            if isinstance(exc, (TimeoutError, asyncio.TimeoutError)):
+                failure = f"no answer in {number_text(self._connect_timeout)} seconds"
+            return StoreError(f"cannot reach Postgres at {shown!r}: {failure}", code="store_unreachable")
         if state == "57014":
             return TransientError(f"Postgres cancelled a query at the statement timeout: {reason}", code="store_busy")
         if state in ("28000", "28P01"):
@@ -511,10 +514,12 @@ class PgHydraDBStore:
         """Read the rows whose display name holds a query word, a bounded lookup per table and word.
 
         @param ns (str): namespace.
-        @param terms (Iterable[str]): the query words.
+        @param terms (Iterable[str]): the query words; an Arabic one is dropped when its bare form is there.
         @return (list[dict]): the matching entities, as stored properties.
         """
-        return await self._named(ns, [f"%{_like(t)}%" for t in sorted(set(terms))[:_SEED_TERMS]])
+        words = set(terms)
+        words = sorted(t for t in words if (bare := bare_arabic(t)) == t or bare not in words)
+        return await self._named(ns, [f"%{_like(t)}%" for t in words[:_SEED_TERMS]])
 
     async def entities_matching(self, ns: str, keys: Iterable[str]) -> list[dict]:
         """Read the rows whose display name holds the words of a folded-name match key, for entity lookups.
@@ -789,7 +794,7 @@ class PgHydraDBStore:
     async def list_edge_versions(self, ns: str, id: str) -> list[dict]:
         return await self._edge_rows(ns, [id])
 
-    async def child_nodes(self, ns: str, *args: Any, **kwargs: Any) -> list[dict]:
+    async def child_nodes(self, ns: str, *args: object, **kwargs: object) -> list[dict]:
         return []
 
     async def count_nodes_in_ns(self, ns: str, label: str) -> int:
@@ -804,7 +809,7 @@ class PgHydraDBStore:
     async def count_edges_by_ns(self, from_label: str, to_label: str, *, current_only: bool = False) -> dict[str, int]:
         raise unsupported_read("count every row")
 
-    async def run_cypher(self, query: str, params: Mapping[str, Any] | None = None, **limits: Any) -> Any:
+    async def run_cypher(self, query: str, params: Mapping[str, Any] | None = None, **limits: object) -> NoReturn:
         raise unsupported_read("run Cypher")
 
     @asynccontextmanager
@@ -838,7 +843,7 @@ def _reloading(read):
     """
 
     @functools.wraps(read)
-    async def reloading(self: PgHydraDBStore, *args: Any, **kwargs: Any) -> Any:
+    async def reloading(self: PgHydraDBStore, *args: object, **kwargs: object) -> object:
         args = tuple(_reusable(a) for a in args)
         kwargs = {k: _reusable(v) for k, v in kwargs.items()}
         try:
@@ -852,11 +857,11 @@ def _reloading(read):
     return reloading
 
 
-def _reusable(value: Any) -> Any:
+def _reusable(value: object) -> object:
     """Turn a one-pass iterator, alone or as a mapping value, into a list, so a retried read gets the same input.
 
-    @param value (Any): a read argument.
-    @return (Any): the argument, with iterators read into lists.
+    @param value (object): a read argument.
+    @return (object): the argument, with iterators read into lists.
     """
     if isinstance(value, Iterator):
         return list(value)
@@ -869,17 +874,21 @@ for _name in _READS:
     setattr(PgHydraDBStore, _name, _reloading(getattr(PgHydraDBStore, _name)))
 
 
-def _table(row: Mapping[str, Any], type: str, **columns: Any) -> _Table:
+def _table(
+    row: Mapping[str, Any], type: str, *, name: str | None = None, kind: str | None = None, **columns: str
+) -> _Table:
     """Describe one registered table from its registry row.
 
     @param row (Mapping[str, Any]): the registry row.
     @param type (str): the entity or relation type its rows get.
-    @param columns (Any): the display, endpoint, and kind columns.
+    @param name (str | None): the display column.
+    @param kind (str | None): the kind column.
+    @param columns (str): the endpoint columns and labels.
     @return (_Table): the table.
     """
     ref = f"{_ident(row['nspname'])}.{_ident(row['relname'])}"
     cast = _CASTS.get(row["key_type"], "text")
-    return _Table(row["label"], slug(row["label"]), ref, type, _ident(row["key"]), cast, **columns)
+    return _Table(row["label"], slug(row["label"]), ref, type, _ident(row["key"]), cast, name, kind=kind, **columns)
 
 
 def _kind_type(kind: str) -> str | None:
@@ -918,9 +927,9 @@ def _wanted(one: str | None, many: list[str] | None) -> set[str] | None:
     return {one} if many is None or one in many else set()
 
 
-async def _keep_session(connection: Any) -> None:
+async def _keep_session(connection: object) -> None:
     """Return a connection to the pool as it is, so the pool runs no reset statement on the user's server.
 
-    @param connection (Any): the pooled connection.
+    @param connection (object): the pooled connection.
     @return (None): nothing.
     """

@@ -6,8 +6,8 @@ from typing import Literal, get_args
 from pydantic import TypeAdapter
 
 from ._payload import context_payload, quote_fence
-from .errors import ValidationError
-from .extraction.chunking import count_tokens
+from .errors import SelfGraphError, ValidationError
+from .extraction.chunking import context_tokens
 from .models import ContextData, ContextRecord
 
 __all__ = ["ContextFormat", "ContextRenderer"]
@@ -21,8 +21,10 @@ _MARKERS = {
     "unsourced": " [unsourced]",
     "via_hub": " (via hub)",
     "reversed": " [reversed]",
+    "superseded": " [superseded]",
 }
 _RECORDS = TypeAdapter(list[ContextRecord])
+_PLACE = {"metadata", "start_offset", "end_offset", "score"}
 
 
 def validate_context_format(value: object) -> None:
@@ -82,8 +84,13 @@ def render_context(renderer: ContextFormat | ContextRenderer, data: ContextData,
     if renderer == "markdown":
         return "\n".join(map(_markdown_line, data.records))
     if renderer == "json":
-        return _RECORDS.dump_json(data.records).decode()
-    rendered = renderer(data)
+        return _RECORDS.dump_json(data.records, exclude={"__all__": _PLACE}).decode()
+    try:
+        rendered = renderer(data)
+    except SelfGraphError:
+        raise
+    except Exception as exc:
+        raise ValidationError(f"context renderer failed: {exc}", field="context_format") from exc
     if not isinstance(rendered, str):
         raise ValidationError("context renderer must return a string", field="context_format")
     return rendered
@@ -106,12 +113,12 @@ def fit_context(
         return render_context(renderer, ContextData(subgraph=data.subgraph, records=records[:m]), prompt)
 
     text = render(len(records))
-    if renderer == "prompt" or callable(renderer) or count_tokens(text) <= budget:
+    if renderer == "prompt" or callable(renderer) or context_tokens(text) <= budget:
         return text, records
     lo, hi = 0, len(records) - 1
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if count_tokens(render(mid)) <= budget:
+        if context_tokens(render(mid)) <= budget:
             lo = mid
         else:
             hi = mid - 1

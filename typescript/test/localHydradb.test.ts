@@ -5,6 +5,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -16,6 +17,7 @@ import { delimiter, dirname, join } from "node:path";
 import { createServer as createTlsServer } from "node:tls";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildGraph } from "../src/client.js";
+import { doctorReport } from "../src/doctor.js";
 import { StoreError, type ValidationError } from "../src/index.js";
 import { pyRepr } from "../src/internal/py.js";
 import {
@@ -190,6 +192,21 @@ it("opens this project's local HydraDB node when no store is set", async () => {
   await store.close();
 });
 
+it.skipIf(openssl === null)("doctor creates nothing in the folder of a running node", async () => {
+  const folder = projectCert(defaultStorePath("hydradb"));
+  for (const name of ["store", "cache"]) rmdirSync(join(folder, name));
+  const before = readdirSync(folder).sort();
+  const { server, seen } = await boltServer(folder, nodePort(folder));
+  try {
+    const report = await doctorReport({ ...DEFAULT_SETTINGS, store: "hydradb" });
+    expect(report.checks.find((row) => row.name === "store")?.status).toBe("fail");
+  } finally {
+    server.close();
+  }
+  expect(seen.length).toBeGreaterThan(1);
+  expect(readdirSync(folder).sort()).toEqual(before);
+});
+
 it("stops the node cleanly before Docker's stop timeout even with a client connected", () => {
   expect(startLine("/p.hydradb", 21000)).toContain(" -e GRAPH_GRACEFUL_SHUTDOWN_MS=5000 ");
 });
@@ -212,8 +229,10 @@ it("reports a missing local node in readiness with the command that starts it", 
   const starting = buildGraph({ ...DEFAULT_SETTINGS, store: "hydradb" });
   expect((await starting.readiness()).error).toBe(
     `no HydraDB node is running for this project at bolt://127.0.0.1:${port}, and neither graph-node nor docker ` +
-      "is on PATH to start one; install Docker (https://docs.docker.com/get-docker/) and retry, or use a SQLite file " +
-      'instead: pass store: "sqlite" (or SELFGRAPH_STORE=sqlite)',
+      "is on PATH to start one (the PATH this process started with, which an agent may set shorter than your " +
+      "shell's); if one is installed, add its folder to that PATH, else install Docker " +
+      '(https://docs.docker.com/get-docker/) and retry, or use a SQLite file instead: pass store: "sqlite" (or ' +
+      "SELFGRAPH_STORE=sqlite)",
   );
   await starting.close();
 });
@@ -802,6 +821,28 @@ describe.skipIf(!openssl)("a started node accepting writes", () => {
     return store;
   };
 
+  const silentStore = async (start_local: string): Promise<[LocalHydraDBStore, string]> => {
+    const store = buildStore(
+      checkSettings({ ...DEFAULT_SETTINGS, store: "hydradb", start_local }),
+    ) as LocalHydraDBStore;
+    expect((store as unknown as { readTimeout: number }).readTimeout).toBe(30);
+    const never = (): Promise<never> => new Promise<never>(() => undefined);
+    const session = { run: () => Object.assign(never(), { keys: never }), close: async () => undefined };
+    await (store as unknown as { driver: { close: () => Promise<void> } }).driver.close();
+    Object.assign(store, {
+      driver: { session: () => session, verifyConnectivity: async () => undefined, close: async () => undefined },
+      readTimeout: 0.25,
+      ensure: async () => false,
+      useRelay: async () => null,
+    });
+    const log = pyRepr(join(store.folder, "node.log"));
+    const message =
+      `the server at bolt://127.0.0.1:${store.port} sent no reply within 0.25 seconds; check that it is running and ` +
+      `not stalled (this project's node logs to ${log}, and a node SelfGraph started with docker shows its log ` +
+      `with: docker logs selfgraph-hydradb-${store.port}), or raise read_timeout for slow queries`;
+    return [store, message];
+  };
+
   it("waits for a local write lease before applying a write", async () => {
     const store = probeStore(1);
     const internal = store as unknown as {
@@ -842,6 +883,35 @@ describe.skipIf(!openssl)("a started node accepting writes", () => {
     ]);
     await store.close();
   });
+
+  it("fails a call with where the log is when the local node never answers", async () => {
+    const [store, message] = await silentStore("0");
+    const calls = [
+      () => store.initialize(),
+      () => store.runCypher("RETURN 1"),
+      () => store.holdWriters(async () => expect.fail("the write must not run without a lease")),
+    ];
+    for (const call of calls) {
+      const started = performance.now();
+      const raised = await call().catch((exc: unknown) => exc);
+      expect(performance.now() - started).toBeLessThan(3000);
+      expect([(raised as StoreError).code, (raised as Error).message]).toEqual(["store_unreachable", message]);
+    }
+    await store.close();
+  }, 10_000);
+
+  it("retries a local node that starts silent only until the start deadline", async () => {
+    const [store, message] = await silentStore("1");
+    const t0 = Date.now();
+    const ticks = [0, 30_000, 61_000];
+    const now = vi.spyOn(Date, "now").mockImplementation(() => t0 + (ticks.length > 1 ? ticks.shift()! : ticks[0]!));
+    const started = performance.now();
+    const raised = await store.initialize().catch((exc: unknown) => exc);
+    now.mockRestore();
+    expect(performance.now() - started).toBeGreaterThan(450);
+    expect([(raised as StoreError).code, (raised as Error).message]).toEqual(["store_unreachable", message]);
+    await store.close();
+  }, 10_000);
 
   it("waits only the contention deadline when a live writer holds the local lease", async () => {
     const store = probeStore(1);

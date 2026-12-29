@@ -78,6 +78,37 @@ def test_931_bridges_merge_each_pair_as_it_joins():
     assert _clusters(g) == [["Microsft", "Micrsft"], ["Mikrosft"]]
 
 
+def test_bridging_merge_reports_opposite_stances_it_left_current():
+    left = {}
+    for mode in ("off", "warn", "supersede"):
+        g = fresh_graph("order", resolver="fuzzy", contradiction=mode)
+        seed = [{"type": "Company", "name": name} for name in CHAIN[::2]] + [{"type": "Database", "name": "HydraDB"}]
+        run(g.insert.facts({"entities": seed}))
+        for company, stance in (("micrsft", "preference"), ("mikrosft", "disinterest")):
+            run(g.preferences.create(f"company:{company}", "database", "database:hydradb", stance=stance))
+        result = run(g.insert.facts({"entities": [{"type": "Company", "name": "Microsft"}]}, source_id="s1"))
+        assert len(run(g.preferences.list("company:micrsft")).items) == 2
+        left[mode] = [w.source_id for w in result.warnings if w.code == "contradiction"]
+    assert left == {"off": [], "warn": ["s1"], "supersede": ["s1"]}
+
+
+def test_chained_bridging_merges_warn_only_about_preferences_that_are_left():
+    g = fresh_graph("order", resolver="fuzzy")
+    seed = [{"type": "Company", "name": name} for name in ("Alpha", "Bravo", "Charlie")]
+    run(g.insert.facts({"entities": [*seed, {"type": "Database", "name": "HydraDB"}]}, resolver="exact"))
+    for company, stance in (("bravo", "preference"), ("charlie", "disinterest")):
+        run(g.preferences.create(f"company:{company}", "database", "database:hydradb", stance=stance))
+    joiners = [("Yankee", ["Bravo", "Charlie"]), ("Zulu", ["Alpha", "Bravo"])]
+    entities = [{"type": "Company", "name": name, "aliases": aliases} for name, aliases in joiners]
+    result = run(g.insert.facts({"entities": entities}))
+    assert [m.absorbed_id for m in result.merges[2:]] == ["company:charlie", "company:bravo"]
+    first, second = (p.id for p in result.preferences)
+    assert {p.id for p in run(g.preferences.list("company:alpha")).items} == {first, second}
+    assert [w.message for w in result.warnings if w.code == "contradiction"] == [
+        f"preference {second} contradicts current preference {first}, its opposite stance on the same value"
+    ]
+
+
 def test_931_dotted_corporate_suffixes_fold_like_undotted_ones():
     for dotted, plain in [
         ("Repsol S.A.", "Repsol SA"),
@@ -96,6 +127,17 @@ def test_931_dotted_corporate_suffixes_fold_like_undotted_ones():
     ]:
         assert entity_id("Company", name) == eid, name
     assert entity_id("Person", "Repsol S.A.") == "person:repsol-s-a"
+
+
+def test_more_legal_forms_and_inner_apostrophes_fold_into_one_id():
+    for name in ("Acme SAS", "Acme Pty Ltd", "Acme KK", "Acme B.V.", "Acme AB", "Acme Oy", "Acme S.R.L.", "Acme SpA"):
+        assert entity_id("Company", name) == "company:acme", name
+    assert entity_id("Company", "Acme Pvt. Ltd.") == "company:acme"
+    assert {entity_id("Company", n) for n in ("Acme S.p.A.", "Acme S.P.A.", "Acme SpA.")} == {"company:acme"}
+    assert {entity_id("Company", n) for n in ("Day Spa", "DAY SPA", "day spa")} == {"company:day-spa"}
+    assert entity_id("Company", "ACME SPA") == "company:acme-spa"
+    assert entity_id("Person", "Acme SAS") == "person:acme-sas"
+    assert {entity_id("Person", n) for n in ("O'Reilly", "OReilly", "O\u2019Reilly")} == {"person:oreilly"}
 
 
 def test_931_dotted_suffix_scan_is_linear_in_the_dotted_run():

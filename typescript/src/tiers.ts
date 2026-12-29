@@ -3,7 +3,7 @@ import { pyRepr } from "./internal/py.js";
 
 export const LEVELS = ["light", "balanced", "max"] as const;
 export type Level = (typeof LEVELS)[number];
-const EXTRACTION_TIERS = ["regex", "spacy", "llm"] as const;
+export const EXTRACTION_TIERS = ["off", "regex", "spacy", "llm"] as const;
 export type ExtractionTier = (typeof EXTRACTION_TIERS)[number];
 export const SEED_TIERS = ["bm25", "synonyms", "embeddings"] as const;
 export type SeedTier = (typeof SEED_TIERS)[number];
@@ -84,7 +84,7 @@ export const CEILINGS: Readonly<Record<Level, Readonly<Record<Capability, string
  */
 export function requireLevel(field: string, level: unknown): asserts level is Level {
   if (!(LEVELS as readonly unknown[]).includes(level)) {
-    throw new ValidationError(`${field} must be one of ${LEVELS.join(", ")}, got ${pyRepr(level)}`);
+    throw new ValidationError(`${field} must be one of ${LEVELS.join(", ")}, got ${pyRepr(level)}`, { field });
   }
 }
 
@@ -97,7 +97,9 @@ export function requireLevel(field: string, level: unknown): asserts level is Le
 export function requireTier(capability: Capability, tier: unknown): asserts tier is string {
   const ladder = LADDERS[capability];
   if (!(ladder as readonly unknown[]).includes(tier)) {
-    throw new ValidationError(`${capability} must be one of ${ladder.join(", ")}, got ${pyRepr(tier)}`);
+    throw new ValidationError(`${capability} must be one of ${ladder.join(", ")}, got ${pyRepr(tier)}`, {
+      field: capability,
+    });
   }
 }
 

@@ -9,29 +9,6 @@ from selfgraph import ValidationError, _ops
 from selfgraph._ops import parse_as_of, parse_time
 
 AT = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)
-REJECTED = [
-    "0d",
-    "00m",
-    "-1d",
-    "+1d",
-    "7 d",
-    " 7d",
-    "7d ",
-    "7D",
-    "7M",
-    "7mo",
-    "1y",
-    "1.5d",
-    "7",
-    "d",
-    "7d\n",
-    "٧d",
-    "202",
-    "2021Z",
-    "2021-06T09",
-    "2021-13",
-    "0000",
-]
 
 
 def stepping_clock(monkeypatch):

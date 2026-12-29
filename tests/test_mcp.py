@@ -12,9 +12,9 @@ from unittest.mock import AsyncMock
 import pytest
 from helpers import (
     AB_FACTS,
-    HYDRADB,
+    FULL_CYPHER,
     KUZU,
-    SQLITE,
+    RUNS_CYPHER,
     error_links,
     fresh_graph,
     mcp_session,
@@ -61,10 +61,10 @@ def test_namespace_tools_list_switch_and_scope_every_tool():
         first = run(srv.list_namespaces())["active"]
         second = unique_ns("ns-second")
         run(srv.insert_facts(AB_FACTS))
-        store = srv._graph.store
+        store = srv._state.graph.store
         switched = run(srv.use_namespace(second))
         assert switched == {"namespace": second, "previous": first, "entities": 0, "relations": 0, "empty": True}
-        assert srv._graph.store is store
+        assert srv._state.graph.store is store
         assert run(srv.list_entities())["items"] == []
         assert run(srv.get_relation("relation:ab")) is None
         run(srv.create_entity("Solo", "Person"))
@@ -85,6 +85,56 @@ def test_namespace_tools_list_switch_and_scope_every_tool():
             with pytest.raises(ValidationError, match=f"^namespace {message}$"):
                 run(srv.use_namespace(bad))
         assert run(srv.list_namespaces())["active"] == first
+
+
+@needs_mcp
+def test_the_extraction_tier_is_known_before_the_first_write(server):
+    ready = run(server.call_tool("check_readiness", {})).structured_content
+    assert (ready["ready"], ready["tiers"]["extraction"] in ("regex", "spacy")) == (False, True)
+    [tool] = [t for t in run(server.list_tools()) if t.name == "check_readiness"]
+    assert "tiers.extraction is not llm" in tool.description
+    told = (
+        "Before the first insert_text, read tiers.extraction from check_readiness; when it is not llm, pass facts on "
+        "every insert_text."
+    )
+    assert server.instructions.endswith(told)
+    assert "insert_text" not in srv.READ_ONLY_INSTRUCTIONS
+
+
+def test_use_namespace_leaves_the_namespace_of_the_worktree(tmp_path, monkeypatch):
+    (tmp_path / "repo/.git").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / "repo")
+    with mcp_session(namespace_from="worktree"):
+        start = run(srv.list_namespaces())["active"]
+        assert ":worktree:repo-" in start
+        other = unique_ns("ns-other")
+        assert run(srv.use_namespace(other))["previous"] == start
+        run(srv.close())
+        assert run(srv.list_namespaces())["active"] == other
+
+
+def test_an_empty_namespace_names_one_that_differs_only_by_case_or_separators():
+    with mcp_session(prefix="Proj-A"):
+        held = run(srv.list_namespaces())["active"]
+        run(srv.insert_facts(AB_FACTS))
+        other = held.lower().replace("-", "_")
+        switched = run(srv.use_namespace(other))
+        assert switched == {
+            "namespace": other,
+            "previous": held,
+            "entities": 0,
+            "relations": 0,
+            "empty": True,
+            "similar": [held],
+        }
+        assert run(srv.check_readiness())["lint"] == [
+            {"code": "similar_namespace", "severity": "warning", "count": 1, "sample": [held]}
+        ]
+        empty = run(srv.retrieve("A"))
+        assert (empty["reason"], empty["similar"]) == ("empty_graph", [held])
+        assert "similar" not in run(srv.use_namespace(held))
+        assert "similar_namespace" not in [issue["code"] for issue in run(srv.check_readiness())["lint"]]
+        assert "similar" not in run(srv.retrieve("nobody"))
 
 
 @needs_mcp
@@ -149,7 +199,7 @@ def test_close_while_opening_closes_the_graph(slow_graph):
 
     run(scenario())
     assert slow_graph.closed == 1
-    assert srv._graph is None
+    assert srv._state.graph is None
 
 
 def test_configure_while_opening_closes_the_graph(slow_graph):
@@ -240,7 +290,7 @@ def test_run_cypher_refuses_only_tokens_that_engines_end_at_different_places():
     for query in ("MATCH ()-[r]->() WHERE r.x = $1DELETE r", "MATCH (n) WHERE n.x > 1_000. SET n.x = 1"):
         assert srv._is_blocked_query(query), query
     g = fresh_graph("cypher_guard_reads")
-    original, srv._graph = srv._graph, g
+    original, srv._state.graph = srv._state.graph, g
     try:
         for query in (
             "// DELETE it\nRETURN 1 AS x",
@@ -255,7 +305,7 @@ def test_run_cypher_refuses_only_tokens_that_engines_end_at_different_places():
             if KUZU:
                 assert run(srv.run_cypher(query))["rows"] == [{"x": 1}], query
     finally:
-        srv._graph = original
+        srv._state.graph = original
 
 
 def test_run_cypher_guard_rejects_show_statements():
@@ -365,10 +415,10 @@ def test_source_tools_list_get_retire_and_erase():
 def test_server_metadata_tools_and_annotations(server):
     version = getattr(server, "version", None) or server._mcp_server.version
     assert version == selfgraph.__version__
-    assert logging.getLogger("mcp").getEffectiveLevel() == logging.WARNING
+    assert logging.getLogger("mcp").level == logging.NOTSET
     listed = run(server.list_tools())
     names = [t.name for t in listed]
-    assert len(names) == len(TOOL_NAMES) == 63
+    assert len(names) == len(TOOL_NAMES) == 69
     assert sorted(names) == sorted(TOOL_NAMES)
     tools = {t.name: t.annotations.model_dump(by_alias=True) for t in listed}
     for name in (
@@ -682,8 +732,9 @@ def test_1317_insert_facts_schema_is_typed_and_takes_endpoints_by_type_and_name(
     bare = {"from_entity": "Ann", "type": "WORKS_AT", "to_entity": "Acme"}
     failure = tool_failure(server, "insert_facts", {"facts": {"relations": [bare]}})
     assert failure["error"] == (
-        "relation endpoints not found (from='Ann', to='Acme'); endpoints must be entity ids ('type:name') or "
-        "{type, name} objects naming an entity in these facts or already in the graph"
+        "unknown references (relations[0].from_entity='Ann', relations[0].to_entity='Acme'); entity references must "
+        "be entity ids ('type:name') or {type, name} objects naming an entity in these facts or already in the graph, "
+        "and placeholders stores a placeholder for each missing entity instead"
     )
 
 
@@ -706,6 +757,25 @@ def test_937_graph_diff_timeline_returns_json_through_the_server(server):
 
 
 @needs_mcp
+def test_unknown_tool_is_a_structured_invalid_argument_error(server):
+    assert tool_failure(server, "list_entitys", {}) == {
+        "error": "unknown tool 'list_entitys'; did you mean 'list_entities'?",
+        "error_type": "ValidationError",
+        "code": "invalid_argument",
+        "retryable": False,
+        **error_links("invalid_argument"),
+        "tool": "list_entitys",
+    }
+    assert tool_failure(server, "nonexistent_tool", {"a": 1}) == {
+        "error": "unknown tool 'nonexistent_tool'",
+        "error_type": "ValidationError",
+        "code": "invalid_argument",
+        "retryable": False,
+        "tool": "nonexistent_tool",
+    }
+
+
+@needs_mcp
 def test_1001_descriptions_are_plain_and_errors_name_mcp_tools(server):
     descriptions = {t.name: t.description for t in run(server.list_tools())}
     for name, phrase in (("update_decision", "null field keeps"), ("maintenance_migrate_attributes", "dry_run false")):
@@ -715,6 +785,47 @@ def test_1001_descriptions_are_plain_and_errors_name_mcp_tools(server):
     assert failure["error"] == "type is part of the id 'person:a'; call retype_entity to change its type"
     note = run(server.call_tool("maintenance_prune", {"min_relevance": 0.5})).structured_content["note"]
     assert note == "no items have a relevance score yet; call maintenance_decay with dry_run false first"
+
+
+@needs_mcp
+def test_insert_facts_description_names_sqlite_with_the_stores_that_roll_back(server):
+    descriptions = {t.name: t.description for t in run(server.list_tools())}
+    assert "atomic on transactional backends (SQLite, Neo4j, Memgraph)" in descriptions["insert_facts"]
+
+
+@needs_mcp
+def test_server_announces_only_tools_and_that_their_list_never_changes(server):
+    lowlevel = getattr(server, "_lowlevel_server", None) or server._mcp_server
+    capabilities = lowlevel.create_initialization_options().capabilities.model_dump(by_alias=True, exclude_none=True)
+    assert {key: value for key, value in capabilities.items() if value} == {"tools": {"listChanged": False}}
+
+
+def test_insert_text_and_graph_diff_descriptions_match_what_the_tools_do(server):
+    tools = {t.name: t for t in run(server.list_tools())}
+    assert tools["insert_text"].annotations.model_dump(by_alias=True)["idempotentHint"] is False
+    assert "It is not idempotent" in tools["insert_text"].description
+    assert "Idempotent:" not in tools["insert_text"].description
+    assert "@param" not in tools["graph_diff"].description and "@return" not in tools["graph_diff"].description
+
+
+def test_draft_schema_from_tables_refuses_an_empty_table_list(server):
+    failure = tool_failure(server, "draft_schema_from_tables", {"tables": []})
+    assert (failure["error"], failure["field"], failure["code"]) == (
+        "tables cannot be empty",
+        "tables",
+        "invalid_argument",
+    )
+
+
+def test_maintenance_decay_returns_the_lowest_scores_and_counts_unless_full_result(server):
+    entities = [{"type": "Thing", "name": f"Item {i}"} for i in range(60)]
+    run(server.call_tool("insert_facts", {"facts": {"entities": entities}}))
+    decay = run(server.call_tool("maintenance_decay", {})).structured_content
+    scores = list(decay["entities"].values())
+    assert (len(scores), decay["counts"], decay["truncated"]) == (50, {"entities": 60, "relations": 0}, True)
+    assert scores == sorted(scores)
+    full = run(server.call_tool("maintenance_decay", {"full_result": True})).structured_content
+    assert len(full["entities"]) == 60 and "counts" not in full
 
 
 def test_a_session_gets_each_code_hint_once_and_each_new_warning_code_hint(server):
@@ -789,7 +900,7 @@ def test_run_cypher_needs_every_parameter_and_ids_need_their_prefix():
     with mcp_session():
         with pytest.raises(ValidationError, match=r"missing parameter \$a$"):
             run(srv.run_cypher("RETURN $a AS a, '$b' AS b // $c"))
-        if not (HYDRADB or SQLITE):
+        if FULL_CYPHER:
             assert run(srv.run_cypher("RETURN $a AS a", {"a": 1, "b": 2}))["rows"] == [{"a": 1}]
         for call, kind in (
             (srv.relation_evidence("my-rel"), "relation"),
@@ -843,11 +954,11 @@ def test_facts_evidence_versions_dry_runs_and_decision_steps():
 
 def test_update_preference_passes_clear_to_the_library():
     run(srv.close())
-    srv._graph, calls = preference_update_recorder()
+    srv._state.graph, calls = preference_update_recorder()
     try:
         run(srv.update_preference("preference:p", clear=["strength", "about_entity"]))
     finally:
-        srv._graph = None
+        srv._state.graph = None
     assert calls == [("preference:p", {"clear": ["strength", "about_entity"]})]
 
 
@@ -903,11 +1014,14 @@ def test_stdio_server_answers_a_request_holding_a_lone_surrogate_and_keeps_servi
 @needs_mcp
 def test_retrieve_tool_sends_context_and_seed_ids_and_the_subgraph_only_on_request(server):
     run(srv.insert_facts(AB_FACTS))
-    sdk = run(srv._graph.retrieve("A", budget_tokens=50))
+    sdk = run(srv._state.graph.retrieve("A", budget_tokens=50))
     result = run(server.call_tool("retrieve", {"query": "A", "budget_tokens": 50}))
     assert json.loads(result.content[0].text) == result.structured_content
-    assert list(result.structured_content) == ["query", "strategy", "seeds", "context", "tiers"]
-    assert result.structured_content["seeds"] == [{"id": s.id, "score": s.score} for s in sdk.seeds]
+    keys = ["query", "strategy", "seeds", "context", "tiers", "context_tokens", "omitted_records"]
+    assert list(result.structured_content) == keys
+    assert result.structured_content["seeds"] == [
+        {"id": s.id, "score": s.score, "matched": s.matched} for s in sdk.seeds
+    ]
     assert result.structured_content["context"] == sdk.context
     diagram = run(server.call_tool("retrieve", {"query": "A", "budget_tokens": 50, "format": "mermaid"}))
     assert "diagram" in diagram.structured_content and "subgraph" not in diagram.structured_content
@@ -917,12 +1031,12 @@ def test_retrieve_tool_sends_context_and_seed_ids_and_the_subgraph_only_on_reque
     assert "diagram" in full_diagram.structured_content and "subgraph" in full_diagram.structured_content
     near = run(server.call_tool("neighbors", {"entity_id": "t:a", "format": "mermaid"}))
     assert near.structured_content == {
-        "diagram": neighbors_mermaid(run(srv._graph.neighbors("t:a"))),
+        "diagram": neighbors_mermaid(run(srv._state.graph.neighbors("t:a"))),
         "truncated": False,
     }
     path = run(server.call_tool("find_path", {"from_id": "t:a", "to_id": "t:b", "format": "mermaid"}))
     assert path.structured_content == {
-        "diagram": neighbors_mermaid(run(srv._graph.find_path("t:a", "t:b"))),
+        "diagram": neighbors_mermaid(run(srv._state.graph.find_path("t:a", "t:b"))),
         "truncated": False,
     }
     full = run(server.call_tool("retrieve", {"query": "A", "budget_tokens": 50, "include_subgraph": True}))
@@ -949,7 +1063,7 @@ def _people_at_missing_companies(count, prefix="p"):
 def test_insert_tools_send_ids_and_counts_unless_full_result(server):
     small = run(server.call_tool("insert_facts", {"facts": AB_FACTS})).structured_content
     assert (small["counts"], small["truncated"]) == (
-        {"entities": 2, "relations": 1, "preferences": 0, "decisions": 0, "warnings": 0, "merges": 0},
+        {"entities": 2, "relations": 1, "preferences": 0, "decisions": 0, "held": 0, "warnings": 0, "merges": 0},
         False,
     )
     assert (small["entities"], small["relations"]) == (["t:a", "t:b"], ["relation:ab"])
@@ -974,6 +1088,26 @@ def test_insert_tools_send_ids_and_counts_unless_full_result(server):
     assert hinted == {"placeholder_created": WARNING_HINTS["placeholder_created"]}
 
 
+@needs_mcp
+def test_results_are_compact_json_without_null_or_empty_fields(server):
+    run(server.call_tool("insert_facts", {"facts": AB_FACTS}))
+    result = run(server.call_tool("get_entity", {"id": "t:a"}))
+    text = result.content[0].text
+    assert "\n" not in text and ": " not in text and "null" not in text and "[]" not in text and "{}" not in text
+    assert result.structured_content == {"result": json.loads(text)}
+    assert json.loads(text)["id"] == "t:a" and "aliases" not in json.loads(text)
+    assert run(server.call_tool("get_entity", {"id": "t:zz"})).structured_content == {"result": None}
+    if RUNS_CYPHER:
+        ns = srv._state.graph.namespace
+        query = {"query": "RETURN null AS x"}
+        if not FULL_CYPHER:
+            query = {"query": "MATCH (n:Entity) WHERE n.ns = $ns RETURN n.absent AS x LIMIT 1", "params": {"ns": ns}}
+        cypher = run(server.call_tool("run_cypher", query))
+        assert cypher.structured_content["rows"] == json.loads(cypher.content[0].text)["rows"] == [{"x": None}]
+    value = {"a": None, "b": [], "c": {}, "d": {"e": None, "f": [{}]}, "g": [None, 0, False, ""], "h": {"i": {}}}
+    assert srv.compact(value) == {"d": {"f": [{}]}, "g": [None, 0, False, ""]}
+
+
 def test_insert_reply_keeps_one_warning_of_each_code():
     page = srv.DEFAULT_PAGE_LIMIT
     warnings = [{"code": "a", "message": str(i)} for i in range(page + 10)] + [{"code": "b", "message": "last"}]
@@ -985,9 +1119,11 @@ def test_insert_reply_keeps_one_warning_of_each_code():
             "decisions": [],
             "warnings": warnings,
             "merges": [],
+            "held": [{"kind": "relation", "quote": str(i)} for i in range(page + 4)],
             "source_diff": None,
         }
     )
+    assert [h["quote"] for h in kept["held"]] == [str(i) for i in range(page)] and kept["counts"]["held"] == page + 4
     assert [w["message"] for w in kept["warnings"]] == [str(i) for i in range(page - 1)] + ["last"]
     assert (kept["counts"]["warnings"], kept["truncated"]) == (page + 11, True)
     many = [{"code": f"c{i}", "message": ""} for i in range(page + 3)]
@@ -1013,7 +1149,7 @@ def test_proto_keys_are_rejected_by_mcp():
 def test_unexpected_tool_errors_come_back_coded_and_mask_credentials(monkeypatch):
     uri = "bolt://user:store-secret@db.example:7687"
     base_url = "https://proxy:llm-secret@llm.example/v1"
-    monkeypatch.setattr(srv, "_settings", srv.GraphSettings(store="neo4j", uri=uri, llm_base_url=base_url))
+    monkeypatch.setattr(srv._state, "settings", srv.GraphSettings(store="neo4j", uri=uri, llm_base_url=base_url))
 
     async def insert_facts(**kwargs):
         raise RuntimeError(f"driver blew up talking to {uri} and {base_url}")
@@ -1043,8 +1179,8 @@ def test_namespace_selection_is_scoped_to_each_client(monkeypatch):
     class Client:
         pass
 
-    monkeypatch.setattr(srv, "_graph", Graph())
-    monkeypatch.setattr(srv, "_settings", GraphSettings(namespace="default"))
+    monkeypatch.setattr(srv._state, "graph", Graph())
+    monkeypatch.setattr(srv._state, "settings", GraphSettings(namespace="default"))
     monkeypatch.setattr(srv, "build_graph", lambda settings, store: Graph(settings.namespace))
     server = srv.build_server()
     first = SimpleNamespace(_request_context=SimpleNamespace(session=Client()))
@@ -1059,8 +1195,8 @@ def test_namespace_selection_is_scoped_to_each_client(monkeypatch):
             result = await server.call_tool("list_namespaces", {}, context=context)
             assert result.structured_content["active"] == expected
             selected = srv._client_graphs[context._request_context.session][0]
-            assert selected._telemetry is srv._graph._telemetry
-        assert srv._graph.namespace == "default"
+            assert selected._telemetry is srv._state.graph._telemetry
+        assert srv._state.graph.namespace == "default"
 
     run(exercise())
 
@@ -1073,3 +1209,15 @@ def test_issue_1296_insert_text_skips_a_source_that_already_holds_the_text_unles
     assert again["counts"]["relations"] == 0 and [w["code"] for w in again["warnings"]] == ["source_unchanged"]
     forced = run(server.call_tool("insert_text", {**args, "force": True})).structured_content
     assert forced["counts"]["relations"]
+
+
+def test_bulk_tools_update_and_delete_several_items():
+    with mcp_session(prefix="bulk"):
+        run(srv.insert_facts(AB_FACTS))
+        updated = run(srv.update_entities([{"id": "t:a", "aliases": ["Ay"]}, {"id": "t:b", "aliases": ["Bee"]}]))
+        assert [e["aliases"] for e in updated] == [["Ay"], ["Bee"]]
+        relations = run(srv.update_relations([{"id": "relation:ab", "set_properties": {"since": 2020}}]))
+        assert relations[0]["properties"]["since"] == 2020
+        assert run(srv.delete_relations(["relation:ab"]))["deleted_relation_versions"] == 2
+        assert run(srv.delete_entities(["t:a", "t:b", "t:zz"]))["deleted_entities"] == 2
+    assert {"update_entities", "delete_entities", "update_relations", "delete_relations"} <= srv._ADMIN

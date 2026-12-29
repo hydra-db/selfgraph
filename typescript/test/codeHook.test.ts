@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -13,15 +14,19 @@ import {
 import { devNull } from "node:os";
 import { join } from "node:path";
 
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
-import { hookBlock, hookCommand } from "../src/install.js";
+import { hookCommand, hookLine, hookSharesDefault, SHARED_NAMESPACE } from "../src/install.js";
+import { shellQuote } from "../src/internal/py.js";
 import { SETTING_KEYS } from "../src/runtime.js";
 import { buildCli, CLI, runCli, tempDir } from "./helpers.js";
 
 const HOOKS = ["post-commit", "post-merge", "post-checkout"];
-const BLOCK = hookBlock(hookCommand(CLI), {}, [], "");
-const RUN = BLOCK.slice(BLOCK.indexOf("(") + 1, BLOCK.indexOf(" code index ."));
+const START = "# >>> selfgraph code hook >>>\n";
+const END = "# <<< selfgraph code hook <<<\n";
+const FRESH = 'selfgraph_log="$(git rev-parse --git-dir)/selfgraph-hook.log"; rm -f "$selfgraph_log" || :; ';
+const DONE = ' && echo "exit 0" || echo "exit $?"';
+const RUN = hookLine(hookCommand(CLI), {}, [], "/repo", "").match(/\( \((.*) code index \. &&/)![1]!;
 const base = tempDir("sg-hook-");
 const ENV: Record<string, string | undefined> = {
   ...Object.fromEntries(
@@ -63,6 +68,18 @@ function repo(): string {
 }
 
 /**
+ * The hook line expected for a working tree.
+ *
+ * @param root (string): a folder in the working tree.
+ * @param settings (Record<string, string>): the settings given as flags.
+ * @return (string): the line and its newline.
+ */
+const line = (root: string, settings: Record<string, string> = {}): string =>
+  hookLine(hookCommand(CLI), settings, [], git(root, ["rev-parse", "--show-toplevel"]).stdout.trim(), "");
+
+const block = (root: string): string => START + line(root) + END;
+
+/**
  * Run the built CLI's code hook install command in a folder.
  *
  * @param cwd (string): the folder.
@@ -84,11 +101,35 @@ describe("code hook install", () => {
     expect(first.out).toEqual(HOOKS.map((name) => `${name}: wrote .git/hooks/${name}`));
     for (const name of HOOKS) {
       const path = join(root, ".git/hooks", name);
-      expect(readFileSync(path, "utf8")).toBe(`#!/bin/sh\n${BLOCK}`);
+      expect(readFileSync(path, "utf8")).toBe(`#!/bin/sh\n${block(root)}`);
       if (process.platform !== "win32") expect(statSync(path).mode & 0o100).toBe(0o100);
     }
     expect(hook(root).out).toEqual(HOOKS.map((name) => `${name}: unchanged .git/hooks/${name}`));
     expect(hookCommand(CLI)).toEqual([process.execPath, realpathSync(CLI)]);
+  });
+
+  it("says when the hook's code and the MCP server's notes share the default namespace", () => {
+    const root = repo();
+    const notes = (...args: string[]) => {
+      const res = runCli(args, { cwd: root, env: ENV });
+      expect([res.code, res.err]).toEqual([0, expect.any(String)]);
+      return res.err.split(`note: ${SHARED_NAMESPACE}\n`).length - 1;
+    };
+    expect(notes("code", "hook", "install")).toBe(1);
+    expect(notes("-q", "code", "hook", "install")).toBe(0);
+    vi.stubEnv("GIT_CEILING_DIRECTORIES", base);
+    const cwd = process.cwd();
+    try {
+      process.chdir(root);
+      expect(hookSharesDefault()).toBe(true);
+      expect(notes("--namespace", "code", "code", "hook", "install")).toBe(0);
+      expect(hookSharesDefault()).toBe(false);
+      expect(notes("code", "hook", "install", "--remove")).toBe(0);
+      expect(hookSharesDefault()).toBe(false);
+    } finally {
+      process.chdir(cwd);
+      vi.unstubAllEnvs();
+    }
   });
 
   it("passes flags, roots and folder, and replaces its block on reinstall", () => {
@@ -97,19 +138,20 @@ describe("code hook install", () => {
     const app = join(root, "app");
     const args = ["src", ".", "--store", "kuzu", "--uri", "code db.kuzu", "--namespace", "it's"];
     expect(hook(app, args).out[0]).toBe("post-commit: wrote ../.git/hooks/post-commit");
-    const run = `(cd app && ${RUN} --store kuzu --uri 'code db.kuzu' --namespace 'it'"'"'s' code index src .)`;
+    const top = git(root, ["rev-parse", "--show-toplevel"]).stdout.trim();
+    const run = `if [ "$(git rev-parse --show-toplevel)" = ${shellQuote(top)} ]; then ${FRESH}( (cd app && ${RUN} --store kuzu --uri 'code db.kuzu' --namespace 'it'"'"'s' code index src .${DONE})`;
     expect(readFileSync(join(root, ".git/hooks/post-merge"), "utf8").split("\n")[2]).toBe(
-      `${run} </dev/null >"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 &`,
+      `${run} & ) </dev/null >"$selfgraph_log" 2>&1 || :; fi`,
     );
     const refused = hook(app, ["--namespace", "other", "--auth", "u:p"]);
     expect([refused.code, refused.err.includes("--auth holds a credential")]).toEqual([2, true]);
     hook(app, ["--store", "sqlite", "--namespace", "other", "--auth", "ignored", "--start-local"]);
     const text = readFileSync(join(root, ".git/hooks/post-merge"), "utf8");
     expect(text.split("selfgraph code hook >>>")).toHaveLength(2);
-    expect(text).toContain(`(cd app && ${RUN} --store sqlite --namespace other --start-local code index .)`);
+    expect(text).toContain(`(cd app && ${RUN} --store sqlite --namespace other --start-local code index .${DONE})`);
     hook(app, ["--store", "sqlite", "--no-start-local"]);
     expect(readFileSync(join(root, ".git/hooks/post-merge"), "utf8")).toContain(
-      `(cd app && ${RUN} --store sqlite --no-start-local code index .)`,
+      `(cd app && ${RUN} --store sqlite --no-start-local code index .${DONE})`,
     );
   });
 
@@ -134,10 +176,10 @@ describe("code hook install", () => {
     const root = repo();
     writeFileSync(join(root, ".git/hooks/post-commit"), "#!/bin/sh\necho mine");
     hook(root);
-    expect(readFileSync(join(root, ".git/hooks/post-commit"), "utf8")).toBe(`#!/bin/sh\necho mine\n${BLOCK}`);
+    expect(readFileSync(join(root, ".git/hooks/post-commit"), "utf8")).toBe(`#!/bin/sh\necho mine\n${block(root)}`);
     const removed = hook(root, ["--remove"]);
     expect(removed.out).toEqual([
-      "post-commit: wrote .git/hooks/post-commit",
+      "post-commit: removed the selfgraph lines from .git/hooks/post-commit",
       "post-merge: removed .git/hooks/post-merge",
       "post-checkout: removed .git/hooks/post-checkout",
     ]);
@@ -146,7 +188,50 @@ describe("code hook install", () => {
     expect(hook(root, ["--remove"]).out).toEqual(["post-commit: unchanged .git/hooks/post-commit"]);
     git(root, ["config", "core.hooksPath", "githooks"]);
     expect(hook(root).out[0]).toBe("post-commit: wrote githooks/post-commit");
-    expect(readFileSync(join(root, "githooks/post-checkout"), "utf8")).toBe(`#!/bin/sh\n${BLOCK}`);
+    expect(readFileSync(join(root, "githooks/post-checkout"), "utf8")).toBe(`#!/bin/sh\n${block(root)}`);
+  });
+
+  it("keeps a line per repository in a shared hooks folder", () => {
+    const [app, other] = [repo(), repo()];
+    const hooks = join(app, "../hooks").replaceAll("\\", "/");
+    const shared = join(hooks, "post-commit");
+    for (const root of [app, other]) git(root, ["config", "core.hooksPath", hooks]);
+    mkdirSync(hooks);
+    writeFileSync(shared, `#!/bin/sh\n${START}(selfgraph code index .) &\n${END}`);
+    hook(app, ["--namespace", "app"]);
+    const [first, second] = [line(app, { namespace: "app" }), line(other, { namespace: "other" })];
+    expect(readFileSync(shared, "utf8")).toBe(`#!/bin/sh\n${START}${first}${END}`);
+    expect(hook(other, ["--remove"]).out[0]).toBe(`post-commit: unchanged ${hooks}/post-commit`);
+    hook(other, ["--namespace", "other"]);
+    expect(readFileSync(shared, "utf8")).toBe(`#!/bin/sh\n${START}${first}${second}${END}`);
+    expect(hook(app, ["--namespace", "app"]).out[0]).toContain("unchanged");
+    hook(app, ["--remove"]);
+    expect(readFileSync(shared, "utf8")).toBe(`#!/bin/sh\n${START}${second}${END}`);
+    hook(other, ["--remove"]);
+    expect(existsSync(shared)).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("runs only the line of the worktree git runs in", async () => {
+    const root = repo();
+    const commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"];
+    git(root, commit);
+    const [linked, bare] = [join(root, "../linked"), join(root, "../bare")];
+    git(root, ["worktree", "add", "-q", linked]);
+    hook(root, ["--namespace", "app"]);
+    hook(linked, ["--namespace", "linked"]);
+    git(root, ["worktree", "add", "-q", bare], capture().env);
+    for (const [tree, namespace] of [
+      [bare, null],
+      [root, "app"],
+      [linked, "linked"],
+    ] as const) {
+      const { env, ran } = capture();
+      expect(git(tree, commit, env).status).toBe(0);
+      if (namespace) await waitFor(() => existsSync(ran) && readFileSync(ran, "utf8").endsWith(".\n"));
+      else await new Promise((resolve) => setTimeout(resolve, 1000));
+      const lines = existsSync(ran) ? readFileSync(ran, "utf8").split("\n") : [];
+      expect([lines[0], lines[3]]).toEqual(namespace ? [realpathSync(tree), namespace] : [undefined, undefined]);
+    }
   });
 
   it("refuses credentials, missing roots, and a folder outside a git repository", () => {
@@ -187,7 +272,7 @@ describe("code hook install", () => {
     const text = "#!/usr/bin/env bash\nexec >&2\necho mine\n";
     writeFileSync(join(root, ".git/hooks/post-commit"), text);
     expect(hook(root).code).toBe(0);
-    expect(readFileSync(join(root, ".git/hooks/post-commit"), "utf8")).toBe(`${text}${BLOCK}`);
+    expect(readFileSync(join(root, ".git/hooks/post-commit"), "utf8")).toBe(`${text}${block(root)}`);
   });
 
   it.skipIf(process.platform === "win32")("never writes through a symlinked hook", () => {
@@ -218,8 +303,12 @@ describe("code hook install", () => {
     expect(realpathSync(lines[0]!)).toBe(realpathSync(join(root, "lib")));
     expect(lines.slice(1, -1)).toEqual([realpathSync(CLI), "--namespace", "app", "code", "index", "."]);
     const log = join(root, ".git/selfgraph-hook.log");
-    await waitFor(() => existsSync(log) && readFileSync(log, "utf8") !== "");
-    expect(readFileSync(log, "utf8")).toBe("index failed\n");
+    await waitFor(() => existsSync(log) && readFileSync(log, "utf8").endsWith("exit 1\n"));
+    expect(readFileSync(log, "utf8")).toBe("index failed\nexit 1\n");
+    const status = runCli(["code", "hook", "status"], { cwd: root, env: ENV });
+    expect(String(status.out).trimEnd().split("\n").at(-1)).toBe(
+      "last run: failed with exit 1, log .git/selfgraph-hook.log",
+    );
   });
 
   it("passes the store set in the environment", () => {
@@ -227,7 +316,7 @@ describe("code hook install", () => {
     const env = { ...ENV, SELFGRAPH_STORE: "sqlite", SELFGRAPH_URI: "/data/code.sqlite" };
     expect(runCli(["code", "hook", "install", "--namespace", "app"], { cwd: root, env }).code).toBe(0);
     expect(readFileSync(join(root, ".git/hooks/post-commit"), "utf8").split("\n")[2]).toContain(
-      `(${RUN} --store sqlite --uri /data/code.sqlite --namespace app code index .)`,
+      `(${RUN} --store sqlite --uri /data/code.sqlite --namespace app code index .${DONE})`,
     );
   });
 
@@ -236,7 +325,85 @@ describe("code hook install", () => {
     const env = { ...ENV, SELFGRAPH_STORE: "neo4j", SELFGRAPH_URI: "bolt://neo4j:s3cret@127.0.0.1:7687" };
     expect(runCli(["code", "hook", "install"], { cwd: root, env }).code).toBe(0);
     expect(readFileSync(join(root, ".git/hooks/post-commit"), "utf8").split("\n")[2]).toContain(
-      `(${RUN} --store neo4j code index .)`,
+      `(${RUN} --store neo4j code index .${DONE})`,
+    );
+  });
+
+  it("shows what each hook runs and how the last run ended", () => {
+    const root = repo();
+    mkdirSync(join(root, "app"));
+    hook(join(root, "app"), ["--namespace", "app"]);
+    rmSync(join(root, ".git/hooks/post-merge"));
+    const status = () => String(runCli(["code", "hook", "status"], { cwd: join(root, "app"), env: ENV }).out);
+    expect(status().trimEnd().split("\n")).toEqual([
+      `post-commit: runs cd app && ${RUN} --namespace app code index . from ../.git/hooks/post-commit`,
+      "post-merge: not set in ../.git/hooks/post-merge",
+      `post-checkout: runs cd app && ${RUN} --namespace app code index . from ../.git/hooks/post-checkout`,
+      "last run: none, log ../.git/selfgraph-hook.log",
+    ]);
+    for (const [text, state] of [
+      ["indexed\nexit 0\n", "ok"],
+      ["indexing\n", "still running or no exit status"],
+    ]) {
+      writeFileSync(join(root, ".git/selfgraph-hook.log"), text!);
+      expect(status().trimEnd().split("\n").at(-1)).toMatch(new RegExp(`^last run: ${state}, log `));
+    }
+  });
+
+  it("goes on past a damaged hook and reads a line an earlier version wrote", () => {
+    const root = repo();
+    hook(root);
+    const old = line(root).replace(`${FRESH}( (`, "(").replace(`${DONE}) & ) </dev/null`, ") </dev/null");
+    writeFileSync(join(root, ".git/hooks/post-commit"), `#!/bin/sh\n${START}${old}${END}`);
+    writeFileSync(join(root, ".git/hooks/post-merge"), `#!/bin/sh\n${START}`);
+    const status = runCli(["code", "hook", "status"], { cwd: root, env: ENV });
+    const [first, second, third] = String(status.out).split("\n");
+    expect(status.code).toBe(0);
+    expect(first).toBe(`post-commit: runs ${RUN} code index . from .git/hooks/post-commit`);
+    expect(second).toMatch(/^post-merge: cannot update '\.git\/hooks\/post-merge': line 2 has /);
+    expect(third).toBe(`post-checkout: runs ${RUN} code index . from .git/hooks/post-checkout`);
+    const removed = runCli(["install", "claude", "--remove"], { cwd: root, env: ENV }).err.trimEnd().split("\n").at(-1);
+    expect(removed).toMatch(/^warning: \.git\/hooks\/post-commit, \.git\/hooks\/post-checkout still run code index/);
+  });
+
+  it.skipIf(process.platform === "win32")("shows the newest run, and a failure under errexit", async () => {
+    const root = repo();
+    const [fake, go, runs] = ["fake", "go", "runs"].map((name) => join(root, name)) as [string, string, string];
+    writeFileSync(
+      fake,
+      `#!/bin/sh\necho x >> "${runs}"\n[ "$(wc -l < "${runs}")" -gt 1 ] && exit 0\n` +
+        `while [ ! -e "${go}" ]; do sleep 0.05; done\nexit 3\n`,
+      { mode: 0o755 },
+    );
+    const top = git(root, ["rev-parse", "--show-toplevel"]).stdout.trim();
+    const own = START + hookLine([fake], {}, [], top, "") + END;
+    writeFileSync(join(root, ".git/hooks/post-commit"), `#!/bin/sh\nset -e\n${own}`, { mode: 0o755 });
+    const commit = ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"];
+    const log = join(root, ".git/selfgraph-hook.log");
+    const ended = (text: string) => waitFor(() => existsSync(log) && readFileSync(log, "utf8") === text);
+    git(root, commit);
+    await waitFor(() => existsSync(runs));
+    git(root, commit);
+    await ended("exit 0\n");
+    writeFileSync(go, "");
+    await new Promise((done) => setTimeout(done, 500));
+    expect(readFileSync(log, "utf8")).toBe("exit 0\n");
+    rmSync(runs);
+    git(root, commit);
+    await ended("exit 3\n");
+    expect(String(runCli(["code", "hook", "status"], { cwd: root, env: ENV }).out)).toContain(
+      "last run: failed with exit 3, log ",
+    );
+  });
+
+  it("names the hooks install --remove leaves", () => {
+    const root = repo();
+    const remove = () => runCli(["install", "claude", "--remove"], { cwd: root, env: ENV });
+    expect(remove().err).not.toContain("code hook");
+    hook(root);
+    expect(String(remove().err).trimEnd().split("\n").at(-1)).toBe(
+      "warning: .git/hooks/post-commit, .git/hooks/post-merge, .git/hooks/post-checkout still run code index in " +
+        "the background; remove them with selfgraph code hook install --remove",
     );
   });
 

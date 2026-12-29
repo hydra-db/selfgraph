@@ -11,8 +11,9 @@ import {
   neighborsMermaid,
   type PathResult,
   type Relation,
+  type SelfGraph,
 } from "../src/index.js";
-import { buildCli, runCli, storedEntity, tempDir } from "./helpers.js";
+import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, storedEntity, tempDir } from "./helpers.js";
 
 const T = new Date("2025-01-01T00:00:00Z");
 const FACTS = {
@@ -78,6 +79,7 @@ const relation = (id: string, from: string, type: string, to: string): Relation 
   invalidated_at: null,
   invalidated_by: null,
   invalidated_known_at: null,
+  invalidated_reason: null,
   relevance: null,
   relevance_at: null,
   certified_at: null,
@@ -85,6 +87,34 @@ const relation = (id: string, from: string, type: string, to: string): Relation 
   certifications: [],
   corrections: [],
 });
+
+function suite(spec: StoreSpec): void {
+  const open = freshGraphs(spec, "diagram");
+  const graph = async (): Promise<SelfGraph> => {
+    const g = open();
+    await g.insert.facts(FACTS);
+    return g;
+  };
+
+  it("renders a path's steps with the start and end marked", async () => {
+    const g = await graph();
+    const path = await g.findPath("person:bob", "machine:engine");
+    expect(neighborsMermaid(path)).toBe(PATH_MERMAID);
+    expect(neighborsDot(path)).toBe(PATH_DOT);
+    const lost = await g.findPath("machine:engine", "person:bob", { direction: "out" });
+    expect(lost.found).toBe(false);
+    expect(neighborsMermaid(lost).split("\n").slice(0, 2)).toEqual(["flowchart LR", "    %% no path was found"]);
+    expect(neighborsDot(lost)).toBe(
+      [
+        "digraph {",
+        "    // no path was found",
+        '    "n0" [label="Engine (Machine)", style=bold];',
+        '    "n1" [label="Bob (Person)", peripheries=2];',
+        "}",
+      ].join("\n"),
+    );
+  });
+}
 
 describe("diagram labels", () => {
   it("embeds evidence safely and provides a fitted viewport", () => {
@@ -123,6 +153,7 @@ describe("diagram labels", () => {
     expect(html).toContain("typeColor");
     expect(html).toContain("marksOf");
   });
+
   it("escapes every less-than sign in the embedded JSON", () => {
     const html = graphHtml({
       entities: [entity("thing:a", "see <!--<script> tag")],
@@ -152,6 +183,30 @@ describe("diagram labels", () => {
       '    "n0" [label="A \\"q\\" [b] (c) {d} | #1 <i> & `t` \\\\ x\\ny\\rz (Thing)", style=bold];',
       '    "n1" [label="Zoë 東京 🚀 (Thing)"];',
     ]);
+    const hidden: NeighborsResult = {
+      start: entity("thing:h", "abc\u202edef\u200bg 👩\u200d💻"),
+      neighbors: [],
+      relations: [],
+      truncated: false,
+    };
+    expect(neighborsMermaid(hidden).split("\n")[1]).toBe('    n0["abc#8238;def#8203;g 👩\u200d💻 (Thing)"]');
+    expect(neighborsDot(hidden).split("\n")[1]).toBe(
+      '    "n0" [label="abc\\\\u202edef\\\\u200bg 👩\u200d💻 (Thing)", style=bold];',
+    );
+  });
+
+  it("marks a cut walk in both formats", () => {
+    const result: NeighborsResult = { start: entity("thing:a", "a"), neighbors: [], relations: [], truncated: true };
+    const cut = "truncated: the walk was cut short, so some nodes and relations are missing";
+    expect(neighborsMermaid(result).split("\n")[1]).toBe(`    %% ${cut}`);
+    expect(neighborsDot(result).split("\n")[1]).toBe(`    // ${cut}`);
+  });
+
+  it("refuses a retrieve result", () => {
+    const retrieved = { query: "Ada", seeds: [], context: "" } as never;
+    for (const draw of [neighborsMermaid, neighborsDot]) {
+      expect(() => draw(retrieved)).toThrow("a diagram needs a neighbors or find_path result, got object");
+    }
   });
 });
 
@@ -225,6 +280,26 @@ describe("built CLI --format", () => {
     const histHtml = readFileSync(htmlPath, "utf8");
     expect(histHtml).not.toContain("Ada");
     expect(histHtml).toContain("viewBox");
+  });
+
+  it("notes on stderr when a Mermaid diagram holds more than 500 edges", () => {
+    const edges = (ns: string, args: string[], input?: string) =>
+      runCli(["--store", "kuzu", "--uri", join(dir, "edges.kuzu"), "--namespace", ns, ...args], { input });
+    const people = Array.from({ length: 40 }, (_, i) => ({ name: `P${i}`, type: "Person" }));
+    const knows = people.flatMap((_, i) =>
+      Array.from({ length: 14 }, (_, j) => j)
+        .filter((j) => j !== i)
+        .map((j) => ({ from_entity: `person:p${i}`, type: "KNOWS", to_entity: `person:p${j}` })),
+    );
+    expect(edges("many", ["insert", "facts", "-"], JSON.stringify({ entities: people, relations: knows })).code).toBe(
+      0,
+    );
+    const drawn = edges("many", ["export", "mermaid", "-", "--max-nodes", "40"]);
+    expect(drawn.code).toBe(0);
+    expect(drawn.err).toMatch(
+      /^note: the diagram has \d{3} edges and Mermaid draws at most 500 by default; use --format dot or a lower --max-nodes\n$/,
+    );
+    expect(edges("many", ["export", "dot", "-", "--max-nodes", "40"]).err).toBe("");
   });
 
   it("drops evidence a historical view's context records do not cite", () => {
@@ -321,3 +396,5 @@ describe("built CLI --format", () => {
     expect(cli(["view", "--out", dir]).err).toContain("cannot write the graph view");
   });
 });
+
+await forEachStore("neighbors and path diagrams", suite);

@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from helpers import (
     FakeLLM,
@@ -5,13 +7,15 @@ from helpers import (
     fresh_graph,
     json_file,
     kuzu_main,
+    mcp_session,
     new_graph,
     run,
     store_settings,
     unique_ns,
 )
 
-from selfgraph import EntityInput, Extraction, Schema, ValidationError, ids
+import selfgraph.mcp.server as srv
+from selfgraph import EntityInput, Extraction, Schema, ValidationError, ids, models
 from selfgraph.models import as_input
 from selfgraph.runtime import build_graph, settings_from_env
 from selfgraph.schema import as_schema, render_schema_catalog, validate_against_schema
@@ -146,7 +150,11 @@ def test_render_catalog():
         "- Manager: no description\n"
         "- Company: no description. aliases: org"
     )
-    assert relations == "Known relationship types:\n- WORKS_AT (Person -> Company)\n- KNOWS (Person -> Person)"
+    listed, rules = relations.rsplit("\n", 1)
+    assert listed == "Known relationship types:\n- WORKS_AT (Person -> Company)\n- KNOWS (Person -> Person)"
+    assert rules.startswith("Only extract a relationship that the text itself states; ")
+    assert rules.endswith("use a short type of your own instead of the nearest listed one.")
+    assert render_schema_catalog(Schema.model_validate({"entities": SPEC["entities"]}))[1] == ""
     assert render_schema_catalog(Schema.model_validate({})) == ("", "")
 
 
@@ -157,6 +165,10 @@ def test_schema_catalog_injected_into_extraction_prompt():
     prompts = "\n".join(system + user for _name, system, user in llm.calls)
     assert "Extract entities using these known types" in prompts
     assert "Known relationship types:" in prompts
+    assert "use a short type of your own" in prompts
+    bare = FakeLLM()
+    run(new_graph(llm=bare).insert.text("Jane manages Acme."))
+    assert "use a short type of your own" not in "\n".join(system + user for _name, system, user in bare.calls)
 
 
 def test_invalid_schema_and_mode_raise_validation_error():
@@ -283,6 +295,24 @@ def test_schema_rejects_duplicate_and_retyped_properties_and_blank_aliases():
         (
             {"relations": [{"type": "R", "aliases": [" "]}]},
             "relations[0].aliases[0]: must be a non-empty string, got ' '",
+        ),
+        (
+            {"entities": [{"name": "Person", "synonyms": ["human", ""]}]},
+            "entities[0].synonyms[1]: must be a non-empty string, got ''",
+        ),
+        (
+            {"relations": [{"type": "R", "synonyms": ["of the"]}]},
+            "relations[0].synonyms[0]: has no word other than a stopword, so no question can match it, got 'of the'",
+        ),
+        (
+            {"entities": [{"name": "Person", "definitions": [{"name": "n", "expression": "e", "synonyms": ["-"]}]}]},
+            "entities[0].definitions[0].synonyms[0]: has no word other than a stopword, so no question can match it, "
+            "got '-'",
+        ),
+        ({"entities": [{"name": "Person", "mappings": [{}]}]}, "entities[0].mappings[0]: needs a source or a table"),
+        (
+            {"entities": [{"name": "Person", "mappings": [{"table": "t"}, {"column": "c"}]}]},
+            "entities[0].mappings[1]: needs a source or a table",
         ),
         (
             {
@@ -415,7 +445,7 @@ def test_a_parent_is_stored_as_the_schema_type_name():
         ]
     }
     schema = as_schema(spec)
-    assert schema.to_ossie()["ontology"][1]["extends"] == ["Person"]
+    assert schema.to_ossie()["concepts"][1]["extends"] == ["Person"]
     facts = Extraction.model_validate({"entities": [{"type": "Manager", "name": "M"}]})
     assert [w.message for w in validate_against_schema(facts, schema)] == [
         "entity manager:m is missing required property 'age'"
@@ -455,6 +485,120 @@ WRITE_SPEC = {
 }
 
 
+RULES_SPEC = {
+    "entities": [
+        {
+            "name": "Item",
+            "properties": [
+                {"name": "status", "enum": ["open", "it's done"]},
+                {"name": "qty", "type": "integer", "minimum": 1.0, "maximum": 10},
+                {"name": "ratio", "type": "float", "minimum": -0.5, "maximum": 1e-7},
+                {"name": "sku", "pattern": r"[A-Z]{2,3}-\d+"},
+            ],
+        },
+        {"name": "Part", "parent": "Item", "properties": [{"name": "qty", "type": "integer", "maximum": 5}]},
+    ],
+    "relations": [{"type": "HOLDS", "properties": [{"name": "since", "type": "integer", "minimum": 1900}]}],
+}
+
+
+def test_property_rules_check_values_and_reach_subtypes():
+    def check(etype, **properties):
+        return [
+            (w.code, w.message.partition(" property ")[2])
+            for w in warnings(RULES_SPEC, {"entities": [{"type": etype, "name": "X", "properties": properties}]})
+        ]
+
+    broken = "property_rule_violation"
+    assert check("Item", status="it's done", qty=10, ratio=0, sku="AB-12") == []
+    assert check("Item", status=None, qty=None, ratio=None, sku=None) == []
+    assert check("Item", status="shut", qty=0, ratio=0.1, sku="AB-12\n") == [
+        (broken, """'status' should be one of ['open', "it's done"]"""),
+        (broken, "'qty' should be >= 1"),
+        (broken, "'ratio' should be <= 1e-07"),
+        (broken, r"'sku' should be text matching '[A-Z]{2,3}-\\d+'"),
+    ]
+    assert check("Item", qty="0", status=1) == [
+        ("property_type_mismatch", "'status' should be string"),
+        ("property_type_mismatch", "'qty' should be integer"),
+    ]
+    assert check("Part", qty=6) == [(broken, "'qty' should be <= 5")]
+    assert [text for _, text in check("Part", qty=0)] == ["'qty' should be >= 1"]
+
+
+@pytest.mark.parametrize(
+    ("pattern", "good", "bad"),
+    [
+        (".", ["a", "\n", "\r", "\u2028", "💥"], ["", "ab"]),
+        (r"\d+", ["0", "123"], ["", "٣", "1a", "1\n"]),
+        ("[^a-c]{2}", ["dé", "💥💥"], ["da", "d"]),
+        (r"[^@]+@[^@]+\.\w{2,}", ["a@b.co"], ["a@b", "a@@b.co"]),
+        (".*.*.*.*.*.*!", ["a!"], ["a" * 5000]),
+        (".*" * 100, ["", "a" * 10_000], ["a" * 10_001]),
+    ],
+)
+def test_patterns_match_the_whole_value(pattern, good, bad):
+    spec = {"entities": [{"name": "T", "properties": [{"name": "p", "pattern": pattern}]}]}
+
+    def ok(value):
+        return not codes(spec, {"entities": [{"type": "T", "name": "x", "properties": {"p": value}}]})
+
+    assert [v for v in good if not ok(v)] == []
+    assert [v for v in bad if ok(v)] == []
+
+
+@pytest.mark.parametrize(
+    ("prop", "message"),
+    [
+        ({"enum": []}, ".enum: must list at least one value"),
+        ({"type": "integer", "enum": ["1"]}, ".enum: needs a property of type 'string', got 'integer'"),
+        ({"minimum": 1}, ".minimum: needs a property of type 'integer' or 'float', got 'string'"),
+        ({"type": "json", "pattern": "a"}, ".pattern: needs a property of type 'string', got 'json'"),
+        ({"type": "integer", "minimum": 2, "maximum": 1.5}, ": minimum 2 is greater than maximum 1.5"),
+        ({"type": "float", "maximum": 1e300}, ".maximum: must be <= 9007199254740991"),
+        ({"type": "float", "minimum": -(2**53)}, ".minimum: must be >= -9007199254740991"),
+        ({"type": "float", "minimum": True}, ".minimum: expected number"),
+        ({"pattern": "^a$"}, ".pattern: unsupported pattern '^a$'; it matches the whole value"),
+        ({"pattern": "[z-a]"}, ".pattern: unsupported pattern '[z-a]'; it matches the whole value"),
+        ({"type": "float", "minimum": float("nan")}, ".minimum: expected number"),
+        ({"pattern": "a" * 101}, f".pattern: unsupported pattern '{'a' * 101}'; it matches the whole value"),
+    ],
+)
+def test_property_rules_that_cannot_apply_are_rejected(prop, message):
+    with pytest.raises(ValidationError) as err:
+        as_schema({"entities": [{"name": "T", "properties": [{"name": "p", **prop}]}]})
+    assert str(err.value).startswith(f"invalid schema: entities[0].properties[0]{message}")
+
+
+def test_a_subtype_rule_must_fit_the_inherited_one():
+    child = {"name": "Part", "parent": "Item", "properties": [{"name": "qty", "type": "integer", "minimum": 11}]}
+    with pytest.raises(ValidationError, match=r"entities\[1\].properties\[0\]: minimum 11 is greater than maximum 10"):
+        as_schema({"entities": [RULES_SPEC["entities"][0], child]})
+
+
+def test_strict_mode_stores_nothing_that_breaks_a_property_rule():
+    graph = fresh_graph("rules", schema=RULES_SPEC, schema_mode="strict")
+
+    async def go():
+        with pytest.raises(ValidationError, match="'qty' should be <= 10") as err:
+            await graph.entities.create("Bolt", "Item", properties={"qty": 11})
+        assert err.value.code == "schema_violation"
+        assert await graph.entities.get("item:bolt") is None
+        await graph.entities.create("Bolt", "Item", properties={"qty": 10})
+        with pytest.raises(ValidationError, match="'since' should be >= 1900"):
+            await graph.relations.create("item:bolt", "HOLDS", "item:bolt", properties={"since": 1899})
+
+    run(go())
+    assert new_graph(store=graph.store, namespace=graph.namespace).schema == Schema.model_validate(RULES_SPEC)
+
+
+def test_the_extraction_prompt_lists_relation_property_rules():
+    assert (
+        "- HOLDS (any -> any). properties: since (integer, >= 1900)\nOnly extract"
+        in render_schema_catalog(Schema.model_validate(RULES_SPEC))[1]
+    )
+
+
 def schema_graph(mode):
     return fresh_graph(f"schema-{mode}", schema=WRITE_SPEC, schema_mode=mode)
 
@@ -490,6 +634,133 @@ def test_strict_rejects_writes_before_touching_the_graph():
     with pytest.raises(ValidationError, match=f"^relation {rel.id} property 'since' should be integer$"):
         run(g.relations.create("person:jane", "WORKS_AT", "company:acme", id=rel.id, properties={"since": "x"}))
     assert [r.revision for r in run(g.relations.versions(rel.id))] == [1]
+
+
+CLOSED_SPEC = {
+    "entities": [
+        {"name": "Person", "closed": True, "properties": [{"name": "age", "type": "integer"}]},
+        {"name": "Manager", "parent": "Person", "properties": [{"name": "team"}]},
+        {"name": "Note"},
+    ],
+    "relations": [{"type": "WORKS_AT", "closed": True}],
+}
+
+
+def test_closed_types_report_undeclared_properties_and_unknown_types_name_the_closest():
+    g = fresh_graph("schema-closed", schema=CLOSED_SPEC)
+    result = run(
+        g.insert.facts(
+            {
+                "entities": [
+                    {"type": "Person", "name": "Ann", "properties": {"agee": 41}},
+                    {"type": "Manager", "name": "Bo", "properties": {"age": 5, "team": "x", "boss": "y"}},
+                    {"type": "Note", "name": "N", "properties": {"any": 1}},
+                    {"type": "Persons", "name": "Cy"},
+                ],
+                "relations": [
+                    {
+                        "from_entity": "person:ann",
+                        "type": "WORKS_AT",
+                        "to_entity": "note:n",
+                        "properties": {"since": 1},
+                    },
+                    {"from_entity": "person:ann", "type": "WORKS_ATT", "to_entity": "note:n"},
+                ],
+            }
+        )
+    )
+    assert [w.message for w in result.warnings] == [
+        "entity person:ann property 'agee' is not declared",
+        "entity manager:bo property 'boss' is not declared",
+        "entity persons:cy has unknown type 'Persons'; did you mean 'Person'?",
+        "relation person:ann -WORKS_AT-> note:n property 'since' is not declared",
+        "relation person:ann -WORKS_ATT-> note:n has unknown type 'WORKS_ATT'; did you mean 'WORKS_AT'?",
+    ]
+
+
+def test_a_strict_schema_violation_lists_each_violation():
+    g = fresh_graph("schema-violations", schema=CLOSED_SPEC, schema_mode="strict")
+    facts = {
+        "entities": [
+            {"type": "Robot", "name": "R2"},
+            {"type": "Person", "name": "Ann", "properties": {"age": "old", "agee": 41}},
+        ]
+    }
+    with pytest.raises(ValidationError) as exc:
+        run(g.insert.facts(facts))
+    assert exc.value.code == "schema_violation"
+    assert [v.model_dump() for v in exc.value.violations] == [
+        {
+            "code": "unknown_entity_type",
+            "message": "entity robot:r2 has unknown type 'Robot'",
+            "item": "robot:r2",
+            "property": None,
+            "value": "Robot",
+        },
+        {
+            "code": "property_type_mismatch",
+            "message": "entity person:ann property 'age' should be integer",
+            "item": "person:ann",
+            "property": "age",
+            "value": "old",
+        },
+        {
+            "code": "undeclared_property",
+            "message": "entity person:ann property 'agee' is not declared",
+            "item": "person:ann",
+            "property": "agee",
+            "value": 41,
+        },
+    ]
+    assert exc.value.to_dict()["violations"] == [v.model_dump() for v in exc.value.violations]
+    assert "violations" not in ValidationError("bad").to_dict()
+
+
+def test_a_strict_type_change_and_max_count_conflict_list_their_violation():
+    spec = {
+        "entities": [{"name": "Person"}, {"name": "Company"}],
+        "relations": [{"type": "WORKS_AT", "from": {"max_count": 1}}],
+    }
+    g = fresh_graph("schema-violation-paths", schema=spec, schema_mode="strict")
+    ann = run(g.entities.create("Ann", "Person")).id
+    for name in ("Acme", "Globex"):
+        run(g.entities.create(name, "Company"))
+    run(g.relations.create(ann, "WORKS_AT", "company:acme"))
+    globex = ids.relation_id(ann, "WORKS_AT", "company:globex")
+    for call, expected in (
+        (lambda: g.entities.retype(ann, "Persn"), ("unknown_entity_type", ann, "Persn")),
+        (lambda: g.maintenance.rename_type("Person", "Persn"), ("unknown_entity_type", "Person", "Persn")),
+        (lambda: g.relations.create(ann, "WORKS_AT", "company:globex"), ("contradiction", globex, 2)),
+    ):
+        with pytest.raises(ValidationError) as exc:
+            run(call())
+        assert [(v.code, v.item, v.value) for v in exc.value.violations] == [expected]
+
+
+def test_an_mcp_strict_failure_lists_its_violations():
+    with mcp_session(prefix="mcp-violations", schema=json.dumps(CLOSED_SPEC), schema_mode="strict"):
+        facts = {"entities": [{"type": "Person", "name": "Ann", "properties": {"agee": 41}}]}
+        result = run(srv.build_server().call_tool("insert_facts", {"facts": facts}))
+    message = "entity person:ann property 'agee' is not declared"
+    expected = {"code": "undeclared_property", "message": message, "item": "person:ann", "property": "agee"}
+    assert result.is_error
+    assert result.structured_content["violations"] == [{**expected, "value": 41}]
+
+
+def test_unknown_types_get_their_hint_quickly_in_a_large_insert(monkeypatch):
+    compared = []
+    distance = models._edit_distance
+    monkeypatch.setattr(models, "_edit_distance", lambda a, b: compared.append(a) or distance(a, b))
+    spec = {"entities": [{"name": "Person"}, {"name": "A" * 50}]}
+    found = warnings(spec, {"entities": [{"type": "Persons", "name": str(i)} for i in range(50)]})
+    assert {w.message.partition("; ")[2] for w in found} == {"did you mean 'Person'?"}
+    assert len(compared) == 1
+
+
+def test_a_schema_is_stored_with_closed_only_where_it_is_set():
+    dumped = as_schema(CLOSED_SPEC).model_dump(by_alias=True)
+    assert [t.get("closed") for t in (*dumped["entities"], *dumped["relations"])] == [True, None, None, True]
+    assert as_schema(dumped) == as_schema(CLOSED_SPEC)
 
 
 def test_an_update_fails_or_warns_only_for_violations_it_introduces(caplog):
@@ -664,7 +935,8 @@ def test_explicit_entity_ids_accept_all_schema_alias_references(prefix):
                         "outcome_entity": "org:42",
                         "alternative_entities": ["business:42"],
                         "steps": [original],
-                    }
+                    },
+                    {"title": "Weigh", "alternative_entities": ["business:42"]},
                 ],
             }
         )
@@ -676,7 +948,8 @@ def test_explicit_entity_ids_accept_all_schema_alias_references(prefix):
     assert (preference.subject_entity, preference.value_entity, preference.about_entity) == ("company:42",) * 3
     decision = run(g.decisions.get(result.decisions[0].id))
     assert (decision.actor_entity, decision.outcome_entity) == ("company:42",) * 2
-    assert decision.alternative_entities == ["company:42"]
+    assert decision.alternative_entities == []
+    assert result.decisions[1].alternative_entities == ["company:42"]
     assert [s.relation_id for s in decision.steps] == [relation.id]
 
 
@@ -721,8 +994,8 @@ def test_endpoint_types_resolve_like_entity_types_and_are_only_checked_with_enti
         (["Person"], ["Company"]),
         (["Person"], ["Person"]),
     ]
-    assert [c["concept"] for c in parsed.to_ossie()["ontology"]] == ["Person", "Company"]
-    assert parsed.to_ossie()["ontology"][0]["relationships"][1]["roles"] == [{"concept": "Person", "name": "other"}]
+    assert [c["name"] for c in parsed.to_ossie()["concepts"]] == ["Person", "Company"]
+    assert parsed.to_ossie()["concepts"][0]["relationships"][1]["roles"] == [{"concept": "Person", "name": "other"}]
     assert parsed.to_neo4j_ontology()["patterns"] == [["Person", "WORKS_AT", "Company"], ["Person", "KNOWS", "Person"]]
     assert as_schema({"relations": [{"type": "R", "to": {"types": ["Anything"]}}]}).entities == []
     with pytest.raises(ValidationError, match="entities\\[2\\].aliases\\[0\\]"):

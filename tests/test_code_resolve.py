@@ -4,6 +4,8 @@ from pathlib import Path
 import pytest
 from helpers import fresh_graph, relations, run
 
+from selfgraph.code._languages import LANGUAGES as TABLE
+
 pytest.importorskip("tree_sitter_python")
 pytest.importorskip("tree_sitter_typescript")
 
@@ -15,6 +17,7 @@ CALLBACKS = Path(__file__).parent / "fixtures" / "code-callbacks"
 CPP = Path(__file__).parent / "fixtures" / "code-cpp"
 SCRIPTS = Path(__file__).parent / "fixtures" / "code-ruby-php"
 GO = Path(__file__).parent / "fixtures" / "code-go"
+GO_METHODS = Path(__file__).parent / "fixtures" / "code-go-methods"
 RUST = Path(__file__).parent / "fixtures" / "code-rust"
 JVM = Path(__file__).parent / "fixtures" / "code-jvm"
 SCALA_CSHARP = Path(__file__).parent / "fixtures" / "code-scala-csharp"
@@ -30,11 +33,6 @@ FLOWS = [
     ("function:ts/app.ts:main", "method:ts/lib/widget.ts:widget.run"),
     ("function:ts/app.ts:main", "method:ts/app.ts:service.run"),
 ]
-AMBIGUOUS = (
-    "class A:\n    def go(self):\n        return 1\n\n\nclass B:\n    def go(self):\n        return 2\n\n\n"
-    "def pick(flag):\n    x = A()\n    if flag:\n        x = B()\n    return x.go()\n\n\n"
-    "def alias():\n    f = pick\n    return f(True)\n"
-)
 JAVA = "class Base {\n  void ping() {}\n}\n\nclass Box extends Base {\n  void a() {\n    b();\n    ping();\n  }\n\n  void b() {}\n}\n"
 SUPER = (
     "class A {\n  hi(): number {\n    return 1;\n  }\n}\n\nclass B extends A {\n  constructor() {\n    super();\n  }\n\n"
@@ -110,12 +108,6 @@ LUA = (
     "local M = {}\n\nfunction M.helper()\n  return 1\nend\n\nfunction M.twice()\n  return M.helper() * 2\nend\n\n"
     "function M:size()\n  return 2\nend\n\nreturn M\n"
 )
-REFUSED = [
-    "function:py/basic/main.py:mystery",
-    "function:py/basic/main.py:save_all",
-    "function:py/basic/main.py:shadowed",
-    "function:ts/app.ts:untyped",
-]
 
 
 SHADOWED = {
@@ -451,6 +443,69 @@ def test_a_default_import_follows_a_re_exported_default(tmp_path):
     }
 
 
+def test_commonjs_exports_and_jsx_elements_link_their_callers(tmp_path):
+    files = {
+        "lib.js": (
+            "exports.load = function () {\n  return 1;\n};\nmodule.exports.save = () => 2;\n"
+            "module.exports = { bar: () => 3, size: 4 };\nother.skip = () => 5;\n"
+        ),
+        "use.js": (
+            "const m = require('./lib');\nconst { bar } = require('./lib');\n"
+            "function main() {\n  return m.load() + m.save() + bar();\n}\n"
+        ),
+        "widget.tsx": "export function Widget() {\n  return <b />;\n}\n",
+        "app.jsx": "import { Widget } from './widget';\nexport function App() {\n  return <div><Widget /></div>;\n}\n",
+    }
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, "utf-8")
+    g = fresh_graph("code-commonjs-jsx")
+    run(g.code.index(str(tmp_path)))
+    assert {edge for edge in resolved(g) if edge.startswith("CALLS")} == {
+        "CALLS function:use.js:main function:lib.js:load import",
+        "CALLS function:use.js:main function:lib.js:save import",
+        "CALLS function:use.js:main function:lib.js:bar import",
+        "CALLS function:app.jsx:app function:widget.tsx:widget import",
+    }
+    calls = {r.to_entity for r in relations(g) if r.type == "CALL_SITE"}
+    assert not {"callsite:widget.tsx:b", "callsite:app.jsx:div"} & calls
+    assert not any(r.to_entity.endswith(":skip") for r in relations(g) if r.type == "CONTAINS")
+    reached = run(g.code.impact("function:widget.tsx:widget")).reached
+    assert [hit.entity.id for hit in reached] == ["function:app.jsx:app"]
+
+
+def test_commonjs_exports_bind_no_local_name_and_jsx_members_link_in_any_case(tmp_path):
+    files = {
+        "inner.js": "exports.load = () => 1;\nexports.again = () => 2;\n",
+        "lib.js": (
+            "const { load, again } = require('./inner');\nexports.load = () => load();\n"
+            "exports.again = function again() {\n  return again();\n};\n"
+            "module.exports = exports = { 'quoted': function* () { yield load(); }, plain: () => 1 };\n"
+            "exports.twice = () => 1;\nexports.twice = () => 2;\nfunction local() {\n  return plain();\n}\n"
+            "function twice() {}\n"
+        ),
+        "use.js": "const m = require('./lib');\nfunction main() {\n  return m.load() + m.quoted() + m.twice();\n}\n",
+        "ui.tsx": "export function button() {\n  return <b />;\n}\nexport class Form {\n  submit() {}\n}\n",
+        "app.tsx": (
+            "import * as UI from './ui';\nimport { button, Form } from './ui';\n"
+            "export function App() {\n  const form = <Form />;\n  form.submit();\n  return <UI.button />;\n}\n"
+            "export function Plain() {\n  return <button />;\n}\n"
+        ),
+    }
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, "utf-8")
+    g = fresh_graph("code-commonjs-scope")
+    run(g.code.index(str(tmp_path)))
+    assert {edge for edge in resolved(g) if edge.startswith(("CALLS", "CONSTRUCTS"))} == {
+        "CALLS function:lib.js:load function:inner.js:load import",
+        "CALLS function:lib.js:quoted function:inner.js:load import",
+        "CALLS function:use.js:main function:lib.js:load import",
+        "CALLS function:use.js:main function:lib.js:quoted import",
+        "CALLS function:app.tsx:app function:ui.tsx:button import",
+        "CONSTRUCTS function:app.tsx:app class:ui.tsx:form import",
+    }
+    assert run(g.entities.get("function:lib.js:twice")).properties["signature"] == "function twice() {}"
+
+
 def test_super_calls_follow_class_bases_and_never_the_interfaces_a_class_implements(tmp_path):
     (tmp_path / "store.ts").write_text(HERITAGE, encoding="utf-8")
     g = fresh_graph("code-members-super")
@@ -621,6 +676,91 @@ def test_go_calls_resolve_through_versioned_modules_literals_assertions_and_embe
     }
 
 
+GO_ALIASES = {
+    "go.mod": "module ex.com/x\n\ngo 1.21\n",
+    "a/a.go": (
+        "package a\n\ntype Inner struct{}\nfunc (Inner) Ping() {}\n"
+        "type Server struct{ in Inner }\nfunc (s *Server) Run() {}\ntype A = Server\n"
+        "type P = *Server\ntype AA = A\ntype D Server\ntype AD = D\nfunc (D) Own() {}\n"
+        "func (a *A) Via() {}\ntype Holder struct{ s A }\ntype Emb struct{ P }\n"
+        "func made() A { return A{} }\n"
+        "func use(a A, p P, aa *AA, h Holder, e Emb, ad AD, d D, s Server) {\n\ta.Run()\n"
+        "\tp.Run()\n\taa.Run()\n\th.s.Run()\n\te.Run()\n\tmade().Run()\n\ta.in.Ping()\n\tvar v A\n"
+        "\tv.Run()\n\tw := &A{}\n\tw.Run()\n\tad.Own()\n\ts.Via()\n\td.Run()\n\tad.Run()\n\td.in.Ping()\n}\n"
+    ),
+    "b/b.go": ('package b\n\nimport q "ex.com/x/a"\ntype L = q.A\nfunc use(a q.A, l L) {\n\ta.Run()\n\tl.Run()\n}\n'),
+    "c/c.go": (
+        'package c\n\nimport q "ex.com/x/a"\n\ntype Base struct{ deep q.Inner }\nfunc (*Base) Stop() {}\nfunc (*Base) Halt() {}\n'
+        "type Wrap struct{ *Base; in q.Inner; Halt func() }\nfunc (Wrap) Mine() {}\n"
+        "type W Wrap\ntype WW W\ntype Ref *Wrap\ntype Box struct{ W }\ntype Loop Again\ntype Again Loop\n"
+        "func use(w W, ww WW, r Ref, b Box, p *WW, l Loop) {\n\tw.in.Ping()\n\tww.in.Ping()\n\tr.in.Ping()\n"
+        "\tb.in.Ping()\n\tp.in.Ping()\n\tw.deep.Ping()\n\tw.Stop()\n\tww.Stop()\n\tb.Stop()\n\tp.Stop()\n"
+        "\tw.Halt()\n\tw.Mine()\n\tl.in.Ping()\n}\n"
+    ),
+}
+
+
+def test_calls_through_a_go_alias_reach_the_methods_of_the_type_it_stands_for(tmp_path):
+    pytest.importorskip("tree_sitter_go")
+    for path, text in GO_ALIASES.items():
+        (tmp_path / path).parent.mkdir(exist_ok=True)
+        (tmp_path / path).write_text(text, "utf-8")
+    g = fresh_graph("code-go-alias")
+    run(g.code.index(str(tmp_path)))
+    calls = {(r.from_entity, r.to_entity): r.properties["lines"] for r in relations(g) if r.type == "CALLS"}
+    assert calls == {
+        ("function:a/a.go:use", "method:a/a.go:server.run"): [18, 19, 20, 21, 22, 23, 26, 28],
+        ("function:a/a.go:use", "function:a/a.go:made"): [23],
+        ("function:a/a.go:use", "method:a/a.go:inner.ping"): [24, 33],
+        ("function:a/a.go:use", "method:a/a.go:d.own"): [29],
+        ("function:a/a.go:use", "method:a/a.go:a.via"): [30],
+        ("function:b/b.go:use", "method:a/a.go:server.run"): [6, 7],
+        ("function:c/c.go:use", "method:a/a.go:inner.ping"): [17, 18, 19, 20, 21, 22],
+        ("function:c/c.go:use", "method:c/c.go:base.stop"): [23, 24, 25, 26],
+    }
+
+
+def test_go_types_link_to_the_interfaces_their_methods_satisfy():
+    pytest.importorskip("tree_sitter_go")
+    g = fresh_graph("code-go-methods")
+    run(g.code.index(str(GO_METHODS)))
+    assert {line for line in resolved(g) if not line.startswith(("IMPORTS", "CONSTRUCTS"))} == {
+        "CALLS function:model/model.go:lock method:model/model.go:sealed.seal member",
+        "CALLS function:store/more.go:run method:model/model.go:closer.close member",
+        "CALLS function:store/more.go:run method:model/model.go:keeper.keep member",
+        "CALLS function:store/more.go:run method:model/model.go:lister.all member",
+        "EXTENDS interface:model/model.go:keeper interface:model/model.go:closer scope",
+        "EXTENDS struct:store/disk.go:cached struct:store/disk.go:disk scope",
+        "EXTENDS struct:store/disk.go:held struct:store/disk.go:disk scope",
+        "EXTENDS struct:store/disk.go:hidden struct:store/disk.go:disk scope",
+        "EXTENDS struct:store/disk.go:local struct:store/disk.go:disk scope",
+        "EXTENDS struct:store/disk.go:pair struct:store/disk.go:disk scope",
+        "EXTENDS struct:store/disk.go:pair struct:store/more.go:other scope",
+        "EXTENDS struct:store/disk.go:sub struct:model/model.go:base import",
+        "IMPLEMENTS struct:model/model.go:base interface:model/model.go:sealed methods",
+        "IMPLEMENTS struct:model/model.go:base type:model/model.go:locked methods",
+        "IMPLEMENTS struct:store/disk.go:cached interface:model/model.go:closer methods",
+        "IMPLEMENTS struct:store/disk.go:cached interface:model/model.go:keeper methods",
+        "IMPLEMENTS struct:store/disk.go:cached interface:model/model.go:lister methods",
+        "IMPLEMENTS struct:store/disk.go:disk interface:model/model.go:closer methods",
+        "IMPLEMENTS struct:store/disk.go:disk interface:model/model.go:keeper methods",
+        "IMPLEMENTS struct:store/disk.go:disk interface:model/model.go:lister methods",
+        "IMPLEMENTS struct:store/disk.go:held interface:model/model.go:closer methods",
+        "IMPLEMENTS struct:store/disk.go:held interface:model/model.go:keeper methods",
+        "IMPLEMENTS struct:store/disk.go:held interface:model/model.go:lister methods",
+        "IMPLEMENTS struct:store/disk.go:hidden interface:model/model.go:lister methods",
+        "IMPLEMENTS struct:store/disk.go:local interface:model/model.go:closer methods",
+        "IMPLEMENTS struct:store/disk.go:local interface:model/model.go:keeper methods",
+        "IMPLEMENTS struct:store/disk.go:own interface:model/model.go:sizer methods",
+        "IMPLEMENTS struct:store/disk.go:sub interface:model/model.go:sealed methods",
+        "IMPLEMENTS struct:store/disk.go:sub type:model/model.go:locked methods",
+        "IMPLEMENTS struct:store/more.go:box interface:model/model.go:closer methods",
+        "IMPLEMENTS struct:store/more.go:other interface:model/model.go:closer methods",
+    }
+    listed = {r.to_entity for r in relations(g) if r.from_entity == "interface:model/model.go:keeper"}
+    assert "method:model/model.go:keeper.keep" in listed
+
+
 def test_rust_calls_resolve_through_the_crate_name_modules_and_trait_bounds():
     pytest.importorskip("tree_sitter_rust")
     g = fresh_graph("code-rust")
@@ -628,6 +768,9 @@ def test_rust_calls_resolve_through_the_crate_name_modules_and_trait_bounds():
     assert {line for line in resolved(g) if line.startswith("IMPORTS")} == {
         "IMPORTS file:src/lib.rs file:src/buf.rs path",
         "IMPORTS file:tests/parse.rs file:src/parse.rs path",
+        "IMPORTS file:src/nested.rs file:src/parse.rs path",
+        "IMPORTS file:src/nested.rs file:src/units.rs path",
+        "IMPORTS file:src/nested.rs file:src/units/deep.rs path",
     }
     assert {line for line in resolved(g) if not line.startswith("IMPORTS")} == {
         "CALLS function:cli/src/main.rs:main function:cli/src/main.rs:helper import",
@@ -640,7 +783,21 @@ def test_rust_calls_resolve_through_the_crate_name_modules_and_trait_bounds():
         "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.next member",
         "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.done member",
         "CALLS function:tests/parse.rs:parse function:src/lib.rs:helper import",
+        "CALLS function:src/nested.rs:run function:src/units.rs:one import",
+        "CALLS function:src/nested.rs:run function:src/units.rs:two import",
+        "CALLS function:src/nested.rs:run function:src/units.rs:five import",
+        "CALLS function:src/nested.rs:run function:src/units/deep.rs:three import",
+        "CALLS function:src/nested.rs:run function:src/units/deep.rs:four import",
+        "CALLS function:src/nested.rs:run method:src/parse.rs:parser.new import",
     }
+
+
+def test_a_language_with_anchors_and_no_separator_joins_module_paths_with_a_slash(monkeypatch):
+    pytest.importorskip("tree_sitter_rust")
+    monkeypatch.delitem(TABLE["rust"]["resolve"]["modules"], "separator")
+    g = fresh_graph("code-rust-slash")
+    run(g.code.index(str(RUST)))
+    assert "CALLS function:src/lib.rs:small.add function:src/lib.rs:helper import" in resolved(g)
 
 
 def test_kotlin_calls_resolve_through_extension_functions_and_local_functions():

@@ -1,3 +1,4 @@
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -116,6 +117,31 @@ it("sees ignore rule edits above the root when polling for watch", async () => {
   }
 });
 
+it.skipIf(process.platform === "win32")(
+  "reports a named pipe in place of an ignore file without waiting",
+  async () => {
+    const [root, sub] = await repo(fresh());
+    const pipes = [join(root, ".git", "info", "exclude"), join(sub, ".gitignore")];
+    rmSync(pipes[0]!);
+    execFileSync("mkfifo", pipes);
+    const writers = pipes.map((pipe) => spawn("sh", ["-c", 'sleep 8; : > "$0"', pipe]));
+    try {
+      const began = performance.now();
+      const out = await scan(sub, {});
+      expect(performance.now() - began).toBeLessThan(5000);
+      expect(out.files.map((f) => f.path)).toEqual(["keep.py", "local_only.py", "main.py"]);
+      expect(out.notices.map((n) => [n.path, n.code, n.message])).toEqual([
+        ["", "unreadable_ignore_file", ".git/info/exclude cannot be read; its rules are not applied"],
+        [".gitignore", "unreadable_ignore_file", "the ignore file cannot be read; its rules are not applied"],
+      ]);
+    } finally {
+      for (const writer of writers) writer.kill();
+      vi.unstubAllEnvs();
+    }
+  },
+  30_000,
+);
+
 it("keeps a readable exclude file when the other cannot be read", async () => {
   const dir = fresh();
   const [root, sub] = await repo(dir);
@@ -201,9 +227,14 @@ it("gives a notice for a nested go.mod or Cargo.toml the walk cannot use", async
     ["rust/Cargo.toml", "nested_project_file"],
   ]);
   expect(out.notices[0]!.message).toBe(
-    "go.mod is read only at the top of a root, so imports through it are not resolved; index go as a root of its own",
+    "go.mod cannot be read, is over 262144 bytes, or names no package, so imports through it are not resolved",
   );
   expect((await scan(root, {}, null, { languages: ["rust"] })).notices.map((n) => n.path)).toEqual(["rust/Cargo.toml"]);
+  const used = { "go/go.mod": "module example.com/go\n", "rust/Cargo.toml": '[package]\nname = "rust"\n' };
+  expect((await scan(root, { ...used, "all/Cargo.toml": "[workspace]\n" })).notices).toEqual([]);
+  writeFileSync(join(root, "web/package.json"), " ".repeat(262_145));
+  expect((await scan(root, {})).notices.map((n) => n.path)).toEqual(["web/package.json"]);
+  writeFileSync(join(root, "web/package.json"), "");
   expect((await scan(root, {}, null, { languages: ["python"] })).notices).toEqual([]);
 });
 

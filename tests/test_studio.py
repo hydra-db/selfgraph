@@ -2,6 +2,10 @@ import asyncio
 import json
 import re
 import shlex
+import shutil
+import socket
+import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -9,6 +13,7 @@ pytest.importorskip("mcp")
 from starlette.testclient import TestClient
 
 from selfgraph import SQLiteStore, SyncSelfGraph
+from selfgraph.cli import main
 from selfgraph.errors import ValidationError
 from selfgraph.mcp import server as srv
 from selfgraph.runtime import GraphSettings
@@ -52,6 +57,15 @@ def test_studio_page_sets_no_cookie(store):
         page = http.get("/", headers={"authorization": ""})
     assert "SelfGraph Studio" in page.text
     assert "set-cookie" not in page.headers
+
+
+def test_studio_names_the_branch_namespace_its_page_sends_back(store, monkeypatch, tmp_path):
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True)
+    monkeypatch.chdir(tmp_path)
+    with client(store, namespace_from="branch") as http:
+        shown = http.post("/api/meta").json()["namespace"]
+        assert shown == "default:branch:main"
+        assert http.post("/api/meta", headers={"x-selfgraph-namespace": shown}).status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -125,7 +139,9 @@ def test_studio_names_the_agents_on_this_graph(store, tmp_path, monkeypatch):
         "windsurf": "none",
         "codex": "other",
     }
-    assert meta["install"] == shlex.join(["selfgraph", "--store", "sqlite", "--uri", store, "install"])
+    assert meta["install"] == shlex.join(
+        ["selfgraph", "--store", "sqlite", "--uri", store, "--namespace-from", "off", "install"]
+    )
 
 
 def test_studio_loads_when_an_agent_config_is_malformed(store, tmp_path, monkeypatch):
@@ -142,15 +158,37 @@ def test_studio_loads_when_an_agent_config_is_malformed(store, tmp_path, monkeyp
 
 def test_studio_install_command_leaves_out_a_credential(tmp_path):
     settings = GraphSettings(store="neo4j", uri="bolt://neo4j:hunter2@localhost:7687")
-    assert studio._agents(settings, tmp_path)["install"] == "selfgraph --store neo4j install"
+    assert studio._agents(settings, tmp_path)["install"] == "selfgraph --store neo4j --namespace-from off install"
+    settings = GraphSettings(store="neo4j", namespace_from="branch")
+    assert studio._agents(settings, tmp_path)["install"] == "selfgraph --store neo4j --namespace-from branch install"
     path = tmp_path / "team@work.sqlite"
     install = studio._agents(GraphSettings(store="sqlite", uri=str(path)), tmp_path)["install"]
-    assert install == shlex.join(["selfgraph", "--store", "sqlite", "--uri", str(path), "install"])
+    assert install == shlex.join(
+        ["selfgraph", "--store", "sqlite", "--uri", str(path), "--namespace-from", "off", "install"]
+    )
+
+
+def test_studio_install_command_turns_a_branch_namespace_off(store, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    settings = GraphSettings(store="sqlite", uri=store)
+    entry = {"env": {"SELFGRAPH_STORE": "sqlite", "SELFGRAPH_URI": store, "SELFGRAPH_NAMESPACE_FROM": "branch"}}
+    (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": {"selfgraph": {"command": "selfgraph", **entry}}}))
+    before = studio._agents(settings, tmp_path)
+    assert main([*shlex.split(before["install"])[1:], "claude"]) == 0
+    after = studio._agents(settings, tmp_path)
+    assert [a["agents"]["claude"] for a in (before, after)] == ["other", "same"]
 
 
 def test_studio_answers_an_empty_result_with_an_object(store):
     with client(store) as http:
         assert http.post("/api/tool", json={"name": "list_decisions"}).json() == {}
+
+
+def test_studio_does_not_enable_address_reuse_on_windows(monkeypatch):
+    monkeypatch.setattr(studio.sys, "platform", "win32")
+    with studio._listen(0) as bound:
+        assert bound.getsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR) == 0
 
 
 def test_studio_reports_a_taken_port():
@@ -214,3 +252,46 @@ def test_studio_follows_a_switch_to_another_namespace(store):
         )
         assert http.post("/api/meta").json()["namespace"] == "team"
         assert [e["id"] for e in http.post("/api/records").json()["entities"]] == ["person:bo"]
+
+
+STATIC = Path(studio.__file__).parent / "static"
+TAB_WALK = """
+const [source, visits] = JSON.parse(require("fs").readFileSync(0, "utf8"));
+const element = () => ({ classList: { toggle() {} }, setAttribute() {}, replaceChildren() {}, dataset: {} });
+const elements = {};
+const $ = (id) => (elements[id] ??= element());
+const [A, B, div, ib, icon, queueMarks, sub] = Array(7).fill(() => "");
+const [nav, trail, paper] = [{ children: [] }, element(), element()];
+const panelTabs = ["review", "browse", "writes", "code"].map((key) => [key, "", key]);
+const S = { tasks: [] };
+let activeTab = "review", lastRoute = "#/review", detailReturn = null, projectInfo;
+eval(source + ";globalThis.workspace = workspace");
+const seen = visits.map(([page, scope]) => {
+  S.scope = scope;
+  workspace(page, "#/" + page);
+  return [activeTab, detailReturn];
+});
+console.log(JSON.stringify(seen));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_studio_highlights_the_tab_of_the_page_on_show():
+    app = (STATIC / "app.js").read_text(encoding="utf-8")
+    source = app[app.index("function workspace(") : app.index("function defaultId(")]
+
+    def walk(*visits):
+        call = json.dumps([source, visits])
+        done = subprocess.run(["node", "-e", TAB_WALK], input=call, capture_output=True, text=True, check=True)
+        return json.loads(done.stdout)
+
+    person, function = ("entity", "memory"), ("entity", "code")
+    assert walk(("code", "code"), function, person, person, function) == [
+        ["code", None],
+        ["code", "#/code"],
+        ["browse", "#/browse"],
+        ["browse", "#/browse"],
+        ["code", "#/code"],
+    ]
+    assert walk(("decisions", "memory"), person, function)[1:] == [["browse", "#/decisions"], ["code", "#/code"]]
+    assert walk(("review", "memory"), person)[1] == ["review", "#/review"]

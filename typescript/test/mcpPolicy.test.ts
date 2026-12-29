@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { DEFAULT_SETTINGS } from "../src/index.js";
+import { DEFAULT_SETTINGS, KuzuStore, type LLMClient, SelfGraph } from "../src/index.js";
 import { planInstall } from "../src/install.js";
 import { buildServer, close, configure } from "../src/mcp.js";
 import { tempDir, tempKuzu } from "./helpers.js";
@@ -77,6 +77,12 @@ describe("MCP write policy", () => {
         "facts.relations[0] lists certifications",
       ],
       ["insert_text", REPLACE, "replace_source", "replace_source can retire facts other writers stated"],
+      [
+        "insert_facts",
+        { facts: { entities: [] }, source_id: "doc2", replace_source: true },
+        "replace_source",
+        "replace_source can retire facts other writers stated",
+      ],
     ];
     const client = await connect(null);
     try {
@@ -90,6 +96,7 @@ describe("MCP write policy", () => {
         false,
       );
       expect((await client.destructive()).insert_text).toBe(false);
+      expect((await client.destructive()).insert_facts).toBe(false);
     } finally {
       await client.close();
     }
@@ -99,7 +106,10 @@ describe("MCP write policy", () => {
     const write = await connect("write");
     try {
       expect((await write.destructive()).insert_text).toBe(true);
+      expect((await write.destructive()).insert_facts).toBe(true);
       expect((await write.call("insert_text", REPLACE))[0]).toBe(false);
+      const replace = { facts: { entities: PEOPLE }, source_id: "doc3", replace_source: true };
+      expect((await write.call("insert_facts", replace))[0]).toBe(false);
       const [isError, body] = await write.call("insert_facts", { facts: CERTIFIED });
       expect([isError, body.error]).toEqual([
         true,
@@ -186,6 +196,141 @@ describe("MCP write policy", () => {
       await write.close();
     }
     expect(await retired(other)).toEqual(["company:acme"]);
+  });
+
+  it("does not retire facts by finishing an incomplete version in the core profile", async () => {
+    const text = "Ann works at Acme.";
+    const left = ["thing:ann", "WORKS_AT", "thing:acme"];
+    const args = { text, source_id: "doc", facts: { entities: [{ type: "Person", name: "Bo" }] } };
+    for (const [tools, switched, kept] of [
+      ["core", false, [left]],
+      ["core", true, [left]],
+      ["write", false, []],
+    ] as const) {
+      const namespace = `policy-${randomUUID().slice(0, 12)}`;
+      let down = true;
+      const llm: LLMClient = {
+        async generate({ output }) {
+          const fields = (output as unknown as { shape: object }).shape;
+          if ("entities" in fields && down) throw new Error("entities pass down");
+          const named = [
+            { type: "Person", name: "Ann", aliases: [] },
+            { type: "Company", name: "Acme", aliases: [] },
+          ];
+          const stated = [{ from_name: "Ann", type: "WORKS_AT", to_name: "Acme", properties: {}, event_time: null }];
+          return { entities: named, relations: stated, preferences: [], decisions: [] } as never;
+        },
+      };
+      const client = await connect(tools, false, { namespace, schema: null, schema_mode: null });
+      const writer = new SelfGraph(new KuzuStore(uri), { namespace, llm, extraction: "llm" });
+      const current = async () =>
+        (await writer.relations.list()).items.map((r) => [r.from_entity, r.type, r.to_entity]);
+      try {
+        await writer.insert.text(text, { source_id: "doc" });
+        if (switched)
+          for (const name of [`${namespace}-other`, namespace])
+            expect((await client.call("use_namespace", { namespace: name }))[0]).toBe(false);
+        for (let i = 0; i < 2; i++) {
+          expect((await client.call("insert_text", args))[0]).toBe(false);
+          expect(await current()).toEqual(kept);
+        }
+        expect(await writer.entities.get("person:bo")).not.toBeNull();
+        if (tools === "write") continue;
+        down = false;
+        await writer.insert.text(text, { source_id: "doc" });
+        expect(await current()).toEqual([["person:ann", "WORKS_AT", "company:acme"]]);
+      } finally {
+        await client.close();
+        await writer.close();
+      }
+    }
+  });
+
+  it("finishes an incomplete version in the core profile when the call restates every fact", async () => {
+    const text = "Bo knows Cy.";
+    const facts = {
+      entities: [
+        { type: "Person", name: "X" },
+        { type: "Person", name: "Y" },
+      ],
+      relations: [
+        { from_entity: "thing:bo", type: "KNOWS", to_entity: "thing:cy" },
+        { from_entity: "person:x", type: "KNOWS", to_entity: "person:y" },
+      ],
+    };
+    const partial = { ...facts, relations: facts.relations.slice(1) };
+    const both = [
+      ["person:x", "KNOWS", "person:y"],
+      ["thing:bo", "KNOWS", "thing:cy"],
+    ];
+    const namespace = `policy-${randomUUID().slice(0, 12)}`;
+    let down = true;
+    const llm: LLMClient = {
+      async generate({ output }) {
+        const fields = (output as unknown as { shape: object }).shape;
+        if ("entities" in fields && down) throw new Error("entities pass down");
+        const named = [
+          { type: "Thing", name: "Bo", aliases: [] },
+          { type: "Thing", name: "Cy", aliases: [] },
+        ];
+        const stated = [{ from_name: "Bo", type: "KNOWS", to_name: "Cy", properties: {}, event_time: null }];
+        return { entities: named, relations: stated, preferences: [], decisions: [] } as never;
+      },
+    };
+    const client = await connect("core", false, { namespace, schema: null, schema_mode: null });
+    const writer = new SelfGraph(new KuzuStore(uri), { namespace, llm, extraction: "llm" });
+    const current = async () => (await writer.relations.list()).items.map((r) => [r.from_entity, r.type, r.to_entity]);
+    try {
+      await writer.insert.text(text, { source_id: "doc" });
+      for (const given of [partial, facts]) {
+        expect((await client.call("insert_text", { text, source_id: "doc", facts: given }))[0]).toBe(false);
+        expect(await current()).toEqual(both);
+      }
+      down = false;
+      await writer.insert.text(text, { source_id: "doc" });
+      expect(await current()).toEqual(both);
+    } finally {
+      await client.close();
+      await writer.close();
+    }
+  });
+
+  it("does not change a stored decision in the core profile", async () => {
+    const decision = { id: "decision:db", title: "Pick a database" };
+    const first = { ...decision, status: "active" as const, outcome_entity: "company:acme" };
+    const change = { ...decision, status: "reversed", outcome_entity: "person:ann", summary: "Cheaper" };
+    for (const [tools, moves] of [
+      ["core", false],
+      ["core", true],
+      ["write", false],
+    ] as const) {
+      const namespace = `policy-${randomUUID().slice(0, 12)}`;
+      const client = await connect(tools, false, { namespace, schema: null, schema_mode: null });
+      const writer = new SelfGraph(new KuzuStore(uri), { namespace });
+      try {
+        await writer.insert.facts({ entities: PEOPLE, decisions: [first] });
+        for (const to of moves ? [`${namespace}-other`, namespace] : [])
+          expect((await client.call("use_namespace", { namespace: to }))[0]).toBe(false);
+        const [failed, out] = await client.call("insert_facts", { facts: { decisions: [change, change] } });
+        const stored = (await writer.decisions.get("decision:db"))!;
+        expect([failed, stored.summary]).toEqual([false, "Cheaper"]);
+        const warned = ((out.warnings ?? []) as { code: string; message: string }[]).map((w) => [w.code, w.message]);
+        if (tools === "write") {
+          expect([stored.status, stored.outcome_entity, warned]).toEqual(["reversed", "person:ann", []]);
+          continue;
+        }
+        expect([stored.status, stored.outcome_entity]).toEqual(["active", "company:acme"]);
+        const message =
+          "decision decision:db keeps its stored outcome_entity, status, because the core tool profile cannot change a stored decision";
+        expect(warned).toEqual([
+          ["stored_kept", message],
+          ["stored_kept", message],
+        ]);
+      } finally {
+        await client.close();
+        await writer.close();
+      }
+    }
   });
 
   it("install memory without an LLM saves decisions and preferences from its example", async () => {

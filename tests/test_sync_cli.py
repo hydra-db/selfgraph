@@ -8,6 +8,7 @@ import pytest
 from helpers import cli, fresh_graph, run
 
 from selfgraph import ValidationError
+from selfgraph._human import summary
 from selfgraph.cli import _diagnostics, _watch, build_parser, dispatch
 from selfgraph.runtime import sync_glob as _glob
 
@@ -59,7 +60,9 @@ def test_cli_sync_reads_text_files_and_skips_what_is_not_utf8(capsys, caplog, tm
     assert [(w["code"], w["source_id"], w["message"]) for w in out["warnings"][:1]] == [
         ("source_skipped", "vault/bad.md", "vault/bad.md was skipped: it is not valid UTF-8 text"),
     ]
-    assert "vault/empty.md" not in [w["source_id"] for w in out["warnings"]]
+    assert ("source_skipped", "vault/empty.md was skipped: it is empty") in [
+        (w["code"], w["message"]) for w in out["warnings"]
+    ]
     assert "source_skipped: vault/bad.md was skipped: it is not valid UTF-8 text" in caplog.messages
     (tmp_path / "a.md").unlink()
     out = cli(g, ["sync", str(tmp_path), "--glob", "*.md", "--remove-missing"], capsys)
@@ -83,13 +86,13 @@ def test_cli_sync_prints_ids_and_counts_unless_full_result_and_logs_progress(cap
     assert (big["result"]["counts"]["entities"], big["result"]["counts"]["relations"]) == (61, 60)
     assert (len(big["result"]["entities"]), big["result"]["truncated"], out["truncated"]) == (50, True, True)
     assert big["counts"] == {"source_diff": {"kept": 0, "added": 60, "retired": 0}}
-    assert len(big["source_diff"]["added"]) == len(big["result"]["source_diff"]["added"]) == 50
+    assert len(big["source_diff"]["added"]) == 50 and "source_diff" not in big["result"]
     assert small["result"]["entities"] == ["thing:bob", "thing:carol"] and small["result"]["truncated"] is False
     (tmp_path / "a.md").write_text("Ann Lee works at Acme Corp.", encoding="utf-8")
     caplog.clear()
     out = cli(g, ["sync", str(tmp_path)], capsys)
     assert [m for m in caplog.messages if m.startswith("syncing")] == ["syncing vault/a.md (1/2)"]
-    assert (out["counts"], len(out["warnings"]), out["sources"][1]["status"]) == ({"warnings": 61}, 50, "unchanged")
+    assert (out["counts"], len(out["warnings"]), len(out["sources"])) == ({"unchanged": 1, "warnings": 2}, 2, 1)
     (tmp_path / "a.md").write_text(names, encoding="utf-8")
     out = cli(g, ["sync", str(tmp_path), "--full-result"], capsys)
     big = out["sources"][0]
@@ -111,15 +114,13 @@ def test_cli_sync_skips_an_unreadable_directory_and_retires_nothing(capsys, tmp_
         out = cli(g, ["sync", str(tmp_path), "--remove-missing"], capsys)
     finally:
         (tmp_path / "locked").chmod(0o755)
-    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("vault/a.md", "unchanged")]
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == []
     assert [(w["code"], w["source_id"], w["message"]) for w in out["warnings"]] == [
         ("source_skipped", None, "vault/locked/ was skipped: it cannot be read"),
     ]
     out = cli(g, ["sync", str(tmp_path), "--remove-missing"], capsys)
     assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("vault/a.md", "unchanged"),
         ("vault/b.md", "removed"),
-        ("vault/locked/c.md", "unchanged"),
     ]
 
 
@@ -134,7 +135,6 @@ def test_cli_sync_remove_missing_passes_over_an_odd_name_it_does_not_match(capsy
     (tmp_path / "b.md").unlink()
     out = cli(g, ["sync", str(tmp_path), "--glob", "*.md", "--remove-missing"], capsys)
     assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("vault/a.md", "unchanged"),
         ("vault/b.md", "removed"),
     ]
 
@@ -163,7 +163,6 @@ def test_cli_sync_skips_a_file_or_folder_whose_name_is_not_utf8_or_holds_a_newli
     (tmp_path / "b.md").unlink()
     out = cli(g, ["sync", str(tmp_path), "--remove-missing"], capsys)
     assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("vault/a.md", "unchanged"),
         ("vault/b.md", "removed"),
     ]
 
@@ -183,7 +182,6 @@ def test_cli_sync_warns_on_a_matched_file_it_cannot_stat_and_keeps_it(capsys, tm
     finally:
         (tmp_path / "shut").chmod(0o755)
     assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("vault/a.md", "unchanged"),
         ("vault/b.md", "removed"),
     ]
     assert [(w["source_id"], w["message"]) for w in out["warnings"] if w["code"] == "source_skipped"] == [
@@ -208,13 +206,63 @@ def test_cli_sync_retires_an_emptied_file_and_leaves_other_sources(capsys, tmp_p
     assert current == {"thing:bob-ray", "thing:cy-fox"}
 
 
+def test_cli_sync_dry_run_writes_nothing_and_names_old_sources_that_stay_current(capsys, caplog, tmp_path):
+    (tmp_path / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
+    (tmp_path / "b.md").write_text("Bob knows Carol.", encoding="utf-8")
+    g = fresh_graph("sync-cli-dry-run", extraction="regex")
+    cli(g, ["sync", str(tmp_path)], capsys)
+    (tmp_path / "b.md").rename(tmp_path / "c.md")
+    (tmp_path / ".gitignore").write_text("a.md\n", encoding="utf-8")
+    out = cli(g, ["sync", str(tmp_path), "--dry-run"], capsys)
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("vault/c.md", "added")]
+    note = "sources of files gone or now ignored stay current: vault/a.md, vault/b.md; --remove-missing retires them"
+    assert note in caplog.messages
+    caplog.clear()
+    out = cli(g, ["sync", str(tmp_path), "--dry-run", "--remove-missing"], capsys)
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
+        ("vault/a.md", "removed"),
+        ("vault/c.md", "moved"),
+    ]
+    assert note not in caplog.messages
+    out = cli(g, ["sync", str(tmp_path), "--remove-missing"], capsys)
+    assert [s["status"] for s in out["sources"]] == ["removed", "moved"]
+
+
+def test_cli_sync_exits_1_after_printing_when_a_source_failed(capsys, tmp_path, monkeypatch):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
+    (vault / "b.md").write_text("Bob knows Carol.", encoding="utf-8")
+    (vault / "bad.md").write_bytes(b"Caf\xe9")
+    g = fresh_graph("sync-cli-exit", extraction="regex")
+    text, down = g.insert._text, []
+
+    async def flaky(body, **options):
+        if "BOOM" in body or down:
+            raise RuntimeError("provider 500")
+        return await text(body, **options)
+
+    def sync() -> tuple[int, list[tuple[str, str]]]:
+        code = run(dispatch(g, build_parser().parse_args(["sync", str(vault)])))
+        return code, [(s["source_id"], s["status"]) for s in json.loads(capsys.readouterr().out)["sources"]]
+
+    monkeypatch.setattr(g.insert, "_text", flaky)
+    assert sync() == (0, [("vault/a.md", "added"), ("vault/b.md", "added")])
+    (vault / "a.md").write_text("BOOM", encoding="utf-8")
+    assert sync() == (1, [("vault/a.md", "failed")])
+    (vault / "b.md").write_text("Bob knows Dan.", encoding="utf-8")
+    down.append(True)
+    assert sync() == (1, [("vault/a.md", "failed"), ("vault/b.md", "failed")])
+
+
 def test_cli_sync_rejects_a_missing_directory_and_a_bad_interval(tmp_path):
     g = fresh_graph("sync-cli-bad", extraction="regex")
     with pytest.raises(ValidationError, match="is not a directory$") as missing:
         cli(g, ["sync", str(tmp_path / "nope")], None)
     assert missing.value.field == "directory"
     with pytest.raises(
-        ValidationError, match=r"^--watch-interval expects a positive number of seconds, got '0'$"
+        ValidationError,
+        match=r"^--watch-interval expects a positive number of seconds, or one with a unit such as 5s or 1m, got '0'$",
     ) as bad:
         build_parser().parse_args(["sync", str(tmp_path), "--watch", "--watch-interval", "0"])
     assert bad.value.field == "watch_interval"
@@ -223,13 +271,41 @@ def test_cli_sync_rejects_a_missing_directory_and_a_bad_interval(tmp_path):
     assert alone.value.field == "watch_interval"
 
 
+def test_cli_sync_moves_a_renamed_file_and_a_dry_run_only_lists_it(capsys, tmp_path):
+    (tmp_path / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
+    (tmp_path / "b.md").write_text("Bob knows Carol.", encoding="utf-8")
+    g = fresh_graph("sync-cli-move", extraction="regex")
+    cli(g, ["sync", str(tmp_path)], capsys)
+    (tmp_path / "b.md").rename(tmp_path / "moved.md")
+    (tmp_path / "a.md").unlink()
+    expected = [("vault/a.md", "removed", None), ("vault/moved.md", "moved", "vault/b.md")]
+    for flags in (["--dry-run"], []):
+        out = cli(g, ["sync", str(tmp_path), "--remove-missing", *flags], capsys)
+        assert [(s["source_id"], s["status"], s["moved_from"]) for s in out["sources"]] == expected
+    assert summary(out).splitlines()[1:] == ["moved vault/moved.md from vault/b.md", "2 sources: 1 moved, 1 removed"]
+    assert [r.from_entity for r in run(g.relations.list()).items] == ["thing:bob"]
+
+
+def test_watch_moves_a_renamed_file(tmp_path):
+    (tmp_path / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
+    g = fresh_graph("sync-watch-move", extraction="regex")
+    args = build_parser().parse_args(["sync", "--watch", "--watch-interval", "0.01", "--remove-missing", str(tmp_path)])
+    lines = _watch(g, args)
+    assert run(anext(lines)).startswith("watching ")
+    assert run(anext(lines)) == "added vault/a.md (1 added, 0 kept, 0 retired)"
+    (tmp_path / "a.md").rename(tmp_path / "moved.md")
+    assert run(asyncio.wait_for(anext(lines), 10)) == "moved vault/moved.md from vault/a.md"
+    run(lines.aclose())
+
+
 def test_watch_syncs_a_changed_file(tmp_path):
     (tmp_path / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
     (tmp_path / "b.md").write_text("Bob knows Carol.", encoding="utf-8")
     g = fresh_graph("sync-watch", extraction="regex")
     args = build_parser().parse_args(["sync", "--watch", "--watch-interval", "0.01", str(tmp_path)])
     lines = _watch(g, args)
-    assert [run(anext(lines)) for _ in range(2)] == [
+    assert [run(asyncio.wait_for(anext(lines), 10)) for _ in range(3)] == [
+        f"watching {tmp_path}: 2 files, every 0.01s",
         "added vault/a.md (1 added, 0 kept, 0 retired)",
         "added vault/b.md (1 added, 0 kept, 0 retired)",
     ]
@@ -251,6 +327,7 @@ def test_watch_logs_a_failed_sync_and_keeps_going(tmp_path, caplog, monkeypatch)
 
     monkeypatch.setattr(g.insert, "sync", flaky)
     lines = _watch(g, build_parser().parse_args(["sync", str(tmp_path), "--watch", "--watch-interval", "0.01"]))
+    assert run(anext(lines)).startswith("watching ")
     assert run(asyncio.wait_for(anext(lines), 10)) == "added vault/a.md (1 added, 0 kept, 0 retired)"
     run(lines.aclose())
     assert "sync failed: RuntimeError: store hiccup" in caplog.messages
@@ -271,6 +348,7 @@ def test_watch_retires_a_file_deleted_while_another_failed(tmp_path, monkeypatch
     lines = _watch(
         g, build_parser().parse_args(["sync", str(tmp_path), "--watch", "--watch-interval", "0.01", "--remove-missing"])
     )
+    assert run(anext(lines)).startswith("watching ")
     assert run(asyncio.wait_for(anext(lines), 10)) == "added vault/a.md (1 added, 0 kept, 0 retired)"
     assert run(asyncio.wait_for(anext(lines), 10)) == "added vault/b.md (1 added, 0 kept, 0 retired)"
     (tmp_path / "b.md").unlink()
@@ -300,6 +378,7 @@ def test_watch_retires_a_file_deleted_while_its_directory_was_locked(tmp_path, m
     lines = _watch(
         g, build_parser().parse_args(["sync", str(tmp_path), "--watch", "--watch-interval", "0.01", "--remove-missing"])
     )
+    assert run(anext(lines)).startswith("watching ")
     assert run(asyncio.wait_for(anext(lines), 10)) == "added vault/a.md (1 added, 0 kept, 0 retired)"
     assert run(asyncio.wait_for(anext(lines), 10)) == "added vault/locked/c.md (1 added, 0 kept, 0 retired)"
     locked.chmod(0)
@@ -319,7 +398,7 @@ def test_cli_sync_keeps_same_named_files_of_two_folders_apart(capsys, tmp_path):
     out = cli(g, ["sync", str(tmp_path / "team-b"), "--remove-missing"], capsys)
     assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("team-b/README.md", "added")]
     out = cli(g, ["sync", str(tmp_path / "team-a")], capsys)
-    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("team-a/README.md", "unchanged")]
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == []
     current = {r.from_entity for r in run(g.relations.list()).items if r.is_current}
     assert current == {"thing:ann-lee", "thing:bob-ray"}
 
@@ -334,7 +413,6 @@ def test_cli_sync_retires_a_file_deleted_after_its_folder_moved(capsys, tmp_path
     (tmp_path / "new" / "notes" / "b.md").unlink()
     out = cli(g, ["sync", str(tmp_path / "new" / "notes"), "--remove-missing"], capsys)
     assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("notes/a.md", "unchanged"),
         ("notes/b.md", "removed"),
     ]
     assert {r.from_entity for r in run(g.relations.list()).items if r.is_current} == {"thing:ann-lee"}
@@ -391,6 +469,7 @@ def test_cli_sync_prints_a_warning_many_files_gave_once_with_the_file_count(caps
     args = build_parser().parse_args(["sync", "--watch", "--watch-interval", "0.01", str(tmp_path)])
     with _diagnostics(args):
         lines = _watch(g, args)
+        assert run(anext(lines)).startswith("watching ")
         assert run(anext(lines)) == "added vault/n3.md (1 added, 0 kept, 0 retired)"
         run(lines.aclose())
     assert _warned(capsys.readouterr().err) == [["basic_extraction", "2 files"]]

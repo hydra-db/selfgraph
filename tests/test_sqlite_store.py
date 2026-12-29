@@ -16,7 +16,7 @@ from helpers import AB_FACTS, extracting_llm, run
 
 from selfgraph import SelfGraph, SQLiteStore
 from selfgraph.errors import StoreError, TransientError
-from selfgraph.stores.sqlite import _KEY_SCHEMA, _PROPERTY_INDEXES, _SCHEMA, _TERMS
+from selfgraph.stores.sqlite import _KEY_SCHEMA, _PROPERTY_INDEXES, _SCHEMA, _TERMS, _WORDS
 
 
 def test_sqlite_store_persists_a_graph_across_reopen(tmp_path):
@@ -74,6 +74,19 @@ def test_sqlite_store_rolls_back_a_failed_transaction_and_refuses_cypher():
         SQLiteStore("bolt://localhost:7687")
     assert (exc.value.code, exc.value.field) == ("invalid_setting", "uri")
     run(store.close())
+
+
+def test_a_database_that_cannot_be_opened_says_why(tmp_path):
+    (tmp_path / "file").write_text("x")
+    sub = str(tmp_path / "file" / "sub")
+    for path, reason in (
+        (f"{sub}/x.db", f"cannot create directory {sub!r} (ENOTDIR)"),
+        (str(tmp_path), "unable to open database file"),
+    ):
+        with pytest.raises(StoreError) as exc:
+            SQLiteStore(path)
+        assert str(exc.value) == f"could not open SQLite database {path!r}: {reason}"
+        assert exc.value.code == "store_unreachable"
 
 
 def _lock(store, busy_ms=0):
@@ -385,7 +398,7 @@ def test_sqlite_store_opens_a_new_file_while_another_process_creates_it_and_keep
             g = SelfGraph(store=SQLiteStore(path), namespace="sq")
             listed = asyncio.create_task(g.entities.list())
             await asyncio.sleep(0.3)
-            sql(*_SCHEMA, *_PROPERTY_INDEXES, *_KEY_SCHEMA, *_TERMS, "COMMIT", "BEGIN IMMEDIATE")
+            sql(*_SCHEMA, *_PROPERTY_INDEXES, *_KEY_SCHEMA, *_TERMS, *_WORDS, "COMMIT", "BEGIN IMMEDIATE")
             try:
                 return (await listed).items
             finally:
@@ -486,6 +499,23 @@ def _recorded(store):
         store._execute = execute
 
 
+def test_sqlite_check_answerable_reads_only_the_entities_whose_values_hold_a_term(tmp_path):
+    async def scenario():
+        store = SQLiteStore(str(tmp_path / "values.sqlite"))
+        notes = ["Café Noir", "张伟在东京", "thé vert"]
+        people = [{"type": "Person", "name": f"P{i}", "properties": {"note": note}} for i, note in enumerate(notes)]
+        async with SelfGraph(store=store, namespace="sq") as graph:
+            await graph.insert.facts({"entities": people})
+            for spellings, ids in ([[["cafe"]], ["person:p0"]], [[["absent"], ["张伟"]], ["person:p1"]], [[["x"]], []]):
+                assert [e["id"] for e in await store.value_candidates("sq", spellings)] == ids
+            assert (await graph.check_answerable("x" * 60_000)).verdict == "not_answerable"
+            store.value_candidates = None
+            report = await graph.check_answerable("x", terms=["cafe noir"])
+            assert (report.verdict, report.terms[0].status) == ("answerable", "value")
+
+    run(scenario())
+
+
 def test_sqlite_check_answerable_reuses_vocabulary_until_the_database_changes(tmp_path):
     async def scenario():
         path = str(tmp_path / "graph.sqlite")
@@ -496,7 +526,7 @@ def test_sqlite_check_answerable_reuses_vocabulary_until_the_database_changes(tm
             with _recorded(store) as seen:
                 first = await graph.check_answerable(question, terms=["region"])
                 assert await graph.check_answerable(question, terms=["region"]) == first
-            assert sum("json_each" in sql for sql, _ in seen) == 2
+            assert sum("json_each(CASE" in sql for sql, _ in seen) == 2
             assert first.missing == ["region"]
 
             await graph.insert.facts({"entities": [{"type": "Person", "name": "Bob", "properties": {"role": "B"}}]})
@@ -509,7 +539,7 @@ def test_sqlite_check_answerable_reuses_vocabulary_until_the_database_changes(tm
             with _recorded(store) as seen:
                 updated = await graph.check_answerable(question, terms=["region"])
                 assert await graph.check_answerable(question, terms=["region"]) == updated
-            assert sum("json_each" in sql for sql, _ in seen) == 2
+            assert sum("json_each(CASE" in sql for sql, _ in seen) == 2
             assert updated.missing == []
             assert updated.verdict == "answerable"
             assert set((await store.answer_vocabulary("sq"))["keys"]) == {"team", "role", "region"}
@@ -710,7 +740,7 @@ def test_catalog_skips_malformed_and_non_string_types(tmp_path):
     raw.execute("UPDATE nodes SET doc = '{' WHERE id = 'person:bo'")
     raw.commit()
     raw.close()
-    assert run(g.store.catalog("sq")) == (["Drink"], [])
+    assert run(g.store.catalog("sq")) == ({"Drink": 1}, {})
     run(g.close())
 
 
@@ -815,3 +845,11 @@ def test_sqlite_retired_check_reads_each_evidence_record_once_and_stops_at_a_liv
     assert len(seen) == len(set(seen))
     assert 302 <= len(seen) < 302 + 300
     run(g.close())
+
+
+def test_read_only_store_on_a_missing_file_is_database_not_found(tmp_path):
+    path = tmp_path / "none.sqlite"
+    with pytest.raises(StoreError) as raised:
+        SQLiteStore(str(path), read_only=True)
+    assert (raised.value.code, raised.value.field) == ("database_not_found", "uri")
+    assert not path.exists()

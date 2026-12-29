@@ -82,12 +82,6 @@ def test_facts_evidence_takes_the_call_source_id_unless_it_names_one():
     ]
 
 
-def works_at(*names):
-    people = [{"type": "Person", "name": n} for n in names]
-    relations = [{"from_entity": f"person:{n.lower()}", "type": "WORKS_AT", "to_entity": "company:acme"} for n in names]
-    return {"entities": [{"type": "Company", "name": "Acme"}, *people], "relations": relations}
-
-
 @pytest.mark.parametrize("extra", [{"facts": FACTS}, {"replace_source": True}])
 def test_restate_off_needs_replace_source_and_facts(extra):
     g = fresh_graph("restate-guard")

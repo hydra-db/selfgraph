@@ -140,12 +140,33 @@ describe("ids match Python byte for byte", () => {
       "Ac\ufeffme",
       "Ac\u180bme",
       "Acme\u180f",
+      "Ac\u034fme",
+      "Ac\u115fme",
+      "Acme\u1160",
+      "Acme\u17b4",
+      "Acme\u3164",
+      "Acme\uffa0",
     ])
       expect(entityId("Person", name), JSON.stringify(name)).toBe("person:acme");
+    expect(entityId("Comp\u200bany\u3164", "Acme Inc")).toBe("company:acme");
+  });
+
+  it("does not split a name at a tatweel", () => {
+    expect(entityId("Person", "محـمد")).toBe(entityId("Person", "محمد"));
+    expect(entityId("Person", "محمد")).toBe("person:محمد");
+    expect(entityId("Person", "\u0640")).toBe("person:\u0640");
+  });
+
+  it("does not split a name at a space between Han or kana", () => {
+    for (const name of ["山田太郎", "山田 太郎", "山田\u3000太郎"])
+      expect(entityId("Person", name)).toBe("person:山田太郎");
+    expect(entityId("Person", "ﾔﾏﾀﾞ ﾀﾛｳ")).toBe("person:ヤマダタロウ");
+    expect(entityId("Person", "김 철수")).toBe("person:김-철수");
+    expect(entityId("Person", "Li 山田")).toBe("person:li-山田");
   });
 
   it("treats a name made only of format characters as empty", () => {
-    for (const name of ["\u200b", "\u2060", "\ufeff", " \u200b ", "\u200b\u2060", "\u00ad", "\u180b"])
+    for (const name of ["\u200b", "\u2060", "\ufeff", " \u200b ", "\u200b\u2060", "\u00ad", "\u180b", "\u3164"])
       expect(() => entityId("Person", name), JSON.stringify(name)).toThrow(/entity name cannot be empty/);
   });
 
@@ -511,6 +532,8 @@ describe("entity resolution scores and decisions match Python", () => {
     for (const [a, b, expected] of fxr.name_similarity) expect(nameSimilarity(a, b), `${a} / ${b}`).toBe(expected);
     for (const [a, b, expected] of fxr.distinct) expect(distinctNames(a, b), `${a} / ${b}`).toBe(expected);
     for (const [a, b, expected] of fxr.distinct_low) expect(distinctNames(a, b, 0.8), `${a} / ${b}`).toBe(expected);
+    for (const [a, b, expected] of fxr.distinct_strict)
+      expect(distinctNames(a, b, 0.92, true), `${a} / ${b}`).toBe(expected);
     for (const [s, a, expected] of fxr.merge_id) expect(entityMergeId(s, a)).toBe(expected);
   });
 
@@ -626,8 +649,10 @@ describe("answerability, readiness lint, exports, and Cypher advice match Python
     const entities = a.entities.map(revive<Entity>);
     const relations = a.relations.map(revive<Relation>);
     const schema = asSchema(a.schema);
-    for (const [question, terms, depth, expected] of a.cases as Array<[string, string[] | null, number, unknown]>) {
-      expect(answerability(question, terms, entities, relations, a.keys, schema, depth), question).toEqual(expected);
+    for (const [question, terms, depth, expected] of a.cases as Array<[string, string[] | null, number, object]>) {
+      const report = answerability(question, terms, entities, relations, a.keys, schema, depth);
+      expect(report, question).toMatchObject(expected);
+      expect(!report.missing_information.length, question).toBe(report.verdict === "answerable");
     }
   });
 

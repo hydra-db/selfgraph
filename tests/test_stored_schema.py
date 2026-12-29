@@ -1,9 +1,11 @@
 import json
 import logging
 
+import pytest
 from helpers import kuzu_main, new_graph, run, unique_ns
 
 from selfgraph import Schema, SelfGraph, ValidationError
+from selfgraph._serde import L_SCHEMA
 
 SCHEMA = {
     "entities": [{"name": "Person"}, {"name": "Company", "aliases": ["org"]}],
@@ -22,12 +24,28 @@ def test_a_different_schema_warns_and_replaces_the_stored_one_on_write(caplog):
     with caplog.at_level(logging.WARNING, logger="selfgraph"):
         other = new_graph(namespace=ns, schema=OTHER)
     message = (
-        f"namespace {ns!r} stores a different schema; this graph uses the one passed and stores it on its next write"
+        f"namespace {ns!r} stores a different schema (entity types added ['City']; entity type 'Company': fields "
+        "changed ['aliases']; relation types removed ['WORKS_AT']); this graph uses the one passed and stores it on "
+        "its next write"
     )
     assert message in [r.getMessage() for r in caplog.records]
     assert new_graph(namespace=ns).schema == Schema.model_validate(SCHEMA)
     run(other.entities.create("Paris", "City"))
     assert new_graph(namespace=ns).schema == other.schema
+
+
+def test_a_passed_schema_replaces_a_stored_one_that_is_no_longer_valid():
+    ns = unique_ns("stored-schema")
+    g = new_graph(namespace=ns, schema=SCHEMA)
+    run(g.entities.create("Ann", "Person"))
+    invalid = json.dumps({"entities": [{"name": "Person", "synonyms": ["the"]}]})
+    run(g.store.upsert_node(ns, L_SCHEMA, L_SCHEMA, {"id": L_SCHEMA, "schema_json": invalid}))
+    with pytest.raises(ValidationError, match="invalid schema"):
+        new_graph(namespace=ns)
+    fixed = new_graph(namespace=ns, schema=SCHEMA)
+    assert _ids(fixed) == ["person:ann"]
+    run(fixed.entities.create("Bob", "Person"))
+    assert new_graph(namespace=ns).schema == fixed.schema
 
 
 def test_schema_versions_compare_as_dotted_numbers():

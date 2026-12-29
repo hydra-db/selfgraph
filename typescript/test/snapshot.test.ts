@@ -1,10 +1,20 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 
 import { beforeAll, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
+import { copyGraph } from "../src/copyGraph.js";
 
-import { KuzuStore, relationId, SelfGraph, SQLiteStore, ValidationError } from "../src/index.js";
+import { migrate as copyStores, KuzuStore, relationId, SelfGraph, SQLiteStore, ValidationError } from "../src/index.js";
 import {
   L_CHUNK,
   L_ENTITY,
@@ -45,6 +55,18 @@ const sqlite = process.getBuiltinModule?.("node:sqlite");
 const END = { kind: "end", nodes: 0, edges: 0 };
 const CUT =
   "snapshot has no end row with kind 'end' and its node and edge counts, so it may be cut off; nothing was written";
+
+const stated = (person: string, value: string, ...titles: string[]) => {
+  const [subject_entity, value_entity] = [`person:${person.toLowerCase()}`, `tool:${value.toLowerCase()}`];
+  return {
+    entities: [
+      { type: "Person", name: person },
+      { type: "Tool", name: value },
+    ],
+    preferences: [{ subject_entity, stance: "preference" as const, key: "editor", value_entity }],
+    decisions: titles.map((title) => ({ title, actor_entity: subject_entity })),
+  };
+};
 
 vi.mock("../src/stores/localHydradb.js", async (importOriginal) => {
   const { SQLiteStore } = await import("../src/stores/sqlite.js");
@@ -136,7 +158,8 @@ function suite(spec: StoreSpec) {
     expect(err).toBeInstanceOf(ValidationError);
     expect([(err as ValidationError).code, (err as ValidationError).field]).toEqual(["invalid_argument", "namespace"]);
     expect((err as Error).message).toBe(
-      `cannot import a snapshot into namespace '${g.namespace}': it already holds data; import into an empty namespace`,
+      `cannot import a snapshot into namespace '${g.namespace}': it already holds data; import into another namespace ` +
+        "(--namespace in the CLI), pass replace to swap its data (--replace), or drop it with drop-namespace first",
     );
     const bad: [unknown, string][] = [
       [{ rows }, "snapshot must be a list of rows, got object"],
@@ -151,6 +174,10 @@ function suite(spec: StoreSpec) {
         "snapshot row 1 is not a valid node or edge row",
       ],
       [[rows[0], { ...END, nodes: true }], CUT],
+      [
+        [rows[0], rows[1], rows[1], { ...END, nodes: 2 }],
+        `snapshot row 2 repeats the ${(rows[1] as SnapshotNode).label} node '${(rows[1] as SnapshotNode).props.id}'`,
+      ],
     ];
     for (const [given, message] of bad) {
       const thrown = await employer()
@@ -158,6 +185,66 @@ function suite(spec: StoreSpec) {
         .catch((e: unknown) => e);
       expect([(thrown as Error).message, (thrown as ValidationError).field]).toEqual([message, "snapshot"]);
     }
+  });
+
+  it("replaces the namespace data with replace after checking the rows", async () => {
+    const g = employer();
+    await fill(g);
+    const rows = await g.exportSnapshot();
+    await g.entities.create("Extra", "Person");
+    const twice = [rows[0], rows[1], rows[1], { ...END, nodes: 2 }] as Record<string, unknown>[];
+    await expect(g.importSnapshot(twice, { replace: true })).rejects.toThrow("snapshot row 2 repeats");
+    expect(await g.entities.get("person:extra")).not.toBeNull();
+    expect((await g.importSnapshot(rows, { replace: true })).edges).toBe(4);
+    expect(await g.entities.get("person:extra")).toBeNull();
+    const data = (all: SnapshotRow[]) => all.filter((row) => row.kind !== "node" || row.label !== L_SCHEMA);
+    expect(data(await g.exportSnapshot())).toEqual(data(rows));
+  });
+
+  it.runIf(spec.transactional)("keeps the old data when a replace fails to restore", async () => {
+    const g = employer();
+    await fill(g);
+    const rows = await g.exportSnapshot();
+    const real = g.store.transaction.bind(g.store);
+    const fail = async () => {
+      throw new ValidationError("restore failed");
+    };
+    const cut = vi.spyOn(g.store, "transaction").mockImplementation(((fn: (tx: GraphPrimitives) => Promise<unknown>) =>
+      real((tx) =>
+        fn(
+          new Proxy(tx, {
+            get: (target, key) => {
+              if (key === "upsertNodes") return fail;
+              const value = Reflect.get(target, key);
+              return typeof value === "function" ? value.bind(target) : value;
+            },
+          }),
+        ),
+      )) as typeof g.store.transaction);
+    try {
+      await expect(g.importSnapshot(rows, { replace: true })).rejects.toThrow("restore failed");
+    } finally {
+      cut.mockRestore();
+    }
+    expect(await g.exportSnapshot()).toEqual(rows);
+  });
+
+  it("counts what each namespace holds by kind", async () => {
+    const a = open();
+    const b = employer();
+    await a.insert.text("plain words only", { source_id: "note" });
+    await fill(b);
+    const listed = new Map((await a.namespaces()).map(({ namespace, ...counts }) => [namespace, counts]));
+    const none = {
+      entities: 0,
+      relations: 0,
+      relation_history: 0,
+      preferences: 0,
+      preference_history: 0,
+      decisions: 0,
+    };
+    expect(listed.get(a.namespace)).toEqual({ ...none, sources: 1, passages: 1 });
+    expect(listed.get(b.namespace)).toMatchObject({ relations: 1, relation_history: 1, sources: 1, passages: 1 });
   });
 
   it("drops a populated namespace and leaves the others", async () => {
@@ -257,6 +344,46 @@ function suite(spec: StoreSpec) {
       await expect(g.dropNamespace(options as { dry_run?: boolean })).rejects.toThrow(message);
     }
     expect(await stored(g)).toEqual(held);
+  });
+
+  it("lets a strict graph without a schema take the one in the snapshot", async () => {
+    const g = employer();
+    await fill(g);
+    const rows = await g.exportSnapshot();
+    const strict = open({ schema_mode: "strict" });
+    const bare = rows.filter((row) => !("label" in row && row.label === L_SCHEMA));
+    const end = bare.at(-1) as SnapshotEnd;
+    bare[bare.length - 1] = { ...end, nodes: end.nodes - 1 };
+    await expect(strict.importSnapshot(bare)).rejects.toMatchObject({ code: "schema_required" });
+    const at = rows.findIndex((row) => row.kind === "node" && row.label === L_SCHEMA);
+    const held = rows[at] as SnapshotNode;
+    for (const props of [{ id: L_SCHEMA }, { ...held.props, schema_json: null }, { ...held.props, id: "other" }]) {
+      const given = strict.importSnapshot(rows.with(at, { ...held, props }));
+      await expect(given).rejects.toMatchObject({ code: "schema_required" });
+    }
+    const plain = new SelfGraph(strict.store, { namespace: strict.namespace });
+    expect((await plain.exportSnapshot()).slice(1)).toEqual([END]);
+    await strict.importSnapshot(rows);
+    expect(strict.schema).toEqual(g.schema);
+    const off = strict.insert.facts({ entities: [{ type: "Planet", name: "Mars" }] });
+    await expect(off).rejects.toMatchObject({ code: "schema_violation" });
+  });
+
+  it("refuses a schema a read would reject before writing", async () => {
+    const g = employer();
+    await fill(g);
+    const rows = await g.exportSnapshot();
+    const at = rows.findIndex((row) => row.kind === "node" && row.label === L_SCHEMA);
+    const back = open();
+    for (const schema_json of ["{", "[]", '{"entities": 5}']) {
+      const bad = rows.with(at, { ...(rows[at] as SnapshotNode), props: { id: L_SCHEMA, schema_json } });
+      await expect(back.importSnapshot(bad)).rejects.toMatchObject({
+        message: `snapshot row ${at} holds a malformed GraphSchema node 'GraphSchema' that reads would reject; nothing was written`,
+        code: "invalid_argument",
+        field: "snapshot",
+      });
+    }
+    expect((await back.exportSnapshot()).slice(1)).toEqual([END]);
   });
 
   it("stores its schema again after another graph drops the namespace", async () => {
@@ -468,6 +595,79 @@ it("exports snapshot JSONL that import snapshot restores", () => {
   expect((cli("cut", ["export", "snapshot"]).out as string).trim().split("\n").length).toBe(2);
 });
 
+it("export snapshot keeps a file when the namespace holds nothing, unless --force", () => {
+  const file = join(dir, "kept.jsonl");
+  writeFileSync(file, "last good backup\n");
+  const refused = cli("nothing", ["export", "snapshot", file]);
+  expect([refused.code, refused.err.split("\n")[0]]).toEqual([
+    2,
+    `error[invalid_argument]: cannot write the snapshot to '${file}': namespace 'nothing' holds nothing to export ` +
+      "and the file exists; pass --namespace with the namespace to export, or --force to replace the file",
+  ]);
+  expect(readFileSync(file, "utf8")).toBe("last good backup\n");
+  expect(cli("nothing", ["export", "snapshot", file, "--force"]).out).toEqual({ file, nodes: 0, edges: 0 });
+});
+
+it("import snapshot --replace restores into a namespace that holds data", () => {
+  const input = join(dir, "swap.json");
+  writeFileSync(input, JSON.stringify({ entities: [ANN, ACME] }));
+  expect(cli("swap", ["insert", "facts", input]).code).toBe(0);
+  const file = join(dir, "swap.jsonl");
+  const exported = cli("swap", ["export", "snapshot", file]).out;
+  writeFileSync(input, JSON.stringify({ entities: [{ type: "Person", name: "Extra" }] }));
+  expect(cli("swap", ["insert", "facts", input]).code).toBe(0);
+  expect(cli("swap", ["import", "snapshot", file, "--replace"]).out).toEqual(exported);
+  const after = join(dir, "after.jsonl");
+  expect(cli("swap", ["export", "snapshot", after]).out).toEqual({ ...(exported as object), file: after });
+});
+
+it.skipIf(sqlite === undefined)("migrate copies every namespace of one store into another", async () => {
+  const [source, target] = [join(dir, "pub-a.sqlite"), join(dir, "pub-b.sqlite")];
+  for (const namespace of ["one", "two"]) {
+    const g = new SelfGraph(new SQLiteStore(source), { namespace });
+    await g.insert.facts({ entities: [ANN, ACME] });
+    await g.close();
+  }
+  expect(await copyStores(new SQLiteStore(source), new SQLiteStore(target))).toEqual([
+    { namespace: "one", nodes: 2, edges: 0 },
+    { namespace: "two", nodes: 2, edges: 0 },
+  ]);
+  await expect(copyStores(new SQLiteStore(source), new SQLiteStore(target))).rejects.toThrow(
+    "cannot migrate into 'SQLiteStore': it already holds data in 'one', 'two'; drop each there first, or copy into " +
+      "another store",
+  );
+});
+
+it.skipIf(sqlite === undefined)("migrate leaves signals to the application", async () => {
+  const source = new SQLiteStore(join(dir, "signal.sqlite"));
+  const seed = new SelfGraph(source);
+  await seed.insert.facts({ entities: [ANN] });
+  const on = vi.spyOn(process, "on");
+  try {
+    await copyStores(source, new SQLiteStore(":memory:"));
+    expect(on.mock.calls.filter(([event]) => event === "SIGINT")).toEqual([]);
+  } finally {
+    on.mockRestore();
+    await seed.close();
+  }
+});
+
+it.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
+  "names the reason when an empty snapshot goes to a folder it cannot read",
+  () => {
+    const locked = mkdtempSync(join(dir, "locked-"));
+    const file = join(locked, "backup.jsonl");
+    chmodSync(locked, 0o000);
+    try {
+      const res = cli("nothing", ["export", "snapshot", file]);
+      expect(res.code).toBe(2);
+      expect(res.err).toContain(`cannot write the snapshot to '${file}': permission denied`);
+    } finally {
+      chmodSync(locked, 0o755);
+    }
+  },
+);
+
 it("exports snapshot and facts to stdout for a dash", () => {
   const input = join(dir, "dash.json");
   writeFileSync(input, JSON.stringify({ entities: [ANN, ACME], relations: [worksAt("person:ann", "company:acme")] }));
@@ -479,7 +679,10 @@ it("exports snapshot and facts to stdout for a dash", () => {
       cwd,
     }).out;
   expect(dash(["snapshot", "-"])).toEqual(cli("dash", ["export", "snapshot"]).out);
-  expect(dash(["facts", "-"])).toEqual(cli("dash", ["export", "facts"]).out);
+  expect({ ...(dash(["facts", "-"]) as object), exported_at: null }).toEqual({
+    ...(cli("dash", ["export", "facts"]).out as object),
+    exported_at: null,
+  });
   expect(readdirSync(cwd)).toEqual([]);
 });
 
@@ -628,6 +831,7 @@ it.skipIf(sqlite === undefined)("copies into the store the settings name and onl
   expect(err).toContain(
     `cannot migrate into '${join(dir, "server.sqlite")}': it already holds data in 'b'; drop each there`,
   );
+  expect(err).toContain("or copy one into a new namespace with selfgraph export snapshot and import snapshot");
   expect(err).toContain("the graph to migrate has no namespace 'zz'; it holds 'a', 'b', 'c'");
   expect(err).toMatch(
     /^error\[invalid_argument\]: cannot pass both --store and --to to migrate; --store copies into the store it names and --to into a file, so drop one$/m,
@@ -655,6 +859,78 @@ it.skipIf(sqlite === undefined)("refuses to copy the store file into itself", as
   const message = `error[invalid_argument]: cannot migrate '${path}' into itself; pass --uri with another store, or --from with the file to copy`;
   expect(err.split("\n").filter((line) => line === message)).toHaveLength(2);
   expect(err.match(/field: uri/g)).toHaveLength(2);
+});
+
+it.skipIf(sqlite === undefined)("migrate records the evidence 0.3.0 left out", async () => {
+  const [source, target] = [join(dir, "old.sqlite"), join(dir, "new.sqlite")];
+  const g = new SelfGraph(new SQLiteStore(source));
+  for (const text of ["Ann picked Vim", "Ann picked Vim today"]) {
+    await g.insert.text(text, { source_id: "ann.md", facts: stated("Ann", "Vim", "Use Vim"), replace_source: true });
+  }
+  await g.insert.text("Bob likes Vim", { source_id: "bob.md", facts: stated("Bob", "Vim") });
+  const { entities } = stated("Bob", "Vim");
+  await g.insert.text("Bob on Vim", { source_id: "talk.md", facts: { entities } });
+  await g.entities.create("Nano", "Tool");
+  await g.preferences.create("person:ann", "editor", "tool:nano");
+  const kept = (await g.preferences.list()).items;
+  const decision = (await g.decisions.list()).items[0]!.id;
+  const ids = [...kept.map((p) => p.id), decision];
+  for (const target_id of ids) await g.store.deleteNodesBy("default", L_EVIDENCE, { target_id });
+  await g.close();
+
+  await copyGraph(new SQLiteStore(source), new SQLiteStore(target), target, "hint");
+  const moved = new SelfGraph(new SQLiteStore(target));
+  const recorded: Record<string, unknown[]> = {};
+  for (const row of await moved.exportSnapshot()) {
+    if (row.kind !== "node" || row.label !== L_EVIDENCE || !ids.includes(row.props.target_id as string)) continue;
+    const id = row.props.target_id as string;
+    recorded[id] = [...(recorded[id] ?? []), row.props.source_id];
+  }
+  const vim = kept.find((p) => p.subject_entity === "person:ann" && p.value_entity === "tool:vim")!.id;
+  expect(recorded).toEqual({ [vim]: ["ann.md", "ann.md"], [decision]: ["ann.md", "ann.md"] });
+  for (const source_id of ["ann.md", "bob.md"]) {
+    await moved.insert.text("Nothing now", { source_id, facts: {}, replace_source: true });
+  }
+  const left = (await moved.preferences.list()).items.map((p) => [p.subject_entity, p.value_entity]).sort();
+  expect(left).toEqual([
+    ["person:ann", "tool:nano"],
+    ["person:bob", "tool:vim"],
+  ]);
+  expect((await moved.decisions.get(decision))?.status).toBe("reversed");
+  await moved.close();
+});
+
+it.skipIf(sqlite === undefined)("keeps a migrated decision until no current note may state it", async () => {
+  const [source, target] = [join(dir, "shared.sqlite"), join(dir, "shared-new.sqlite")];
+  const g = new SelfGraph(new SQLiteStore(source));
+  const vim = stated("Ann", "Vim", "Use Vim");
+  const tabs = (status: "active" | "completed") => ({
+    ...vim,
+    decisions: [...vim.decisions, { title: "Use tabs", status }],
+  });
+  for (const [source_id, facts] of [
+    ["old.md", { entities: vim.entities }],
+    ["ann.md", tabs("active")],
+    ["b.md", tabs("completed")],
+  ] as const) {
+    await g.insert.text(`Note ${source_id}`, { source_id, facts, replace_source: true });
+  }
+  const ids = (await g.decisions.list()).items.map((d) => d.id);
+  for (const target_id of ids) await g.store.deleteNodesBy("default", L_EVIDENCE, { target_id });
+  await g.close();
+
+  await copyGraph(new SQLiteStore(source), new SQLiteStore(target), target, "hint");
+  const moved = new SelfGraph(new SQLiteStore(target));
+  const left = [];
+  for (const source_id of ["ann.md", "b.md"]) {
+    await moved.insert.text("Nothing now", { source_id, facts: {}, replace_source: true });
+    left.push(await Promise.all(ids.map(async (id) => (await moved.decisions.get(id))?.status)));
+  }
+  expect(left).toEqual([
+    ["completed", "completed"],
+    ["reversed", "reversed"],
+  ]);
+  await moved.close();
 });
 
 it.skipIf(sqlite === undefined)("migrates a Kuzu graph with its history into a new SQLite file", async () => {

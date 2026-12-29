@@ -35,6 +35,15 @@ def test_chunk_markdown_splits_on_headings_outside_fences_and_keeps_each_section
         chunk_markdown("", max_tokens=0)
 
 
+def test_markdown_section_drops_the_inline_markup_of_its_headings():
+    text = "# **Setup** [guide](https://x.y/a) `cli`\n## _Run_ `__init__` on snake_case\nAnn runs Postgres.\n"
+    assert [c.section for c in chunk_markdown(text)] == ["Setup guide cli > Run __init__ on snake_case"]
+    wrapped = (
+        "# [`run_it`](https://x.y/a) and **the `*cli*` tool** at [docs](https://x.y/`b`) \x000\x00\nAnn runs it.\n"
+    )
+    assert [c.section for c in chunk_markdown(wrapped)] == ["run_it and the *cli* tool at docs \x000\x00"]
+
+
 def test_numbered_retrieve_numbers_the_section_line_with_its_passage():
     g = fresh_graph("md-num")
     sv = run(g.insert.text(DOC, source_id="guide", chunking="markdown")).source_version

@@ -30,8 +30,8 @@ function suite(spec: StoreSpec): void {
     const end = await instant();
     const d = await g.diff(start, end);
     const events = diffTimeline(d);
-    const { since: _s, until: _u, limitations: _l, next_cursor: more, ...lists } = d;
-    expect(more).toBeNull();
+    const { since: _s, until: _u, limitations, limitation_codes, next_cursor: more, ...lists } = d;
+    expect([more, limitation_codes.length]).toEqual([null, limitations.length]);
     expect(events).toHaveLength(Object.values(lists).reduce((n, items) => n + items.length, 0));
     const times = events.map((e) => epochMicros(e.at));
     expect(times).toEqual([...times].sort((a, b) => a - b));
@@ -58,6 +58,43 @@ function suite(spec: StoreSpec): void {
     expect(ann.some((e) => e.change === "relation_retired")).toBe(true);
     expect(ann.some((e) => e.change === "source_version_added")).toBe(false);
     expect(diffTimeline(await g.diff(end))).toEqual([]);
+  });
+
+  it("shows property changes and entity edits", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: [
+        { type: "Person", name: "Ann" },
+        { type: "Tool", name: "Anvil" },
+      ],
+    });
+    const start = await instant();
+    const rel = await g.relations.create("person:ann", "USES", "tool:anvil", {
+      properties: { role: "dev", team: "a" },
+    });
+    await g.relations.update(rel.id, { set_properties: { role: "lead" }, remove_properties: ["team"] });
+    const pref = await g.preferences.create("person:ann", "tool", "tool:anvil", { properties: { why: "fast" } });
+    await g.preferences.update(pref.id, { properties: { why: "cheap" } });
+    await g.entities.update("tool:anvil", { properties: { size: 10 } });
+    await g.entities.update("person:ann", { properties: { constructor: 1, toString: "x" } });
+    const end = await instant();
+    const d = await g.diff(start, end);
+    expect(d.relations_revised[0]!.changes).toEqual({
+      role: { old: "dev", new: "lead" },
+      team: { old: "a", new: null },
+    });
+    expect(d.preferences_revised[0]!.changes).toEqual({ why: { old: "fast", new: "cheap" } });
+    expect(d.entities_updated.map(({ id, name, type, changes }) => ({ id, name, type, changes }))).toEqual<unknown[]>([
+      {
+        id: "person:ann",
+        name: "Ann",
+        type: "Person",
+        changes: { constructor: { old: null, new: 1 }, toString: { old: null, new: "x" } },
+      },
+      { id: "tool:anvil", name: "Anvil", type: "Tool", changes: { size: { old: null, new: 10 } } },
+    ]);
+    expect(diffTimeline(d).map((e) => `${e.change} ${e.record.id}`)).toContain("entity_updated tool:anvil");
+    expect((await g.diff(start, end, { entity: "person:zed" })).entities_updated).toEqual([]);
   });
 
   it("keeps only the changes that name one entity", async () => {
@@ -101,6 +138,51 @@ function suite(spec: StoreSpec): void {
     expect([nobody.entities_created, nobody.relations_added, nobody.decisions_created]).toEqual([[], [], []]);
     await expect(g.diff(start, end, { entity: "nobody" })).rejects.toThrow("entity id must be 'type:name'");
     await expect(g.diff(start, end, { who: "x" } as never)).rejects.toThrow(ValidationError);
+  });
+
+  it("lists preference, decision, merge, unmerge, and source history", async () => {
+    const g = open();
+    await g.entities.create("Ann", "Person");
+    await g.entities.create("Anvil", "Tool");
+    await g.insert.facts({ entities: [{ type: "Person", name: "Mergia Robert", aliases: ["Mergia Bob"] }] });
+    const start = await instant();
+    const pref = await g.preferences.create("person:ann", "tool", "tool:anvil");
+    await g.preferences.update(pref.id, { strength: 0.5 });
+    const decision = await g.decisions.create("Pick a tool");
+    const written = await instant();
+    await g.decisions.update(decision.id, { summary: "the anvil" });
+    const merged = await g.insert.facts(
+      { entities: [{ type: "Person", name: "Mergia Bob" }] },
+      { source_id: "doc", resolver: "default" },
+    );
+    const [record] = merged.merges;
+    const middle = await instant();
+    await g.entities.unmerge(record!.id);
+    const end = await instant();
+    const d = await g.diff(start, end);
+    expect(d.preferences_added.map((p) => [p.id, p.revision])).toEqual([[pref.id, 1]]);
+    expect(d.preferences_revised.map((p) => [p.id, p.revision, p.strength])).toEqual([[pref.id, 2, 0.5]]);
+    expect(d.decisions_created.map((t) => t.id)).toEqual([decision.id]);
+    expect(d.decisions_updated.map((t) => [t.id, t.summary])).toEqual([[decision.id, "the anvil"]]);
+    expect(d.entities_merged.map((m) => [m.id, m.absorbed_id, m.survivor_id])).toEqual([
+      [record!.id, record!.absorbed_id, record!.survivor_id],
+    ]);
+    expect(d.entities_unmerged.map((m) => [m.id, m.reverted_at !== null])).toEqual([[record!.id, true]]);
+    expect(d.source_versions_added.map((v) => [v.source_id, v.id, v.media_type])).toEqual([
+      ["doc", merged.source_version, "application/octet-stream"],
+    ]);
+    const early = await g.diff(start, written);
+    expect(early.decisions_created.map((t) => t.id)).toEqual([decision.id]);
+    expect([early.decisions_updated, early.entities_merged, early.source_versions_added]).toEqual([[], [], []]);
+    const late = await g.diff(middle, end);
+    expect([late.entities_merged, late.preferences_added, late.decisions_created]).toEqual([[], [], []]);
+    expect(late.entities_unmerged.map((m) => m.id)).toEqual([record!.id]);
+    const { since: _s, until: _u, limitations: _l, limitation_codes, next_cursor: more, ...after } = await g.diff(end);
+    expect([more, limitation_codes]).toEqual([
+      null,
+      ["entity_edits_not_visible", "event_time_corrections_not_visible"],
+    ]);
+    expect(Object.values(after).every((list) => list.length === 0)).toBe(true);
   });
 
   it("lists certify and uncertify by their own times", async () => {
@@ -165,7 +247,11 @@ function suite(spec: StoreSpec): void {
     expect(diff.relations_added.map((r) => [r.id, r.revision])).toEqual([[first.id, 1]]);
     expect(diff.relations_revised.map((r) => [r.id, r.revision])).toEqual([[first.id, 2]]);
     expect(diff.entities_created.map((e) => e.id)).toEqual(["company:acme", "person:ann"]);
-    expect(diff.limitations).toEqual(["Entity edits are not visible.", "Event time corrections are not visible."]);
+    expect(diff.limitations).toEqual([
+      "Entity edits other than property changes are not visible.",
+      "Event time corrections are not visible.",
+    ]);
+    expect(diff.limitation_codes).toEqual(["entity_edits_not_visible", "event_time_corrections_not_visible"]);
     const boundary = await g.diff(first.created_at, second.created_at);
     expect(boundary.relations_added).toEqual([]);
     expect(boundary.relations_revised.map((r) => r.revision)).toEqual([2]);
@@ -338,8 +424,13 @@ function suite(spec: StoreSpec): void {
       [knows.id, 1],
       [knows.id, 2],
     ]);
-    const again = await g.relations.create("person:ann", "KNOWS", "person:bo");
+    const again = await g.relations.create("person:ann", "KNOWS", "person:bo", { properties: { since: "2025" } });
     expect(again.id).toBe(knows.id);
+    await g.relations.update(again.id, { set_properties: { since: "2026" } });
+    expect((await g.diff(start)).relations_revised.map((r) => r.changes)).toEqual([
+      { since: { old: "2025", new: "2026" } },
+      { since: { old: null, new: "2019" } },
+    ]);
     const all = await g.diff(start);
     expect(all.relations_added.filter((r) => r.id === knows.id).map((r) => r.revision)).toEqual([1, 1]);
   });
@@ -409,7 +500,10 @@ function suite(spec: StoreSpec): void {
       [likes.id]: ["prune", "person:bob", "LIKES", "company:acme"],
       "relation:x2": ["dedupe", "person:bob", "KNOWS", "company:acme"],
     });
-    expect(d.limitations).toEqual(["Entity edits are not visible.", "Event time corrections are not visible."]);
+    expect(d.limitations).toEqual([
+      "Entity edits other than property changes are not visible.",
+      "Event time corrections are not visible.",
+    ]);
     const changes = diffTimeline(d).map((e) => e.change);
     expect([
       changes.filter((c) => c === "entity_deleted").length,
