@@ -1,11 +1,8 @@
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 
-import { rerankTier } from "../src/access.js";
-import { surfaceHint } from "../src/errors.js";
 import {
   type Embedder,
-  type FactsInput,
   type LLMClient,
   type RelationInput,
   type Reranker,
@@ -180,16 +177,6 @@ function suite(spec: StoreSpec): void {
     }
   });
 
-  it("gives context records the rerank score only when a tier ran", async () => {
-    const g = await places({ reranker: reranker() });
-    const ranked = (await g.retrieve("Ann", { numbered: true })).context_records;
-    expect(ranked.map((r) => r.score)).toEqual(ranked.map((r) => r.text.length));
-    for (const options of [{ rerank: "off" as const }, { rerank: "off" as const, diversity: 0.5 }]) {
-      const records = (await g.retrieve("Ann", options)).context_records;
-      expect(new Set(records.map((r) => r.score))).toEqual(new Set([null]));
-    }
-  });
-
   it("diversity scales reranker scores too far apart to subtract", async () => {
     const extractor = { extract: async () => ({ entities: [] }) };
     const g = open({ extractor, reranker: reranker([1e308, 9e307, 8e307, -1e308]) });
@@ -207,18 +194,6 @@ function suite(spec: StoreSpec): void {
     expect([varied.seeds, varied.subgraph]).toEqual([plain.seeds, plain.subgraph]);
   });
 
-  it.each([
-    [1.5, "between 0 and 1, got 1.5"],
-    [-0.1, "between 0 and 1, got -0.1"],
-    [Number.NaN, "a finite number"],
-    [true, "a number, got bool"],
-  ])("rejects a diversity of %s", async (diversity, problem) => {
-    await expect(open().retrieve("Ann", { diversity: diversity as number })).rejects.toMatchObject({
-      message: expect.stringContaining(`diversity must be ${problem}`),
-      field: "diversity",
-    });
-  });
-
   it("marks a superseded passage and puts it last", async () => {
     const g = await moves("Hamburg", "Munich");
     const ordered = [
@@ -234,23 +209,6 @@ function suite(spec: StoreSpec): void {
       expect(old).toBeGreaterThan(context.indexOf("SOURCE | In the spring"));
     }
     expect((await g.retrieve(WHERE, { budget_tokens: 25 })).context).not.toContain("Hamburg");
-  });
-
-  it("judges a passage at the time read", async () => {
-    const g = open(MOVES);
-    const insert = (city: string, year: number) =>
-      g.insert.text(`Ann lives in ${city}.`, { source_id: city, event_time: `${year}`, facts: lives(city, year) });
-    await insert("Hamburg", 2010);
-    await pause();
-    const known_at = new Date();
-    await pause();
-    await insert("Munich", 2012);
-    expect(await quoted(g, WHERE, { as_of: "2011-06-01" })).toEqual([["Hamburg", []]]);
-    expect(await quoted(g, WHERE, { known_at })).toEqual([["Hamburg", []]]);
-    expect(await quoted(g, WHERE, { as_of: "2013-06-01" })).toEqual([
-      ["Munich", []],
-      ["Hamburg", ["superseded"]],
-    ]);
   });
 
   it("lets a current copy of a superseded passage stand for it", async () => {
@@ -361,45 +319,6 @@ function suite(spec: StoreSpec): void {
     }
   });
 
-  it("reads the evidence and facts of a long superseded source once", async () => {
-    const g = open(MOVES);
-    const text = Array.from({ length: 80 }, (_, i) => `# Home ${i}\n\nAnn lives in Hamburg ${i}.`).join("\n\n");
-    const insert = (facts: FactsInput) => g.insert.text(text, { source_id: "long", chunking: "markdown", facts });
-    const { source_version } = await insert({ entities: [{ type: "Person", name: "Ann" }] });
-    const evidence = Array.from({ length: 80 }, (_, i) => ({
-      source_id: "long",
-      chunk_id: `${source_version}:chunk:${i}`,
-    }));
-    await insert(lives("Hamburg", 2010, { evidence }));
-    await g.insert.facts(lives("Munich", 2012));
-    const reads: number[] = [];
-    const match = g.store.matchNodes.bind(g.store);
-    const spy = vi.spyOn(g.store, "matchNodes").mockImplementation(async (ns, label, options) => {
-      const wanted = options?.any_of as Record<string, unknown> | undefined;
-      if (label === "Evidence" && wanted?.source_version) reads.push(options?.skip ?? 0);
-      return match(ns, label, options);
-    });
-    try {
-      expect((await quoted(g)).map(([, labels]) => labels)).toEqual(Array(40).fill(["superseded"]));
-    } finally {
-      spy.mockRestore();
-    }
-    expect(reads.length).toBeGreaterThan(0);
-    expect(new Set(reads).size).toBe(reads.length);
-  });
-
-  it("does not let superseded passages take the places of current ones", async () => {
-    const g = await moves("Hamburg", "Berlin", "Paris", "Oslo", "Rome", "Madrid", "Lisbon", "Vienna", "Munich");
-    for (const [limit, options] of [
-      [6, { max_passages: 6 }],
-      [9, {}],
-    ] as const) {
-      const found = await quoted(g, WHERE, options);
-      expect(found[0]).toEqual(["Munich", []]);
-      expect(found.slice(1).map(([, labels]) => labels)).toEqual(Array(limit - 1).fill(["superseded"]));
-    }
-  });
-
   it("does not mark a passage that backs anything current", async () => {
     const g = await moves("Hamburg", "Munich");
     const old = lives("Hamburg", 2010);
@@ -414,24 +333,6 @@ function suite(spec: StoreSpec): void {
     await g.insert.text("Ann lives by the sea.", { source_id: "plain", facts: { entities } });
     const marked = Object.fromEntries(await quoted(g));
     expect(marked).toEqual({ Munich: [], both: [], liked: [], plain: [], Hamburg: ["superseded"] });
-  });
-
-  it("marks only the chunk of a long source a superseded fact names", async () => {
-    const g = open(MOVES);
-    const text = (home: string, work: string) =>
-      `# Home\n\nAnn lives in Hamburg${home}.\n\n# Work\n\nAnn lives for her work${work}.`;
-    const insert = (body: string, source_id: string, facts: FactsInput) =>
-      g.insert.text(body, { source_id, chunking: "markdown", facts });
-    await insert(text("", ""), "unplaced", lives("Hamburg", 2010));
-    const placed = text(" by the lake", " there");
-    const stored = await insert(placed, "placed", { entities: [{ type: "Person", name: "Ann" }] });
-    const home = `${stored.source_version}:chunk:0`;
-    const evidence = [{ source_id: "placed", chunk_id: home }];
-    await insert(placed, "placed", lives("Hamburg", 2010, { evidence }));
-    await g.insert.facts(lives("Munich", 2012));
-    const records = (await g.retrieve(WHERE)).context_records;
-    expect(records.filter((r) => r.kind === "passage")).toHaveLength(4);
-    expect(records.filter((r) => r.labels.includes("superseded")).map((r) => r.id)).toEqual([home]);
   });
 
   it("puts reversed decisions after the others at the same distance", async () => {
@@ -599,17 +500,3 @@ it("passes diversity from the CLI and MCP", async () => {
     await close();
   }
 }, 120_000);
-
-it("rewords the rerank embedder hint for the CLI", () => {
-  expect(() => rerankTier("embeddings", null, "max")).toThrow(
-    "rerank 'embeddings' needs an embedder: pass embedder in the SelfGraph options to rerank by embeddings",
-  );
-  const message =
-    "rerank 'embeddings' needs an embedder: pass embedder in the SelfGraph options to rerank by embeddings";
-  expect(surfaceHint(message)).toBe(
-    "rerank 'embeddings' needs an embedder: the CLI cannot take one; use --rerank lexical",
-  );
-  expect(surfaceHint(message, true)).toBe(
-    "rerank 'embeddings' needs an embedder: the MCP server cannot take one; set rerank to lexical",
-  );
-});

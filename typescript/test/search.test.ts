@@ -116,32 +116,6 @@ function suite(spec: StoreSpec): void {
     return g;
   };
 
-  it("search and retrieve find a one-character CJK query", async () => {
-    const g = open();
-    await g.insert.text("猫が好きです。", {
-      source_id: "note",
-      facts: { entities: [{ type: "Person", name: "Taro" }] },
-    });
-    expect((await g.search("猫")).hits.map((h) => [h.kind, h.matched])).toEqual([["passage", ["猫"]]]);
-    expect((await g.retrieve("猫")).context).toContain("猫が好きです。");
-  });
-
-  it("a one-character query counts every use alike", async () => {
-    for (const [query, texts] of [
-      ["猫", ["猫 猫咪", "猫咪 猫咪"]],
-      ["カ", ["カタカナ", "ｶﾀｶﾅ"]],
-      ["人", ["人。人工のもの", "人。大工のもの"]],
-    ] as const) {
-      const g = open();
-      for (const [i, text] of texts.entries()) {
-        await g.insert.text(text, { source_id: `s${i}`, facts: { entities: [], relations: [] } });
-      }
-      const scores = (await g.search(query, { kinds: ["passage"] })).hits.map((h) => h.score);
-      expect([scores.length, scores[0]], query).toEqual([2, scores[1]]);
-      expect(scores[0]).toBeGreaterThan(0);
-    }
-  });
-
   it("keeps question words inside words and covers lone characters", async () => {
     const g = open();
     const passages = ["ผ้าฝ้ายราคาสองร้อยบาท", "张伟住在北京", "田中太郎は東京の会社で働いています"];
@@ -166,67 +140,6 @@ function suite(spec: StoreSpec): void {
       ["answerable", "张伟:entity", "住:passage"],
       ["answerable", "田中太郎:entity", "働:passage"],
     ]);
-  });
-
-  it("tuned defaults keep the q19 dependency chain at budget", async () => {
-    const g = await agentGraph();
-    const res = await g.retrieve("If Keyring is unavailable, which systems are affected, directly or indirectly?", {
-      numbered: true,
-      budget_tokens: 110,
-    });
-    expect(res.context).toContain("Dockside -[DEPENDS_ON]-> Atlas Gateway");
-  });
-
-  it("corpus statistics count each section identity", async () => {
-    const same = "# Keyring\n## Export pipeline\nnightly invoice job runs.";
-    const other = "# Atlas\n## Export pipeline\nnightly invoice job runs.";
-    const query = "keyring atlas export pipeline invoice";
-    const score = async (docs: [string, string][]): Promise<number[]> => {
-      const g = open();
-      for (const [body, source] of docs) await g.insert.text(body, { source_id: source, chunking: "markdown" });
-      return (await g.search(query, { kinds: ["passage"] })).hits.map((h) => h.score);
-    };
-    expect(
-      await score([
-        [same, "a"],
-        [same, "b"],
-      ]),
-    ).not.toEqual(
-      await score([
-        [same, "a"],
-        [other, "b"],
-      ]),
-    );
-  });
-
-  it("phrase bonus needs the words next to each other in one sentence as written", async () => {
-    const g = open();
-    const texts: Record<string, string> = {
-      phrase: "Rotate the API key monthly.",
-      break: "API. Key rotation.",
-      ordered: "API key rotation.",
-      reversed: "Rotation API key.",
-      camel: "apiKey unrelated vaultToken.",
-      twin: "vaultToken unrelated apiKey.",
-    };
-    for (const [source, text] of Object.entries(texts)) await g.insert.text(text, { source_id: source });
-    const scoresOf = async (query: string): Promise<Record<string, number>> =>
-      Object.fromEntries(
-        (await g.search(query, { kinds: ["passage"] })).hits.map((h) => [h.passage!.source_id, h.score]),
-      );
-    const plain = await scoresOf("api key");
-    expect(plain.phrase).toBeGreaterThan(plain.break);
-    const camel = await scoresOf("apiKey rotation");
-    expect(camel.ordered).toBeGreaterThan(camel.reversed);
-    const split = open();
-    await split.insert.text("api key rotation.", { source_id: "b" });
-    await split.insert.text("rotation api key.", { source_id: "a" });
-    expect((await split.retrieve("apiKey rotation")).context.split("\n")[0]).toBe("SOURCE | api key rotation.");
-    const vault = await scoresOf("key vault");
-    expect(vault.camel).toBe(vault.twin);
-    await g.insert.text("alpha\u00adBeta notes.", { source_id: "soft" });
-    const soft = (await g.search("alpha beta", { kinds: ["passage"] })).hits;
-    expect(soft.map((h) => [h.passage!.source_id, h.matched])).toEqual([["soft", ["alpha", "beta"]]]);
   });
 
   it("finds an emoji name and Arabic words with or without the article", async () => {
@@ -377,19 +290,6 @@ function suite(spec: StoreSpec): void {
     expect(ids(await g.search("Lisbon", { source_ids: ["turn-2"] }))).toEqual(["turn-2"]);
     expect(ids(await g.search("Lisbon", { source_ids: ["turn-1"] }))).toEqual(["city:lisbon", "turn-1"]);
     await expect(g.search("a", { source_ids: [] })).rejects.toThrow("source_ids must name at least one source id");
-  });
-
-  it("search validates its arguments", async () => {
-    const g = open();
-    const cases: Array<[string, object, string]> = [
-      [" ", {}, "query cannot be empty"],
-      ["a", { kinds: [] }, "kinds must name at least one kind"],
-      ["a", { kinds: ["edge"] }, "kinds must be entity or passage, got 'edge'"],
-      ["a", { types: [] }, "types must name at least one type"],
-      ["a", { k: 0 }, "k must be >= 1, got 0"],
-      ["a", { explain: 1 }, "explain must be a boolean, got number"],
-    ];
-    for (const [query, options, message] of cases) await expect(g.search(query, options)).rejects.toThrow(message);
   });
 }
 

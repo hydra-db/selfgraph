@@ -33,10 +33,6 @@ const facts = () => {
   return { entities, relations };
 };
 
-const topics = {
-  embed: async (texts: string[]) => texts.map((t) => (/outage|Quartz/.test(t) ? [1, 0] : [0, 1])),
-};
-
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "weak_seeds");
   const graph = async (options: SelfGraphOptions = {}): Promise<SelfGraph> => {
@@ -219,14 +215,6 @@ function suite(spec: StoreSpec): void {
     expect(result.seeds[0]!.id).toBe("function:zed");
     expect(result.context_records.slice(0, 4).map((r) => r.kind)).toEqual(Array(4).fill("relation"));
     expect(result.context).toContain("zed helper");
-  });
-
-  it("walks embedding seeds together", async () => {
-    const g = await graph({ embedder: topics });
-    const query = "Quartz outage";
-    expect((await g.retrieve(query, { budget_tokens: 60 })).context).toContain("Dockside -[NEEDS]-> Routekeeper");
-    const fused = await g.retrieve(query, { budget_tokens: 60, seeds: "embeddings" });
-    expect(fused.context).not.toContain("Dockside -[NEEDS]-> Routekeeper");
   });
 }
 

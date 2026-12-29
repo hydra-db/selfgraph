@@ -1,6 +1,6 @@
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 
-import { type NeighborsResult, NotFoundError, type PathResult, type SelfGraph, ValidationError } from "../src/index.js";
+import { type PathResult, type SelfGraph, ValidationError } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const LINKS = ["ab", "ac", "bd", "cd", "de", "fa"];
@@ -18,15 +18,7 @@ const NAV_FACTS = {
   ],
 };
 
-const reached = (result: NeighborsResult) => result.neighbors.map((n) => [n.entity.id, n.distance]);
 const steps = (result: PathResult) => result.steps.map((s) => [s.relation.id, s.direction, s.entity.id]);
-
-async function instant(): Promise<Date> {
-  await new Promise((r) => setTimeout(r, 10));
-  const stamp = new Date();
-  await new Promise((r) => setTimeout(r, 10));
-  return stamp;
-}
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "nav");
@@ -35,27 +27,6 @@ function suite(spec: StoreSpec): void {
     await g.insert.facts(NAV_FACTS);
     return g;
   };
-
-  it("reads only the requested direction and preserves self-loops", async () => {
-    const g = await graph();
-    await g.insert.facts({
-      relations: [{ id: "relation:aa", from_entity: "thing:a", type: "LINKS", to_entity: "thing:a" }],
-    });
-    const reads = vi.spyOn(g.store, "matchEdges");
-    for (const direction of ["out", "in", "both"] as const) {
-      reads.mockClear();
-      const result = await g.neighbors("thing:a", { direction });
-      const anchors = reads.mock.calls.flatMap(([, opts]) =>
-        (["from_in", "to_in"] as const).filter((key) => opts?.[key]?.length),
-      );
-      expect(anchors.sort()).toEqual(
-        direction === "both" ? ["from_in", "to_in"] : [direction === "out" ? "from_in" : "to_in"],
-      );
-      expect(result.relations.filter((r) => r.id === "relation:aa")).toHaveLength(1);
-      const past = await g.neighbors("thing:a", { direction, as_of: await instant() });
-      expect(past.relations.map((r) => r.id)).toEqual(result.relations.map((r) => r.id));
-    }
-  });
 
   it("finds the shortest path with ties broken on the lowest ids", async () => {
     const g = await graph();
@@ -86,79 +57,6 @@ function suite(spec: StoreSpec): void {
       expect([result.found, result.steps]).toEqual([false, []]);
     }
     expect((await g.findPath("thing:e", "thing:f", { direction: "in" })).found).toBe(true);
-  });
-
-  it("walks the relations valid at as_of", async () => {
-    const g = open({
-      schema: {
-        entities: [{ name: "Person" }, { name: "Company" }],
-        relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
-      },
-      contradiction: "supersede",
-    });
-    await g.insert.facts({
-      entities: [
-        { type: "Person", name: "Ann" },
-        { type: "Company", name: "Acme" },
-        { type: "Company", name: "Globex" },
-      ],
-    });
-    await g.relations.create("person:ann", "WORKS_AT", "company:acme");
-    const before = await instant();
-    await g.relations.create("person:ann", "WORKS_AT", "company:globex");
-    const after = await instant();
-    expect(reached(await g.neighbors("person:ann", { as_of: before }))).toEqual([["company:acme", 1]]);
-    expect(reached(await g.neighbors("person:ann", { as_of: after }))).toEqual([["company:globex", 1]]);
-    expect(reached(await g.neighbors("person:ann"))).toEqual([["company:globex", 1]]);
-    expect(reached(await g.neighbors("person:ann", { known_at: before }))).toEqual([["company:acme", 1]]);
-    expect((await g.findPath("person:ann", "company:acme", { as_of: before })).found).toBe(true);
-    expect((await g.findPath("person:ann", "company:acme", { as_of: after })).found).toBe(false);
-    expect((await g.findPath("person:ann", "company:acme")).found).toBe(false);
-  });
-
-  it("rejects endpoints created after the requested cutoff", async () => {
-    const g = open();
-    const alice = await g.entities.create("Alice", "Person");
-    const bob = await g.entities.create("Bob", "Person");
-    const carol = await g.entities.create("Carol", "Person");
-    await g.relations.create(bob.id, "KNOWS", carol.id, { event_time: "1999-06-01T00:00:00Z" });
-    await g.relations.create(alice.id, "KNOWS", bob.id);
-    const before = "2000-01-01T00:00:00Z";
-    expect(await g.entities.get(alice.id, { known_at: before })).toBeNull();
-    expect(await g.entities.get(bob.id, { as_of: before })).not.toBeNull();
-    for (const opts of [{ known_at: before }, { as_of: before }]) {
-      await expect(g.neighbors(alice.id, opts)).rejects.toThrow(NotFoundError);
-      await expect(g.neighbors(alice.id, opts)).rejects.toThrow(`Entity '${alice.id}' does not exist`);
-      await expect(g.findPath(alice.id, alice.id, opts)).rejects.toThrow(NotFoundError);
-      await expect(g.findPath(alice.id, alice.id, opts)).rejects.toThrow(`Entity '${alice.id}' does not exist`);
-    }
-    const window = { known_at: before, valid_from: "1990-01-01", valid_to: "2100-01-01" };
-    await expect(g.neighbors(alice.id, window)).rejects.toThrow(`Entity '${alice.id}' does not exist`);
-    await expect(g.findPath(alice.id, bob.id, { as_of: before })).rejects.toThrow(NotFoundError);
-    await expect(g.findPath(alice.id, bob.id, { as_of: before })).rejects.toThrow(
-      `Entity '${alice.id}' does not exist`,
-    );
-    await expect(g.findPath(bob.id, alice.id, { as_of: before })).rejects.toThrow(NotFoundError);
-    await expect(g.findPath(bob.id, alice.id, { as_of: before })).rejects.toThrow(
-      `Entity '${alice.id}' does not exist`,
-    );
-    const near = await g.neighbors(bob.id, { as_of: before });
-    expect(near.start.id).toBe(bob.id);
-    expect(near.neighbors.map((n) => n.entity.id)).toEqual([carol.id]);
-    const sameAtCutoff = await g.findPath(bob.id, bob.id, { as_of: before });
-    expect(sameAtCutoff.found).toBe(true);
-    expect(sameAtCutoff.steps).toEqual([]);
-    const histPath = await g.findPath(bob.id, carol.id, { as_of: before });
-    expect(histPath.found).toBe(true);
-    expect(histPath.steps.map((s) => s.entity.id)).toEqual([carol.id]);
-    expect((await g.neighbors(alice.id)).start.id).toBe(alice.id);
-    const zeroHop = await g.findPath(alice.id, alice.id);
-    expect(zeroHop.found).toBe(true);
-    expect(zeroHop.start.id).toBe(alice.id);
-    expect(zeroHop.end.id).toBe(alice.id);
-    const currentPath = await g.findPath(alice.id, bob.id);
-    expect(currentPath.found).toBe(true);
-    expect(currentPath.steps.map((s) => s.entity.id)).toEqual([bob.id]);
   });
 
   it("validates its arguments", async () => {

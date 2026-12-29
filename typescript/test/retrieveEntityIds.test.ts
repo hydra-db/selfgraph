@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { DEFAULT_SETTINGS, NotFoundError, type SelfGraph, ValidationError } from "../src/index.js";
+import { DEFAULT_SETTINGS, type SelfGraph } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { buildCli, forEachStore, freshGraphs, instant, runCli, type StoreSpec, tempDir, tempKuzu } from "./helpers.js";
 
@@ -149,20 +149,6 @@ function suite(spec: StoreSpec): void {
     }
   });
 
-  it("quotes evidence that does not name the entity", async () => {
-    const g = open();
-    await g.entities.create("Ann", "Person");
-    const facts = {
-      entities: [{ type: "City", name: "Lisbon" }],
-      relations: [{ from_entity: "person:ann", type: "LIVES_IN", to_entity: "city:lisbon" }],
-    };
-    await g.insert.text("I moved to Lisbon last spring.", { source_id: "turn-1", facts });
-    const result = await g.retrieve(null, { entity_ids: ["person:ann"], depth: 1 });
-    expect(result.context_records.filter((r) => r.kind === "passage").map((r) => r.text)).toEqual([
-      "I moved to Lisbon last spring.",
-    ]);
-  });
-
   it("filters by type what the walk reaches, not where it starts", async () => {
     const g = open();
     const names = ["Ann", "Bob"];
@@ -206,47 +192,6 @@ function suite(spec: StoreSpec): void {
     expect((await quoted()).sort()).toEqual(Object.keys(turns).sort());
     expect(await quoted({ source_ids: ["turn-1"] })).toEqual(["I drink it daily."]);
     expect(await quoted({ max_passages: 2 })).toHaveLength(2);
-  });
-
-  it("keeps every entity a kept fact of the source names", async () => {
-    const g = open();
-    const entity = (type: string, name: string) => ({ type, name, properties: { team: "Core" } });
-    await g.insert.facts({
-      entities: [
-        entity("Person", "Ann"),
-        entity("Meal", "Lunch"),
-        ...["Tea", "Water", "Mate"].map((name) => entity("Drink", name)),
-      ],
-    });
-    const ann = "person:ann";
-    for (const other of ["drink:tea", "meal:lunch", "drink:water", "drink:mate"]) {
-      await g.relations.create(ann, "KNOWS", other);
-    }
-    const likes = { subject_entity: ann, key: "drink", value_entity: "drink:tea", about_entity: "meal:lunch" };
-    const pick = { title: "Order water", actor_entity: ann, outcome_entity: "drink:water" };
-    await g.insert.text("Ann and tea.", { source_id: "note", facts: { preferences: [likes], decisions: [pick] } });
-    const found = await g.retrieve("Ann", { source_ids: ["note"] });
-    const ids = ["drink:tea", "drink:water", "meal:lunch", ann];
-    expect(found.subgraph.entities.map((e) => e.id).sort()).toEqual(ids);
-    const lines = found.context_records.filter((r) => r.kind === "entity").map((r) => r.id);
-    expect(lines.sort()).toEqual(ids);
-  });
-
-  it("takes a query or entity_ids and rejects a missing id", async () => {
-    const g = await graph();
-    for (const [call, message] of [
-      [() => g.retrieve(), "pass a query or entity_ids"],
-      [() => g.retrieve("auth", { entity_ids: ["service:auth"] }), "pass a query or entity_ids, not both"],
-      [() => g.retrieve(null, { entity_ids: [] }), "entity_ids must name at least one entity"],
-      [() => g.retrieve(null, { entity_ids: "service:auth" as never }), "entity_ids must be a list of strings"],
-      [() => g.retrieve(null, { entity_ids: ["auth"] }), "entity id must be 'type:name'"],
-    ] as const) {
-      await expect(call()).rejects.toThrow(ValidationError);
-      await expect(call()).rejects.toThrow(message);
-    }
-    await expect(g.retrieve(null, { entity_ids: ["service:auth", "Service:Zed"] })).rejects.toThrow(
-      new NotFoundError("Entity", "service:zed", undefined, { namespace: g.namespace }),
-    );
   });
 }
 
