@@ -811,7 +811,8 @@ await graph.sources.erase("crm-export-2024");
   source states for it, or is dropped when none does, and a value written
   later by hand or by another source stays. Each evidence record keeps the
   values its source stated, the ones it later changed included, which is how
-  erase tells them apart. The same goes for the relation versions a tombstone
+  erase tells them apart. A value the source had changed counts as its own only
+  up to when the fact last held the source's newest one. The same goes for the relation versions a tombstone
   keeps after a delete or a prune. Tombstones and changed values stored by an
   earlier release do not say which source stated what, so erase leaves those as
   they are. Then it deletes
