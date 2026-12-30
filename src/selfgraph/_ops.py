@@ -3553,7 +3553,9 @@ def _stated_in_turn(rows: Iterable[dict]) -> list[tuple[str, dict[Hashable, Any]
     return [one[1:] for one in sorted(out, key=lambda one: one[0])]
 
 
-def _stated_until(rows: Iterable[dict], sets: Sequence[Mapping[str, Any]], starts: Sequence[str]) -> dict[str, Until]:
+def _stated_until(
+    rows: Iterable[dict], sets: Sequence[Mapping[str, Any]], starts: Sequence[str] = ()
+) -> dict[str, Until]:
     """How long the values some evidence rows state of one target count as theirs, over the property sets it held.
 
     A value a source changed was stated before the target last held the source's newest one, so a later set with the
@@ -3562,7 +3564,7 @@ def _stated_until(rows: Iterable[dict], sets: Sequence[Mapping[str, Any]], start
 
     @param rows (Iterable[dict]): the target's evidence rows.
     @param sets (Sequence[Mapping[str, Any]]): the property sets the target held, oldest first.
-    @param starts (Sequence[str]): when the target took each set.
+    @param starts (Sequence[str]): when the target took each set, or none for values a merge brought it later.
     @return (dict[str, Until]): by property key, the last set each value counts in, under its _json_key, and the newest
         value of the record whose newest value the target held last.
     """
@@ -3584,7 +3586,7 @@ def _stated_until(rows: Iterable[dict], sets: Sequence[Mapping[str, Any]], start
         until, back = out.get(key, ({}, None))
         for index in stated:
             end = math.inf if last is None or index == newest else last
-            if index != newest and (left := ends.get(index, _OPEN)) != _OPEN:
+            if starts and index != newest and (left := ends.get(index, _OPEN)) != _OPEN:
                 own = [end for start, end in runs.get((key, index), []) if starts[start] <= left]
                 end = min(end, max(own, default=0))
             until[index] = max(until.get(index, 0), end)
@@ -8732,7 +8734,9 @@ async def _unstate_rewrites(runner: GraphPrimitives, ns: str, erased: list[dict]
         sets = [_stored_json(edge["props"], "properties_json", {}, dict) for edge in edges]
         old = written.get("properties", {})
         at = max((i for i, properties in enumerate(sets) if _json_equal(properties, old)), default=0)
-        left = _unstated(old, at, _stated_until(gone[rid], sets), _stated_until(kept.get(rid, []), sets), True)
+        starts = [edge["props"]["created_at"] for edge in edges]
+        values, also = _stated_until(gone[rid], sets, starts), _stated_until(kept.get(rid, []), sets, starts)
+        left = _unstated(old, at, values, also, True)
         if not _json_equal(left, old):
             rewrite["rewritten"] = {**written, "properties": left}
             changed.append((row["id"], {**row, "value_json": _dumps(rewrite)}))

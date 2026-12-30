@@ -3863,11 +3863,11 @@ function statedInTurn(rows: Iterable<Props>): Stated[] {
  *
  * @param rows (Iterable<Props>): the target's evidence rows.
  * @param sets (readonly JsonObject[]): the property sets the target held, oldest first.
- * @param starts (readonly string[]): when the target took each set.
+ * @param starts (readonly string[]): when the target took each set, or none for values a merge brought it later.
  * @return (StatedUntil): the last set each value counts in, and the newest value of the record whose newest value the
  *     target held last.
  */
-function statedUntil(rows: Iterable<Props>, sets: readonly JsonObject[], starts: readonly string[]): StatedUntil {
+function statedUntil(rows: Iterable<Props>, sets: readonly JsonObject[], starts: readonly string[] = []): StatedUntil {
   const said = statedInTurn(rows);
   const runs = new Map(said.map(({ key }) => [key, new Map<string, Array<[first: number, last: number]>>()]));
   for (const [at, properties] of sets.entries()) {
@@ -3888,7 +3888,7 @@ function statedUntil(rows: Iterable<Props>, sets: readonly JsonObject[], starts:
     for (const index of stated.keys()) {
       let until = last === undefined || index === newest ? Number.POSITIVE_INFINITY : last;
       const left = ended.get(index);
-      if (index !== newest && left) {
+      if (starts.length && index !== newest && left) {
         const own = (runs.get(key)!.get(index) ?? []).filter(([first]) => comparePy(starts[first]!, left) <= 0);
         until = Math.min(until, own.at(-1)?.[1] ?? 0);
       }
@@ -9583,7 +9583,9 @@ async function unstateRewrites(
       0,
       sets.findLastIndex((properties) => deepEqual(properties, old)),
     );
-    const left = unstated(old, at, statedUntil(gone.get(rid)!, sets), statedUntil(kept.get(rid) ?? [], sets), true);
+    const starts = edges.map((edge) => edge.props.created_at as string);
+    const [values, also] = [gone.get(rid)!, kept.get(rid) ?? []].map((said) => statedUntil(said, sets, starts));
+    const left = unstated(old, at, values!, also!, true);
     if (deepEqual(left, old)) continue;
     const value = { ...rewrite, rewritten: { ...written, properties: left } };
     changed.push([idOf(row), { ...row, value_json: dumps(value) }]);
