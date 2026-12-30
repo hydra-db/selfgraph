@@ -142,7 +142,9 @@ __all__ = [
 ]
 
 _log = logging.getLogger(__name__)
-_CASELESS_ENV = frozenset({"level", "max_tier", "schema_mode", "resolver", "contradiction", "namespace_from"})
+_CASELESS_ENV = frozenset(
+    {"level", "max_tier", "schema_mode", "resolver", "contradiction", "extraction", "namespace_from"}
+)
 
 _FILE_STORES = ("kuzu", "ladybug", "sqlite")
 STORES = ("neo4j", "cypher", "memgraph", "hydradb", "hydradb-cloud", "falkordb", "postgres", *_FILE_STORES)

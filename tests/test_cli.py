@@ -1593,6 +1593,13 @@ def test_every_help_page_says_what_the_command_and_each_argument_is():
     assert "(default prompt)" in shown["selfgraph retrieve"] and "(default graph.html)" in shown["selfgraph view"]
 
 
+def test_sync_help_shows_how_to_turn_extraction_off():
+    assert (
+        "sync notes --extraction off\n\n"
+        "--extraction off, or SELFGRAPH_EXTRACTION=off, stores the text and extracts\nnothing"
+    ) in _subcommands(build_parser()).choices["sync"].epilog
+
+
 def test_cli_errors_name_the_command_typed_and_suggest_a_command(capsys, tmp_path):
     store = ["--store", "sqlite", "--uri", str(tmp_path / "g.sqlite")]
     assert main([*store, "insert", "text"]) == 2

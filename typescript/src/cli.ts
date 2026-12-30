@@ -296,6 +296,13 @@ const FACTS_EXAMPLES = `
 examples:
   ${selfgraphCommand()} upsert facts graph.json --source-id crm
   echo '{"entities": [{"name": "Ada", "type": "Person"}]}' | ${selfgraphCommand()} upsert facts -`;
+const SYNC_EXAMPLES = `
+examples:
+  ${selfgraphCommand()} sync notes --remove-missing
+  ${selfgraphCommand()} sync notes --extraction off
+
+--extraction off, or SELFGRAPH_EXTRACTION=off, stores the text and extracts
+nothing`;
 const RETRIEVE_EXAMPLES = `
 examples:
   ${selfgraphCommand()} retrieve who works at Acme
@@ -3971,6 +3978,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .addOption(callResolver())
     .addOption(contradictionOption())
+    .addHelpText("after", SYNC_EXAMPLES)
     .action((directory, o, cmd) => syncCommand(cmd, directory, o));
 
   const codeGroup = program.command("code").description("index source code into the graph, or follow its calls");

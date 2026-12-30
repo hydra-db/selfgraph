@@ -565,6 +565,9 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
 | `--chunk-size N`, `--chunk-overlap N` | 512, `min(64, N / 4)` | Tokens per chunk and tokens consecutive chunks share. Another size extracts every file again ([chunk size](inserting.md#chunk-size)). |
 | `--resolver`, `--contradiction` | the global flag | Override the global flag for this sync. |
 
+The global `--extraction off`, or `SELFGRAPH_EXTRACTION=off`, stores the text and
+extracts nothing ([without extraction](inserting.md#without-extraction)).
+
 - Hidden directories, whose names start with `.`, are skipped. Hidden files,
   such as `.draft.md`, are synced when a glob matches them. A link to a file
   is followed, a link or a Windows junction to a directory is not. A link to a

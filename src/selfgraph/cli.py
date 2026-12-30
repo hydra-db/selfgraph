@@ -274,6 +274,12 @@ _TEXT_EXAMPLES = """examples:
 _FACTS_EXAMPLES = """examples:
   selfgraph upsert facts graph.json --source-id crm
   echo '{"entities": [{"name": "Ada", "type": "Person"}]}' | selfgraph upsert facts -"""
+_SYNC_EXAMPLES = """examples:
+  selfgraph sync notes --remove-missing
+  selfgraph sync notes --extraction off
+
+--extraction off, or SELFGRAPH_EXTRACTION=off, stores the text and extracts
+nothing"""
 _RETRIEVE_EXAMPLES = """examples:
   selfgraph retrieve who works at Acme
   selfgraph retrieve --entity person:ada --depth 2 --context-only
@@ -2827,6 +2833,8 @@ def build_parser() -> argparse.ArgumentParser:
         "sync",
         help="sync a folder of text files into the graph, extracting only the files that changed; exits 1 when a "
         "source failed",
+        epilog=_SYNC_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sy.add_argument("directory", help="the folder to sync")
     sy.add_argument(

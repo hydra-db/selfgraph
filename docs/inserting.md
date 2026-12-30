@@ -691,6 +691,8 @@ call. The call wins.
 nothing. `search` and `retrieve` still find and quote the passages. Use it to
 load many documents fast when you only need to find and quote text: without an
 LLM, the regex pass is most of the work of an insert and of the stored data.
+For the CLI and the MCP server, pass `--extraction off` or set
+`SELFGRAPH_EXTRACTION=off`.
 
 ```python
 graph = SelfGraph(store=store, extraction="off")

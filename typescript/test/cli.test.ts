@@ -1607,7 +1607,11 @@ describe("CLI help, aliases, and completion", () => {
     const help = cli(["--help"]).out as string;
     expect(help).toContain("examples:");
     expect(Math.max(...help.split("\n").map((line) => line.length))).toBeLessThanOrEqual(80);
-    expect(cli(["sync", "--help"]).out).not.toContain("(default: [])");
+    const sync = cli(["sync", "--help"]).out as string;
+    expect(sync).not.toContain("(default: [])");
+    expect(sync).toContain(
+      "sync notes --extraction off\n\n--extraction off, or SELFGRAPH_EXTRACTION=off, stores the text and extracts\nnothing\n",
+    );
   });
 
   it("suggests a command, takes the flag aliases, and refuses a write with query --read-only", () => {
@@ -1760,14 +1764,24 @@ describe("CLI settings", () => {
   });
 
   it("ignores letter case in choice settings from the environment", () => {
-    const env = { SELFGRAPH_LEVEL: "MAX", SELFGRAPH_SCHEMA_MODE: "Strict", SELFGRAPH_RESOLVER: "Fuzzy" };
-    const s = settingsFromEnv({}, { ...env, SELFGRAPH_MAX_TIER: "Balanced", SELFGRAPH_CONTRADICTION: "WARN" });
-    expect([s.level, s.max_tier, s.schema_mode, s.resolver, s.contradiction]).toEqual([
+    const s = settingsFromEnv(
+      {},
+      {
+        SELFGRAPH_LEVEL: "MAX",
+        SELFGRAPH_MAX_TIER: "Balanced",
+        SELFGRAPH_SCHEMA_MODE: "Strict",
+        SELFGRAPH_RESOLVER: "Fuzzy",
+        SELFGRAPH_CONTRADICTION: "WARN",
+        SELFGRAPH_EXTRACTION: "OFF",
+      },
+    );
+    expect([s.level, s.max_tier, s.schema_mode, s.resolver, s.contradiction, s.extraction]).toEqual([
       "max",
       "balanced",
       "strict",
       "fuzzy",
       "warn",
+      "off",
     ]);
     expect(settingsFromEnv({ level: "MAX" as never }, {}).level).toBe("MAX");
     vi.stubEnv("SELFGRAPH_LEVEL", "HUGE");
