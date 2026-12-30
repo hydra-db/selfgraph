@@ -466,6 +466,25 @@ function suite(spec: StoreSpec): void {
     for (const id of ["person:ann", "person:bob"]) expect((await g.entities.get(id))!.properties).toEqual({});
   });
 
+  it.each(["two inserts", "one insert", "by hand"])(
+    "takes back a value its source gave another through an alias, %s (#2128)",
+    async (how) => {
+      const g = open();
+      const first = person("Ann", { properties: { ssn: "none" } });
+      await g.insert.facts(first, how === "by hand" ? {} : { source_id: "wiki" });
+      const ann = person("Ann", { properties: { ssn: SSN } });
+      const annie = person("Annie", { aliases: ["Ann"], properties: { ssn: "none" } });
+      const both = { entities: [...ann.entities, ...annie.entities] };
+      for (const facts of how === "one insert" ? [both] : [ann, annie]) {
+        await g.insert.facts(facts, { source_id: "crm" });
+      }
+      expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: SSN });
+      await g.sources.erase("crm");
+      expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: "none" });
+      expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
+    },
+  );
+
   it("takes back a changed value a dedupe or a merge moved (#2128)", async () => {
     const g = open();
     for (const id of ["relation:one", "relation:two"]) {
@@ -547,6 +566,19 @@ function suite(spec: StoreSpec): void {
       const held = [ann, versions.map((v) => v.properties), rows].map((part) => JSON.stringify(part).includes(SSN));
       expect(held).toEqual([at === 0, at === 0 && first === "oldest", at === 0]);
     }
+  });
+
+  it.each(["hand", "wiki"])("takes back a merged value %s changed before the unmerge (#2128)", async (by) => {
+    const g = open();
+    await g.insert.facts(person("Ann"), { source_id: "wiki" });
+    const annie = person("Annie", { aliases: ["Ann"], properties: { ssn: SSN } });
+    const { merges } = await g.insert.facts(annie, { source_id: "crm" });
+    if (by === "hand") await g.entities.update("person:ann", { properties: { ssn: "none" } });
+    else await g.insert.facts(person("Ann", { properties: { ssn: "none" } }), { source_id: "wiki" });
+    await g.entities.unmerge(merges[0]!.id);
+    await g.sources.erase("crm");
+    expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: "none" });
+    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
   });
 
   const later = {

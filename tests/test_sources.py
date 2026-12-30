@@ -540,6 +540,22 @@ def test_2128_sources_erase_takes_back_a_null_from_an_export_that_also_resolved_
     assert [run(g.entities.get(f"person:{name}")).properties for name in ("ann", "bob")] == [{}, {}]
 
 
+@pytest.mark.parametrize("case", ["two-inserts", "one-insert", "by-hand"])
+def test_2128_sources_erase_takes_back_a_value_its_source_gave_another_through_an_alias(case):
+    g = fresh_graph(f"sources-erase-untaken-{case}")
+    first = _person("Ann", properties={"ssn": "none"})
+    run(g.insert.facts(first, source_id=None if case == "by-hand" else "wiki"))
+    said = [_person("Ann", properties={"ssn": SSN}), _person("Annie", aliases=["Ann"], properties={"ssn": "none"})]
+    if case == "one-insert":
+        said = [{"entities": [ent for facts in said for ent in facts["entities"]]}]
+    for facts in said:
+        run(g.insert.facts(facts, source_id="crm"))
+    assert run(g.entities.get("person:ann")).properties == {"ssn": SSN}
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:ann")).properties == {"ssn": "none"}
+    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
+
+
 def test_2128_sources_erase_takes_back_a_changed_value_a_dedupe_or_a_merge_moved():
     g = fresh_graph("sources-erase-moved-changed")
     for rid in ("relation:one", "relation:two"):
@@ -620,6 +636,22 @@ def test_2128_sources_erase_keeps_a_value_another_undone_merge_brought_too(newes
         ann = [row for row in rows if "history_json" in row and '"person:ann"' in row]
         knows = [v.properties for v in run(g.relations.versions(KNOWS_ID))]
         assert (SSN in "".join(ann), SSN in str(knows), SSN in "".join(rows)) == (left, left and not newest_first, left)
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_2128_sources_erase_takes_back_a_merged_value_a_later_write_changed_before_the_unmerge(by_hand):
+    g = fresh_graph(f"sources-erase-changed-undone-{by_hand}")
+    run(g.insert.facts(_person("Ann"), source_id="wiki"))
+    annie = _person("Annie", aliases=["Ann"], properties={"ssn": SSN})
+    merge = run(g.insert.facts(annie, source_id="crm")).merges[0].id
+    if by_hand:
+        run(g.entities.update("person:ann", properties={"ssn": "none"}))
+    else:
+        run(g.insert.facts(_person("Ann", properties={"ssn": "none"}), source_id="wiki"))
+    run(g.entities.unmerge(merge))
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:ann")).properties == {"ssn": "none"}
+    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
 
 
 CHANGED = {

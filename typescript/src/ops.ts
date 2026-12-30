@@ -1106,6 +1106,8 @@ export interface StatedValues {
   moved?: boolean;
   /** What was stated for a preference by key, oldest first. */
   said?: Record<string, Statement[]>;
+  /** The values a merged candidate gave that its target did not take, never stored as such. */
+  untaken?: JsonObject;
 }
 
 type Span = [begun: string | null, end: string] | null;
@@ -1182,6 +1184,18 @@ export function addValues(
   const past = { earlier: Object.fromEntries(earlier), ended: Object.fromEntries(ended) };
   const out = { ...held, ...more, properties, aliases, ...past, again, moved, said, since: undefined };
   return filledValues(out);
+}
+
+/**
+ * Put the values a merged candidate gave that its target did not take before those an evidence record holds, so none
+ * counts as the newest one its source stated of the target.
+ *
+ * @param held (StatedValues): the values held.
+ * @param given (StatedValues): the values added.
+ * @return ([StatedValues, StatedValues]): the values held with those not taken, and the others added.
+ */
+function untakenFirst(held: StatedValues, { untaken, ...rest }: StatedValues): [StatedValues, StatedValues] {
+  return [untaken && Object.keys(untaken).length ? addValues({ properties: untaken }, held) : held, rest];
 }
 
 /**
@@ -1774,7 +1788,8 @@ async function planEvidence(
         const anew = more.filter(([k, v]) => before(k) || !deepEqual(holds.properties[k], v));
         if (anew.length) given = { ...given, again: Object.fromEntries(anew.map(([k]) => [k, taken])) };
       }
-      const more = moving ? addValues(given, had) : addValues(had, given, taken);
+      const [first, rest] = untakenFirst(had, given);
+      const more = moving ? addValues(rest, first) : addValues(first, rest, taken);
       if (newVia.length || !deepEqual(more, had)) {
         const grown: Props = newVia.length ? { via: [...heldVia, ...newVia] } : {};
         if (newVia.includes(DIRECT) && isHand(prior)) grown.direct_at = null;
@@ -1784,7 +1799,7 @@ async function planEvidence(
     }
     const props = encodeEvidenceProps({ ns, id: evid, target_id: target, evidence: ev });
     if (statements.size !== 1 || !statements.has(DIRECT)) props.via = [...statements];
-    Object.assign(props, valuesProps(addValues({}, gave.get(evid) ?? {})));
+    Object.assign(props, valuesProps(addValues(...untakenFirst({}, gave.get(evid) ?? {}))));
     Object.assign(props, made.get(evid));
     records.push([evid, props]);
     if (isHand(ev)) continue;
@@ -10141,7 +10156,7 @@ function movedByOthers(record: Props, sourceId: string, at: string): Props | nul
  * Take the values undone merges brought from an erased source off what stayed with their survivors.
  *
  * A relation another source kept on the survivor loses them in every version. The survivor loses them from the
- * property sets it held while it was merged, for the keys the merge added, or from every set it holds when the unmerge
+ * property sets it held while it was merged, for the keys it got from the merge, or from every set it holds when the unmerge
  * was cut off, which may also have restored an original without moving its evidence back. A value another undone merge
  * brought too stays while its source does, and that merge's record answers for the key from then on.
  *
@@ -10194,7 +10209,9 @@ async function unstateUndone(runner: Runner, ns: string, sourceId: string, undon
       return starts[i]! < reverted && starts[i + 1]! > merged;
     };
     const within = (id: string | undefined): JsonObject[] => sets.map((old, i) => (during(id, i) ? old : {}));
-    const gone = new Map([...statedUntil(said, within(idOf(record)))].filter(([key]) => added.has(key)));
+    const before = sets.findLast((_, i) => starts[i]! < span.get(idOf(record))![0]) ?? {};
+    const gone = statedUntil(said, within(idOf(record)));
+    for (const key of gone.keys()) if (!added.has(key) && Object.hasOwn(before, key)) gone.delete(key);
     const byMerge = new Map<string | undefined, Props[]>();
     for (const row of others.filter((other) => other.target_id === survivor)) {
       const id = row.merge_id as string | undefined;

@@ -1790,8 +1790,13 @@ async def plan_resolution(
     for i, (ent, eid, _, ename) in enumerate(keyed):
         target, statement = (cast(str, entities[i].id), redirected[i]) if i in redirected else (eid, _ops.DIRECT)
         entity_via.setdefault(target, {})[statement] = None
-        said = {"properties": merge(None, ent.properties), "aliases": [*ent.aliases, ename]}
-        entity_stated[target] = _ops._add_values(entity_stated.get(target, {}), said)
+        said, now = merge(None, ent.properties), merge(None, entities[i].properties)
+        taken = {k: v for k, v in said.items() if k in now and _ops._json_equal(now[k], v)}
+        stated = _ops._add_values(
+            entity_stated.get(target, {}), {"properties": taken, "aliases": [*ent.aliases, ename]}
+        )
+        untaken = {**stated.get("untaken", {}), **{k: v for k, v in said.items() if k not in taken}}
+        entity_stated[target] = {**stated, "untaken": untaken} if untaken else stated
     warnings: list[InsertWarning] = []
     via: dict[str, dict[str, None]] = {}
     held: list[tuple[MergeRewrite, list[EvidenceInput]]] = []

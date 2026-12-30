@@ -1278,6 +1278,18 @@ def _add_values(held: Mapping[str, Any], more: Mapping[str, Any], at: str | None
     return {k: v for k, v in out.items() if v}
 
 
+def _untaken_first(held: Mapping[str, Any], given: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
+    """Put the values a merged candidate gave that its target did not take before those an evidence record holds, so
+    none counts as the newest one its source stated of the target.
+
+    @param held (Mapping[str, Any]): the values held.
+    @param given (Mapping[str, Any]): the values added, with those not taken under untaken.
+    @return (tuple[Mapping[str, Any], dict[str, Any]]): the values held with those not taken, and the others added.
+    """
+    rest = {k: v for k, v in given.items() if k != "untaken"}
+    return (_add_values({"properties": given["untaken"]}, held) if "untaken" in given else held), rest
+
+
 def _json_key(value: Any) -> Hashable:
     """Index a stored JSON value, so two values share a key exactly when _json_equal finds them equal.
 
@@ -1796,7 +1808,8 @@ async def _plan_evidence(
                 more = given.get("properties", {}).items()
                 anew = [k for k, v in more if last.get(k, start) < since or not _json_equal(old.get(k), v)]
                 given = {**given, "again": dict.fromkeys(anew, taken)}
-            more = _add_values(given, had) if moving else _add_values(had, given, taken)
+            before, given = _untaken_first(had, given)
+            more = _add_values(given, before) if moving else _add_values(before, given, taken)
             if new_via or not _json_equal(more, had):
                 grown: dict[str, Any] = {"via": [*held_via, *new_via]} if new_via else {}
                 if DIRECT in new_via and is_hand(stored[evid]):
@@ -1806,7 +1819,7 @@ async def _plan_evidence(
         props = encode_evidence_props(ns=ns, id=evid, target_id=target, evidence=ev)
         if list(statements) != [DIRECT]:
             props["via"] = list(statements)
-        props.update(_values_props(_add_values({}, gave.get(evid, {}))))
+        props.update(_values_props(_add_values(*_untaken_first({}, gave.get(evid, {})))))
         props.update(made.get(evid, {}))
         records.append((evid, props))
         if hand:
@@ -9287,7 +9300,7 @@ async def _unstate_undone(runner: GraphPrimitives, ns: str, source_id: str, undo
     """Take the values undone merges brought from an erased source off what stayed with their survivors.
 
     A relation another source kept on the survivor loses them in every version. The survivor loses them from the
-    property sets it held while it was merged, for the keys the merge added, or from every set it holds when the
+    property sets it held while it was merged, for the keys it got from the merge, or from every set it holds when the
     unmerge was cut off, which may also have restored an original without moving its evidence back. A value another
     undone merge brought too stays while its source does, and that merge's record answers for the key from then on.
 
@@ -9323,6 +9336,7 @@ async def _unstate_undone(runner: GraphPrimitives, ns: str, source_id: str, undo
         if not node or not history:
             continue
         added = _added_keys(record)
+        merged_at = span[record["id"]][0]
         sets = [*(h["properties"] for h in history), _stored_json(node, "properties_json", {}, dict)]
         starts = [_when(node["created_at"]), *(_when(h["until"]) for h in history)]
         during = {
@@ -9331,7 +9345,8 @@ async def _unstate_undone(runner: GraphPrimitives, ns: str, source_id: str, undo
         }
         within, always = during[record["id"]], [True] * len(sets)
         gone = _stated_until(said, [old if at else {} for old, at in zip(sets, within, strict=True)])
-        gone = {key: until for key, until in gone.items() if key in added}
+        before = [old for old, start in zip(sets, starts, strict=True) if start < merged_at][-1:]
+        gone = {key: until for key, until in gone.items() if key in added or not any(key in old for old in before)}
         by_merge: dict[str | None, list[dict]] = {}
         for row in others:
             if row["target_id"] == survivor:
