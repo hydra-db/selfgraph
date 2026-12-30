@@ -74,11 +74,23 @@ describe.skipIf(!PY || !live.get("sqlite"))("the word index of a file both SDKs 
       const turn: Turn = i === 8 ? ["erase", "s3", "", QUERIES] : ["write", `s${i % 10}`, text(i), QUERIES];
       expect(await sqliteTurn(g, turn)).toEqual(await other.turn(turn));
     }
+    for (let i = 12; i < 18; i++) {
+      const turn: Turn = ["write", `s${i}`, text(i), []];
+      expect(await sqliteTurn(g, turn)).toEqual(await other.turn(turn));
+    }
     await other.close();
     await g.close();
     const index = sqliteIndex(tsPath) as unknown[][];
     expect(index.map((rows) => rows.length > 5)).toEqual([true, true, true]);
     expect(index).toEqual(sqliteIndex(pyPath));
+    const [counts, others] = [tsPath, pyPath].map((path) => {
+      const db = new DatabaseSync(path);
+      const rows = db.prepare("SELECT * FROM passage_counts_v2 ORDER BY ns, id").all();
+      db.close();
+      return rows;
+    });
+    expect(counts!.length).toBeGreaterThan(5);
+    expect(counts).toEqual(others);
   }, 60_000);
 
   it("answers alike in both processes after each of their writes", async () => {

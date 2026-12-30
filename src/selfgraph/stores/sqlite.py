@@ -107,6 +107,11 @@ _WORD_DIRTY = (
     "INSERT INTO passage_chunks_v2_dirty(ns, id) SELECT {0}.ns, {0}.{1} WHERE NOT EXISTS "
     "(SELECT 1 FROM passage_chunks_v2_dirty WHERE ns = {0}.ns AND id = {0}.{1});"
 )
+_UNCOUNT = "DELETE FROM passage_counts_v2 WHERE ns = {0}.ns AND id = {0}.id;"
+_UNCOUNTED = (
+    "SELECT d.id AS id FROM passage_chunks_v2_dirty d WHERE d.ns = ? AND d.id IN ({}) AND NOT EXISTS "
+    "(SELECT 1 FROM passage_counts_v2 c WHERE c.ns = d.ns AND c.id = d.id)"
+)
 _WORDS_WAIT = "SELECT count(*) AS n FROM passage_chunks_v2_dirty WHERE ns = ?"
 _WORDS_OF = (
     "(SELECT sum(w.value) OVER (PARTITION BY o.chunk ORDER BY w.key) AS no, o.chunk AS chunk FROM passage_orders_v2 o, "
@@ -118,6 +123,7 @@ _WORD_DROP = (
     "AND NOT EXISTS (SELECT 1 FROM passage_words_v2 w WHERE w.word = passage_vocabulary_v2.no)",
     "DELETE FROM passage_orders_v2 WHERE chunk IN (SELECT no FROM passage_chunks_v2 WHERE {0})",
     "DELETE FROM passage_chunks_v2 WHERE {0}",
+    "DELETE FROM passage_counts_v2 WHERE {0}",
     "DELETE FROM passage_chunks_v2_dirty WHERE {0}",
 )
 _LIVE_VERSION = f"label = '{L_SOURCE_VERSION}' AND json_extract(doc, '$.replaced_at') IS NULL"
@@ -137,11 +143,15 @@ _WORDS = (
     "CREATE TABLE passage_vocabulary_v2(no INTEGER PRIMARY KEY AUTOINCREMENT, word INTEGER NOT NULL UNIQUE)",
     "CREATE TABLE passage_orders_v2(chunk INTEGER PRIMARY KEY, words TEXT NOT NULL, stems BLOB NOT NULL)",
     "CREATE TABLE passage_chunks_v2_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
+    "CREATE TABLE passage_counts_v2(ns TEXT NOT NULL, id TEXT NOT NULL, identity BLOB NOT NULL, quoted BLOB NOT NULL, "
+    "body BLOB NOT NULL, length INTEGER NOT NULL, words BLOB NOT NULL, counts BLOB NOT NULL, stems BLOB NOT NULL, "
+    "PRIMARY KEY(ns, id))",
     f"CREATE TRIGGER passage_chunks_v2_insert AFTER INSERT ON nodes WHEN NEW.label = '{L_CHUNK}' "
-    f"BEGIN {_WORD_DIRTY.format('NEW', 'id')} END",
+    f"BEGIN {_UNCOUNT.format('NEW')} {_WORD_DIRTY.format('NEW', 'id')} END",
     f"CREATE TRIGGER passage_chunks_v2_update AFTER UPDATE ON nodes WHEN '{L_CHUNK}' IN (OLD.label, NEW.label) AND "
     "(OLD.ns, OLD.id, OLD.label, OLD.doc) <> (NEW.ns, NEW.id, NEW.label, NEW.doc) "
-    f"BEGIN {_WORD_DIRTY.format('OLD', 'id')} {_WORD_DIRTY.format('NEW', 'id')} END",
+    f"BEGIN {_UNCOUNT.format('OLD')} {_UNCOUNT.format('NEW')} "
+    f"{_WORD_DIRTY.format('OLD', 'id')} {_WORD_DIRTY.format('NEW', 'id')} END",
     f"CREATE TRIGGER passage_chunks_v2_delete AFTER DELETE ON nodes WHEN OLD.label = '{L_CHUNK}' "
     f"BEGIN {'; '.join(_WORD_DROP).format('ns = OLD.ns AND id = OLD.id')}; END",
     f"CREATE TRIGGER passage_chunks_v2_link AFTER INSERT ON edges WHEN NEW.etype = '{R_HAS_CHUNK}' "
@@ -784,6 +794,40 @@ class SQLiteStore(AutoCommitStore):
             keys[word] = int.from_bytes(digest.digest()[:6], "big")
         return keys
 
+    def _count_words(self, ns: str, chunks: Mapping[str, dict]) -> None:
+        """Store the word counts of the new and changed chunks among some, for as long as they wait for the index.
+
+        The triggers delete a chunk's counts when its document changes, and the index takes them out with its mark.
+
+        @param ns (str): namespace.
+        @param chunks (Mapping[str, dict]): the encoded chunk properties by id, at most one batch.
+        @return (None): nothing.
+        """
+        ids = list(chunks)
+        counted = []
+        try:
+            for row in self._fetch(_UNCOUNTED.format(_marks(ids)), [ns, *ids]):
+                section, text = chunks[row["id"]].get("section"), chunks[row["id"]].get("text")
+                if isinstance(text, str) and (text := text.strip()):
+                    counted.append((row["id"], passage_words(section if isinstance(section, str) else "", text)))
+            if not counted:
+                return
+            keys = self._word_keys({word for _, (_, counts, _, _) in counted for word in counts})
+            rows = [
+                (
+                    *(ns, id, *digests, length),
+                    b"".join(keys[word].to_bytes(6, "big") for word in counts),
+                    array("I", counts.values()).tobytes(),
+                    _narrow(order, len(counts)),
+                )
+                for id, (length, counts, order, digests) in counted
+            ]
+            self._insert("passage_counts_v2(ns, id, identity, quoted, body, length, words, counts, stems)", rows)
+        except StoreError as exc:
+            if "no such table: passage_" not in str(exc):
+                raise
+            self._worded = False
+
     def _index_batch(self, ns: str) -> bool:
         """Index the words of one batch of a namespace's new and changed chunks, in one transaction.
 
@@ -1095,6 +1139,8 @@ class SQLiteStore(AutoCommitStore):
                     )
                     if label == L_ENTITY:
                         self._index_entities(ns, dict(batch))
+                    elif label == L_CHUNK and self._worded:
+                        self._count_words(ns, dict(batch))
 
         await self._off(write)
 

@@ -706,6 +706,97 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     await g.close();
   });
 
+  const pending = (name: string): Map<unknown, unknown[]> => {
+    const db = new sqlite!.DatabaseSync(join(dir, name));
+    const rows = db
+      .prepare("SELECT id, length, words, counts, stems, identity, quoted, body FROM passage_counts_v2")
+      .all();
+    db.close();
+    const hex = (value: unknown): unknown => (value instanceof Uint8Array ? Buffer.from(value).toString("hex") : value);
+    return new Map(rows.map(({ id, ...row }) => [id, Object.values(row).map(hex)]));
+  };
+
+  it("stores the counts of an insert's chunks until they are indexed", async () => {
+    const [g, store] = open("counts.sqlite");
+    await load(g);
+    const db = new sqlite!.DatabaseSync(join(dir, "counts.sqlite"));
+    const salt = db.prepare("SELECT salt FROM passage_salt_v2").get()!.salt as Uint8Array;
+    db.close();
+    const digest = (word: string): string => createHash("sha256").update(salt).update(word).digest("hex").slice(0, 12);
+    const hex = (bytes: Uint8Array): string => Buffer.from(bytes).toString("hex");
+    const chunks = await store.matchNodes("words", "Chunk", { limit: 1000 });
+    const expected = chunks.map(({ id, section, text }) => {
+      const [length, counts, order, digests] = passageWords((section as string) || "", (text as string).trim());
+      const times = hex(new Uint8Array(Uint32Array.from(counts.values()).buffer));
+      const words = [...counts.keys()].map(digest).join("");
+      return [id, [length, words, times, hex(narrow(order, counts.size)), ...digests]] as const;
+    });
+    expect(pending("counts.sqlite")).toEqual(new Map(expected));
+    const before = [...(await snapshot(store)).keys()].sort();
+    expect(pending("counts.sqlite").size).toBe(0);
+    await g.insert.text("The invoice retry policy is shared.", { source_id: "same0", force: true });
+    expect(pending("counts.sqlite").size).toBe(0);
+    expect([...(await snapshot(store)).keys()].sort()).toEqual(before);
+    await g.close();
+  });
+
+  it("drops the counts of a chunk that changes or goes", async () => {
+    const [g, store] = open("changed-counts.sqlite");
+    for (const name of ["edited", "deleted", "relabelled", "erased", "kept"]) {
+      await g.insert.text(`the ${name} invoice`, { source_id: name });
+    }
+    const chunks = await store.matchNodes("words", "Chunk");
+    const ids = new Map(chunks.map((c) => [(c.text as string).split(" ")[1], c.id as string]));
+    expect(pending("changed-counts.sqlite").size).toBe(5);
+    const db = new sqlite!.DatabaseSync(join(dir, "changed-counts.sqlite"));
+    db.prepare("UPDATE nodes SET doc = replace(doc, 'invoice', 'quokka') WHERE id = ?").run(ids.get("edited")!);
+    db.prepare("DELETE FROM nodes WHERE id = ?").run(ids.get("deleted")!);
+    db.prepare("UPDATE nodes SET label = 'Other' WHERE id = ?").run(ids.get("relabelled")!);
+    db.close();
+    await g.sources.erase("erased");
+    expect([...pending("changed-counts.sqlite").keys()]).toEqual([ids.get("kept")]);
+    const { hits } = await g.search("quokka", { kinds: ["passage"] });
+    expect(hits.map((h) => h.id)).toEqual([ids.get("edited")]);
+    expect(pending("changed-counts.sqlite").size).toBe(0);
+    await g.close();
+  });
+
+  it("counts a chunk again when its text changes, and keeps no counts of an insert that fails", async () => {
+    const [g, store] = open("again.sqlite");
+    await g.insert.text("the invoice", { source_id: "s" });
+    const [chunk] = await store.matchNodes("words", "Chunk");
+    const id = chunk!.id as string;
+    await store.upsertNodes("words", "Chunk", [[id, { ...chunk, text: "a quokka and a quokka" }]]);
+    const body = passageWords("", "a quokka and a quokka")[3][2];
+    expect(pending("again.sqlite").get(id)!.at(-1)).toBe(body);
+    const failed = store.transaction(async () => {
+      await store.upsertNodes("words", "Chunk", [["late", { ...chunk, id: "late", text: "the quokka" }]]);
+      throw new Error("stop");
+    });
+    await expect(failed).rejects.toThrow("stop");
+    expect([...pending("again.sqlite").keys()]).toEqual([id]);
+    await store.upsertNodes("words", "Chunk", [[id, { ...chunk, text: " " }]]);
+    expect(pending("again.sqlite").size).toBe(0);
+    await g.close();
+  });
+
+  it("indexes a file anew whose index has no table of counts", async () => {
+    const [g] = open("no-counts.sqlite");
+    await load(g);
+    const before = await answers(g);
+    await g.close();
+    const db = new sqlite!.DatabaseSync(join(dir, "no-counts.sqlite"));
+    for (const event of ["insert", "update", "delete"]) db.exec(`DROP TRIGGER passage_chunks_v2_${event}`);
+    db.exec("DROP TABLE passage_counts_v2");
+    db.close();
+    const [again, store] = open("no-counts.sqlite");
+    expect(await answers(again)).toEqual(before);
+    await again.insert.text("the quokka policy", { source_id: "late" });
+    expect(pending("no-counts.sqlite").size).toBe(1);
+    await sameAsScan(again, store);
+    await again.close();
+  });
+
   it("drops a passage whose link is deleted", async () => {
     const [g, store] = open("unlinked.sqlite");
     const { source_version: from_id } = await g.insert.text("the invoice retry policy", { source_id: "kept" });

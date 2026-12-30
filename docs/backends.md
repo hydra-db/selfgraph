@@ -285,9 +285,10 @@ same ids and records as every other store.
   `retrieve` without `as_of` read only the words a question uses instead of
   every chunk. The ranking is the same as a full read. Each stem is kept as a
   salted number, not as a readable word. Triggers note each chunk any writer
-  adds, changes, or deletes, and the next `search` or `retrieve` indexes those
-  first, 500 chunks per transaction. Writes of the same process run between the
-  batches of the chunks that waited when the read began. They then wait for one
+  adds, changes, or deletes, and `passage_counts_v2` holds the word counts of the
+  chunks this release writes until they are indexed, with the same salted numbers.
+  The next `search` or `retrieve` indexes the noted chunks first, 500 per
+  transaction. Writes of the same process run between the batches of the chunks that waited when the read began. They then wait for one
   last turn, which adds the chunks written meanwhile. Another process can write
   between any two batches. The first read after a large load, or on a file made
   before the index existed, takes longer: about a minute for 25,000 chunks. A

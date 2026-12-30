@@ -97,6 +97,7 @@ const TERM_NAMES = [
 const changed = (row: string, id = "id"): string =>
   `INSERT INTO passage_chunks_v2_dirty(ns, id) SELECT ${row}.ns, ${row}.${id} WHERE NOT EXISTS ` +
   `(SELECT 1 FROM passage_chunks_v2_dirty WHERE ns = ${row}.ns AND id = ${row}.${id});`;
+const uncount = (row: string): string => `DELETE FROM passage_counts_v2 WHERE ns = ${row}.ns AND id = ${row}.id;`;
 const wordsOf = (listed: string): string =>
   "(SELECT sum(w.value) OVER (PARTITION BY o.chunk ORDER BY w.key) AS no, o.chunk AS chunk FROM passage_orders_v2 o, " +
   `json_each('[' || o.words || ']') w WHERE o.chunk IN (SELECT no FROM passage_chunks_v2 WHERE ${listed}))`;
@@ -106,6 +107,7 @@ const wordDrops = (listed: string): string[] => [
     "AND NOT EXISTS (SELECT 1 FROM passage_words_v2 w WHERE w.word = passage_vocabulary_v2.no)",
   `DELETE FROM passage_orders_v2 WHERE chunk IN (SELECT no FROM passage_chunks_v2 WHERE ${listed})`,
   `DELETE FROM passage_chunks_v2 WHERE ${listed}`,
+  `DELETE FROM passage_counts_v2 WHERE ${listed}`,
   `DELETE FROM passage_chunks_v2_dirty WHERE ${listed}`,
 ];
 const LIVE_VERSION = `label = '${L_SOURCE_VERSION}' AND json_extract(doc, '$.replaced_at') IS NULL`;
@@ -124,11 +126,14 @@ const WORDS = [
   "CREATE TABLE passage_vocabulary_v2(no INTEGER PRIMARY KEY AUTOINCREMENT, word INTEGER NOT NULL UNIQUE)",
   "CREATE TABLE passage_orders_v2(chunk INTEGER PRIMARY KEY, words TEXT NOT NULL, stems BLOB NOT NULL)",
   "CREATE TABLE passage_chunks_v2_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
+  "CREATE TABLE passage_counts_v2(ns TEXT NOT NULL, id TEXT NOT NULL, identity BLOB NOT NULL, quoted BLOB NOT NULL, " +
+    "body BLOB NOT NULL, length INTEGER NOT NULL, words BLOB NOT NULL, counts BLOB NOT NULL, stems BLOB NOT NULL, " +
+    "PRIMARY KEY(ns, id))",
   `CREATE TRIGGER passage_chunks_v2_insert AFTER INSERT ON nodes WHEN NEW.label = '${L_CHUNK}' ` +
-    `BEGIN ${changed("NEW")} END`,
+    `BEGIN ${uncount("NEW")} ${changed("NEW")} END`,
   `CREATE TRIGGER passage_chunks_v2_update AFTER UPDATE ON nodes WHEN '${L_CHUNK}' IN (OLD.label, NEW.label) AND ` +
     "(OLD.ns, OLD.id, OLD.label, OLD.doc) <> (NEW.ns, NEW.id, NEW.label, NEW.doc) " +
-    `BEGIN ${changed("OLD")} ${changed("NEW")} END`,
+    `BEGIN ${uncount("OLD")} ${uncount("NEW")} ${changed("OLD")} ${changed("NEW")} END`,
   `CREATE TRIGGER passage_chunks_v2_delete AFTER DELETE ON nodes WHEN OLD.label = '${L_CHUNK}' ` +
     `BEGIN ${wordDrops("ns = OLD.ns AND id = OLD.id").join("; ")}; END`,
   `CREATE TRIGGER passage_chunks_v2_link AFTER INSERT ON edges WHEN NEW.etype = '${R_HAS_CHUNK}' ` +
@@ -785,6 +790,39 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Store the word counts of the new and changed chunks among some, for as long as they wait for the index. The triggers delete a chunk's counts when its document changes, and the index takes them out with its mark.
+   *
+   * @param ns (string): namespace.
+   * @param chunks (ReadonlyMap<string, Props>): the encoded chunk properties by id, at most one batch.
+   */
+  private countWords(ns: string, chunks: ReadonlyMap<string, Props>): void {
+    const sql =
+      `SELECT d.id AS id FROM passage_chunks_v2_dirty d WHERE d.ns = ? AND d.id IN (${marks([...chunks])}) AND NOT EXISTS ` +
+      "(SELECT 1 FROM passage_counts_v2 c WHERE c.ns = d.ns AND c.id = d.id)";
+    try {
+      const rows: unknown[][] = [];
+      const key = this.wordKeys();
+      for (const { id } of this.rows(sql, [ns, ...chunks.keys()])) {
+        const props = chunks.get(id as string)!;
+        const text = typeof props.text === "string" ? pyStrip(props.text) : "";
+        if (!text) continue;
+        const section = typeof props.section === "string" ? props.section : "";
+        const [length, counts, order, digests] = passageWords(section, text);
+        const words = Buffer.alloc(6 * counts.size);
+        let at = 0;
+        for (const word of counts.keys()) at = words.writeUIntBE(key(word), at, 6);
+        const times = new Uint8Array(Uint32Array.from(counts.values()).buffer);
+        const hashes = digests.map((d) => Buffer.from(d, "hex"));
+        rows.push([ns, id, ...hashes, length, words, times, narrow(order, counts.size)]);
+      }
+      this.insert("passage_counts_v2(ns, id, identity, quoted, body, length, words, counts, stems)", rows);
+    } catch (exc) {
+      if (!errorMessage(exc).includes("no such table: passage_")) throw exc;
+      this.worded = false;
+    }
+  }
+
+  /**
    * Look up the short numbers of some word stems in the word index.
    *
    * @param words (Iterable<string>): the word stems.
@@ -1159,6 +1197,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
           " ON CONFLICT(ns, id) DO UPDATE SET label = excluded.label, doc = excluded.doc",
         );
         if (label === L_ENTITY) this.indexEntities(ns, new Map(batch));
+        else if (label === L_CHUNK && this.worded) this.countWords(ns, new Map(batch));
       }
     });
   }

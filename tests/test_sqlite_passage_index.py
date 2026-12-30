@@ -301,6 +301,118 @@ def test_a_word_gets_the_same_number_in_both_sdks(tmp_path):
     run(g.close())
 
 
+def pending(path):
+    conn = sqlite3.connect(path)
+    try:
+        ((salt,),) = conn.execute("SELECT salt FROM passage_salt_v2")
+        rows = conn.execute(
+            "SELECT id, length, words, counts, stems, identity, quoted, body FROM passage_counts_v2"
+        ).fetchall()
+        return salt, {id: tuple(row) for id, *row in rows}
+    finally:
+        conn.close()
+
+
+def marked(path):
+    conn = sqlite3.connect(path)
+    try:
+        return {id for (id,) in conn.execute("SELECT id FROM passage_chunks_v2_dirty")}
+    finally:
+        conn.close()
+
+
+def test_an_insert_stores_the_counts_of_its_chunks_until_they_are_indexed(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    salt, held = pending(path)
+    chunks = run(g.store.match_nodes("words", "Chunk", limit=1000))
+    assert held.keys() == {c["id"] for c in chunks} == marked(path)
+    for chunk in chunks:
+        length, counts, order, digests = retrieval.passage_words(chunk.get("section") or "", chunk["text"].strip())
+        words = b"".join(hashlib.sha256(salt + w.encode()).digest()[:6] for w in counts)
+        times = array("I", counts.values()).tobytes()
+        assert held[chunk["id"]] == (length, words, times, sqlite._narrow(order, len(counts)), *digests)
+    before = snapshot(g)
+    assert pending(path)[1] == {} and marked(path) == set()
+    run(g.insert.text("The invoice retry policy is shared.", source_id="same0", force=True))
+    assert pending(path)[1] == {}
+    assert snapshot(g) == before
+    run(g.close())
+
+
+def test_counts_go_when_the_chunk_changes_or_goes(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    for name in ("edited", "deleted", "relabelled", "erased", "kept"):
+        run(g.insert.text(f"the {name} invoice", source_id=name))
+    ids = {c["text"].split()[1]: c["id"] for c in run(g.store.match_nodes("words", "Chunk"))}
+    assert pending(path)[1].keys() == set(ids.values())
+    conn = sqlite3.connect(path)
+    with conn:
+        conn.execute("UPDATE nodes SET doc = replace(doc, 'invoice', 'quokka') WHERE id = ?", (ids["edited"],))
+        conn.execute("DELETE FROM nodes WHERE id = ?", (ids["deleted"],))
+        conn.execute("UPDATE nodes SET label = 'Other' WHERE id = ?", (ids["relabelled"],))
+    conn.close()
+    run(g.sources.erase("erased"))
+    assert pending(path)[1].keys() == {ids["kept"]}
+    (hit,) = run(g.search("quokka", kinds=["passage"])).hits
+    assert hit.id == ids["edited"]
+    assert pending(path)[1] == {}
+    run(g.close())
+
+
+def test_a_chunk_written_again_with_another_text_gets_the_counts_of_the_new_one(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    run(g.insert.text("the invoice", source_id="s"))
+    (chunk,) = run(g.store.match_nodes("words", "Chunk"))
+    before = pending(path)[1][chunk["id"]]
+    run(g.store.upsert_node("words", "Chunk", chunk["id"], {**chunk, "text": "a quokka and a quokka"}))
+    after = pending(path)[1][chunk["id"]]
+    assert after[-1] == retrieval.passage_words("", "a quokka and a quokka")[3][2] != before[-1]
+    run(g.store.upsert_node("words", "Chunk", chunk["id"], {**chunk, "text": " "}))
+    assert pending(path)[1] == {}
+    run(g.close())
+
+
+def test_an_insert_that_fails_leaves_no_counts(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    run(g.insert.text("the invoice", source_id="s"))
+    (chunk,) = run(g.store.match_nodes("words", "Chunk"))
+
+    async def fail():
+        async with g.store.transaction():
+            await g.store.upsert_node("words", "Chunk", "late", {**chunk, "id": "late", "text": "the quokka"})
+            assert g.store._fetch("SELECT count(*) AS n FROM passage_counts_v2") == [{"n": 2}]
+            raise RuntimeError("stop")
+
+    with pytest.raises(RuntimeError, match="stop"):
+        run(fail())
+    assert pending(path)[1].keys() == {chunk["id"]}
+    run(g.close())
+
+
+def test_a_file_whose_index_has_no_table_of_counts_is_indexed_anew(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    before = answers(g)
+    run(g.close())
+    conn = sqlite3.connect(path)
+    for event in ("insert", "update", "delete"):
+        conn.execute(f"DROP TRIGGER passage_chunks_v2_{event}")
+    conn.execute("DROP TABLE passage_counts_v2")
+    conn.close()
+    g = open_graph(path)
+    assert answers(g) == before
+    run(g.insert.text("the quokka policy", source_id="late"))
+    assert len(pending(path)[1]) == 1
+    assert_same_as_scan(g)
+    run(g.close())
+
+
 def test_a_passage_whose_link_is_deleted_leaves_the_index(tmp_path):
     g = open_graph(tmp_path / "g.sqlite")
     version = run(g.insert.text("the invoice retry policy", source_id="kept")).source_version
@@ -357,7 +469,7 @@ def test_erasing_one_source_reads_only_its_own_words(tmp_path):
         for row in conn.execute("EXPLAIN QUERY PLAN " + step.replace("OLD.ns", "'words'").replace("OLD.id", "'x'"))
     ]
     conn.close()
-    assert len(steps) == 5
+    assert len(steps) == 6
     assert plans and not [p for p in plans if p.startswith("SCAN") and not re.search("VIRTUAL|subquery", p)]
 
 
