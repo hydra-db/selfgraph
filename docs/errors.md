@@ -871,6 +871,10 @@ relation type.
 
 Use one type, a matching `type:name` ID and nonempty aliases and tags.
 
+#### `heading_ignored`
+
+Remove control characters from the heading to use it as the note name.
+
 #### `prompts_ignored`
 
 `instructions` and `prompts` were ignored, because extraction ran without an

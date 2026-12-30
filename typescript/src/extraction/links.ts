@@ -18,8 +18,9 @@ const BREAK =
 const DEEP = new RegExp(`^ {4,}${FENCE.source.slice(1)}`);
 const QUOTE = /^ {0,3}> ?/;
 const ITEM = new RegExp(`${QUOTE.source}|^ *${LIST.source.slice(1)}(?: {1,4}(?=[^ ])| |$)`);
-const LINK = /(?<![\\`])(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|(?<![\\!])\[\[([^[\]\n]+)\]\]/g;
-const MARKER = new RegExp(`${LINK.source}|(?<!\\\\)(?:<!--.*?-->|%%.*?%%|(<!--|%%).*$)`, "gs");
+const LINK = /(?<![\\!])\[\[([^[\]\n\0]+)\]\]/g;
+const INLINE = new RegExp(LINK.source + /|(?<![\\`])(`+)/.source, "g");
+const MARKER = new RegExp(`${INLINE.source}|(?<!\\\\)(?:<!--.*?-->|%%.*?%%|(<!--|%%).*$)`, "gs");
 const LEAD = new RegExp(`^[${PY_WS_CLASS}]+`, "u");
 const TRAIL = new RegExp(`(?<![${PY_WS_CLASS}])[${PY_WS_CLASS}]+$`, "u");
 const BOUNDARY = new RegExp(`(?<=[.!?])(?<!(?<![${WORD_CLASS}])(?:Dr|Mr|Ms|Mrs|Prof)\\.)[${PY_WS_CLASS}]+`, "giu");
@@ -43,10 +44,8 @@ function values(raw: string, key: string): string[] {
 function fields(front: string, schema: ParsedSchema | null, source: string) {
   const clean = front.replace(COMMENT, (token) => (token.startsWith("#") ? "" : token));
   const data = new Map(Array.from(clean.matchAll(FIELD), ([, key, value]) => [key, value]));
-  const warnings: m.InsertWarning[] = [];
-  const [aliases, tags]: [string[], string[]] = [[], []];
-  let type = canonicalEntityType("Note", schema),
-    given = "";
+  const [warnings, aliases, tags]: [m.InsertWarning[], string[], string[]] = [[], [], []];
+  let [type, given] = [canonicalEntityType("Note", schema), ""];
   for (const key of ["type", "id", "aliases", "tags"].filter((k) => data.has(k))) {
     for (const raw of values(data.get(key)!, key)) {
       let value = pyStrip(raw);
@@ -89,19 +88,36 @@ function visible(row: string, end: string, section: string): [string, string] {
     if (bare && loads(bare[1]!, undefined) !== undefined) return ["- ".padEnd(cpLen(row), "."), ""];
     if (row.includes("]] ") && loads(row.slice(row.indexOf("]] ") + 3), undefined) !== undefined) return [row, ""];
   }
-  let open = "";
-  const masked = (end + row).replace(MARKER, (token, code, link, marker) => {
-    open = marker ?? "";
-    return code || link ? token : " ".repeat(cpLen(token));
-  });
-  return [masked.slice(end.length), open];
+  if (!end && !/<!--|%%/.test(row)) return [row, ""];
+  const [masked, opened] = mask(end + row, MARKER);
+  return [masked.slice(end.length), opened];
+}
+
+/** Pair equal backtick runs before scanning left to right. @param text (string): input. @param pattern (RegExp): tokens. @return (tuple): masked text and open comment. */
+function mask(text: string, pattern: RegExp): [string, string] {
+  const [previous, closes] = [new Map<number, number>(), new Map<number, number>()];
+  for (const run of text.matchAll(/`+/g)) {
+    const size = run[0].length;
+    if (previous.has(size)) closes.set(previous.get(size)!, run.index + size);
+    previous.set(size, run.index);
+  }
+  let [output, opened, start] = ["", "", 0];
+  for (let token = pattern.exec(text); token; token = pattern.exec(text)) {
+    pattern.lastIndex = closes.get(token.index) ?? pattern.lastIndex;
+    if (token[1] || (token[2] && (pattern === MARKER || !closes.has(token.index)))) continue;
+    opened = token[3] ?? "";
+    const width = cpLen(text.slice(token.index, pattern.lastIndex));
+    output += text.slice(start, token.index) + (token[2] ? "\0" : " ").repeat(width);
+    start = pattern.lastIndex;
+  }
+  return [output + text.slice(start), opened];
 }
 
 type FenceState = [marker: string, code: boolean, paragraph: boolean];
+type Block = [offset: number, text: string, outgoing: boolean];
 /** Match outer lists and quotes before opening new ones. @param row (string): line. @param stack (string[]): list padding or empty for quotes. @param next (string): next line. @param open (string): marker. @param prose (boolean): prose open. @param end (string): open comment. @return (tuple): marker, skip flag and prose state. */
 function scanLine(row: string, next: string, stack: string[], open: string, prose: boolean, end: string): FenceState {
-  let line = row.split("\t").reduce((s, part) => s + " ".repeat(4 - (s.length % 4)) + part);
-  let depth = 0;
+  let [depth, line] = [0, row.split("\t").reduce((s, part) => s + " ".repeat(4 - (s.length % 4)) + part)];
   for (const indent of stack) {
     const prefix = indent || QUOTE.exec(line)?.[0];
     if (!prefix || !line.replace(TRAIL, "").padEnd(prefix.length).startsWith(prefix)) break;
@@ -131,13 +147,10 @@ function scanLine(row: string, next: string, stack: string[], open: string, pros
 }
 
 /** Group blocks. Deep fences own their padding. Indented code ends only on dedent. @param rows (string[]): lines. @param first (number): body index. @param exported (boolean): sections. @return (array): blocks. */
-function blocks(rows: string[], first: number, exported: boolean): [number, string][] {
-  const parents: string[] = [];
-  let [fence, comment, section]: [string, string, string] = ["", "", ""];
-  const body: [number, string][] = [],
-    block: [number, string][] = [];
-  let offset = rows.slice(0, first).reduce((n, r) => n + cpLen(r) + 1, 0),
-    paragraph = false;
+function blocks(rows: string[], first: number, exported: boolean): Block[] {
+  let [fence, comment, section] = ["", "", ""];
+  const [parents, body, block]: [string[], Block[], [number, string][]] = [[], [], []];
+  let [offset, paragraph] = [rows.slice(0, first).reduce((n, r) => n + cpLen(r) + 1, 0), false];
   for (let [i, row] of [...rows.slice(first), ""].entries()) {
     const here = offset;
     offset += cpLen(row) + 1;
@@ -151,28 +164,23 @@ function blocks(rows: string[], first: number, exported: boolean): [number, stri
     const continuation = parents.length && /^(?: {2}|\t|$)/.test(next);
     const split = BREAK.test(row) || LIST.test(row.replace(LEAD, "")) || (!pyStrip(row) && !continuation);
     if (block.length && (fence || heading || i + first === rows.length || split)) {
-      body.push([block[0]![0], block.map(([, text]) => text).join("\n")]);
+      body.push([block[0]![0], block.map(([, text]) => text).join("\n"), section === "## Links"]);
       block.length = 0;
     }
     if (heading) {
       section = exported ? row : "";
-      body.push([here, row]);
-    } else if (!fence && (block.length || pyStrip(row))) {
-      block.push([here, row]);
-    }
+      body.push([here, row, false]);
+    } else if (!fence && (block.length || pyStrip(row))) block.push([here, row]);
   }
   return body;
 }
 
-/** Split quotes. @param body (array): blocks. @param exported (boolean): sections. @return (Generator): quotes. */
-function* quotes(body: [number, string][], exported: boolean): Generator<[number, string, boolean]> {
-  let section = "";
-  for (const [offset, block] of body) {
-    if (exported && HEADING.test(block)) section = block;
+/** Split prose at sentence boundaries. @param body (array): blocks. @return (Generator): quotes. */
+function* quotes(body: Block[]): Generator<Block> {
+  for (const [offset, block, outgoing] of body) {
     if (!block.includes("[[")) continue;
-    const row = block.replace(LEAD, "");
-    let start = offset + cpLen(block) - cpLen(row),
-      cursor = 0;
+    const row = (block.includes("`") ? mask(block, INLINE)[0] : block).replace(LEAD, "");
+    let [start, cursor] = [offset + cpLen(block) - cpLen(row), 0];
     if (!LIST.test(row)) {
       const masked = row.replace(LINK, (s) => "x".repeat(s.length));
       for (const boundary of masked.matchAll(BOUNDARY)) {
@@ -182,25 +190,29 @@ function* quotes(body: [number, string][], exported: boolean): Generator<[number
         cursor = end;
       }
     }
-    yield [start, row.slice(cursor).replace(TRAIL, ""), section === "## Links"];
+    yield [start, row.slice(cursor).replace(TRAIL, ""), outgoing];
   }
 }
 
-type Reference = [string, string, string, number];
-/** Read links. @param body (array): blocks. @param exported (boolean): sections. @return (Reference[]): links. */
-function references(body: [number, string][], exported: boolean): Reference[] {
-  const refs: Reference[] = [];
-  for (const [start, quote, outgoing] of quotes(body, exported)) {
-    const marker = LIST.exec(quote);
+type Reference = [kind: string, target: string, quote: string, start: number];
+/** Read links. @param body (array): blocks. @param text (string): source. @return (Reference[]): links. */
+function references(body: Block[], text: string): Reference[] {
+  const [chars, refs]: [string[], Reference[]] = [Array.from(text), []];
+  for (const [start, quote, outgoing] of quotes(body)) {
+    const [marker, length] = [LIST.exec(quote), cpLen(quote)];
+    let [cursor, offset] = [0, 0];
     for (const link of quote.matchAll(LINK)) {
-      if (!link[2]) continue;
-      const target = pyStrip(link[2].split(/\\?\||#/, 1)[0]!);
-      const typed = marker && TYPED.exec(quote.slice(marker[0].length, link.index));
-      const label = typed?.[1];
+      const target = pyStrip(link[1].split(/\\?\||#/, 1)[0]!);
+      const label = marker && !cursor && TYPED.exec(quote.slice(marker[0].length, link.index))?.[1];
       const isType = label && upper(label) === label && (outgoing || lower(label) !== label);
-      if (target) refs.push([isType ? label : "LINKS_TO", target, quote, start]);
+      offset += cpLen(quote.slice(cursor, link.index));
+      cursor = link.index;
+      const left = length > 160 ? Math.max(0, offset - 32) : 0;
+      const right = length > 160 ? Math.min(length, offset + cpLen(link[0]) + 32) : length;
+      const evidence = chars.slice(start + left, start + right).join("");
+      if (target) refs.push([isType ? label : "LINKS_TO", target, evidence, start + left]);
       const end = link.index + link[0].length;
-      if (outgoing && typed && quote.startsWith(" {", end) && loads(quote.slice(end + 1), undefined) !== undefined)
+      if (outgoing && label && quote.startsWith(" {", end) && loads(quote.slice(end + 1), undefined) !== undefined)
         break;
     }
   }
@@ -239,16 +251,14 @@ export function noteFacts(note: Note, source: string, prose?: m.ParsedExtraction
   return m.parseOrThrow(m.Extraction, facts, "facts");
 }
 
-/** Read a note. @param text (string): Markdown. @param stem (string): filename. @param schema (ParsedSchema | null): names. @param source (string): path. @return (tuple): note and derived flag. */
-function parseNote(text: string, stem: string, schema: ParsedSchema | null, source: string): [Note, boolean] {
-  const rows = text.split("\n");
+/** Read a note. @param text (string): Markdown. @param path (string): relative path. @param schema (ParsedSchema | null): names. @param source (string): path. @return (tuple): note and derived flag. */
+function parseNote(text: string, path: string, schema: ParsedSchema | null, source: string): [Note, boolean] {
+  const [stem, rows] = [path.split("/").at(-1)!, text.split("\n")];
   const end = rows[0] === "---" ? rows.findIndex((r, i) => i > 0 && /^(?:---|\.\.\.)\s*$/.test(r)) : 0;
-  const front = rows.slice(1, Math.max(0, end)).join("\n");
-  const decision = /^---\nid: ("decision:[^\n]+")\nstatus: "[^\n]+"\n---\n# [^\n]+/.exec(text);
-  const history = decision && loads(decision[1], "");
+  const history = loads(/^---\nid: ("decision:[^\n]+")\nstatus: "[^\n]+"\n---\n# [^\n]+/.exec(text)?.[1], "");
   if (history && source.split("/").at(-2) === "decisions")
     return [{ id: history, name: stem, type: "Note", aliases: [], tags: [], refs: [], warnings: [] }, false];
-  const { aliases, tags, type, given, warnings } = fields(front, schema, source);
+  const { aliases, tags, type, given, warnings } = fields(rows.slice(1, Math.max(end, 0)).join("\n"), schema, source);
   let title = "";
   const match = EXPORT.exec(text);
   if (match) {
@@ -259,64 +269,47 @@ function parseNote(text: string, stem: string, schema: ParsedSchema | null, sour
   }
   const body = blocks(rows, title ? end + 2 : end > 0 ? end + 1 : 0, !!title);
   const heading = body.map(([, r]) => HEADING.exec(r)).find((m) => m?.[1] === "#" && m[2])?.[2] ?? "";
-  const name = pyStrip(title || withoutClosing(heading)) || stem;
-  const id = given || entityId(type, name);
-  const refs = references(body, !!title);
-  if (title || text.includes("<!--") || text.includes("%%")) {
-    const chars = Array.from(text);
-    for (const ref of refs) ref[2] = chars.slice(ref[3], ref[3] + cpLen(ref[2])).join("");
+  let name = pyStrip(title || withoutClosing(heading)) || stem;
+  if (hasControl(name)) {
+    warnings.push({ ...m.insertWarning("heading_ignored", "used filename as note name"), source_id: source });
+    name = stem;
   }
-  return [{ id, name, type, aliases, tags, refs, warnings, exported: !!title }, !given];
+  const id = given || entityId(type, path.includes("/") || source.toLowerCase().endsWith(".md") ? path : name);
+  return [{ id, name, type, aliases, tags, refs: references(body, text), warnings, exported: !!title }, !given];
 }
 
 /** Resolve paths before file names, headings and aliases. @param sources (Map): Markdown by path. @param folder (string | null): root. @param schema (ParsedSchema | null): names. @return (Map): notes by source. */
 export function notes(sources: Map<string, string>, folder: string | null, schema: ParsedSchema | null) {
-  const result = new Map<string, Note>();
+  const [result, noteType] = [new Map<string, Note>(), canonicalEntityType("Note", schema)];
   const index = () => new Map<string, Set<string>>();
-  const [exact, files, names, generated, missing] = [index(), index(), index(), index(), index()];
-  /** Index a key. @param index (Map): lookup. @param key (string): key. @param id (string): member. @return (void): nothing. */
-  function add(index: Map<string, Set<string>>, key: string, id: string) {
+  const [exact, files, names, missing] = [index(), index(), index(), index()];
+  /** Index a key. @param index (Map): lookup. @param key (string): key. @param id (string): member. @return (Map): updated index. */
+  const add = (index: Map<string, Set<string>>, key: string, id: string) =>
     index.set(key, (index.get(key) ?? new Set<string>()).add(id));
-  }
-  const [paths, explicit] = [new Map<string, string>(), new Map<string, string>()];
-  const prefix = folder ? `${folder}/` : "";
+  const claimed = new Map<string, { source: string; derived: boolean }>();
+  const relativePath = (s: string) => (folder && s.startsWith(`${folder}/`) ? s.slice(folder.length + 1) : s);
   sources.forEach((text, source) => {
-    const path = (source.startsWith(prefix) ? source.slice(prefix.length) : source).replace(/\.md$/i, "");
+    const path = relativePath(source).replace(/\.md$/i, "");
     try {
-      const [note, derived] = parseNote(text, path.split("/").at(-1)!, schema, source);
+      const [note, derived] = parseNote(text, path, schema, source);
+      const owner = claimed.get(note.id);
+      if (owner && (derived || owner.derived))
+        throw new ValidationError(`conflicting note IDs with ${maskUri(owner.source)}`, { field: "links" });
+      claimed.set(note.id, { source, derived });
       result.set(source, note);
-      paths.set(source, path);
-      if (derived) add(generated, note.id, source);
-      else explicit.set(note.id, source);
+      const key = casefold(normalizeText(path));
+      add(exact, key, note.id);
+      add(files, key.split("/").at(-1)!, note.id);
+      for (const name of [note.name, ...note.aliases]) add(names, casefold(normalizeText(name)), note.id);
     } catch (err) {
       if (err instanceof ValidationError) throw new ValidationError(`${maskUri(source)}: ${err.message}`, err);
       throw err;
     }
   });
-  const claimed = new Map(explicit);
-  for (const [id, group] of generated) {
-    for (const source of group) {
-      const note = result.get(source)!;
-      if (group.size > 1 || explicit.has(id)) note.id = entityId(note.type, paths.get(source)!);
-      const owner = claimed.get(note.id);
-      if (owner !== undefined) {
-        const message = `conflicting note IDs for ${maskUri(owner)} and ${maskUri(source)}`;
-        throw new ValidationError(message, { field: "links" });
-      }
-      claimed.set(note.id, source);
-    }
-  }
-  for (const [source, { id, name, aliases }] of result) {
-    const path = casefold(normalizeText(paths.get(source)!));
-    add(exact, path, id);
-    add(files, path.split("/").at(-1)!, id);
-    for (const key of [name, ...aliases]) add(names, casefold(normalizeText(key)), id);
-  }
-  const noteType = canonicalEntityType("Note", schema);
   /** Find a note. @param target (string): link. @param source (string): path. @return (tuple): ID and unresolved key. */
   function resolve(target: string, source: string): [string, string] {
     const relative = target.startsWith("./") || target.startsWith("../");
-    if (relative) target = posix.join(posix.dirname(paths.get(source)!), target).replace(/\/$/, "");
+    if (relative) target = posix.join(posix.dirname(relativePath(source)), target).replace(/\/$/, "");
     const key = casefold(normalizeText(target));
     const stem = key.replace(/\.md$/, "") || key;
     for (const index of relative ? [exact] : [exact, files, names]) {

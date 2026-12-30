@@ -1633,7 +1633,6 @@ export class Insert {
     }
     const active = asSchema(textOptions.schema);
     const indexNotes = async () => {
-      if (!links) return new Map<string, Note>();
       const markdown = new Map<string, string>();
       for (const id of Object.keys(sources).sort(comparePy)) {
         const text = sources[id];
@@ -1646,7 +1645,7 @@ export class Insert {
       await this.graph.ensureReady();
       return notes(markdown, folder, active ?? this.graph.schema);
     };
-    const vault = await indexNotes();
+    const vault = links ? await indexNotes() : new Map<string, Note>();
     const extractor = this.extractorFor(
       asInput(ExtractionInstructions, textOptions.instructions, "instructions"),
       asInput(ExtractionPrompts, textOptions.prompts, "prompts"),

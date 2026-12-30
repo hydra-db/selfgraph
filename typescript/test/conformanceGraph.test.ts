@@ -106,7 +106,7 @@ function expectSharedResults(ops: unknown, store: string): void {
     "entity",
     "relation",
   ]);
-  type Link = { from_entity: string; to_entity: string };
+  type Link = { from_entity: string; to_entity: string; evidence: { start_offset: number }[] };
   const wiki = (ops as { wiki_links: { entities: unknown[]; relations: Link[] } }).wiki_links;
   expect(wiki.entities).toContainEqual(expect.objectContaining({ id: "company:acme", type: "Company" }));
   expect(wiki.entities).toContainEqual(expect.objectContaining({ id: "note:kept", aliases: ["Store #1"] }));
@@ -115,9 +115,13 @@ function expectSharedResults(ops: unknown, store: string): void {
   const sources = wiki.relations.map((r) => r.from_entity);
   expect(sources).toEqual(expect.arrayContaining(["service:checkout", "note:guide", "service:lists", "note:foo"]));
   const links = (id: string) => wiki.relations.filter((r) => r.from_entity === id);
+  expect(ops).toMatchObject({ ignored_headings: ["Ana.md"], meetings: ["unchanged", "added"] });
+  expect(wiki.entities).toContainEqual(expect.objectContaining({ id: "note:ana", name: "Ana" }));
+  expect(links("note:ana")).toMatchObject([{ type: "OWNS", to_entity: "note:a-meeting" }]);
+  expect(links("note:a-meeting").map((r) => r.evidence[0]?.start_offset)).toEqual(expect.arrayContaining([0, 134]));
   const targets = links("note:kept").map((r) => r.to_entity);
-  expect(targets.sort()).toEqual(["note:ana", "service:draft", "tag:dev", "tag:ops"]);
-  expect(links("service:draft")).toMatchObject([{ type: "LINKS_TO", to_entity: "note:alice" }]);
+  expect(targets.sort()).toEqual(["note:ana", "service:decisions-draft", "tag:dev", "tag:ops"]);
+  expect(links("service:decisions-draft")).toMatchObject([{ type: "LINKS_TO", to_entity: "note:alice" }]);
   expect(links("company:data")).toMatchObject([{ type: "USES", to_entity: "note:b" }]);
   const quoted = links("note:quoted");
   expect(quoted).toMatchObject([{ type: "LINKS_TO", to_entity: "note:real", evidence: [{ quote: "See [[Real]]." }] }]);

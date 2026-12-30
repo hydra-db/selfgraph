@@ -26,8 +26,9 @@ _BREAK = re.compile(
 _DEEP = re.compile(r" {4,}" + _FENCE.pattern)
 _QUOTE = re.compile(r" {0,3}> ?")
 _ITEM = re.compile(_QUOTE.pattern + "| *" + _LIST.pattern + r"(?: {1,4}(?=[^ ])| |$)")
-_LINK = re.compile(r"(?<![\\`])(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|(?<![\\!])\[\[([^\[\]\n]+)\]\]")
-_MARKER = re.compile(_LINK.pattern + r"|(?<!\\)(?:<!--.*?-->|%%.*?%%|(<!--|%%).*$)")
+_LINK = re.compile(r"(?<![\\!])\[\[([^\[\]\n\x00]+)\]\]")
+_INLINE = re.compile(_LINK.pattern + r"|(?<![\\`])(`+)")
+_MARKER = re.compile(_INLINE.pattern + r"|(?<!\\)(?:<!--.*?-->|%%.*?%%|(<!--|%%).*$)")
 _BOUNDARY = LazyPattern(
     rf"(?<=[.!?])(?<!(?<![{WORD_CLASS}])(?ai:Dr|Mr|Ms)\.)(?<!(?<![{WORD_CLASS}])(?ai:Mrs)\.)(?<!(?<![{WORD_CLASS}])(?ai:Prof)\.)\s+"
 )
@@ -41,18 +42,8 @@ _EXPORT = re.compile(
 )
 
 
-def _values(raw: str, key: str) -> list[str]:
-    """Read scalars in a field. @param raw (str): value. @param key (str): field. @return (list): items."""
-    value = raw.strip()
-    if key in ("type", "id"):
-        return [""] if re.match(r"-(?:\s|$)", value) else [value]
-    if value.startswith("["):
-        return _VALUE.findall(value[1:-1]) if value.endswith("]") else [""]
-    return [s for i, s in enumerate(re.split(r"(?m)^[ \t]*-(?=[ \t]|$)", value)) if i or s]
-
-
-def _visible(row: str, end: str, section: str) -> tuple[str, str]:
-    """Mask comments and code without shifting offsets. @param row (str): line. @param end (str): open comment.
+def _visible(row: str, end: str | None = None, section: str = "") -> tuple[str, str]:
+    """Mask inline code per block or comments per row. @param row (str): input. @param end (str | None): comment.
     @param section (str): export heading. @return (tuple): line and open comment."""
     prop = not end and section == "## Properties" and row.startswith("- ")
     if prop and any(_serialized(row[m.end() :]) for m in re.finditer(": ", row)):
@@ -63,15 +54,23 @@ def _visible(row: str, end: str, section: str) -> tuple[str, str]:
             return "- ".ljust(len(row), "."), ""
         if "]] " in row and _serialized(row.partition("]] ")[2]):
             return row, ""
-    prefix, end = end, ""
-
-    def mask(match: re.Match) -> str:
-        """Hide comments but keep code and links. @param match (Match): token. @return (str): masked text."""
-        nonlocal end
-        end = match[3] or ""
-        return match[0] if match[1] or match[2] else " " * len(match[0])
-
-    return _MARKER.sub(mask, prefix + row)[len(prefix) :], end
+    text = (end or "") + row
+    pattern = _INLINE if end is None else _MARKER
+    previous, closes = {}, {}
+    for run in re.finditer("`+", text):
+        size = len(run[0])
+        if size in previous:
+            closes[previous[size]] = run.end()
+        previous[size] = run.start()
+    pieces, opened, pos, start = [], "", 0, 0
+    while token := pattern.search(text, pos):
+        pos = closes.get(token.start(), token.end())
+        if token[1] or (token[2] and (end is not None or token.start() not in closes)):
+            continue
+        opened = "" if token[2] else token[3] or ""
+        pieces.extend((text[start : token.start()], ("\x00" if token[2] else " ") * (pos - token.start())))
+        start = pos
+    return ("".join(pieces) + text[start:])[len(end or "") :], opened
 
 
 def _serialized(value: str) -> bool:
@@ -83,7 +82,7 @@ def _serialized(value: str) -> bool:
         return False
 
 
-def _body(rows: list[str], first: int, exported: bool) -> list[tuple[int, str]]:
+def _body(rows: list[str], first: int, exported: bool) -> list[tuple[int, str, bool]]:
     """Group Markdown blocks. Deep fences own their padding. Indented code ends only on dedent.
     @param rows (list): lines. @param first (int): start. @param exported (bool): export. @return (list): blocks."""
     body, block, parents, paragraph = [], [], [], False
@@ -105,8 +104,7 @@ def _body(rows: list[str], first: int, exported: bool) -> list[tuple[int, str]]:
                 if (close := _FENCE_END.fullmatch(line, pos + pad)) and close[1].startswith(fence[pad:] or fence):
                     fence, paragraph = "", bool(pad)
                 continue
-            matched = parents[:depth]
-            line = "" if comment else line[pos:]
+            matched, line = parents[:depth], "" if comment else line[pos:]
             underline = paragraph and depth == len(parents) and re.fullmatch(r" {0,3}(?:=+|-+) *", line)
             while not underline and not _BREAK.fullmatch(line) and (prefix := _ITEM.match(line)):
                 paragraph = False
@@ -119,56 +117,52 @@ def _body(rows: list[str], first: int, exported: bool) -> list[tuple[int, str]]:
             boundary = fence or underline or _BREAK.fullmatch(line) or _HEADING.fullmatch(line) or not line.strip()
             parents = parents if paragraph and not boundary else matched
             paragraph = not boundary
-        if not fence:
+        if not fence and (section or comment or "<!--" in row or "%%" in row):
             row, comment = _visible(row, comment, section)
         heading = _HEADING.fullmatch(row)
         continuation = parents and (not following or following.startswith(("  ", "\t")))
         split = _BREAK.fullmatch(row) or (_LIST.match(row.lstrip()) if row.strip() else not continuation)
         if block and (heading or fence or i == len(rows) or split):
-            body.append((start, "\n".join(block)))
+            body.append((start, "\n".join(block), section == "## Links"))
             block = []
         if heading:
             section = row if exported else ""
-            body.append((here, row))
+            body.append((here, row, False))
         elif not fence and (block or row.strip()):
             start = start if block else here
             block.append(row)
     return body
 
 
-def _quotes(body: list[tuple[int, str]], exported: bool) -> Iterator[tuple[int, str, bool]]:
-    """Split quotes. @param body (list): blocks. @param exported (bool): sections. @return (Iterator): quotes."""
-    section = ""
-    for offset, block in body:
-        if exported and _HEADING.fullmatch(block):
-            section = block
+def _quotes(body: list[tuple[int, str, bool]]) -> Iterator[tuple[int, str, bool]]:
+    """Split prose at sentence boundaries. @param body (list): blocks. @return (Iterator): quotes."""
+    for offset, block, outgoing in body:
         if "[[" not in block:
             continue
-        row = block.lstrip()
-        offset += len(block) - len(row)
-        start = 0
+        row = (_visible(block)[0] if "`" in block else block).lstrip()
+        offset, start = offset + len(block) - len(row), 0
         if not _LIST.match(row):
             masked = _LINK.sub(lambda m: "x" * len(m[0]), row)
             for boundary in _BOUNDARY.finditer(masked):
                 yield offset + start, row[start : boundary.start()], False
                 start = boundary.end()
-        yield offset + start, row[start:].rstrip(), section == "## Links"
+        yield offset + start, row[start:].rstrip(), outgoing
 
 
-def _references(body: list[tuple[int, str]], exported: bool, text: str) -> list[tuple[str, str, str, int]]:
-    """@param body (list): blocks. @param exported (bool): export. @param text (str): source. @return (list): links."""
+def _references(body: list[tuple[int, str, bool]], text: str) -> list[tuple[str, str, str, int]]:
+    """@param body (list): blocks. @param text (str): source. @return (list): links."""
     refs = []
-    for start, quote, outgoing in _quotes(body, exported):
-        marker, evidence = _LIST.match(quote), text[start : start + len(quote)]
+    for start, quote, outgoing in _quotes(body):
+        marker = _LIST.match(quote)
         for link in _LINK.finditer(quote):
-            if not link[2]:
-                continue
-            target = re.split(r"\\?\||#", link[2], maxsplit=1)[0].strip()
+            target = re.split(r"\\?\||#", link[1], maxsplit=1)[0].strip()
             typed = marker and _TYPED.fullmatch(quote, marker.end(), link.start())
             if target:
                 label = typed[1] if typed else ""
                 is_type = label and upper(label) == label and (outgoing or lower(label) != label)
-                refs.append((label if is_type else "LINKS_TO", target, evidence, start))
+                left, right = (max(0, link.start() - 32), link.end() + 32) if len(quote) > 160 else (0, len(quote))
+                evidence = text[start + left : start + min(right, len(quote))]
+                refs.append((label if is_type else "LINKS_TO", target, evidence, start + left))
             if outgoing and typed and quote.startswith(" {", link.end()) and _serialized(quote[link.end() + 1 :]):
                 break
     return refs
@@ -206,21 +200,27 @@ class Note:
         return prose.model_copy(update=combined)
 
 
-def _parse_note(text: str, stem: str, schema: Schema | None, source: str) -> tuple[Note, bool]:
-    """Read a note. @param text (str): Markdown. @param stem (str): filename. @param schema (Schema | None): names.
+def _parse_note(text: str, path: str, schema: Schema | None, source: str) -> tuple[Note, bool]:
+    """Read a note. @param text (str): Markdown. @param path (str): relative path. @param schema (Schema | None): names.
     @param source (str): path. @return (tuple): note and whether its ID was generated."""
-    rows = text.split("\n")
+    stem, rows = posixpath.basename(path), text.split("\n")
     end = next((i for i, r in enumerate(rows[1:], 1) if r.rstrip() in ("---", "...")), 0) if rows[0] == "---" else 0
-    front = "\n".join(rows[1:end])
     decision = re.match(r'^---\nid: ("decision:.+")\nstatus: ".+"\n---\n# .+', text)
     if decision and source.split("/")[-2:-1] == ["decisions"] and (did := _serde._loads(decision[1], "")):
         return Note(did, stem, "Note", [], [], [], []), False
-    clean = _COMMENT.sub(lambda m: "" if m[0].startswith("#") else m[0], front)
+    clean = _COMMENT.sub(lambda m: "" if m[0].startswith("#") else m[0], "\n".join(rows[1:end]))
     fields = dict(re.findall(r"(?m)^(\w+):(.*(?:\n(?:(?:[ \t\]]|-(?=[ \t]|$)).*)?)*)", clean))
-    warnings, eid, kind = [], "", canonical_entity_type("Note", schema)
-    aliases, tags = [], []
+    warnings, aliases, tags = [], [], []
+    eid, kind = "", canonical_entity_type("Note", schema)
     for key in (k for k in ("type", "id", "aliases", "tags") if k in fields):
-        for raw in _values(fields[key], key):
+        field = fields[key].strip()
+        if key in ("type", "id"):
+            values = [""] if re.match(r"-(?:\s|$)", field) else [field]
+        elif field.startswith("["):
+            values = _VALUE.findall(field[1:-1]) if field.endswith("]") else [""]
+        else:
+            values = [s for i, s in enumerate(re.split(r"(?m)^[ \t]*-(?=[ \t]|$)", field)) if i or s]
+        for raw in values:
             value = raw.strip()
             if value.startswith('"'):
                 value = _serde._loads(value, "")
@@ -253,61 +253,48 @@ def _parse_note(text: str, stem: str, schema: Schema | None, source: str) -> tup
         if filename in stems or re.sub(r" (?:[2-9]|[1-9][0-9]+)$", "", filename) == stems[-1]:
             title = match[3]
     body = _body(rows, end + 2 if title else end + 1 if end else 0, bool(title))
-    heading = next((m[2] for _, r in body if (m := _HEADING.fullmatch(r)) and m[1] == "#" and m[2]), "")
+    heading = next((m[2] for _, r, _ in body if (m := _HEADING.fullmatch(r)) and m[1] == "#" and m[2]), "")
     name = (title or _CLOSING.sub("", heading)).strip() or stem
-    refs = _references(body, bool(title), text)
-    return Note(eid or entity_id(kind, name), name, kind, aliases, tags, refs, warnings, bool(title)), not eid
+    if _ops._has_control(name):
+        warnings.append(InsertWarning(code="heading_ignored", message="used filename as note name", source_id=source))
+        name = stem
+    key = path if "/" in path or source.lower().endswith(".md") else name
+    refs = _references(body, text)
+    return Note(eid or entity_id(kind, key), name, kind, aliases, tags, refs, warnings, bool(title)), not eid
 
 
 def notes(sources: dict[str, str], folder: str | None = None, schema: Schema | None = None) -> dict[str, Note]:
     """Resolve paths before filenames, headings and aliases. @param sources (dict): Markdown by path.
     @param folder (str | None): root. @param schema (Schema | None): names. @return (dict): notes by path."""
-    result = {}
-    exact, files, names = (defaultdict[str, set[str]](set) for _ in range(3))
-    paths: dict[str, str] = {}
-    generated: dict[str, list[str]] = defaultdict(list)
-    explicit: dict[str, str] = {}
+    prefix = f"{folder}/" if folder else ""
+    result, note_type = {}, canonical_entity_type("Note", schema)
+    exact, files, names, missing = (defaultdict[str, set[str]](set) for _ in range(4))
+    claimed: dict[str, tuple[str, bool]] = {}
     for source, text in sources.items():
-        path = re.sub(r"\.md$", "", source.removeprefix(f"{folder}/") if folder else source, flags=re.I)
+        path = re.sub(r"\.md$", "", source.removeprefix(prefix), flags=re.I)
         try:
-            note, derived = _parse_note(text, path.rsplit("/", 1)[-1], schema, source)
+            note, derived = _parse_note(text, path, schema, source)
+            owner, owner_derived = claimed.get(note.id, ("", False))
+            if owner and (derived or owner_derived):
+                raise ValidationError(f"conflicting note IDs with {mask_uri(owner)}", field="links")
         except ValidationError as exc:
             raise ValidationError(f"{mask_uri(source)}: {exc}", code=exc.code, field=exc.field) from exc
-        result[source], paths[source] = note, path
-        if derived:
-            generated[note.id].append(source)
-        else:
-            explicit[note.id] = source
-    claimed = explicit.copy()
-    for eid, group in generated.items():
-        for source in group:
-            note = result[source]
-            if len(group) > 1 or eid in explicit:
-                note.id = entity_id(note.type, paths[source])
-            if note.id in claimed:
-                owner = mask_uri(claimed[note.id])
-                raise ValidationError(f"conflicting note IDs for {owner} and {mask_uri(source)}", field="links")
-            claimed[note.id] = source
-    for source, note in result.items():
-        path = casefold(normalize_text(paths[source]))
+        result[source], claimed[note.id] = note, (source, derived)
+        path = casefold(normalize_text(path))
         exact[path].add(note.id)
         files[path.rsplit("/", 1)[-1]].add(note.id)
         for key in [note.name, *note.aliases]:
             names[casefold(normalize_text(key))].add(note.id)
 
-    note_type = canonical_entity_type("Note", schema)
-    missing: dict[str, set[str]] = defaultdict(set)
-
     def resolve(target: str, source: str) -> tuple[str, str]:
         """Find a note. @param target (str): link. @param source (str): path. @return (tuple): ID and unresolved key."""
         relative = target.startswith(("./", "../"))
         if relative:
-            target = posixpath.normpath(posixpath.join(posixpath.dirname(paths[source]), target))
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(source.removeprefix(prefix)), target))
         key = casefold(normalize_text(target))
         stem = key.removesuffix(".md") or key
         for index in (exact,) if relative else (exact, files, names):
-            matches = index.get(key) or index.get(stem)
-            if matches:
+            if matches := index.get(key) or index.get(stem):
                 if len(matches) > 1:
                     raise ValidationError(f"ambiguous wiki link in {mask_uri(source)}, use a path", field="links")
                 return next(iter(matches)), ""

@@ -7069,6 +7069,10 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   const imported = await linked.insert.sync(vault, { links: true });
   out.reserved_label = imported.warnings.some((w) => w.code === "dropped_reserved_relation");
   out.ignored_fields = imported.warnings.filter((w) => w.code === "front_matter_ignored").map((w) => w.source_id);
+  out.ignored_headings = imported.warnings.filter((w) => w.code === "heading_ignored").map((w) => w.source_id);
+  const meetingFiles = { "a/Meeting.md": vault["a/Meeting.md"], "b/Meeting.md": "Second" };
+  const meetings = await linked.insert.sync(meetingFiles, { links: true });
+  out.meetings = meetings.sources.map((s) => s.status);
   out.wiki_links = await linked.exportFacts();
   out.export_facts = await exportRoundTrip(graph);
   out.snapshot = await snapshotCase(graph);

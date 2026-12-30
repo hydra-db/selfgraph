@@ -5831,6 +5831,9 @@ async def write(graph):
     synced = await linked.insert.sync(vault, links=True)
     out["reserved_label"] = any(w.code == "dropped_reserved_relation" for w in synced.warnings)
     out["ignored_fields"] = [w.source_id for w in synced.warnings if w.code == "front_matter_ignored"]
+    out["ignored_headings"] = [w.source_id for w in synced.warnings if w.code == "heading_ignored"]
+    meetings = await linked.insert.sync({"a/Meeting.md": vault["a/Meeting.md"], "b/Meeting.md": "Second"}, links=True)
+    out["meetings"] = [s.status for s in meetings.sources]
     out["wiki_links"] = to_jsonable(await linked.export_facts())
     out["export_facts"] = await export_round_trip(graph)
     out["snapshot"] = await snapshot_case(graph)
