@@ -406,6 +406,17 @@ function suite(spec: StoreSpec): void {
     expect((await g.relations.versions(knowsId)).map((v) => v.properties.desk)).toEqual(["3", "1"]);
   });
 
+  it("takes back a null from an export that also resolved an entity (#2128)", async () => {
+    const g = open();
+    for (const name of ["Ann", "Bob"]) await g.entities.create(name, "Person");
+    const [annie, bob] = [person("Annie", { aliases: ["Ann"] }), person("Bob", { properties: { nickname: null } })];
+    const facts = { entities: [...annie.entities, ...bob.entities], exported_at: new Date() };
+    expect((await g.insert.facts(facts, { source_id: "crm" })).merges).toHaveLength(1);
+    expect((await g.entities.get("person:bob"))!.properties).toEqual({ nickname: null });
+    await g.sources.erase("crm");
+    expect((await g.entities.get("person:bob"))!.properties).toEqual({});
+  });
+
   it("takes back a changed value from a deduped relation (#2128)", async () => {
     const g = open();
     for (const id of ["relation:one", "relation:two"]) {

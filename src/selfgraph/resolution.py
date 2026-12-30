@@ -1779,10 +1779,11 @@ async def plan_resolution(
         return Resolution(facts)
     entity_via: dict[str, dict[str, None]] = {}
     entity_stated: dict[str, dict[str, Any]] = {}
+    merge = _ops._merge_props if facts.exported_at is None else _ops._overlay_props
     for i, (ent, eid, _, ename) in enumerate(keyed):
         target, statement = (cast(str, entities[i].id), redirected[i]) if i in redirected else (eid, _ops.DIRECT)
         entity_via.setdefault(target, {})[statement] = None
-        said = _ops.stated_values(ent.properties, [*ent.aliases, ename])
+        said = {"properties": merge(None, ent.properties), "aliases": [*ent.aliases, ename]}
         entity_stated[target] = _ops._add_values(entity_stated.get(target, {}), said)
     warnings: list[InsertWarning] = []
     via: dict[str, dict[str, None]] = {}

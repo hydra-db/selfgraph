@@ -1974,10 +1974,11 @@ export async function planResolution(
   if (!mapping.size) return { facts, merges: [], warnings: [] };
   const entityVia = new Map<string, Set<string>>();
   const entityStated = new Map<string, ops.StatedValues>();
+  const merge = facts.exported_at === null ? ops.mergeProps : ops.overlayProps;
   for (const [i, { ent, eid, ename }] of keyed.entries()) {
     const [target, statement] = redirected.get(i) ?? [eid, ops.DIRECT];
     entityVia.set(target, (entityVia.get(target) ?? new Set<string>()).add(statement));
-    const said = ops.statedValues(ent.properties, [...ent.aliases, ename]);
+    const said = { properties: merge(null, ent.properties), aliases: [...ent.aliases, ename] };
     entityStated.set(target, ops.addValues(entityStated.get(target) ?? {}, said));
   }
   const warnings: InsertWarning[] = [];
