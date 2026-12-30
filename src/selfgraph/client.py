@@ -2214,11 +2214,7 @@ class SelfGraph:
             canonical, outdated, start = await _ops.keep_newer(tx, ns, canonical, default_event_time, caps)
             resolution = None
             if active_resolver is not None:
-                dated = [
-                    r if r.event_time is not None else r.model_copy(update={"event_time": start})
-                    for r in canonical.relations
-                ]
-                stamped = canonical.model_copy(update={"relations": dated})
+                stamped = _ops.dated(canonical, start)
                 resolution = await plan_resolution(tx, ns, stamped, active_resolver, active_schema, created_at)
             resolved = resolution.facts if resolution is not None else canonical
             dropped: list[InsertWarning] = []
