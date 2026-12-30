@@ -502,10 +502,10 @@ def test_2128_sources_erase_keeps_a_value_changed_by_hand_in_the_versions_that_h
 
 def test_2128_sources_erase_takes_back_a_null_from_an_export_that_also_resolved_an_entity():
     g = fresh_graph("sources-null")
-    for name in ("Ann", "Bob"):
-        run(g.entities.create(name, "Person"))
+    run(g.insert.facts(_stated(), source_id="wiki"))
+    run(g.insert.facts(_person("Ann", properties={"ssn": SSN}), source_id="crm"))
     people = [
-        *_person("Annie", aliases=["Ann"])["entities"],
+        *_person("Annie", aliases=["Ann"], properties={"ssn": "none"})["entities"],
         *_person("Bob", properties={"nickname": None})["entities"],
     ]
     facts = {"entities": people, "exported_at": datetime.now(timezone.utc).isoformat()}
@@ -513,6 +513,7 @@ def test_2128_sources_erase_takes_back_a_null_from_an_export_that_also_resolved_
     assert run(g.entities.get("person:bob")).properties == {"nickname": None}
     run(g.sources.erase("crm"))
     assert run(g.entities.get("person:bob")).properties == {}
+    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
 
 
 def test_2128_sources_erase_takes_back_a_changed_value_from_a_deduped_relation():
