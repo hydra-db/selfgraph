@@ -15,7 +15,7 @@ import { casefold, unfold } from "./internal/casefold.js";
 import { warnSchema } from "./internal/execution.js";
 import { dumps, loads, loadsStored } from "./internal/json.js";
 import { log } from "./internal/log.js";
-import { comparePy, deepEqual, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
+import { comparePy, deepEqual, isPlainObject, pyJsonDumps, pyRepr, pyStrip } from "./internal/py.js";
 import { endOfMilli, epochMicros, fromIso, jsonIso, now, toIso } from "./internal/time.js";
 import { ALNUM_CLASS, lower } from "./internal/unicode.js";
 import {
@@ -393,7 +393,7 @@ export function canonProps(props: Props | null | undefined): JsonObject {
  * @param values (Props | null | undefined): the supplied properties.
  * @return (JsonObject): the combined properties in their stored form.
  */
-function overlayProps(base: JsonObject | null, values: Props | null | undefined): JsonObject {
+export function overlayProps(base: JsonObject | null, values: Props | null | undefined): JsonObject {
   return { ...base, ...canonProps(values) };
 }
 
@@ -1021,12 +1021,13 @@ export async function renameStated(
 ): Promise<void> {
   const changed: NodeRow[] = [];
   for (const row of await nodesWhere(runner, ns, L_EVIDENCE, "target_id", targets)) {
-    const values = evidenceValues(row);
-    const props = new Map(Object.entries(values.properties ?? {}));
-    if (!props.has(from)) continue;
-    props.set(to, props.get(from)!);
-    if (isHand(row)) props.delete(from);
-    changed.push([idOf(row), { ...row, values_json: dumps({ ...values, properties: Object.fromEntries(props) }) }]);
+    const had = evidenceValues(row);
+    const value = new Map(Object.entries(had.properties ?? {})).get(from);
+    if (value === undefined) continue;
+    const at = new Map(Object.entries(had.again ?? {})).get(from);
+    const values = addValues(had, { properties: { [to]: value }, ...(at ? { again: { [to]: at } } : {}) });
+    if (isHand(row)) delete values.properties![from];
+    changed.push([idOf(row), { ...row, values_json: dumps(values) }]);
   }
   for (const batch of batches(changed)) await runner.upsertNodes(ns, L_EVIDENCE, batch);
 }
@@ -1045,13 +1046,12 @@ export async function editHand(runner: Runner, ns: string, edits: ReadonlyMap<st
   for (const [evid, row] of await nodesById(runner, ns, L_EVIDENCE, evids)) {
     const edit = edits.get(row.target_id as string)!;
     const had = evidenceValues(row);
-    const values = addValues(
-      {},
-      {
-        properties: mergeProps(had.properties ?? {}, edit.properties, edit.remove_properties ?? []),
-        aliases: [...(had.aliases ?? []), ...(edit.aliases ?? [])].filter((a) => !edit.remove_aliases?.includes(a)),
-      },
-    );
+    const more = addValues(had, statedValues(edit.properties, edit.aliases ?? []));
+    const values = filledValues({
+      ...more,
+      properties: mergeProps(more.properties ?? {}, edit.properties, edit.remove_properties ?? []),
+      aliases: (more.aliases ?? []).filter((a) => !edit.remove_aliases?.includes(a)),
+    });
     if (!deepEqual(values, had)) changed.push([evid, { ...row, values_json: dumps(values) }]);
   }
   if (changed.length) await runner.upsertNodes(ns, L_EVIDENCE, changed);
@@ -1096,12 +1096,33 @@ export function movedVia(row: Props, statements: readonly string[]): string[] {
 export interface StatedValues {
   properties?: JsonObject;
   aliases?: string[];
+  /** The values that lost to a later one, by key, oldest first. */
+  earlier?: Record<string, JsonObject[string][]>;
+  /** When each of those was stated, null for the record's first, and when it lost, or null where not known. */
+  ended?: Record<string, Span[]>;
+  /** When a source last stated a value over another write's, by key. */
+  again?: Record<string, string>;
+  /** Whether a merge or a dedupe moved the values from another target. */
+  moved?: boolean;
   /** What was stated for a preference by key, oldest first. */
   said?: Record<string, Statement[]>;
 }
 
+type Span = [begun: string | null, end: string] | null;
+
 /** One value stated for a preference, when it was, and the merges that rewrote the entity id it names. */
 type Statement = [value: unknown, at: string, via: string[]];
+
+/** Property values by key, oldest first, each under its jsonKey. */
+type ValuesByKey = Map<string, Map<string, JsonObject[string]>>;
+
+/**
+ * Index a stored JSON value, so two values share a key exactly when deepEqual finds them equal.
+ *
+ * @param value (unknown): the JSON value.
+ * @return (string): the key.
+ */
+const jsonKey = (value: unknown): string => pyJsonDumps(value, { sortKeys: true });
 
 /**
  * The property values and aliases one statement gave a target, as its evidence record keeps them.
@@ -1119,13 +1140,35 @@ export function statedValues(properties?: Props | null, aliases: readonly string
  * Add one statement's values to those an evidence record holds, a later property value winning. The values of a
  * preference are all kept, oldest first, a repeated one only when the preference was written since.
  *
+ * A value that lost to a later one is kept under earlier, since the target's history still holds it, and ended has the
+ * time each of those lost, or null.
+ *
  * @param held (StatedValues): the values held.
  * @param more (StatedValues & { since?: string }): the values added.
- * @return (StatedValues): properties, aliases, and said, each left out when empty.
+ * @param at (string | null | undefined): when the source stated the values added, if the target took them then.
+ * @return (StatedValues): properties, aliases, earlier, ended, again, moved, and said, each left out when empty.
  */
-function addValues(held: StatedValues, more: StatedValues & { since?: string }): StatedValues {
+export function addValues(
+  held: StatedValues,
+  more: StatedValues & { since?: string },
+  at?: string | null,
+): StatedValues {
   const properties = { ...held.properties, ...more.properties };
   const aliases = dedupList([...(held.aliases ?? []), ...(more.aliases ?? [])]);
+  const [was, added] = [valuesByKey(held), valuesByKey(more)];
+  const earlier = new Map<string, JsonObject[string][]>();
+  const ended = new Map<string, Span[]>();
+  for (const [key, value] of Object.entries(properties)) {
+    const lost = new Map([...(was.get(key) ?? []), ...(added.get(key) ?? [])]);
+    lost.delete(jsonKey(value));
+    if (!lost.size) continue;
+    earlier.set(key, [...lost.values()]);
+    const ends = new Map([...endedOf(more, key), ...endedOf(held, key)]);
+    const last = new Map(Object.entries(held.again ?? {})).get(key) ?? null;
+    const span: Span = at ? [[...ends.values()].includes(null) ? OPEN : last, at] : null;
+    const spans = [...lost.keys()].map((index) => (ends.has(index) ? ends.get(index)! : span));
+    ended.set(key, spans);
+  }
   const said = { ...held.said };
   for (const [key, given] of Object.entries(more.said ?? {})) {
     const old = said[key] ?? [];
@@ -1134,11 +1177,49 @@ function addValues(held: StatedValues, more: StatedValues & { since?: string }):
       said[key] = [...old, ...given];
     }
   }
-  return {
-    ...(Object.keys(properties).length ? { properties } : {}),
-    ...(aliases.length ? { aliases } : {}),
-    ...(Object.keys(said).length ? { said } : {}),
-  };
+  const again = { ...held.again, ...more.again };
+  const moved = held.moved || more.moved;
+  const past = { earlier: Object.fromEntries(earlier), ended: Object.fromEntries(ended) };
+  const out = { ...held, ...more, properties, aliases, ...past, again, moved, said, since: undefined };
+  return filledValues(out);
+}
+
+/**
+ * Leave the empty fields out of some stated values.
+ *
+ * @param values (StatedValues): the values.
+ * @return (StatedValues): the fields that hold something.
+ */
+function filledValues(values: StatedValues): StatedValues {
+  return Object.fromEntries(Object.entries(values).filter(([, v]) => v === true || (v && Object.keys(v).length)));
+}
+
+/**
+ * When a source stated and changed each earlier value of a property.
+ *
+ * @param values (StatedValues): the values, as addValues returns them.
+ * @param key (string): the property key.
+ * @return (Map<string, Span>): both times, or null where not known, each under its value's jsonKey.
+ */
+function endedOf(values: StatedValues, key: string): Map<string, Span> {
+  const [earlier, ended] = [values.earlier, values.ended].map((held) => new Map(Object.entries(held ?? {})).get(key));
+  return new Map((earlier ?? []).map((value, i) => [jsonKey(value), (ended?.[i] as Span | undefined) ?? null]));
+}
+
+/**
+ * Every value some statements gave each property, the newest last.
+ *
+ * @param values (StatedValues): the values, as addValues returns them.
+ * @return (ValuesByKey): the values by property key.
+ */
+function valuesByKey(values: StatedValues): ValuesByKey {
+  const earlier = new Map(Object.entries(values.earlier ?? {}));
+  return new Map(
+    Object.entries(values.properties ?? {}).map(([key, value]) => [
+      key,
+      new Map([...(earlier.get(key) ?? []), value].map((v) => [jsonKey(v), v])),
+    ]),
+  );
 }
 
 type FactKind = "preference";
@@ -1391,7 +1472,7 @@ export async function joinSaid(runner: GraphPrimitives, ns: string, rows: readon
  * The property values and aliases a stored evidence row's statements gave its target.
  *
  * @param props (Props): the stored evidence row.
- * @return (StatedValues): properties and aliases, empty for a row that recorded none.
+ * @return (StatedValues): properties, aliases, and earlier property values, empty for a row that recorded none.
  */
 export function evidenceValues(props: Props): StatedValues {
   return loadsStored<StatedValues>(props, "values_json", {}, "object");
@@ -1516,6 +1597,10 @@ interface PlanOptions {
   values?: readonly StatedValues[] | null;
   /** The records already back another target, as in a merge, so one from a replaced source version does not count. */
   moving?: boolean;
+  /** The write's timestamp, for a stored record that states a value anew. */
+  at?: Date | null;
+  /** The stored targets before the write. */
+  current?: ReadonlyMap<string, Entity | Relation>;
   /**
    * The properties of the stored entities and relation versions among the targets, placeholders left out, to record a
    * hand write from, or a function that reads them, called only when a target has no evidence.
@@ -1629,6 +1714,8 @@ async function planEvidence(
     values = null,
     moving = false,
     storedProps = new Map(),
+    at = null,
+    current,
   }: PlanOptions = {},
 ): Promise<[NodeRow[], Map<string, number>]> {
   const pending: PendingEvidence = new Map();
@@ -1638,7 +1725,9 @@ async function planEvidence(
     const entry = pending.get(evid) ?? ([target, ev, new Set<string>()] as const);
     for (const statement of via === null ? [DIRECT] : via[i]!) entry[2].add(statement);
     pending.set(evid, entry);
-    if (values !== null) gave.set(evid, gave.has(evid) ? addValues(gave.get(evid)!, values[i]!) : values[i]!);
+    if (values === null) return;
+    const one = moving && values[i]!.properties ? { ...values[i], moved: true } : values[i]!;
+    gave.set(evid, gave.has(evid) ? addValues(gave.get(evid)!, one) : one);
   });
   const known = [...pending].filter(([, [target]]) => !newTargets.has(target)).map(([evid]) => evid);
   const stored = await nodesById(runner, ns, L_EVIDENCE, known);
@@ -1674,7 +1763,18 @@ async function planEvidence(
       const heldVia = evidenceVia(prior);
       const newVia = [...statements].filter((s) => !heldVia.includes(s));
       const had = evidenceValues(prior);
-      const more = addValues(had, gave.get(evid) ?? {});
+      let given = gave.get(evid) ?? {};
+      const holds = current?.get(target);
+      const taken = holds && !moving ? toIso(at) : null;
+      if (holds && taken) {
+        const since = toIso("updated_at" in holds ? holds.updated_at : holds.created_at)!;
+        const last = new Map(Object.entries(had.again ?? {}));
+        const before = (k: string) => comparePy(last.get(k) ?? (prior.created_at as string | null) ?? "", since) < 0;
+        const more = Object.entries(given.properties ?? {});
+        const anew = more.filter(([k, v]) => before(k) || !deepEqual(holds.properties[k], v));
+        if (anew.length) given = { ...given, again: Object.fromEntries(anew.map(([k]) => [k, taken])) };
+      }
+      const more = moving ? addValues(given, had) : addValues(had, given, taken);
       if (newVia.length || !deepEqual(more, had)) {
         const grown: Props = newVia.length ? { via: [...heldVia, ...newVia] } : {};
         if (newVia.includes(DIRECT) && isHand(prior)) grown.direct_at = null;
@@ -2557,6 +2657,8 @@ export async function upsertEntities(
       storedProps: new Map([...raw].filter(([eid]) => !stored.get(eid)!.placeholder)),
       values: eids.flatMap((eid) => evidence.map((_, i) => values?.get(eid)?.[i] ?? stated.get(eid)!)),
       moving,
+      at: createdAt,
+      current: stored,
     },
   );
 
@@ -3852,7 +3954,8 @@ export async function deleteEntities(
   counts.deleted_relation_versions = seen.size;
   const at = now();
   const history = [...outgoing, ...incoming].filter((edge) => isRelationType(edge.type));
-  await bury(runner, ns, cause, stored.values(), newest.values(), at, history);
+  const backing = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", rids);
+  await bury(runner, ns, cause, stored.values(), newest.values(), at, history, true, backing);
   const profiles = [...foundProfiles.keys()];
   const goneProfiles = new Set(profiles);
   const merges = dedupList([...survived, ...absorbed].map(idOf));
@@ -3860,7 +3963,7 @@ export async function deleteEntities(
     runner,
     () => tracesTouchingRelations(runner, ns, rids),
     () => edgesAt(runner, ns, { from_label: L_PROFILE }, "from_in", profiles),
-    () => nodesWhere(runner, ns, L_EVIDENCE, "target_id", [...rids, ...eids]),
+    () => nodesWhere(runner, ns, L_EVIDENCE, "target_id", eids),
     () => nodesWhere(runner, ns, L_MERGE_ENTRY, "merge_id", merges),
   );
   for (const [tid, steps] of stepped) {
@@ -3884,7 +3987,7 @@ export async function deleteEntities(
     valued.filter((edge) => PREFERENCE_EDGE_TYPES.includes(edge.type) && !goneProfiles.has(edge.from_id)),
   );
   for (const batch of batches(profiles)) await runner.deleteNodes(ns, L_PROFILE, batch);
-  for (const batch of batches(evidence.map(idOf))) await runner.deleteNodes(ns, L_EVIDENCE, batch);
+  for (const batch of batches([...backing, ...evidence].map(idOf))) await runner.deleteNodes(ns, L_EVIDENCE, batch);
   const gonePrefs = [...authored, ...valued].filter((e) => isPreferenceType(e.type)).map((e) => idOf(e.props));
   await deleteNodesWhere(runner, ns, L_EVIDENCE, "target_id", dedupList(gonePrefs));
   for (const batch of batches(eids)) await deleteEntityNodes(runner, ns, batch);
@@ -3996,11 +4099,135 @@ async function interrupted(
   return found;
 }
 
+/** By property key, the last set each value counts in, under its jsonKey, and the value to go back to. */
+type StatedUntil = Map<string, { until: Map<string, number>; back: JsonObject[string]; last: number }>;
+
+/** Some values stated of one property, each under its jsonKey, with when their source changed each, or OPEN. */
+type Stated = {
+  at: string;
+  key: string;
+  stated: Map<string, JsonObject[string]>;
+  ended: Map<string, string>;
+};
+const OPEN = "~";
+
+/**
+ * The values each source stated of one target, by property key, a source's records taken as one.
+ *
+ * Records that a merge or a dedupe moved have no known order, so with one of those they stay apart.
+ *
+ * @param rows (Iterable<Props>): the target's evidence rows.
+ * @return (Stated[]): property keys with some values, the newest last, and those stated last at the end.
+ */
+function statedInTurn(rows: Iterable<Props>): Stated[] {
+  type Said = Stated & { first: string; spans: Map<string, [begun: string, end: string]> };
+  const said = new Map<string, { apart: boolean; records: Said[] }>();
+  for (const row of [...rows].sort(evidenceOrder)) {
+    const values = evidenceValues(row);
+    const again = new Map(Object.entries(values.again ?? {}));
+    for (const [key, stated] of valuesByKey(values)) {
+      const id = JSON.stringify([key, row.source_id ?? null]);
+      const source = said.get(id) ?? { apart: false, records: [] };
+      said.set(id, source);
+      const first = (row.created_at as string | null) ?? "";
+      const at = again.get(key) ?? first;
+      const spans: Said["spans"] = new Map();
+      for (const [i, span] of endedOf(values, key)) spans.set(i, span ? [span[0] ?? first, span[1]] : [OPEN, OPEN]);
+      spans.set([...stated.keys()].at(-1)!, [at, OPEN]);
+      source.records.push({ at, first, key, stated, ended: new Map(), spans });
+      source.apart ||= values.moved === true;
+    }
+  }
+  const out = [...said.values()].flatMap(({ apart, records }) => {
+    if (apart) return records;
+    const [turns, ends]: [Stated["stated"], Stated["ended"]] = [new Map(), new Map()];
+    records.sort((a, b) => comparePy(a.at, b.at));
+    const times = records.flatMap(({ first, stated, spans }) => [
+      ...[...spans].map(([index, [begun]]) => [begun, index] as const),
+      ...(stated.size === 1 ? [[first, [...stated.keys()][0]!] as const] : []),
+    ]);
+    for (const { stated, spans } of records) {
+      for (const [index, value] of stated) {
+        turns.delete(index);
+        turns.set(index, value);
+        const [begun, end] = spans.get(index)!;
+        const next = times.filter(([t, other]) => comparePy(t, begun) > 0 && other !== index).map(([t]) => t);
+        ends.set(index, [ends.get(index) ?? "", [end, ...next].sort(comparePy)[0]!].sort(comparePy)[1]!);
+      }
+    }
+    return [{ ...records.at(-1)!, stated: turns, ended: ends }];
+  });
+  return out.sort((a, b) => comparePy(a.at, b.at));
+}
+
+/**
+ * How long the values some evidence rows state of one target count as theirs, over the property sets it held.
+ *
+ * A value a source changed was stated before the target last held the source's newest one, so a later set with the
+ * changed value got it from someone else, as did a set that took it back after the source changed it. An erased source
+ * and one that stays count alike, so that erasing both leaves no value of theirs.
+ *
+ * @param rows (Iterable<Props>): the target's evidence rows.
+ * @param sets (readonly JsonObject[]): the property sets the target held, oldest first.
+ * @param starts (readonly string[]): when the target took each set.
+ * @return (StatedUntil): the last set each value counts in, and the newest value of the record whose newest value the
+ *     target held last.
+ */
+function statedUntil(rows: Iterable<Props>, sets: readonly JsonObject[], starts: readonly string[]): StatedUntil {
+  const said = statedInTurn(rows);
+  const runs = new Map(said.map(({ key }) => [key, new Map<string, Array<[first: number, last: number]>>()]));
+  for (const [at, properties] of sets.entries()) {
+    for (const [key, value] of Object.entries(properties)) {
+      const held = runs.get(key);
+      if (!held) continue;
+      const found = held.get(jsonKey(value)) ?? [];
+      if (found.at(-1)?.[1] === at - 1) found.at(-1)![1] = at;
+      else held.set(jsonKey(value), [...found, [at, at]]);
+    }
+  }
+  const out: StatedUntil = new Map();
+  for (const { key, stated, ended } of said) {
+    const [newest, value] = [...stated].at(-1)!;
+    const last = runs.get(key)!.get(newest)?.at(-1)?.[1];
+    const entry = out.get(key) ?? { until: new Map<string, number>(), back: value, last: -1 };
+    out.set(key, entry);
+    for (const index of stated.keys()) {
+      let until = last === undefined || index === newest ? Number.POSITIVE_INFINITY : last;
+      const left = ended.get(index) ?? OPEN;
+      if (index !== newest && left !== OPEN) {
+        const own = (runs.get(key)!.get(index) ?? []).filter(([first]) => comparePy(starts[first]!, left) <= 0);
+        until = Math.min(until, own.at(-1)?.[1] ?? 0);
+      }
+      entry.until.set(index, Math.max(entry.until.get(index) ?? 0, until));
+    }
+    if ((last ?? -1) >= entry.last) [entry.back, entry.last] = [value, last ?? -1];
+  }
+  return out;
+}
+
+/**
+ * Cut some evidence rows down to what tells which source stated which values, and when.
+ *
+ * @param evidence (Iterable<Props>): the stored evidence rows.
+ * @return (Map<string, Props[]>): each target's rows, oldest first, leaving out rows with no values.
+ */
+function statementsOf(evidence: Iterable<Props>): Map<string, Props[]> {
+  const out = new Map<string, Props[]>();
+  for (const { id, target_id, source_id, created_at, values_json } of [...evidence].sort(evidenceOrder)) {
+    const kept = { id, target_id, source_id, created_at, values_json };
+    if (!Object.keys(evidenceValues(kept)).length) continue;
+    out.set(target_id as string, [...(out.get(target_id as string) ?? []), kept]);
+  }
+  return out;
+}
+
 /**
  * Write a tombstone for each entity and relation about to be deleted, so a diff reports the delete.
  *
  * Call it before the first delete, since a relation's versions exist nowhere else once they are deleted. A target
  * that an earlier, cut-off delete already buried keeps that tombstone, so retrying the delete adds no second one.
+ * A relation's tombstone also keeps the values each source stated, since its evidence is deleted too and eraseSource
+ * must still tell which of them a source gave.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -4010,6 +4237,7 @@ async function interrupted(
  * @param deletedAt (Date): the delete time, shared with the restores it causes.
  * @param history (Iterable<EdgeRow>): every version of those relations, in any order and possibly repeated.
  * @param keepProperties (boolean): keep the versions' properties; false stores them empty.
+ * @param evidence (Iterable<Props>): the stored evidence rows of those relations.
  */
 export async function bury(
   runner: Runner,
@@ -4020,6 +4248,7 @@ export async function bury(
   deletedAt: Date = now(),
   history: Iterable<EdgeRow> = [],
   keepProperties = true,
+  evidence: Iterable<Props> = [],
 ): Promise<void> {
   const at = toIso(deletedAt)!;
   const stored = [...entities];
@@ -4033,6 +4262,7 @@ export async function bury(
     byRevision.set(revisionOf(edge), props);
     versions.set(idOf(props), byRevision);
   }
+  const stated = keepProperties ? statementsOf(evidence) : new Map<string, Props[]>();
   const rows: Props[] = stored.map((e) => ({ kind: "entity", target_id: e.id, type: e.type }));
   for (const e of newest) {
     const row: Props = {
@@ -4044,6 +4274,8 @@ export async function bury(
     };
     const kept = versions.get(idOf(e.props));
     if (kept) row.versions_json = dumps([...kept].sort(([a], [b]) => a - b).map(([, v]) => v));
+    const said = stated.get(idOf(e.props));
+    if (said) row.stated_json = dumps(said);
     rows.push(row);
   }
   const buriedEntities = await interrupted(
@@ -4062,10 +4294,13 @@ export async function bury(
       if (row.kind === "relation" && current) {
         const merged = new Map(loads<Props[]>(previous.versions_json, []).map((v) => [Number(v.revision), v]));
         for (const [revision, props] of current) merged.set(revision, props);
-        nodes.push([
-          previous.id as string,
-          { ...previous, versions_json: dumps([...merged].sort(([a], [b]) => a - b).map(([, v]) => v)) },
-        ]);
+        const updated: Props = {
+          ...previous,
+          versions_json: dumps([...merged].sort(([a], [b]) => a - b).map(([, v]) => v)),
+        };
+        const said = [...loadsStored<Props[]>(previous, "stated_json", [], "array"), ...(stated.get(target) ?? [])];
+        if (said.length) updated.stated_json = dumps([...new Map(said.map((one) => [idOf(one), one])).values()]);
+        nodes.push([previous.id as string, updated]);
       }
       continue;
     }
@@ -4119,7 +4354,8 @@ export async function deleteRelations(
   const found = [...versions.keys()];
   const newest = [...versions.values()].map((edges) => newestEdge(edges)!);
   const at = now();
-  await bury(runner, ns, cause, [], newest, at, [...versions.values()].flat(), keepProperties);
+  const evidence = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", found);
+  await bury(runner, ns, cause, [], newest, at, [...versions.values()].flat(), keepProperties, evidence);
   counts.deleted_decisions = await deleteTraces(runner, ns, await tracesTouchingRelations(runner, ns, found));
   for (const batch of batches(found, RELATION_ID_BATCH)) {
     if (runner.deleteEdgesFrom) {
@@ -4130,7 +4366,7 @@ export async function deleteRelations(
     }
   }
   counts.deleted_relation_versions = [...versions.values()].flat().length;
-  await deleteNodesWhere(runner, ns, L_EVIDENCE, "target_id", found);
+  for (const batch of batches(evidence.map(idOf))) await runner.deleteNodes(ns, L_EVIDENCE, batch);
   counts.warnings = certifiedDeleted(newest);
   counts.restored_relations = await resettleEndpoints(
     runner,
@@ -6173,6 +6409,8 @@ export async function upsertRelations(
       storedProps: new Map([...stored].map(([rid, edge]) => [rid, edge.props])),
       values: keyed.flatMap((k) => gave.get(k.rid)!),
       moving: options.moving,
+      at: createdAt,
+      current: new Map([...stored].map(([rid, edge]) => [rid, relationOf(edge)])),
     },
   );
   const [tracker, existing] = await contradictionCheck(
@@ -6642,7 +6880,8 @@ export async function updateRelations(
     const storedProps = async () =>
       new Map([...(await relationStates(runner, ns, rids))].map(([rid, edge]) => [rid, edge.props]));
     const values = updates.flatMap(([, a]) => a.values ?? (a.evidence ?? []).map(() => ({})));
-    return planEvidence(runner, ns, cited, new Set(), { storedProps, values });
+    const moving = updates.some(([, a]) => a.values?.length);
+    return planEvidence(runner, ns, cited, new Set(), { storedProps, values, moving });
   };
   const [stored, planned] = await lockCurrentRelations(runner, ns, rids, plan);
   const currents = new Map([...stored].map(([rid, edge]) => [rid, relationOf(edge)]));
@@ -8653,6 +8892,29 @@ export async function returnedTargets(
 }
 
 /**
+ * List the facts that come back when a replaced version of a source is saved again.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string | null): the source that saves the text, or null for none.
+ * @param version (string | null): the recorded version of the text, or null without a source.
+ * @param facts (ParsedExtraction): the facts the text states.
+ * @return (Promise<Set<string>>): what returnedTargets lists, or nothing when the version is not a replaced one.
+ */
+export async function resavedTargets(
+  runner: Runner,
+  ns: string,
+  sourceId: string | null,
+  version: string | null,
+  facts: ParsedExtraction,
+): Promise<Set<string>> {
+  const row = version === null ? null : await runner.getNode(ns, L_SOURCE_VERSION, version);
+  if (sourceId === null || row === null || (row.replaced_by ?? null) === null) return new Set();
+  const prior = await sourceTargets(runner, ns, sourceId);
+  return returnedTargets(runner, ns, sourceId, prior, facts);
+}
+
+/**
  * Report whether a source with no stored evidence was never recorded, and states only entities and relations.
  *
  * Such a source has no version to replace and no fact that comes back, and nothing its insert reads after its first write depends on that write, so a store that can hold the writes commits them together.
@@ -8675,6 +8937,67 @@ export async function firstStatement(
   if (await runner.nodeExists(ns, L_SOURCE, ids.sourceNodeId(sourceId))) return false;
   runner.holdWrites?.();
   return true;
+}
+
+/**
+ * Tell whether a stored source version still waits for its facts.
+ *
+ * The mark counts only with the incomplete mark, which every insert of the text clears, so facts that an older version
+ * of SelfGraph wrote end the wait too.
+ *
+ * @param row (Props | null | undefined): the version row, or null when absent.
+ * @return (boolean): true for a version saved with facts "later" that nothing has written the facts of, or whose extraction failed.
+ */
+export function waits(row: Props | null | undefined): boolean {
+  return (row?.facts_state ?? null) !== null && Boolean(row?.incomplete);
+}
+
+/**
+ * Tell whether a part of the last extraction of a stored source version failed, so the next one finishes it.
+ *
+ * @param row (Props | null): the version row, or null when absent.
+ * @return (boolean): false for a complete version, and for one that only waits for its first extraction.
+ */
+export function failedInPart(row: Props | null): boolean {
+  if (row === null || !row.incomplete) return false;
+  return row.facts_state !== "waiting" || Boolean(loadsStored<{ partial?: boolean }>(row, "facts_json", {}).partial);
+}
+
+/**
+ * Take the waiting mark off source versions, leaving no key of it behind.
+ *
+ * A null removes a property from a store that merges what it is given, and leaving the key out removes it from one
+ * that replaces the whole node, so each version is written both ways.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param rows (Props[]): the version rows.
+ */
+export async function clearMarks(runner: Runner, ns: string, rows: Props[]): Promise<void> {
+  const keys = ["incomplete", "facts_state", "facts_since", "facts_json"];
+  const write = (marked: (row: Props) => Props) =>
+    runner.upsertNodes(
+      ns,
+      L_SOURCE_VERSION,
+      rows.map((row) => [row.id as string, marked(row)]),
+    );
+  await write((row) => ({ ...row, ...Object.fromEntries(keys.map((key) => [key, null])) }));
+  await write((row) => Object.fromEntries(Object.entries(row).filter(([key]) => !keys.includes(key))));
+}
+
+/**
+ * List the current source versions saved without their facts, whose facts still wait or failed, oldest save first.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @return (Props[]): the version rows, by save time and then id.
+ */
+export async function waitingVersions(runner: Runner, ns: string): Promise<Props[]> {
+  const any_of = { facts_state: ["waiting", "failed"] };
+  const listed = await scan(nodeListing(runner, ns, L_SOURCE_VERSION, { any_of }), BATCH);
+  const rows = listed.filter((row) => waits(row) && (row.replaced_by ?? null) === null);
+  const key = (row: Props) => [row.facts_since as string, row.id as string] as const;
+  return rows.sort((a, b) => comparePy(key(a)[0], key(b)[0]) || comparePy(key(a)[1], key(b)[1]));
 }
 
 /**
@@ -8961,6 +9284,40 @@ export async function bumpWriteGeneration(runner: Runner, ns: string): Promise<[
   const token = randomBytes(16).toString("hex");
   await runner.upsertNode(ns, L_WRITE_GENERATION, slot, { id: slot, token });
   return [slot, token];
+}
+
+/**
+ * Make a replaced version of a source current again, when its content is saved again without replace_source.
+ *
+ * The source's other versions stay as they are.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the source id.
+ * @param version (string): the replaced version that was saved again.
+ * @param at (Date): the insert's effective time, when the version counts again.
+ * @param known (Date): the timestamp of the write.
+ */
+export async function reviveVersion(
+  runner: Runner,
+  ns: string,
+  sourceId: string,
+  version: string,
+  at: Date,
+  known: Date,
+): Promise<void> {
+  const row = await runner.getNode(ns, L_SOURCE_VERSION, version);
+  if (row === null || (row.replaced_by ?? null) === null) return;
+  const history = loadsStored<Array<Record<string, string | null>>>(row, "replacements_json", [], "array");
+  const last = history.at(-1);
+  if (last) Object.assign(last, { until: toIso(known), valid_until: toIso(at) });
+  const mark = { ...row, replaced_at: null, replaced_by: null, replacements_json: dumps(history) };
+  const targets = await versionTargets(runner, ns, sourceId, version);
+  await dropWitnesses(runner, ns, targets);
+  const support = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", targets);
+  const live = await liveSources(runner, ns, support, new Map([[version, mark]]));
+  await writeSourceCounts(runner, ns, new Map(targets.map((target) => [target, live.get(target)?.size ?? 0])));
+  await runner.upsertNode(ns, L_SOURCE_VERSION, version, mark);
 }
 
 /**
@@ -9531,34 +9888,46 @@ async function dropMerges(
 }
 
 /**
- * Take the property values only an erased source stated off a set of properties.
+ * Take the property values only an erased source stated off one of the property sets a target held.
  *
- * A key still holding the value the source stated, which no other evidence states too, goes back to the newest value
+ * A key still holding a value the source stated, which no other evidence states too, goes back to the newest value
  * other evidence states for it, or is dropped when there is none or restore is off. A value written since by hand or
  * by another source stays.
  *
  * @param properties (JsonObject): the properties.
- * @param gone (JsonObject): the values the erased source stated, by key.
- * @param kept (ReadonlyMap<string, readonly unknown[]>): the values other evidence states, by key, oldest first.
+ * @param at (number): the place of the set among those the target held.
+ * @param gone (StatedUntil): the values the erased source stated.
+ * @param kept (StatedUntil): the values other evidence states.
  * @param restore (boolean): give a dropped key another source's value.
  * @return (JsonObject): the properties left.
  */
 function unstated(
   properties: JsonObject,
-  gone: JsonObject,
-  kept: ReadonlyMap<string, readonly unknown[]>,
+  at: number,
+  gone: StatedUntil,
+  kept: StatedUntil,
   restore: boolean,
 ): JsonObject {
   const out: JsonObject = { ...properties };
-  for (const [key, value] of Object.entries(gone)) {
-    if (!(key in out) || !deepEqual(out[key], value)) continue;
-    const others = kept.get(key) ?? [];
-    if (others.some((other) => deepEqual(other, value))) continue;
-    if (restore && others.length) out[key] = others.at(-1) as JsonObject[string];
+  for (const [key, { until }] of gone) {
+    if (!Object.hasOwn(out, key)) continue;
+    const index = jsonKey(out[key]);
+    const others = kept.get(key);
+    if ((until.get(index) ?? -1) < at || (others?.until.get(index) ?? -1) >= at) continue;
+    if (restore && others) out[key] = others.back;
     else delete out[key];
   }
   return out;
 }
+
+/**
+ * The aliases some evidence rows gave their target, folded to compare.
+ *
+ * @param rows (readonly Props[]): the evidence rows.
+ * @return (Set<string>): the folded aliases.
+ */
+const namedBy = (rows: readonly Props[]): Set<string> =>
+  new Set(rows.flatMap((row) => evidenceValues(row).aliases ?? []).map((alias) => casefold(cleanText(alias))));
 
 /**
  * Take the property values and aliases only an erased source stated off the entities and relations that stay,
@@ -9578,31 +9947,18 @@ async function unstate(
   others: readonly Props[],
   staying: ReadonlySet<string>,
 ): Promise<void> {
-  const gone = new Map<string, StatedValues>();
-  for (const row of [...erased].sort(evidenceOrder)) {
-    const target = row.target_id as string;
-    if (staying.has(target)) gone.set(target, addValues(gone.get(target) ?? {}, evidenceValues(row)));
-  }
-  const kept = new Map<string, Map<string, unknown[]>>();
-  const named = new Map<string, Set<string>>();
-  for (const row of [...others].sort(evidenceOrder)) {
-    const target = row.target_id as string;
-    const values = evidenceValues(row);
-    const byKey = kept.get(target) ?? new Map<string, unknown[]>();
-    kept.set(target, byKey);
-    for (const [key, value] of Object.entries(values.properties ?? {}))
-      byKey.set(key, [...(byKey.get(key) ?? []), value]);
-    const aliases = named.get(target) ?? new Set<string>();
-    named.set(target, aliases);
-    for (const alias of values.aliases ?? []) aliases.add(casefold(cleanText(alias)));
-  }
-  for (const [target, values] of gone) if (!Object.keys(values).length) gone.delete(target);
+  const gone = statementsOf(erased.filter((row) => staying.has(row.target_id as string)));
+  const kept = statementsOf(others);
   const rids = [...gone.keys()].filter((t) => lower(t.split(":", 1)[0]!) === "relation");
   const edges: EdgeWrite[] = [];
-  for (const [rid, versions] of await relationVersions(runner, ns, rids)) {
-    for (const edge of versions) {
-      const old = loadsStored<JsonObject>(edge.props, "properties_json", {}, "object");
-      const fresh = unstated(old, gone.get(rid)!.properties ?? {}, kept.get(rid) ?? new Map(), true);
+  for (const [rid, found] of await relationVersions(runner, ns, rids)) {
+    const versions = [...found].sort((a, b) => revisionOf(a) - revisionOf(b));
+    const sets = versions.map((edge) => loadsStored<JsonObject>(edge.props, "properties_json", {}, "object"));
+    const starts = versions.map((edge) => edge.props.created_at as string);
+    const [values, also] = [gone.get(rid)!, kept.get(rid) ?? []].map((said) => statedUntil(said, sets, starts));
+    for (const [i, edge] of versions.entries()) {
+      const old = sets[i]!;
+      const fresh = unstated(old, i, values, also, true);
       if (!deepEqual(fresh, old)) {
         edges.push([edge.type, edge.from_id, edge.to_id, { ...edge.props, properties_json: dumps(fresh) }]);
       }
@@ -9612,21 +9968,23 @@ async function unstate(
   const eids = [...gone.keys()].filter((t) => !rids.includes(t));
   const byType = new Map<string, NodeRow[]>();
   for (const [eid, node] of await nodesById(runner, ns, L_ENTITY, eids)) {
-    const said = gone.get(eid)!;
-    const also = kept.get(eid) ?? new Map<string, unknown[]>();
-    const restated = named.get(eid) ?? new Set<string>();
-    const dropped = new Set((said.aliases ?? []).map((a) => casefold(cleanText(a))).filter((a) => !restated.has(a)));
+    const [said, stay] = [gone.get(eid)!, kept.get(eid) ?? []];
+    const restated = namedBy(stay);
+    const dropped = new Set([...namedBy(said)].filter((a) => !restated.has(a)));
     const old = loadsStored<JsonObject>(node, "properties_json", {}, "object");
     const history = loadsStored<PropertyVersion[]>(node, "history_json", [], "array");
+    const sets = [...history.map((h) => h.properties), old];
+    const starts = ["", ...history.map((h) => h.until)];
+    const [values, also] = [statedUntil(said, sets, starts), statedUntil(stay, sets, starts)];
     const props: Props = {
       ...node,
       aliases: ((node.aliases as string[] | null) ?? []).filter((a) => !dropped.has(casefold(cleanText(a)))),
-      properties_json: dumps(unstated(old, said.properties ?? {}, also, true)),
+      properties_json: dumps(unstated(old, history.length, values, also, true)),
     };
     Object.assign(props, marksProps(node, trimMarks(aliasMarks(node), dropped), props.aliases as string[]));
     if (history.length) {
       props.history_json = dumps(
-        history.map((h) => ({ ...h, properties: unstated(h.properties, said.properties ?? {}, also, false) })),
+        history.map((h, i) => ({ ...h, properties: unstated(h.properties, i, values, also, false) })),
       );
     }
     if (deepEqual(props, node)) continue;
@@ -9636,6 +9994,36 @@ async function unstate(
   for (const [etype, group] of byType) {
     for (const batch of batches(group)) await runner.upsertNodes(ns, L_ENTITY, batch, { extra_label: etype });
   }
+}
+
+/**
+ * Take the values only an erased source stated off the relation versions that tombstones keep.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the erased source.
+ * @return (Promise<void>): nothing.
+ */
+async function unstateDeleted(runner: Runner, ns: string, sourceId: string): Promise<void> {
+  const changed: NodeRow[] = [];
+  for await (const page of scanNodes(runner, ns, L_TOMBSTONE)) {
+    for (const row of page) {
+      const stated = loadsStored<Props[]>(row, "stated_json", [], "array");
+      const others = stated.filter((r) => r.source_id !== sourceId);
+      if (others.length === stated.length) continue;
+      const held = loadsStored<Props[]>(row, "versions_json", [], "array");
+      const sets = held.map((v) => loads<JsonObject>(v.properties_json, {}));
+      const starts = held.map((v) => v.created_at as string);
+      const own = stated.filter((r) => r.source_id === sourceId);
+      const [gone, kept] = [statedUntil(own, sets, starts), statedUntil(others, sets, starts)];
+      const versions = held.map((v, i) => ({
+        ...v,
+        properties_json: dumps(unstated(sets[i]!, i, gone, kept, true)),
+      }));
+      changed.push([idOf(row), { ...row, versions_json: dumps(versions), stated_json: dumps(others) }]);
+    }
+  }
+  for (const batch of batches(changed)) await runner.upsertNodes(ns, L_TOMBSTONE, batch);
 }
 
 /**
@@ -9829,7 +10217,7 @@ async function unstateFacts(
 /**
  * Erase a stored source for good: retire it, delete the facts only it wrote and the merges that moved its
  * evidence, settle the max_count endpoints and what the LLM judge retired only after those deletes so a fact they
- * displaced comes back from its own start, take the values only it stated off the facts that stay, then delete its
+ * displaced comes back from its own start, take its own values off what stays and tombstones, then delete its
  * evidence, passages, versions, and node. A fact or entity also written without a source is kept, and so is an entity
  * that a kept fact still references, marked KEPT so the next source is not taken for a second writer. Who first wrote
  * a preference or decision that stays is recorded, as HAND or in the sourced_from of its other evidence, since erasing
@@ -9963,6 +10351,7 @@ export async function eraseSource(
     counts.warnings.push(...result.warnings);
   }
   await unstate(runner, ns, rows, others, new Set([...shared, ...held]));
+  await unstateDeleted(runner, ns, sourceId);
   await dropMerges(runner, ns, merges, new Set(evidence), shared);
   const doomed: Array<[string, string[]]> = [
     [L_EVIDENCE, evidence],

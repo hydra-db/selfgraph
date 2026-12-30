@@ -52,7 +52,7 @@ function others(data: Obj, known: readonly string[]): string[] {
  * @param names (string[]): what is lost, repeats allowed.
  * @param warnings (string[]): the running warnings, extended in place.
  */
-function addLost(where: string, names: string[], warnings: string[]): void {
+export function addLost(where: string, names: string[], warnings: string[]): void {
   if (names.length) warnings.push(`${where}: left out ${[...new Set(names)].join(", ")}`);
 }
 
@@ -80,7 +80,7 @@ function described(raw: Obj, where: string): string | null {
  * @param bases (Map<string, string[]>): what each concept extends.
  * @return (Set<string>): the names.
  */
-function lineage(name: string, bases: Map<string, string[]>): Set<string> {
+export function lineage(name: string, bases: Map<string, string[]>): Set<string> {
   const line = new Set([name]);
   for (const current of line) for (const base of bases.get(current) ?? []) line.add(base);
   return line;

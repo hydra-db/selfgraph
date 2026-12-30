@@ -869,7 +869,7 @@ relation type.
 
 #### `front_matter_ignored`
 
-Use a single entity type and a matching `type:name` ID in front matter.
+Use one type, a matching `type:name` ID and nonempty aliases and tags.
 
 #### `prompts_ignored`
 

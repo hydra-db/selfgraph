@@ -227,10 +227,10 @@ _SOURCE_EXTENSIONS = frozenset({".astro", ".clj", ".erl", ".groovy", ".hs", ".ip
 _LOGGED_WARNINGS = ("basic_extraction", "ner_extraction", "caseless_script", "extraction_partial_failure")
 _HOLD_LOGGED: ContextVar[bool] = ContextVar("selfgraph_hold_logged", default=False)
 _SCHEMA_HELP = """schema: print the active schema (--schema FILE, else the one stored in the namespace), or null
-schema import [--from neo4j|ossie] FILE: convert a Neo4j graph schema or an Apache Ossie ontology
+schema import [--from neo4j|ossie|ogs] FILE: convert a Neo4j graph schema, an Apache Ossie ontology, or an OGS document
 schema codegen FILE [--check FILE]: generate Python models from schema JSON, or check a generated file
 schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection
-schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology
+schema export [--to neo4j|ossie|ogs]: print the active schema as a Neo4j, Apache Ossie, or OGS document
 schema suggest [--extend] [--min-count N] [--format selfgraph|neo4j]: suggest a schema from the stored types"""
 _USAGE_CODES = frozenset(
     {
@@ -274,6 +274,12 @@ _TEXT_EXAMPLES = """examples:
 _FACTS_EXAMPLES = """examples:
   selfgraph upsert facts graph.json --source-id crm
   echo '{"entities": [{"name": "Ada", "type": "Person"}]}' | selfgraph upsert facts -"""
+_SYNC_EXAMPLES = """examples:
+  selfgraph sync notes --remove-missing
+  selfgraph sync notes --extraction off
+
+--extraction off, or SELFGRAPH_EXTRACTION=off, stores the text and extracts
+nothing"""
 _RETRIEVE_EXAMPLES = """examples:
   selfgraph retrieve who works at Acme
   selfgraph retrieve --entity person:ada --depth 2 --context-only
@@ -330,7 +336,7 @@ _EVIDENCE_HELP = (
 
 
 class _Text(str):
-    pass
+    sources: str = ""
 
 
 _FAILED_COMMAND: list[str | None] = [None]
@@ -716,7 +722,12 @@ async def _retrieve(graph, args):
     )
     if result.reason is not None:
         _note(args, f"retrieve found no context: {result.reason} ({_location(graph, args)})")
-    return _Text(result.context) if args.context_only else result
+    if not args.context_only:
+        return result
+    text = _Text(result.context)
+    passages = (r for r in result.context_records if r.kind == "passage")
+    text.sources = "\n".join(f"  #{r.n or i} {r.source_id!r}" for i, r in enumerate(passages, 1) if r.source_id)
+    return text
 
 
 async def _query(graph, args):
@@ -1094,8 +1105,9 @@ async def _schema_from_tables(graph, args):
 
 async def _schema_import(graph, args):
     data = read_json(args.path, "path")
-    if args.source == "ossie":
-        schema, warnings = Schema.from_ossie(cast(dict[str, Any], data))
+    if args.source != "neo4j":
+        read = Schema.from_ossie if args.source == "ossie" else Schema.from_ogs
+        schema, warnings = read(cast(dict[str, Any], data))
         for warning in warnings:
             logging.getLogger("selfgraph").warning("schema import: %s", warning)
         return schema
@@ -1111,6 +1123,8 @@ async def _schema_export(graph, args):
         await graph.initialize()
     if graph.schema is None:
         raise ValidationError(f"no schema to export; {_NO_SCHEMA}", code="schema_required")
+    if args.target == "ogs":
+        return graph.schema.to_ogs()
     return graph.schema.to_ossie() if args.target == "ossie" else graph.schema.to_neo4j_ontology()
 
 
@@ -2292,7 +2306,7 @@ def build_parser() -> argparse.ArgumentParser:
     enable.set_defaults(func=None)
     sc = sub.add_parser(
         "schema",
-        help="print the active schema, or import or export a Neo4j or Ossie one",
+        help="print the active schema, or import or export a Neo4j, Ossie, or OGS one",
         description=_SCHEMA_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -2306,16 +2320,26 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("path", help="the table metadata JSON file, or '-' for stdin")
     st.set_defaults(func=_schema_from_tables)
     si = sca.add_parser(
-        "import", help="convert a Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin, and print it"
+        "import", help="convert a Neo4j graph schema, Ossie ontology, or OGS JSON file, or '-' for stdin, and print it"
     )
-    si.add_argument("path", help="the Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin")
+    si.add_argument("path", help="the Neo4j graph schema, Ossie ontology, or OGS JSON file, or '-' for stdin")
     si.add_argument(
-        "--from", dest="source", choices=["neo4j", "ossie"], default="neo4j", help="the source format (default neo4j)"
+        "--from",
+        dest="source",
+        choices=["neo4j", "ossie", "ogs"],
+        default="neo4j",
+        help="the source format (default neo4j)",
     )
     si.set_defaults(func=_schema_import)
-    se = sca.add_parser("export", help="print the active schema (--schema) as a Neo4j graph schema or Ossie ontology")
+    se = sca.add_parser(
+        "export", help="print the active schema (--schema) as a Neo4j graph schema, Ossie ontology, or OGS document"
+    )
     se.add_argument(
-        "--to", dest="target", choices=["neo4j", "ossie"], default="neo4j", help="the target format (default neo4j)"
+        "--to",
+        dest="target",
+        choices=["neo4j", "ossie", "ogs"],
+        default="neo4j",
+        help="the target format (default neo4j)",
     )
     se.set_defaults(func=_schema_export)
     ss = sca.add_parser("suggest", help="suggest a schema from the types, properties, and endpoints stored")
@@ -2500,7 +2524,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="prompt",
         help="how the context text is laid out (default prompt)",
     )
-    rt.add_argument("--context-only", action="store_true", help="print only the context text, not the JSON result")
+    rt.add_argument("--context-only", action="store_true", help="print context to stdout and passage sources to stderr")
     rt.add_argument("--numbered", action="store_true", help="number each context record and list them in evidence")
     rt.add_argument(
         "--number-passages-only", action="store_true", help="with --numbered, number only the source passages"
@@ -2830,6 +2854,8 @@ def build_parser() -> argparse.ArgumentParser:
         "sync",
         help="sync a folder of text files into the graph, extracting only the files that changed; exits 1 when a "
         "source failed",
+        epilog=_SYNC_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sy.add_argument("directory", help="the folder to sync")
     sy.add_argument(
@@ -3387,6 +3413,8 @@ async def dispatch(graph, args: argparse.Namespace) -> int:
     text = _shown(result, args, time.monotonic() - started)
     if text:
         print(text, flush=True)
+    if isinstance(result, _Text) and result.sources:
+        _note(args, f"Sources:\n{result.sources}")
     passed = getattr(args, "passed", None)
     return 1 if passed is not None and not passed(result) else 0
 

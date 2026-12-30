@@ -515,7 +515,7 @@ WARNING_HINTS: dict[str, str] = {
     "dropped_reserved_relation": (
         "A relation or decision step used a reserved type, so it was dropped. Use another relation type."
     ),
-    "front_matter_ignored": "Use a single entity type and a matching `type:name` ID in front matter.",
+    "front_matter_ignored": "Use one type, a matching `type:name` ID and nonempty aliases and tags.",
     "prompts_ignored": (
         "`instructions` and `prompts` were ignored, because extraction ran without an LLM. Configure an LLM "
         "for them to apply."

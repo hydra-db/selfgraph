@@ -106,12 +106,20 @@ function expectSharedResults(ops: unknown, store: string): void {
     "entity",
     "relation",
   ]);
-  const wiki = (ops as { wiki_links: { entities: unknown[]; relations: { from_entity: string }[] } }).wiki_links;
+  type Link = { from_entity: string; to_entity: string };
+  const wiki = (ops as { wiki_links: { entities: unknown[]; relations: Link[] } }).wiki_links;
   expect(wiki.entities).toContainEqual(expect.objectContaining({ id: "company:acme", type: "Company" }));
-  expect(ops).toMatchObject({ ignored_fields: ["Checkout.md", "Guide.md", "Lists.md", "Quoted.md"] });
+  expect(wiki.entities).toContainEqual(expect.objectContaining({ id: "note:kept", aliases: ["Store #1"] }));
+  const bad = ["A.md", "Checkout.md", "Guide.md", "Lists.md", "Quoted.md", "Shop.md", "Shop.md", "decisions/Draft.md"];
+  expect(ops).toMatchObject({ ignored_fields: bad, reserved_label: true });
   const sources = wiki.relations.map((r) => r.from_entity);
-  expect(sources).toEqual(expect.arrayContaining(["service:checkout", "note:guide", "service:lists", "note:quoted"]));
-  const quoted = wiki.relations.filter((r) => r.from_entity === "note:quoted");
+  expect(sources).toEqual(expect.arrayContaining(["service:checkout", "note:guide", "service:lists", "note:foo"]));
+  const links = (id: string) => wiki.relations.filter((r) => r.from_entity === id);
+  const targets = links("note:kept").map((r) => r.to_entity);
+  expect(targets.sort()).toEqual(["note:ana", "service:draft", "tag:dev", "tag:ops"]);
+  expect(links("service:draft")).toMatchObject([{ type: "LINKS_TO", to_entity: "note:alice" }]);
+  expect(links("company:data")).toMatchObject([{ type: "USES", to_entity: "note:b" }]);
+  const quoted = links("note:quoted");
   expect(quoted).toMatchObject([{ type: "LINKS_TO", to_entity: "note:real", evidence: [{ quote: "See [[Real]]." }] }]);
   const plural = (ops as { retrieval_plural_seeds: Record<string, { seeds: string[]; verdict: string }> })
     .retrieval_plural_seeds;

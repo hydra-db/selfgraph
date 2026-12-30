@@ -11,6 +11,7 @@ import { ALNUM_CLASS, lower, upper, WORD_CLASS } from "../internal/unicode.js";
 import * as m from "../models.js";
 import * as ops from "../ops.js";
 import { canonicalEntityRef, canonicalEntityType, type ParsedSchema } from "../schema.js";
+import { hasControl, requireStr } from "../validate.js";
 
 const BREAK =
   /^ {0,3}(?:([-_*])(?: *\1){2,} *|(?:<!--|%%|<\/?(?:address|article|aside|base|basefont|blockquote|body|dd|caption|center|col|colgroup|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?=[ />]|$)).*)$/is;
@@ -23,62 +24,58 @@ const LEAD = new RegExp(`^[${PY_WS_CLASS}]+`, "u");
 const TRAIL = new RegExp(`(?<![${PY_WS_CLASS}])[${PY_WS_CLASS}]+$`, "u");
 const BOUNDARY = new RegExp(`(?<=[.!?])(?<!(?<![${WORD_CLASS}])(?:Dr|Mr|Ms|Mrs|Prof)\\.)[${PY_WS_CLASS}]+`, "giu");
 const TYPED = new RegExp(`^[${PY_WS_CLASS}]*([${ALNUM_CLASS}][${WORD_CLASS}${MARK_CLASS}]*)[${PY_WS_CLASS}]+$`, "u");
-const VALUE = /"(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^,'"\s][^,]*/g;
+const QUOTED = /"(?:\\.|[^"\\\n])*"|'(?:''|[^'\n])*'/;
+const COMMENT = new RegExp(`(?<![${WORD_CLASS}])(?:${QUOTED.source})|(?<!\\S)#[^\\n]*`, "gu");
+const VALUE = new RegExp(`${QUOTED.source}|[^,'"\\s][^,]*`, "g");
+const FIELD = /^(\w+):([^\n]*(?:\n(?:(?:[ \t\]]|-(?=[ \t]|$))[^\n]*)?)*)/gm;
+const EXPORT =
+  /^---\nid: ("[^\n]+")\ntype: "([^\n]+)"\n(?:aliases: \[[^\n]*\]\n)?---\n# ([^\n]+)\n(?:\n## (?:Properties|Links|Decisions)\n(?:- [^\n]*\n)+)*$/;
 
-/** Unquote a scalar. @param value (string): front matter. @return (string): text. */
-function scalar(value: string): string {
-  if (value.startsWith('"')) return loads(value, value);
-  return value.startsWith("'") && value.endsWith("'") ? value.slice(1, -1).replaceAll("''", "'") : value;
+/** Read scalars in a field. @param raw (string): value. @param key (string): field. @return (string[]): items. */
+function values(raw: string, key: string): string[] {
+  const value = pyStrip(raw);
+  if (key === "type" || key === "id") return /^-(?:\s|$)/.test(value) ? [""] : [value];
+  if (value.startsWith("[")) return value.endsWith("]") ? (value.slice(1, -1).match(VALUE) ?? []) : [""];
+  return value.split(/^[ \t]*-(?=[ \t]|$)/m).filter((v, i) => i > 0 || v);
 }
 
-/** Read note metadata. @param rows (string[]): front matter. @param schema (ParsedSchema | null): names. @param source (string): path. @return (object): fields and warnings. */
-function fields(rows: string[], schema: ParsedSchema | null, source: string) {
-  const data: Record<string, string[]> = Object.create(null);
-  let key = "";
-  for (const row of rows) {
-    const item = pyStrip(row);
-    if (!item || item.startsWith("#")) continue;
-    if (item.startsWith("- ") && ["aliases", "tags"].includes(key)) {
-      data[key]!.push(scalar(pyStrip(item.slice(2))));
-      continue;
-    }
-    if (LEAD.test(row)) continue;
-    key = row.split(":", 1)[0]!;
-    const value = pyStrip(row.slice(key.length + 1));
-    if (["aliases", "tags"].includes(key) && value.startsWith("[")) {
-      if (!value.endsWith("]")) throw new ValidationError(`unclosed ${key} list in front matter`, { field: "links" });
-      const items = (value.slice(1, -1).match(VALUE) ?? []).map((v) => pyStrip(v));
-      data[key] = items.filter(Boolean).map(scalar);
-    } else if (["type", "id", "aliases", "tags"].includes(key)) {
-      data[key] = value ? [scalar(value)] : [];
-    }
-  }
+/** Read note metadata. @param front (string): front matter. @param schema (ParsedSchema | null): names. @param source (string): path. @return (object): fields and warnings. */
+function fields(front: string, schema: ParsedSchema | null, source: string) {
+  const clean = front.replace(COMMENT, (token) => (token.startsWith("#") ? "" : token));
+  const data = new Map(Array.from(clean.matchAll(FIELD), ([, key, value]) => [key, value]));
   const warnings: m.InsertWarning[] = [];
+  const [aliases, tags]: [string[], string[]] = [[], []];
   let type = canonicalEntityType("Note", schema),
     given = "";
-  ["type", "id"].forEach((key) => {
-    if (!data[key]) return;
-    const value = data[key][0] ?? "";
-    try {
-      if (key === "type") {
-        const candidate = canonicalEntityType(value, schema);
-        ops.validateEntityIdentity(entityId(candidate, "note"), candidate, "note");
-        type = candidate;
-      } else {
-        const id = canonicalEntityId(canonicalEntityRef(value, type, schema));
-        if (!id.startsWith("decision:")) {
+  for (const key of ["type", "id", "aliases", "tags"].filter((k) => data.has(k))) {
+    for (const raw of values(data.get(key)!, key)) {
+      let value = pyStrip(raw);
+      if (value.startsWith('"')) value = loads(value, "");
+      else if (value.startsWith("'") && value.endsWith("'")) value = value.slice(1, -1).replaceAll("''", "'");
+      try {
+        if (key === "type") {
+          const candidate = canonicalEntityType(value, schema);
+          ops.validateEntityIdentity(entityId(candidate, "note"), candidate, "note");
+          type = candidate;
+        } else if (key === "id") {
+          const id = canonicalEntityId(canonicalEntityRef(value, type, schema));
           ops.placeholderIdentity(id);
           ops.requireIdMatchesType(id, type);
+          given = id;
+        } else if (key === "tags") {
+          ops.validateEntityIdentity(entityId("Tag", value), "Tag", value);
+          tags.push(value);
+        } else {
+          requireStr("entity alias", value);
+          aliases.push(value);
         }
-        given = id;
+      } catch (err) {
+        if (!(err instanceof ValidationError)) throw err;
+        warnings.push({ ...m.insertWarning("front_matter_ignored", `ignored front matter ${key}`), source_id: source });
       }
-    } catch (err) {
-      if (!(err instanceof ValidationError)) throw err;
-      delete data[key];
-      warnings.push({ ...m.insertWarning("front_matter_ignored", `ignored front matter ${key}`), source_id: source });
     }
-  });
-  return { data, type, given, warnings };
+  }
+  return { aliases, tags, type, given, warnings };
 }
 
 /** Mask comments and code, keeping the width and bullet of serialized list items. @param row (string): line. @param end (string): open comment. @param section (string): export section. @return (tuple): line and open comment. */
@@ -173,7 +170,6 @@ function* quotes(body: [number, string][], exported: boolean): Generator<[number
   for (const [offset, block] of body) {
     if (exported && HEADING.test(block)) section = block;
     if (!block.includes("[[")) continue;
-    if (section === "## Decisions" && /^- \[\[decisions\/[^\]]+\]\]$/.test(block.replace(TRAIL, ""))) continue;
     const row = block.replace(LEAD, "");
     let start = offset + cpLen(block) - cpLen(row),
       cursor = 0;
@@ -216,6 +212,7 @@ export interface Note extends Pick<m.ParsedExtraction["entities"][number], "name
   tags: string[];
   refs: Reference[];
   warnings: m.InsertWarning[];
+  exported?: boolean;
 }
 
 /** Join facts. @param note (Note): parsed note. @param source (string): ID. @param prose (m.ParsedExtraction): facts. @return (m.ParsedExtraction): both. */
@@ -245,38 +242,31 @@ export function noteFacts(note: Note, source: string, prose?: m.ParsedExtraction
 /** Read a note. @param text (string): Markdown. @param stem (string): filename. @param schema (ParsedSchema | null): names. @param source (string): path. @return (tuple): note and derived flag. */
 function parseNote(text: string, stem: string, schema: ParsedSchema | null, source: string): [Note, boolean] {
   const rows = text.split("\n");
-  const end = rows[0] === "---" ? rows.findIndex((r, i) => i > 0 && (r === "---" || r === "...")) : 0;
-  const { data, type, given, warnings } = fields(rows.slice(1, Math.max(0, end)), schema, source);
-  const exported = !!(given && data.type);
-  let first = end > 0 ? end + 1 : 0;
-  while (first < rows.length && !pyStrip(rows[first]!)) first++;
+  const end = rows[0] === "---" ? rows.findIndex((r, i) => i > 0 && /^(?:---|\.\.\.)\s*$/.test(r)) : 0;
+  const front = rows.slice(1, Math.max(0, end)).join("\n");
+  const decision = /^---\nid: ("decision:[^\n]+")\nstatus: "[^\n]+"\n---\n# [^\n]+/.exec(text);
+  const history = decision && loads(decision[1], "");
+  if (history && source.split("/").at(-2) === "decisions")
+    return [{ id: history, name: stem, type: "Note", aliases: [], tags: [], refs: [], warnings: [] }, false];
+  const { aliases, tags, type, given, warnings } = fields(front, schema, source);
   let title = "";
-  if (exported && rows[first]?.startsWith("# ")) {
-    const raw = rows[first]!.slice(2);
-    const options = [raw, `${raw} (${data.type![0]})`, data.id![0]!];
-    const stems = options.map((option) => normalizeText(exportStem(option)));
+  const match = EXPORT.exec(text);
+  if (match) {
+    const options = [match[3]!, `${match[3]} (${match[2]})`, loads(match[1], "")];
+    const stems = options.map((s) => (hasControl(s) ? "" : normalizeText(exportStem(s))));
     const filename = normalizeText(stem);
-    if (stems.includes(filename) || filename.replace(/ (?:[2-9]|[1-9][0-9]+)$/, "") === stems[2]) {
-      title = raw;
-      first++;
-    }
+    if (stems.includes(filename) || filename.replace(/ (?:[2-9]|[1-9][0-9]+)$/, "") === stems[2]) title = match[3]!;
   }
-  const body = blocks(rows, first, exported);
-  if (!title) title = body.map(([, r]) => HEADING.exec(r)).find((m) => m?.[1] === "#" && m[2])?.[2] ?? "";
-  const name = pyStrip(exported ? title : withoutClosing(title)) || stem;
-  const { aliases = [], tags = [] } = data;
-  if ((data.type?.[0] ?? "Note") === "Note" && given.startsWith("decision:"))
-    return [{ id: given, name, type: "Note", aliases, tags, refs: [], warnings }, false];
+  const body = blocks(rows, title ? end + 2 : end > 0 ? end + 1 : 0, !!title);
+  const heading = body.map(([, r]) => HEADING.exec(r)).find((m) => m?.[1] === "#" && m[2])?.[2] ?? "";
+  const name = pyStrip(title || withoutClosing(heading)) || stem;
   const id = given || entityId(type, name);
-  m.parseOrThrow(m.EntityInput, { id, type, name, aliases }, "entity");
-  ops.requireIdMatchesType(id, type);
-  for (const tag of tags) ops.validateEntityIdentity(entityId("Tag", tag), "Tag", tag);
-  const refs = references(body, exported);
-  if (exported || text.includes("<!--") || text.includes("%%")) {
+  const refs = references(body, !!title);
+  if (title || text.includes("<!--") || text.includes("%%")) {
     const chars = Array.from(text);
     for (const ref of refs) ref[2] = chars.slice(ref[3], ref[3] + cpLen(ref[2])).join("");
   }
-  return [{ id, name, type, aliases, tags, refs, warnings }, !given];
+  return [{ id, name, type, aliases, tags, refs, warnings, exported: !!title }, !given];
 }
 
 /** Resolve paths before file names, headings and aliases. @param sources (Map): Markdown by path. @param folder (string | null): root. @param schema (ParsedSchema | null): names. @return (Map): notes by source. */
@@ -343,19 +333,23 @@ export function notes(sources: Map<string, string>, folder: string | null, schem
   const targets = new Map<Reference, [string, string]>();
   for (const [source, note] of result) for (const ref of note.refs) targets.set(ref, resolve(ref[1], source));
   result.forEach((note, source) => {
-    if (note.type === "Note" && note.id.startsWith("decision:")) return;
     try {
-      ops.validateEntityIdentity(note.id, note.type, note.name);
+      if (!note.id.startsWith("decision:")) ops.validateEntityIdentity(note.id, note.type, note.name);
       note.refs = note.refs.flatMap((ref): Reference[] => {
         const [kind, , quote, start] = ref;
         let [id, key] = targets.get(ref)!;
         if (key) {
+          if (note.exported && quote.startsWith("- [[decisions/")) return [];
           if (missing.get(id)!.size > 1 || claimed.has(id)) id += `/${contentHash(utf8(key))}`;
           while (claimed.has(id)) id += "/wiki";
           ops.placeholderIdentity(id);
         }
         if (id.startsWith("decision:")) return [];
-        ops.rejectReservedRelType(normalizeRelType(kind), kind);
+        if (!ops.isRelationType(normalizeRelType(kind))) {
+          const warning = m.insertWarning("dropped_reserved_relation", "reserved relation type replaced with LINKS_TO");
+          note.warnings.push({ ...warning, source_id: source });
+          return [["LINKS_TO", id, quote, start]];
+        }
         return [[kind, id, quote, start]];
       });
     } catch (err) {

@@ -135,6 +135,7 @@ import {
   type Tombstone,
 } from "./models.js";
 import { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
+import { fromOgs, toOgs } from "./ogs.js";
 import { DECISION_CLEARABLE, missingEntity, PREFERENCE_CLEARABLE, requireChanges, VALID_MODES } from "./ops.js";
 import {
   COLORS,
@@ -296,6 +297,13 @@ const FACTS_EXAMPLES = `
 examples:
   ${selfgraphCommand()} upsert facts graph.json --source-id crm
   echo '{"entities": [{"name": "Ada", "type": "Person"}]}' | ${selfgraphCommand()} upsert facts -`;
+const SYNC_EXAMPLES = `
+examples:
+  ${selfgraphCommand()} sync notes --remove-missing
+  ${selfgraphCommand()} sync notes --extraction off
+
+--extraction off, or SELFGRAPH_EXTRACTION=off, stores the text and extracts
+nothing`;
 const RETRIEVE_EXAMPLES = `
 examples:
   ${selfgraphCommand()} retrieve who works at Acme
@@ -427,7 +435,10 @@ type GlobalOptions = {
 const collect = (value: string, prev: string[] = []): string[] => [...prev, value];
 
 class Text {
-  constructor(readonly text: string) {}
+  constructor(
+    readonly text: string,
+    readonly sources = "",
+  ) {}
 }
 
 /**
@@ -1119,9 +1130,13 @@ function inText(cmd: { optsWithGlobals(): GlobalOptions }): boolean {
 }
 
 /** Print a command's result: its JSON, or in text mode its summary, falling back to JSON when it has none. */
-function printResult(cmd: { optsWithGlobals(): GlobalOptions }, result: unknown, started: number): Promise<void> {
+async function printResult(cmd: { optsWithGlobals(): GlobalOptions }, result: unknown, started: number): Promise<void> {
   const o = cmd.optsWithGlobals();
-  if (result instanceof Text) return writeOut(`${result.text}\n`);
+  if (result instanceof Text) {
+    await writeOut(`${result.text}\n`);
+    if (result.sources) note(cmd, `Sources:\n${result.sources}`);
+    return;
+  }
   if (!inText(cmd)) return writeOut(`${dumps(result)}\n`);
   const verbose = Number(o.verbose ?? 0);
   const quiet = o.quiet === true;
@@ -3198,13 +3213,13 @@ export function buildParser(): Command<[], GlobalOptions> {
     });
   const schema = program
     .command("schema")
-    .summary("print the active schema, or import or export a Neo4j or Ossie one")
+    .summary("print the active schema, or import or export a Neo4j, Ossie, or OGS one")
     .description(
       "schema: print the active schema (--schema FILE, else the one stored in the namespace), or null\n" +
-        "schema import [--from neo4j|ossie] FILE: convert a Neo4j graph schema or an Apache Ossie ontology\n" +
+        "schema import [--from neo4j|ossie|ogs] FILE: convert a Neo4j graph schema, an Apache Ossie ontology, or an OGS document\n" +
         "schema codegen FILE [--check FILE]: generate TypeScript models from schema JSON, or check a generated file\n" +
         "schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection\n" +
-        "schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology\n" +
+        "schema export [--to neo4j|ossie|ogs]: print the active schema as a Neo4j, Apache Ossie, or OGS document\n" +
         "schema suggest [--extend] [--min-count N] [--format selfgraph|neo4j]: suggest a schema from the stored types",
     )
     .action((_o, cmd) =>
@@ -3237,19 +3252,19 @@ export function buildParser(): Command<[], GlobalOptions> {
     });
   schema
     .command("import")
-    .description("convert a Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin, and print it")
-    .argument("<path>", "the Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin")
+    .description("convert a Neo4j graph schema, Ossie ontology, or OGS JSON file, or '-' for stdin, and print it")
+    .argument("<path>", "the Neo4j graph schema, Ossie ontology, or OGS JSON file, or '-' for stdin")
     .addOption(
       new Option("--from <format>", "the source format")
-        .choices(["neo4j", "ossie"])
-        .argParser(choiceArg("--from", ["neo4j", "ossie"]))
+        .choices(["neo4j", "ossie", "ogs"])
+        .argParser(choiceArg("--from", ["neo4j", "ossie", "ogs"]))
         .default("neo4j"),
     )
     .action((path, o, cmd) =>
       emit(cmd, async () => {
         const data = readJson(path);
-        if (o.from === "ossie") {
-          const { schema: converted, warnings } = fromOssie(data);
+        if (o.from !== "neo4j") {
+          const { schema: converted, warnings } = o.from === "ossie" ? fromOssie(data) : fromOgs(data);
           for (const warning of warnings) log(`schema import: ${warning}`);
           return converted;
         }
@@ -3267,11 +3282,11 @@ export function buildParser(): Command<[], GlobalOptions> {
     );
   schema
     .command("export")
-    .description("print the active schema (--schema) as a Neo4j graph schema or Ossie ontology")
+    .description("print the active schema (--schema) as a Neo4j graph schema, Ossie ontology, or OGS document")
     .addOption(
       new Option("--to <format>", "the target format")
-        .choices(["neo4j", "ossie"])
-        .argParser(choiceArg("--to", ["neo4j", "ossie"]))
+        .choices(["neo4j", "ossie", "ogs"])
+        .argParser(choiceArg("--to", ["neo4j", "ossie", "ogs"]))
         .default("neo4j"),
     )
     .action((o, cmd) =>
@@ -3279,6 +3294,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         if (g.schema === null) await g.initialize();
         if (g.schema === null)
           throw new ValidationError(`no schema to export; ${NO_SCHEMA}`, { code: "schema_required" });
+        if (o.to === "ogs") return toOgs(g.schema);
         return o.to === "ossie" ? toOssie(g.schema) : toNeo4jOntology(g.schema);
       }),
     );
@@ -3646,7 +3662,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         .argParser(choiceArg("--context-format", CONTEXT_FORMATS))
         .default("prompt"),
     )
-    .option("--context-only", "print only the context text, not the JSON result")
+    .option("--context-only", "print context to stdout and passage sources to stderr")
     .option("--numbered", "number each context record and list them in evidence")
     .option("--number-passages-only", "with --numbered, number only the source passages")
     .option("--explain", EXPLAIN)
@@ -3679,7 +3695,11 @@ export function buildParser(): Command<[], GlobalOptions> {
           source_ids: listOrNull(o.sourceId),
         });
         if (result.reason != null) note(cmd, `retrieve found no context: ${result.reason} (${location(cmd, g)})`);
-        return o.contextOnly ? new Text(result.context) : result;
+        if (!o.contextOnly) return result;
+        const sources = result.context_records
+          .filter((r) => r.kind === "passage")
+          .flatMap((r, i) => (r.source_id ? [`  #${r.n ?? i + 1} ${pyRepr(r.source_id)}`] : []));
+        return new Text(result.context, sources.join("\n"));
       }),
     );
   program
@@ -3977,6 +3997,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .addOption(callResolver())
     .addOption(contradictionOption())
+    .addHelpText("after", SYNC_EXAMPLES)
     .action((directory, o, cmd) => syncCommand(cmd, directory, o));
 
   const codeGroup = program.command("code").description("index source code into the graph, or follow its calls");

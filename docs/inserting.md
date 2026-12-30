@@ -373,11 +373,11 @@ MCP [`sync_folder`](mcp.md#syncing-a-folder) tool.
 ### Wiki links
 
 - **Sync a folder** with `selfgraph sync notes --links`, Python `await graph.insert.sync(files, links=True)` or TypeScript `await graph.insert.sync(files, { links: true })`. For one note, pass `links` and a filename as `source_id` to `insert.text`, or run `upsert text --links --source-id A.md`. Omit explicit `facts`.
-- **Notes** take their name from the first `#` heading or the filename. Front matter accepts `type` (default `Note`), a matching `id` and inline or block lists of `aliases` and `tags`. A stored type alias such as `Org` for `Company` accepts `id: company:acme`. Sync ignores an unusable `id` or `type` and warns with `front_matter_ignored`. If the ID prefix disagrees with the resolved type, sync keeps the type and ignores the ID. Sync derives a missing ID from the name and defaults a missing type to `Note`. Each tag adds a `TAGGED` relation to a `Tag`.
-- **Links** in `Uses [[DB#Setup|the database]].` create `LINKS_TO` with the sentence as evidence. `- USES [[DB]]` sets the type and cites the whole item. Labels need an uppercase letter except for uncased types in exported `## Links` rows. A configured LLM or custom extractor also reads the prose. Plain `.txt` files keep their usual extractor.
+- **Notes** take their name from the first `#` heading or the filename. Front matter accepts `type` (default `Note`), a matching `id` and inline or block lists of `aliases` and `tags`. A stored type alias such as `Org` for `Company` accepts `id: company:acme`. Sync skips unusable values or unclosed lists with a `front_matter_ignored` warning. Quote values containing a space followed by `#` to keep it as text. If the ID prefix disagrees with the resolved type, sync keeps the type and ignores the ID. Sync derives a missing ID from the name and defaults a missing type to `Note`. Each tag adds a `TAGGED` relation to a `Tag`.
+- **Links** in `Uses [[DB#Setup|the database]].` create `LINKS_TO` with the sentence as evidence. `- USES [[DB]]` sets the type and cites the whole item. Labels need an uppercase letter except for uncased types in exported `## Links` rows. Reserved labels such as `FROM` warn and fall back to `LINKS_TO`. A configured LLM or custom extractor also reads the prose. Plain `.txt` files keep their usual extractor.
 - **Code and comments** are skipped, including inline code, fences, indented code, HTML comments and `%%` comments. Outside code, deeply indented bullets can start list items. Indent standalone comments to keep them in a list. After prose, deeply indented fences end at their closer or a shallower indent. After a blank line, non-list text indented four or more spaces stays code until the indent drops below four, even across fence markers. An unclosed fence hides links to the end of its list item, block quote or note.
 - **Targets** starting with `./` or `../` are relative. Other links match vault paths, filenames, then titles and aliases. Missing targets become placeholders with a path suffix if IDs collide. Ignore rules exclude notes from lookup. Unreadable or glob-excluded notes, ambiguous links and conflicting generated IDs stop sync before writes. Sync again to resolve new targets and update or retire links. Use `--remove-missing` for deleted files. After `analyze` syncs `docs` without links, run `sync docs --links` to restore them.
-- **Obsidian exports** with an ID and type keep a first heading matching the exported filename as a literal title. Property JSON and JSON after links stay data. Preferences become `LINKS_TO`. Decisions stay searchable, but sync skips their history and links.
+- **Obsidian exports** keep the literal title when the quoted header, filename and sections match the export format. Handwritten notes in the same format are treated as exports. Property JSON and JSON after links stay data. Preferences become `LINKS_TO`. Decision files exported under `decisions/` stay searchable, but sync skips their history and links to them.
 
 ### With an LLM
 
@@ -700,6 +700,8 @@ call. The call wins.
 nothing. `search` and `retrieve` still find and quote the passages. Use it to
 load many documents fast when you only need to find and quote text: without an
 LLM, the regex pass is most of the work of an insert and of the stored data.
+For the CLI and the MCP server, pass `--extraction off` or set
+`SELFGRAPH_EXTRACTION=off`.
 
 ```python
 graph = SelfGraph(store=store, extraction="off")
@@ -1039,6 +1041,53 @@ same text is unchanged and makes no LLM calls. Facts extracted with other
 settings, such as call `instructions`, or with a failed chunk, are stored with
 no fingerprint, and the next `insert.text` or `sync` of the text extracts it
 again.
+
+### Saving a text before its facts
+
+`insert.text` returns when the facts are written, and most of its time goes into
+them. With `facts="later"` it saves the text and its passages and returns, so
+`search` and `retrieve` find the text at once:
+
+```python
+for source_id, text in docs.items():
+    await graph.insert.text(text, source_id=source_id, facts="later")
+
+for source in await graph.insert.waiting():
+    print(source.source_id, source.state, source.since, source.error)
+```
+
+```typescript
+for (const [source_id, text] of docs) {
+  await graph.insert.text(text, { source_id, facts: "later" });
+}
+for (const source of await graph.insert.waiting()) {
+  console.log(source.source_id, source.state, source.since, source.error);
+}
+```
+
+- `insert.waiting` lists the sources that have no facts yet, in the order they
+  were saved. The list is stored with the texts, so a process that stops loses
+  nothing.
+- Inserting or syncing the same text again extracts it as usual and ends the
+  wait.
+- With `replace_source`, the facts of the old text are retired at once, together
+  with the text. The source has no facts until the new ones are written, but
+  the graph never states what the text no longer says.
+- Saving a text that already has its facts, or already waits, writes nothing
+  unless `force` is set or `metadata` or `event_time` differ. Facts given with the
+  text count, but a text inserted with empty `facts` or `extraction="off"` waits,
+  and so does a source that has only facts from `insert.facts`.
+- Saving a text again after `sources.retire`, or after another text replaced it,
+  makes it current again, and it waits for its facts.
+- The settings of the graph that extracts the text later apply, so the graph
+  that saves needs no LLM. `instructions`, `prompts`, `schema`, `schema_mode`,
+  `resolver`, `contradiction`, `extraction`, and `restate` cannot be combined
+  with `facts="later"`.
+
+An older version of SelfGraph can read and write a graph with waiting sources.
+It finds their texts, and extracts one when it inserts the same text. To go back
+to an older version, insert what waits first, or leave it: a source that waits is
+a stored text without facts. The feature adds no table, index, or label.
 
 ### References to entities not yet inserted
 

@@ -1269,11 +1269,13 @@ selfgraph.Schema: class(TopInputModel)
   .__init__(self, /, **data: object) -> None
   .entities: list[EntityType] = factory
   .from_neo4j_ontology(data: Mapping[str, Any]) -> Schema
+  .from_ogs(data: Mapping[str, Any]) -> SchemaImport
   .from_ossie(data: Mapping[str, Any]) -> SchemaImport
   .from_tables(tables: Sequence[Mapping[str, Any]], *, name: str | None = None) -> Schema
   .name: str | None = None
   .relations: list[RelationType] = factory
   .to_neo4j_ontology(self) -> dict[str, Any]
+  .to_ogs(self) -> dict[str, Any]
   .to_ossie(self) -> dict[str, Any]
   .version: str | None = None
 selfgraph.SchemaCounts: class(BaseModel)
@@ -1541,6 +1543,12 @@ selfgraph.ValidationError: class(SelfGraphError)
   .to_dict(self) -> dict[str, Any]
 selfgraph.Verdict: class(BaseModel)
   .retired: list[int] = factory
+selfgraph.WaitingSource: class(BaseModel)
+  .error: str | None = None
+  .since: datetime
+  .source_id: str
+  .source_version: str
+  .state: Literal['waiting', 'failed']
 selfgraph.__version__: str
 selfgraph.build_embedder(model: EmbedderArg) -> Embedder
 selfgraph.build_llm_client(config: LLMConfig | str) -> LLMClient
@@ -1568,9 +1576,10 @@ selfgraph.insert.Insert: class()
   .extract(self, text: str, *, source_id: str | None = None, instructions: ExtractionInstructions | Mapping[str, Any] | None = None, prompts: ExtractionPrompts | Mapping[str, Any] | None = None, schema: Schema | Mapping[str, Any] | None = None, chunking: Literal['tokens', 'markdown'] = 'tokens', chunk_size: int | None = None, chunk_overlap: int | None = None, redact: bool | Sequence[str] | None = None) -> Extraction
   .facts(self, facts: Extraction | Mapping[str, Any], *, source_id: str | None = None, event_time: date | str | None = None, schema: Schema | Mapping[str, Any] | None = None, schema_mode: Literal['off', 'warn', 'strict'] | None = None, resolver: EntityResolver | Literal['exact', 'default', 'fuzzy', 'llm'] | None = None, contradiction: Literal['off', 'warn', 'supersede', 'llm'] | None = None, placeholders: bool = False, redact: bool | Sequence[str] | None = None, replace_source: bool = False, progress: Callable[[int, int], object] | None = None) -> InsertResult
   .sync(self, sources: Mapping[str, str | None], *, links: bool = False, remove_missing: bool = False, folder: str | None = None, path: str | None = None, instructions: ExtractionInstructions | Mapping[str, Any] | None = None, prompts: ExtractionPrompts | Mapping[str, Any] | None = None, schema: Schema | Mapping[str, Any] | None = None, schema_mode: Literal['off', 'warn', 'strict'] | None = None, resolver: EntityResolver | Literal['exact', 'default', 'fuzzy', 'llm'] | None = None, contradiction: Literal['off', 'warn', 'supersede', 'llm'] | None = None, extraction: Literal['off', 'regex', 'spacy', 'llm'] | None = None, chunking: Literal['tokens', 'markdown'] = 'tokens', chunk_size: int | None = None, chunk_overlap: int | None = None, force: bool = False, redact: bool | Sequence[str] | None = None, dry_run: bool = False, event_time: Mapping[str, date | str] | None = None, metadata: Mapping[str, dict[str, JsonValue]] | None = None) -> SyncResult
-  .text(self, text: str, *, source_id: str | None = None, event_time: date | str | None = None, metadata: dict[str, JsonValue] | None = None, instructions: ExtractionInstructions | Mapping[str, Any] | None = None, prompts: ExtractionPrompts | Mapping[str, Any] | None = None, schema: Schema | Mapping[str, Any] | None = None, schema_mode: Literal['off', 'warn', 'strict'] | None = None, resolver: EntityResolver | Literal['exact', 'default', 'fuzzy', 'llm'] | None = None, contradiction: Literal['off', 'warn', 'supersede', 'llm'] | None = None, links: bool = False, extraction: Literal['off', 'regex', 'spacy', 'llm'] | None = None, replace_source: bool = False, chunking: Literal['tokens', 'markdown'] = 'tokens', chunk_size: int | None = None, chunk_overlap: int | None = None, facts: Extraction | Mapping[str, Any] | None = None, redact: bool | Sequence[str] | None = None, force: bool = False, restate: bool = True) -> InsertResult
+  .text(self, text: str, *, source_id: str | None = None, event_time: date | str | None = None, metadata: dict[str, JsonValue] | None = None, instructions: ExtractionInstructions | Mapping[str, Any] | None = None, prompts: ExtractionPrompts | Mapping[str, Any] | None = None, schema: Schema | Mapping[str, Any] | None = None, schema_mode: Literal['off', 'warn', 'strict'] | None = None, resolver: EntityResolver | Literal['exact', 'default', 'fuzzy', 'llm'] | None = None, contradiction: Literal['off', 'warn', 'supersede', 'llm'] | None = None, links: bool = False, extraction: Literal['off', 'regex', 'spacy', 'llm'] | None = None, replace_source: bool = False, chunking: Literal['tokens', 'markdown'] = 'tokens', chunk_size: int | None = None, chunk_overlap: int | None = None, facts: Extraction | Mapping[str, Any] | Literal['later'] | None = None, redact: bool | Sequence[str] | None = None, force: bool = False, restate: bool = True) -> InsertResult
   .upsert_facts(self, facts: Extraction | Mapping[str, Any], *, source_id: str | None = None, event_time: date | str | None = None, schema: Schema | Mapping[str, Any] | None = None, schema_mode: Literal['off', 'warn', 'strict'] | None = None, resolver: EntityResolver | Literal['exact', 'default', 'fuzzy', 'llm'] | None = None, contradiction: Literal['off', 'warn', 'supersede', 'llm'] | None = None, placeholders: bool = False, redact: bool | Sequence[str] | None = None, replace_source: bool = False, progress: Callable[[int, int], object] | None = None) -> InsertResult
-  .upsert_text(self, text: str, *, source_id: str | None = None, event_time: date | str | None = None, metadata: dict[str, JsonValue] | None = None, instructions: ExtractionInstructions | Mapping[str, Any] | None = None, prompts: ExtractionPrompts | Mapping[str, Any] | None = None, schema: Schema | Mapping[str, Any] | None = None, schema_mode: Literal['off', 'warn', 'strict'] | None = None, resolver: EntityResolver | Literal['exact', 'default', 'fuzzy', 'llm'] | None = None, contradiction: Literal['off', 'warn', 'supersede', 'llm'] | None = None, links: bool = False, extraction: Literal['off', 'regex', 'spacy', 'llm'] | None = None, replace_source: bool = False, chunking: Literal['tokens', 'markdown'] = 'tokens', chunk_size: int | None = None, chunk_overlap: int | None = None, facts: Extraction | Mapping[str, Any] | None = None, redact: bool | Sequence[str] | None = None, force: bool = False, restate: bool = True) -> InsertResult
+  .upsert_text(self, text: str, *, source_id: str | None = None, event_time: date | str | None = None, metadata: dict[str, JsonValue] | None = None, instructions: ExtractionInstructions | Mapping[str, Any] | None = None, prompts: ExtractionPrompts | Mapping[str, Any] | None = None, schema: Schema | Mapping[str, Any] | None = None, schema_mode: Literal['off', 'warn', 'strict'] | None = None, resolver: EntityResolver | Literal['exact', 'default', 'fuzzy', 'llm'] | None = None, contradiction: Literal['off', 'warn', 'supersede', 'llm'] | None = None, links: bool = False, extraction: Literal['off', 'regex', 'spacy', 'llm'] | None = None, replace_source: bool = False, chunking: Literal['tokens', 'markdown'] = 'tokens', chunk_size: int | None = None, chunk_overlap: int | None = None, facts: Extraction | Mapping[str, Any] | Literal['later'] | None = None, redact: bool | Sequence[str] | None = None, force: bool = False, restate: bool = True) -> InsertResult
+  .waiting(self) -> list[WaitingSource]
 selfgraph.mcp.server.TOOLS: list
 selfgraph.mcp.server.build_server(name: str = 'selfgraph')
 selfgraph.mcp.server.close() -> None

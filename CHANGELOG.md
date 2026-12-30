@@ -12,9 +12,11 @@ under Unreleased here.
 
 ### Added
 
+- `Schema.from_ogs` and `schema.to_ogs` read and write Ontology Graph Specification documents, and the CLI and MCP `get_schema` accept the `ogs` format (#2267).
 - `sync --links` and `upsert text --links` read [Markdown wiki links and front matter](docs/inserting.md#wiki-links) without an LLM. Both SDKs and the MCP tools `sync_folder` and `insert_text` accept `links` (#1672).
 - `extraction="off"` on the graph stores texts with their passages and extracts nothing, to load many documents fast (#2085).
 - `readiness` and `check_readiness` report the graph's `tiers`, and the memory block that `selfgraph install` writes tells agents to check them before the first save (#1774).
+- `insert.text` takes `facts="later"` to save a text that `search` and `retrieve` find at once, and `insert.waiting` lists the sources without facts (#2184).
 
 ### Changed
 
@@ -66,6 +68,7 @@ under Unreleased here.
 - A text that only names the `<private>` tag in inline code keeps what comes after it. Before, everything after the tag was masked. The `redacted` warning also says how much of the text the private blocks hide (#2237).
 - Opposite preference stances in one insert rank by effective time. When the times differ, `InsertResult.preferences` now includes the older stance too (#2151).
 - A relation, preference, or decision also written without a source stays when a source that states it is edited, retired, or erased, whichever of the two came first; `sources.erase` also keeps the entities and the values that write gave (#1843).
+- `sources.erase` also takes the source's values out of the versions kept by tombstones, and the earlier values of an entity or relation the source changed. Tombstones and changed values stored before this release do not name their source and stay as they are (#2128).
 - `check_citations` reads a number with a superscript, subscript, or fraction as one number: `10²` is held by `10²`, and not by `102` or by a `10` and a `2` apart, and `1½` not by `11/2` (#1864).
 - `code.index` finishes a file whose earlier run was stopped part way, instead of reporting it `unchanged` or skipping it as `source_taken`. On Kuzu a new file is committed in one transaction, so a stopped run leaves it complete or absent (#2136).
 - A `code.index` stopped part way no longer leaves facts current that the file does not state, or a restored file without its relations, when the file changes before the next run (#2257).

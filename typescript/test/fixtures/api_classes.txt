@@ -143,6 +143,7 @@ src/index.ts Insert: class
   .llmFacts: (text: string, sourceId: string) => Promise<[ParsedExtraction, InsertWarning[], HeldFact[]] | null>
   .extract: (text: string, options?: InsertExtractOptions) => Promise<ParsedExtraction>
   .text: (text: string, options?: InsertTextOptions) => Promise<InsertResult>
+  .waiting: () => Promise<WaitingSource[]>
   .sync: (sources: Record<string, string | null>, options?: SyncOptions) => Promise<SyncResult>
   .facts: (facts: FactsInput, options?: InsertFactsOptions) => Promise<InsertResult>
 src/index.ts KuzuStore: class extends AutoCommitStore

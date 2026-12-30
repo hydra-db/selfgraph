@@ -210,7 +210,7 @@ last line break.
 | `analyze` | Indexes this folder's code and docs, sets up an agent, and prints a first query. See [`analyze`](#analyze). |
 | `schema codegen FILE [--check OUT]` | Emits [typed models](schema.md#generating-typed-models) in the CLI's SDK language. `-` reads schema JSON from stdin. `--check OUT` prints nothing and fails when `OUT` is not what it would emit. |
 | `schema from-tables FILE` | Drafts schema JSON from table metadata, reading no rows and opening no connection. `-` reads stdin. |
-| `schema` | Prints the active schema, `--schema` or else the namespace's stored one, or `null` with a hint on stderr. `schema import FILE` and `schema export` convert from and to a [Neo4j graph schema](schema.md#neo4j-graph-schema-interop); `schema export --to ossie` prints an [Apache Ossie ontology](schema.md#apache-ossie-export-and-import), and `schema import --from ossie FILE` reads one. `schema suggest` [suggests a schema](schema.md#suggesting-a-schema-from-the-graph) from the stored types, with `--extend`, `--min-count N`, `--counts`, and `--format selfgraph` or `neo4j`. Importing a file that is already a SelfGraph schema fails with a hint to pass it as `--schema`. |
+| `schema` | Prints the active schema, `--schema` or else the namespace's stored one, or `null` with a hint on stderr. `schema import FILE` and `schema export` convert from and to a [Neo4j graph schema](schema.md#neo4j-graph-schema-interop); `schema export --to ossie` prints an [Apache Ossie ontology](schema.md#apache-ossie-export-and-import), and `schema import --from ossie FILE` reads one. `schema export --to ogs` prints an [OGS document](schema.md#ogs-export-and-import), and `schema import --from ogs FILE` reads one. `schema suggest` [suggests a schema](schema.md#suggesting-a-schema-from-the-graph) from the stored types, with `--extend`, `--min-count N`, `--counts`, and `--format selfgraph` or `neo4j`. Importing a file that is already a SelfGraph schema fails with a hint to pass it as `--schema`. |
 | `readiness` | Prints whether the store is reachable and the namespace holds data, with counts (also by entity and relation type) and lint ([readiness](trust.md#readiness)). A Kuzu, LadybugDB, or SQLite file that does not exist is reported unreachable and not created. Exits 1 when not ready. |
 | `namespaces` | Prints `active`, the `--namespace` in use, and `namespaces`: each namespace in the store that holds entities, sources, or decisions, with its counts of entities, current relations and preferences, their retired versions (`relation_history`, `preference_history`), decisions, sources, and passages. The MCP `list_namespaces` tool prints the same ([several graphs](mcp.md#several-graphs)). |
 | `check-answerable` | Judges whether the graph holds what a question asks about. Unquoted words join into one question; `--term` (repeatable) checks given phrases instead, and then the question may be left out, with `--as-of`, `--known-at`, and `--depth` ([check_answerable](trust.md#check_answerable)). |
@@ -469,7 +469,7 @@ without credentials, such as
 | `--at-commit SHA` | | Read the code graph as indexed at this git commit, or its nearest indexed ancestor. See [Reading at a commit](code.md#reading-at-a-commit). |
 | `--skip-hubs` | | Do not walk through [hubs](trust.md#hubs). |
 | `--context-format` | `prompt` | `prompt`, `compact`, `markdown`, or `json`: how the context text is laid out. See [context formats](retrieval.md#context-format). |
-| `--context-only` | | Print just the context text instead of the JSON result. |
+| `--context-only` | | Print the context to stdout and passage sources to stderr. Use `--quiet` to hide the sources. |
 | `--numbered` | | Number each context record and list it in `evidence`. See [citing the context](retrieval.md#citing-the-context). |
 | `--number-passages-only` | | With `--numbered`, number and list only the source passages. |
 | `--explain` | | Give each seed the parts of its score. See [score parts](retrieval.md#score-parts). |
@@ -565,6 +565,9 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
 | `--chunking MODE` | `tokens` | `markdown` splits each changed file on [headings](inserting.md#markdown). |
 | `--chunk-size N`, `--chunk-overlap N` | 512, `min(64, N / 4)` | Tokens per chunk and tokens consecutive chunks share. Another size extracts every file again ([chunk size](inserting.md#chunk-size)). |
 | `--resolver`, `--contradiction` | the global flag | Override the global flag for this sync. |
+
+The global `--extraction off`, or `SELFGRAPH_EXTRACTION=off`, stores the text and
+extracts nothing ([without extraction](inserting.md#without-extraction)).
 
 - Hidden directories, whose names start with `.`, are skipped. Hidden files,
   such as `.draft.md`, are synced when a glob matches them. A link to a file

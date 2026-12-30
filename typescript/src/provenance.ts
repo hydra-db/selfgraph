@@ -1,4 +1,4 @@
-import { type Chunking, chunkBy, loadTokenizer } from "./chunking.js";
+import { type Chunk, type Chunking, chunkBy, loadTokenizer } from "./chunking.js";
 import * as ids from "./ids.js";
 import { casefold } from "./internal/casefold.js";
 import { dumps, loadsStored } from "./internal/json.js";
@@ -87,7 +87,7 @@ export async function insertVersion(
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
- * @param args ({ source_id: string; parsed_text: string | null; media_type: string; metadata: JsonObject | null; created_at: Date; event_time?: Date | null; chunking?: Chunking; incomplete?: boolean; sizes?: [number, number] | null; version?: string | null; unfinished?: boolean }): the source id, parsed text, or null for insert.facts, media type, metadata, insert timestamp (content stored before keeps every field of its first insert), the time the content took effect, "markdown" chunking to split on headings and store each chunk's section, whether a chunk failed extraction, which marks the version incomplete until linkVersion, the chunk size and overlap from chunkSizes, or null for the defaults, the version id from insertVersion, or null for the one of the text, and whether to mark the version unfinished until linkVersion, so code.index resumes a stopped write.
+ * @param args ({ source_id: string; parsed_text: string | null; media_type: string; metadata: JsonObject | null; created_at: Date; event_time?: Date | null; chunking?: Chunking; incomplete?: boolean; sizes?: [number, number] | null; version?: string | null; unfinished?: boolean; waits?: boolean }): the source id, parsed text, or null for insert.facts, media type, metadata, insert timestamp (content stored before keeps every field of its first insert), the time the content took effect, "markdown" chunking to split on headings and store each chunk's section, whether a chunk failed extraction, which marks the version incomplete until linkVersion, the chunk size and overlap from chunkSizes, or null for the defaults, the version id from insertVersion, or null for the one of the text, whether to mark the version unfinished until linkVersion, so code.index resumes a stopped write, and whether the text is saved without its facts, which marks the version waiting for them.
  * @return ([string, Evidence[]]): the source version id and the base evidence.
  */
 export async function recordSource(
@@ -105,6 +105,7 @@ export async function recordSource(
     sizes?: [number, number] | null;
     version?: string | null;
     unfinished?: boolean;
+    waits?: boolean;
   },
 ): Promise<[string, Evidence[]]> {
   const sourceId = args.source_id;
@@ -118,7 +119,13 @@ export async function recordSource(
     ...(args.incomplete && { incomplete: true }),
     ...(args.unfinished && { unfinished: true }),
   };
+  const { chunking = "tokens", sizes = null } = args;
+  await loadTokenizer();
+  const split = chunkBy(text, chunking, sizes);
   const stored = await runner.getNode(ns, L_SOURCE_VERSION, sv);
+  const waiting = args.waits
+    ? waitingFields(text, split, chunking, sizes, args.created_at, ops.failedInPart(stored))
+    : {};
   if (stored === null) {
     await runner.upsertNode(ns, L_SOURCE_VERSION, sv, {
       id: sv,
@@ -128,13 +135,15 @@ export async function recordSource(
       created_at: toIso(args.created_at),
       ...versionFields(args.metadata, args.event_time),
       ...marks,
+      ...waiting,
     });
+  } else if (args.waits) {
+    await runner.upsertNode(ns, L_SOURCE_VERSION, sv, { ...stored, ...waiting, extraction_fingerprint: null });
   } else if (Object.keys(marks).some((mark) => !stored[mark])) {
     await runner.upsertNode(ns, L_SOURCE_VERSION, sv, { ...stored, ...marks });
   }
 
-  await loadTokenizer();
-  const chunks: NodeRow[] = chunkBy(text, args.chunking ?? "tokens", args.sizes ?? null).map((chunk) => {
+  const chunks: NodeRow[] = split.map((chunk) => {
     const cid = ids.chunkId(sv, chunk.index);
     return [
       cid,
@@ -173,6 +182,39 @@ async function writeChunks(runner: GraphPrimitives, ns: string, version: string,
 }
 
 /**
+ * Describe a text saved without its facts, with what a later build needs beyond the passages.
+ *
+ * @param text (string): the text as stored.
+ * @param chunks (Chunk[]): its passages, in order.
+ * @param chunking (Chunking): how it was split.
+ * @param sizes ([number, number] | null): the chunk size and overlap, or null for the defaults.
+ * @param since (Date): when it was saved.
+ * @param partial (boolean): the version holds the facts of an extraction that failed in part.
+ * @return (object): the version properties.
+ */
+function waitingFields(
+  text: string,
+  chunks: Chunk[],
+  chunking: Chunking,
+  sizes: [number, number] | null,
+  since: Date,
+  partial: boolean,
+): { incomplete: true; facts_state: string; facts_since: string | null; facts_json: string } {
+  const points = [...text];
+  const gaps: [number, string][] = [];
+  let end = 0;
+  for (const [start, stop] of [
+    ...chunks.map((c) => [c.start_offset, c.end_offset] as const),
+    [points.length, points.length] as const,
+  ]) {
+    if (start > end) gaps.push([end, points.slice(end, start).join("")]);
+    end = Math.max(end, stop);
+  }
+  const settings = pyJsonDumps({ chunking, gaps, sizes, ...(partial && { partial }) }, { sortKeys: true });
+  return { incomplete: true, facts_state: "waiting", facts_since: toIso(since), facts_json: settings };
+}
+
+/**
  * Read the event_time and metadata that the last insert of a stored source version gave.
  *
  * @param stored (Props | null): the source version node, or null when it is not stored.
@@ -193,6 +235,7 @@ export function appliedFields(stored: Props | null): { event_time: string | null
  * @param fingerprint (string | null): the extraction settings that produced the facts, stored on the version when set.
  * @param incomplete (boolean): a chunk failed extraction; false clears the incomplete mark a failed chunk left.
  * @param fields (object | null): the insert's versionFields, stored apart from the version's own when they differ from the last applied ones, so the same insert is seen as unchanged next time.
+ * @param waits (boolean): the text was saved without its facts, so the waiting mark stays.
  */
 export async function linkVersion(
   runner: GraphPrimitives,
@@ -202,18 +245,26 @@ export async function linkVersion(
   fingerprint: string | null = null,
   incomplete = false,
   fields: ReturnType<typeof versionFields> | null = null,
+  waits = false,
 ): Promise<void> {
   const stored = await runner.getNode(ns, L_SOURCE_VERSION, version);
-  const changes = {
+  let changes: Props = {
     ...(fingerprint === null || stored?.extraction_fingerprint === fingerprint
       ? {}
       : { extraction_fingerprint: fingerprint }),
-    ...(stored?.incomplete && !incomplete ? { incomplete: null } : {}),
-    ...(stored?.unfinished ? { unfinished: null } : {}),
+    ...(stored?.incomplete && !incomplete && !waits ? { incomplete: null } : {}),
+    ...(stored?.unfinished && !waits ? { unfinished: null } : {}),
     ...(fields === null || deepEqual(fields, appliedFields(stored))
       ? {}
       : { applied_json: pyJsonDumps(fields, { sortKeys: true }) }),
   };
+  if (stored !== null && (stored.facts_state ?? null) !== null && !waits) {
+    if (incomplete) changes = { ...changes, facts_state: "failed" };
+    else {
+      await ops.clearMarks(runner, ns, [{ ...stored, ...changes }]);
+      changes = {};
+    }
+  }
   if (stored !== null && Object.keys(changes).length) {
     await runner.upsertNode(ns, L_SOURCE_VERSION, version, { ...stored, ...changes });
   }

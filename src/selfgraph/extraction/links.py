@@ -12,7 +12,7 @@ from .._export import _stem
 from .._marks import MARK_CLASS
 from .._unicode import ALNUM_CLASS, WORD_CLASS, LazyPattern, casefold, lower, upper
 from ..errors import ValidationError, mask_uri
-from ..ids import canonical_entity_id, content_hash, entity_id, normalize_rel_type, normalize_text
+from ..ids import _require_str, canonical_entity_id, content_hash, entity_id, normalize_rel_type, normalize_text
 from ..models import EntityInput, EvidenceInput, Extraction, InsertWarning, RelationInput
 from ..schema import Schema, canonical_entity_ref, canonical_entity_type
 from .chunking import _CLOSING, _FENCE, _FENCE_END, _HEADING, _LIST
@@ -32,36 +32,23 @@ _BOUNDARY = LazyPattern(
     rf"(?<=[.!?])(?<!(?<![{WORD_CLASS}])(?ai:Dr|Mr|Ms)\.)(?<!(?<![{WORD_CLASS}])(?ai:Mrs)\.)(?<!(?<![{WORD_CLASS}])(?ai:Prof)\.)\s+"
 )
 _TYPED = LazyPattern(rf"\s*([{ALNUM_CLASS}][{WORD_CLASS}{MARK_CLASS}]*)\s+")
-_VALUE = re.compile(r""""(?:\\.|[^"\\])*"|'(?:''|[^'])*'|[^,'"\s][^,]*""")
+_QUOTED = r""""(?:\\.|[^"\\\n])*"|'(?:''|[^'\n])*'"""
+_COMMENT = re.compile(r"(?<!\w)(?:" + _QUOTED + r")|(?<!\S)#.*")
+_VALUE = re.compile(_QUOTED + r"""|[^,'"\s][^,]*""")
+_EXPORT = re.compile(
+    r'^---\nid: (".+")\ntype: "(.+)"\n(?:aliases: \[.*\]\n)?---\n# (.+)\n'
+    r"(?:\n## (?:Properties|Links|Decisions)\n(?:- .*\n)+)*"
+)
 
 
-def _scalar(value: str) -> str:
-    """Unquote a scalar. @param value (str): front matter. @return (str): text."""
-    if value.startswith('"'):
-        return _serde._loads(value, value)
-    return value[1:-1].replace("''", "'") if value.startswith("'") and value.endswith("'") else value
-
-
-def _fields(rows: list[str]) -> dict[str, list[str]]:
-    """Read note metadata. @param rows (list): front matter. @return (dict): strings by field."""
-    fields: dict[str, list[str]] = {}
-    key = ""
-    for row in rows:
-        item = row.strip()
-        if not item or item.startswith("#"):
-            continue
-        if item.startswith("- ") and key in ("aliases", "tags"):
-            fields[key].append(_scalar(item[2:].strip()))
-        elif not row[0].isspace():
-            key, _, value = row.partition(":")
-            value = value.strip()
-            if key in ("aliases", "tags") and value.startswith("["):
-                if not value.endswith("]"):
-                    raise ValidationError(f"unclosed {key} list in front matter", field="links")
-                fields[key] = [_scalar(x.strip()) for x in _VALUE.findall(value[1:-1]) if x.strip()]
-            elif key in ("type", "id", "aliases", "tags"):
-                fields[key] = [_scalar(value)] if value else []
-    return fields
+def _values(raw: str, key: str) -> list[str]:
+    """Read scalars in a field. @param raw (str): value. @param key (str): field. @return (list): items."""
+    value = raw.strip()
+    if key in ("type", "id"):
+        return [""] if re.match(r"-(?:\s|$)", value) else [value]
+    if value.startswith("["):
+        return _VALUE.findall(value[1:-1]) if value.endswith("]") else [""]
+    return [s for i, s in enumerate(re.split(r"(?m)^[ \t]*-(?=[ \t]|$)", value)) if i or s]
 
 
 def _visible(row: str, end: str, section: str) -> tuple[str, str]:
@@ -155,8 +142,7 @@ def _quotes(body: list[tuple[int, str]], exported: bool) -> Iterator[tuple[int, 
     for offset, block in body:
         if exported and _HEADING.fullmatch(block):
             section = block
-        decision = section == "## Decisions" and re.fullmatch(r"- \[\[decisions/[^\]]+\]\]", block.rstrip())
-        if "[[" not in block or decision:
+        if "[[" not in block:
             continue
         row = block.lstrip()
         offset += len(block) - len(row)
@@ -197,6 +183,7 @@ class Note:
     tags: list[str]
     refs: list[tuple[str, str, str, int]]
     warnings: list[InsertWarning]
+    exported: bool = False
 
     def facts(self, source: str, prose: Extraction) -> Extraction:
         """Join facts. @param source (str): ID. @param prose (Extraction): facts. @return (Extraction): both."""
@@ -223,51 +210,53 @@ def _parse_note(text: str, stem: str, schema: Schema | None, source: str) -> tup
     """Read a note. @param text (str): Markdown. @param stem (str): filename. @param schema (Schema | None): names.
     @param source (str): path. @return (tuple): note and whether its ID was generated."""
     rows = text.split("\n")
-    end = next((i for i, r in enumerate(rows[1:], 1) if r in ("---", "...")), 0) if rows[0] == "---" else 0
-    fields = _fields(rows[1:end])
+    end = next((i for i, r in enumerate(rows[1:], 1) if r.rstrip() in ("---", "...")), 0) if rows[0] == "---" else 0
+    front = "\n".join(rows[1:end])
+    decision = re.match(r'^---\nid: ("decision:.+")\nstatus: ".+"\n---\n# .+', text)
+    if decision and source.split("/")[-2:-1] == ["decisions"] and (did := _serde._loads(decision[1], "")):
+        return Note(did, stem, "Note", [], [], [], []), False
+    clean = _COMMENT.sub(lambda m: "" if m[0].startswith("#") else m[0], front)
+    fields = dict(re.findall(r"(?m)^(\w+):(.*(?:\n(?:(?:[ \t\]]|-(?=[ \t]|$)).*)?)*)", clean))
     warnings, eid, kind = [], "", canonical_entity_type("Note", schema)
-    for key in (k for k in ("type", "id") if k in fields):
-        value = (fields[key] or [""])[0]
-        try:
-            if key == "type":
-                candidate = canonical_entity_type(value, schema)
-                _ops._validate_entity_identity(entity_id(candidate, "note"), candidate, "note")
-                kind = candidate
-            else:
-                candidate = canonical_entity_id(canonical_entity_ref(value, kind, schema))
-                if not candidate.startswith("decision:"):
+    aliases, tags = [], []
+    for key in (k for k in ("type", "id", "aliases", "tags") if k in fields):
+        for raw in _values(fields[key], key):
+            value = raw.strip()
+            if value.startswith('"'):
+                value = _serde._loads(value, "")
+            elif value.startswith("'") and value.endswith("'"):
+                value = value[1:-1].replace("''", "'")
+            try:
+                if key == "type":
+                    candidate = canonical_entity_type(value, schema)
+                    _ops._validate_entity_identity(entity_id(candidate, "note"), candidate, "note")
+                    kind = candidate
+                elif key == "id":
+                    candidate = canonical_entity_id(canonical_entity_ref(value, kind, schema))
                     _ops.placeholder_identity(candidate)
                     _ops._require_id_matches_type(candidate, kind)
-                eid = candidate
-        except ValidationError:
-            del fields[key]
-            message = f"ignored front matter {key}"
-            warnings.append(InsertWarning(code="front_matter_ignored", message=message, source_id=source))
-    exported = "id" in fields and "type" in fields
-    first = end + 1 if end else 0
-    while first < len(rows) and not rows[first].strip():
-        first += 1
+                    eid = candidate
+                elif key == "tags":
+                    _ops._validate_entity_identity(entity_id("Tag", value), "Tag", value)
+                    tags.append(value)
+                else:
+                    _require_str("entity alias", value)
+                    aliases.append(value)
+            except ValidationError:
+                message = f"ignored front matter {key}"
+                warnings.append(InsertWarning(code="front_matter_ignored", message=message, source_id=source))
     title = ""
-    if exported and first < len(rows) and rows[first].startswith("# "):
-        raw = rows[first][2:]
-        options = (raw, f"{raw} ({fields['type'][0]})", fields["id"][0])
-        stems = [normalize_text(_stem(option)) for option in options]
+    if match := _EXPORT.fullmatch(text):
+        options = (match[3], f"{match[3]} ({match[2]})", _serde._loads(match[1], ""))
+        stems = [normalize_text(_stem(s)) if not _ops._has_control(s) else "" for s in options]
         filename = normalize_text(stem)
         if filename in stems or re.sub(r" (?:[2-9]|[1-9][0-9]+)$", "", filename) == stems[-1]:
-            title, first = raw, first + 1
-    body = _body(rows, first, exported)
-    title = title or next((m[2] for _, r in body if (m := _HEADING.fullmatch(r)) and m[1] == "#" and m[2]), "")
-    name = (title if exported else _CLOSING.sub("", title)).strip() or stem
-    aliases, tags = fields.get("aliases", []), fields.get("tags", [])
-    if eid.startswith("decision:") and fields.get("type", ["Note"]) == ["Note"]:
-        return Note(eid, name, "Note", aliases, tags, [], warnings), False
-    eid = eid or entity_id(kind, name)
-    EntityInput(id=eid, name=name, type=kind, aliases=aliases)
-    _ops._require_id_matches_type(eid, kind)
-    for tag in tags:
-        _ops._validate_entity_identity(entity_id("Tag", tag), "Tag", tag)
-    refs = _references(body, exported, text)
-    return Note(eid, name, kind, aliases, tags, refs, warnings), "id" not in fields
+            title = match[3]
+    body = _body(rows, end + 2 if title else end + 1 if end else 0, bool(title))
+    heading = next((m[2] for _, r in body if (m := _HEADING.fullmatch(r)) and m[1] == "#" and m[2]), "")
+    name = (title or _CLOSING.sub("", heading)).strip() or stem
+    refs = _references(body, bool(title), text)
+    return Note(eid or entity_id(kind, name), name, kind, aliases, tags, refs, warnings, bool(title)), not eid
 
 
 def notes(sources: dict[str, str], folder: str | None = None, schema: Schema | None = None) -> dict[str, Note]:
@@ -328,21 +317,26 @@ def notes(sources: dict[str, str], folder: str | None = None, schema: Schema | N
 
     targets = {(src, t): resolve(t, src) for src, note in result.items() for _, t, _, _ in note.refs}
     for source, note in result.items():
-        if note.type == "Note" and note.id.startswith("decision:"):
-            continue
         try:
-            _ops._validate_entity_identity(note.id, note.type, note.name)
+            if not note.id.startswith("decision:"):
+                _ops._validate_entity_identity(note.id, note.type, note.name)
             resolved = []
             for kind, target, quote, start in note.refs:
                 eid, key = targets[source, target]
                 if key:
+                    if note.exported and quote.startswith("- [[decisions/"):
+                        continue
                     if len(missing[eid]) > 1 or eid in claimed:
                         eid += "/" + content_hash(key.encode())
                     while eid in claimed:
                         eid += "/wiki"
                     _ops.placeholder_identity(eid)
                 if not eid.startswith("decision:"):
-                    _ops._reject_reserved_rel_type(normalize_rel_type(kind), kind)
+                    if not _ops._is_relation_type(normalize_rel_type(kind)):
+                        message = "reserved relation type replaced with LINKS_TO"
+                        warning = InsertWarning(code="dropped_reserved_relation", message=message, source_id=source)
+                        note.warnings.append(warning)
+                        kind = "LINKS_TO"
                     resolved.append((kind, eid, quote, start))
             note.refs = resolved
         except ValidationError as exc:
