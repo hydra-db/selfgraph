@@ -6077,6 +6077,31 @@ async function batchedStances(graph: SelfGraph): Promise<unknown[]> {
   return out;
 }
 
+/**
+ * Load a job before a rival's return, then erase it.
+ *
+ * @param graph (SelfGraph): a graph that shares the store.
+ * @return (unknown[]): the rival's versions after each write.
+ */
+async function lateReturn(graph: SelfGraph): Promise<unknown[]> {
+  const namespace = `${graph.namespace}_late_return`;
+  const g = new SelfGraph(graph.store, { namespace, schema: SUPERSEDE_SCHEMA, contradiction: "supersede" });
+  const out: unknown[] = [];
+  for (const job of ["Globex 2019", "Acme 2021", "Globex 2023", "Initech 2020", "Initech"]) {
+    const [name = "", year] = job.split(" ");
+    const ends = { from_entity: "person:ann", to_entity: `company:${name.toLowerCase()}` };
+    const entities = [
+      { type: "Person", name: "Ann" },
+      { type: "Company", name },
+    ];
+    const facts = { entities, relations: [{ ...ends, type: "WORKS_AT", event_time: `${year}-01-01` }] };
+    await (year ? g.insert.facts(facts, { source_id: name }) : g.sources.erase(name));
+    const versions = await g.relations.versions(ids.relationId("person:ann", "WORKS_AT", "company:globex"));
+    out.push(versions.map((v) => [v.revision, v.invalidated_by, v.invalidated_at && jsonIso(v.invalidated_at)]));
+  }
+  return out;
+}
+
 async function restatedStance(graph: SelfGraph): Promise<unknown[]> {
   const pref = { subject_entity: "person:robert", key: "shell", value_entity: "tool:c" };
   const out: unknown[] = [];
@@ -6635,6 +6660,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.merge_conflicts = left.warnings.map((w) => [w.code, w.message]);
   out.restated_stance = await restatedStance(joined);
   out.batched_stances = await batchedStances(joined);
+  out.late_return = await lateReturn(graph);
   const keeps = new SelfGraph(graph.store, {
     namespace: `${graph.namespace}_merge_retired`,
     resolver: "exact",

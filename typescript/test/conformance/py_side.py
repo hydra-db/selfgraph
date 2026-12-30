@@ -4918,6 +4918,25 @@ async def batched_stances(graph):
     return out
 
 
+async def late_return(graph):
+    """Load a job before a rival's return, then erase it.
+
+    @param graph (SelfGraph): a graph that shares the store.
+    @return (list): the rival's versions after each write.
+    """
+    ns = f"{graph.namespace}_late_return"
+    g = SelfGraph(store=graph.store, namespace=ns, schema=SUPERSEDE_SCHEMA, contradiction="supersede")
+    out = []
+    for name, year in (("Globex", 2019), ("Acme", 2021), ("Globex", 2023), ("Initech", 2020), ("Initech", None)):
+        ends = {"from_entity": "person:ann", "to_entity": f"company:{name.lower()}"}
+        entities = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": name}]
+        facts = {"entities": entities, "relations": [{**ends, "type": "WORKS_AT", "event_time": f"{year}-01-01"}]}
+        await (g.insert.facts(facts, source_id=name) if year else g.sources.erase(name))
+        versions = await g.relations.versions(ids.relation_id("person:ann", "WORKS_AT", "company:globex"))
+        out.append([[v.revision, v.invalidated_by, json_iso(v.invalidated_at)] for v in versions])
+    return out
+
+
 async def restated_stance(graph):
     """State a stance, its opposite, and the stance again from an old and a new source, then delete the opposite one.
 
@@ -5445,6 +5464,7 @@ async def write(graph):
     out["merge_conflicts"] = [[w.code, w.message] for w in left.warnings]
     out["restated_stance"] = await restated_stance(joined)
     out["batched_stances"] = await batched_stances(joined)
+    out["late_return"] = await late_return(graph)
     keeps = SelfGraph(
         store=graph.store,
         namespace=f"{graph.namespace}_merge_retired",

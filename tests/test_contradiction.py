@@ -9,6 +9,7 @@ from helpers import (
     employment_graph,
     extracting_llm,
     fresh_graph,
+    instant,
     json_file,
     mcp_session,
     new_graph,
@@ -607,6 +608,147 @@ def test_a_relation_ends_at_the_earliest_endpoint_that_displaces_it_in_any_order
         ended = run(g.relations.versions(ann_acme))[0]
         assert (ended.invalidated_by, ended.invalidated_at) == (bob_acme, utc(2022)), batches
         assert run(g.relations.get(bob_acme)).is_current
+
+
+def test_2174_a_late_fact_shows_when_an_earlier_relation_came_back_later():
+    """G19 then G23 is one job since 2019 (#271). The 12 orders with G23 before G19 lose the 2023 return (#2235)."""
+    jobs = {"G19": ("globex", 2019), "I20": ("initech", 2020), "A21": ("acme", 2021), "G23": ("globex", 2023)}
+    expected, found = {}, {}
+    for order in itertools.permutations(jobs):
+        expected[order] = "globex initech acme acme globex"
+        if order[:2] == ("G19", "G23"):
+            expected[order] = "globex globex globex globex globex"
+        elif order.index("G23") < order.index("G19"):
+            expected[order] = "globex initech acme acme acme"
+        g = fresh_graph("late_return", schema=SPEC, contradiction="supersede")
+        run(g.insert.facts({"entities": PEOPLE}))
+        for job in order:
+            insert(g, works_at(*jobs[job]))
+        reads = [run(g.relations.list(as_of=f"{year}-06-01")).items for year in range(2019, 2024)]
+        found[order] = " ".join("+".join(r.to_entity.partition(":")[2] for r in read) for read in reads)
+    assert {o: r for o, r in found.items() if r != expected[o]} == {}
+
+
+def came_back(prefix, *late, max_count=1, first=(("globex", 2019), ("acme", 2021), ("globex", 2023))):
+    spec = {"relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": max_count}}]}
+    companies = [{"type": "Company", "name": name} for name in ("Hooli", "Umbrella", "Wayne")]
+    g = fresh_graph(prefix, schema=spec, contradiction="supersede")
+    run(g.insert.facts({"entities": [*PEOPLE, *companies, {"type": "Person", "name": "Annie"}]}))
+    for company, year in first:
+        state_job(g, company, f"{year}-01-01", title=f"title-{year}", **{f"only_{year}": f"value-{year}"})
+    for company, start in late:
+        state_job(g, company, start)
+    return g
+
+
+def state_job(g, company, start, person="ann", **properties):
+    fact = {**works_at(company, person=person, properties=properties), "event_time": start}
+    return insert(g, fact, source_id=f"{company}-{start}")
+
+
+def jobs_held(g, person="person:ann", **options):
+    dates = ("2019-06-01", "2020-06-01", "2020-10-01", "2021-06-01", "2023-06-01")
+    reads = [run(g.relations.list(from_entity=person, as_of=date, **options)).items for date in dates]
+    return " ".join("+".join(sorted(r.to_entity.partition(":")[2] for r in read)) or "none" for read in reads)
+
+
+INITECH_2020 = ("initech", "2020-01-01")
+HOOLI_2020 = ("hooli", "2020-08-01")
+
+
+def test_2174_a_late_fact_adds_two_versions_and_repeats_add_none():
+    g = came_back("late_repeat")
+    run(g.relations.certify(GLOBEX, by="ann"))
+    before = run(g.relations.get(GLOBEX))
+    known = instant()
+    late = state_job(g, *INITECH_2020)
+    assert [w.code for w in late.warnings] == ["contradiction_out_of_order"]
+    assert jobs_held(g) == "globex initech initech acme globex"
+    assert jobs_held(g, known_at=known) == "globex globex globex acme globex"
+    after = run(g.relations.get(GLOBEX))
+    assert (after.certified_at, after.certified_by) == (before.certified_at, "ann")
+    assert (after.source_count, after.properties, after.event_time) == (2, before.properties, before.event_time)
+    versions = run(g.relations.versions(GLOBEX, newest_first=False))
+    starts = [(v.event_time.year, v.invalidated_at and v.invalidated_at.year, v.is_current) for v in versions]
+    assert starts == [(2019, 2021, False), (2023, None, False), (2019, 2020, False), (2023, None, True)]
+    state_job(g, *INITECH_2020)
+    state_job(g, "globex", "2023-01-01", title="title-2023", only_2023="value-2023")
+    assert run(g.relations.versions(GLOBEX, newest_first=False)) == versions
+    assert len(run(g.relations.versions(late.relations[0].id))) == 1
+
+
+@pytest.mark.parametrize("late", [(INITECH_2020, HOOLI_2020), (HOOLI_2020, INITECH_2020)])
+def test_2174_two_late_facts_leave_no_gap_or_overlap_when_erased(late):
+    alone = {"initech": "globex initech initech acme globex", "hooli": "globex globex hooli acme globex"}
+    for erased in (late, late[::-1]):
+        g = came_back("late_two", late[0])
+        assert jobs_held(g) == alone[late[0][0]]
+        state_job(g, *late[1])
+        assert jobs_held(g) == "globex initech hooli acme globex"
+        run(g.sources.erase("-".join(erased[0])))
+        assert jobs_held(g) == alone[erased[1][0]]
+        run(g.sources.erase("-".join(erased[1])))
+        assert jobs_held(g) == "globex globex globex acme globex"
+
+
+def test_2174_retiring_or_unmerging_a_late_fact_leaves_no_gap():
+    g = came_back("late_retire", INITECH_2020)
+    run(g.sources.retire("initech-2020-01-01"))
+    assert jobs_held(g) == "globex initech initech acme globex"
+    g = came_back("late_unmerge")
+    state_job(g, *INITECH_2020, person="annie")
+    merged = run(g.entities.merge("person:ann", "person:annie"))
+    assert jobs_held(g) == "globex initech initech acme globex"
+    known = instant()
+    run(g.entities.unmerge(merged.merges[0].id))
+    assert jobs_held(g) == "globex globex globex acme globex"
+    assert jobs_held(g, known_at=known) == "globex globex globex acme globex"
+
+
+@pytest.mark.parametrize("year", [2019, 2023])
+def test_2174_erase_leaves_no_value_in_the_added_versions(year):
+    for restored in (False, True):
+        g = came_back("late_erase", INITECH_2020)
+        known = [instant()]
+        assert jobs_held(g) == "globex initech initech acme globex"
+        if restored:
+            run(g.sources.erase("initech-2020-01-01"))
+            known.append(instant())
+        run(g.sources.erase(f"globex-{year}-01-01"))
+        seen = run(g.relations.versions(GLOBEX))
+        assert len(seen) == (6 if restored else 4)
+        for when, at in itertools.product(range(2019, 2025), (None, *known)):
+            seen += run(g.relations.list(as_of=f"{when}-06-01", known_at=at)).items
+        seen = " ".join(str(r.properties) for r in seen)
+        assert f"-{year}" not in seen
+        assert f"-{4042 - year}" in seen
+
+
+def test_2174_a_late_fact_does_not_change_which_of_two_equal_starts_wins():
+    first = (("globex", 2019), ("acme", 2020), ("initech", 2021), ("globex", 2023), ("acme", 2023))
+
+    def kept(first, *late, erase=(), edit=False):
+        g = came_back("late_tie", max_count=2, first=first)
+        for company, start in late:
+            state_job(g, company, start)
+            read = run(g.relations.list(as_of=start)).items
+            assert company in {r.to_entity.partition(":")[2] for r in read}
+        for company, start in erase:
+            run(g.sources.erase(f"{company}-{start}"))
+        if edit:
+            run(g.relations.update(GLOBEX, set_properties={"title": "edited"}))
+        state_job(g, "wayne", "2095-01-01")
+        return {r.to_entity.partition(":")[2] for r in run(g.relations.list(as_of="2096-01-01")).items}
+
+    umbrella = ("umbrella", "2020-04-01")
+    for late in ((), (HOOLI_2020,), (HOOLI_2020, umbrella), (umbrella, HOOLI_2020)):
+        assert kept(first, *late) == {"acme", "wayne"}
+        assert kept(first, *late, erase=late[:1]) == {"acme", "wayne"}
+        assert kept(first, *late, erase=late) == {"acme", "wayne"}
+        assert kept(first, *late, edit=True) == {"globex", "wayne"}
+    scheduled = (("globex", 2019), ("globex", 2090), ("acme", 2090))
+    assert kept(scheduled) == {"acme", "wayne"}
+    assert kept(scheduled, edit=True) == {"globex", "wayne"}
 
 
 def test_undated_restatement_keeps_event_time_and_supersede_order():

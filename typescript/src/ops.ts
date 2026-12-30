@@ -4862,6 +4862,130 @@ function runStart(versions: readonly (Relation | Preference)[]): Date {
 }
 
 /**
+ * The versions an as_of read can pick: those no later revision with the same or an earlier start hides.
+ *
+ * @param versions (Iterable<Relation>): versions of one relation.
+ * @return (Relation[]): the versions, oldest first.
+ */
+function pickedVersions(versions: Iterable<Relation>): Relation[] {
+  const live: Relation[] = [];
+  for (const version of [...versions].sort((a, b) => b.revision - a.revision)) {
+    const next = live.at(-1);
+    if (next === undefined || epochMicros(effectiveTime(version)) < epochMicros(effectiveTime(next)))
+      live.push(version);
+  }
+  return live.reverse();
+}
+
+/**
+ * Split the live versions of a relation where it ended and came back.
+ *
+ * @param versions (Iterable<Relation>): versions of one relation.
+ * @return (Relation[][]): the versions of each stretch of validity, whose last one holds its end.
+ */
+function stretchesOf(versions: Iterable<Relation>): Relation[][] {
+  const live = pickedVersions(versions);
+  const found: Relation[][] = [[]];
+  for (const [i, version] of live.entries()) {
+    found.at(-1)!.push(version);
+    const end = version.invalidated_at;
+    const after = live[i + 1];
+    if (end !== null && after !== undefined && epochMicros(end) <= epochMicros(effectiveTime(after))) found.push([]);
+  }
+  return found;
+}
+
+/**
+ * The earlier stretches of a relation that a rival ended before it came back.
+ *
+ * @param stretches (readonly Relation[][]): the stretches of one relation, oldest first.
+ * @return (Map<number, number>): the end of each one by its start, at the latest when the next one starts, in microseconds.
+ */
+function displacedStretches(stretches: readonly Relation[][]): Map<number, number> {
+  const found = new Map<number, number>();
+  for (const [i, stretch] of stretches.slice(0, -1).entries()) {
+    const { invalidated_at: end, invalidated_by: by } = stretch.at(-1)!;
+    if (!by || bySource(by)) continue;
+    const next = epochMicros(effectiveTime(stretches[i + 1]![0]!));
+    found.set(epochMicros(effectiveTime(stretch[0]!)), Math.min(epochMicros(end!), next));
+  }
+  return found;
+}
+
+/**
+ * Give a relation other live versions by adding revisions: the first one that differs, then copies of the rest.
+ *
+ * An as_of read picks the newest revision that had started, so the versions after a changed one are added again.
+ *
+ * @param edges (Iterable<EdgeRow>): every edge row of the relation.
+ * @param plan (readonly Relation[][]): the stretches of live versions it should have, oldest first.
+ * @param cuts (ReadonlyMap<number, [string, Date]>): what ends a stretch sooner and when, by its start in microseconds.
+ * @param at (Date): the write's timestamp.
+ * @return (EdgeRow[]): the edge rows to write, none when nothing differs.
+ */
+function restatedEdges(
+  edges: Iterable<EdgeRow>,
+  plan: readonly Relation[][],
+  cuts: ReadonlyMap<number, [string, Date]>,
+  at: Date,
+): EdgeRow[] {
+  const byRevision = new Map([...edges].map((e) => [revisionOf(e), e]));
+  const live = pickedVersions([...byRevision.values()].map(relationOf));
+  const wanted: Array<[Relation, [string, Date] | undefined]> = [];
+  for (const stretch of plan) {
+    const cut = cuts.get(epochMicros(effectiveTime(stretch[0]!)));
+    const kept = stretch.filter((v) => cut === undefined || epochMicros(effectiveTime(v)) < epochMicros(cut[1]));
+    for (const version of kept) wanted.push([version, version === kept.at(-1) ? cut : undefined]);
+  }
+  const same = live.findIndex((v, i) => v.revision !== wanted[i]![0].revision || wanted[i]![1] !== undefined);
+  if (same === -1) return [];
+  const last = Math.max(...byRevision.keys());
+  const newest = byRevision.get(last)!;
+  const rows: EdgeRow[] = [{ ...newest, props: { ...newest.props, is_current: false } }];
+  for (const [i, [version, cut]] of wanted.slice(same).entries()) {
+    const edge = byRevision.get(version.revision)!;
+    const props = {
+      ...edge.props,
+      revision: last + 1 + i,
+      created_at: toIso(at),
+      event_time: toIso(effectiveTime(version)),
+    };
+    const copy = { ...edge, props };
+    rows.push(cut === undefined ? copy : retiredEdge(copy, ...cut, at, true));
+  }
+  return rows;
+}
+
+/**
+ * When the newest version was first written, looking through the copies restatedEdges makes.
+ *
+ * A copy follows a stretch that a rival ended in the same write, and has the start and properties of the newest
+ * version before that write.
+ *
+ * @param versions (readonly Relation[]): versions of one relation, oldest first.
+ * @return (Date): the write time of the version it copies, or its own.
+ */
+function originalWrite(versions: readonly Relation[]): Date {
+  const newest = versions.at(-1)!;
+  let left = versions;
+  while (true) {
+    const written = left.at(-1)!.created_at;
+    const us = epochMicros(written);
+    const before = left.filter((v) => epochMicros(v.created_at) !== us);
+    const pair = left.slice(0, -1).filter((v) => epochMicros(v.created_at) === us);
+    const copied = before.at(-1);
+    if (
+      copied === undefined ||
+      !pair.some((v) => v.invalidated_by && v.invalidated_known_at && epochMicros(v.invalidated_known_at) === us) ||
+      epochMicros(effectiveTime(copied)) !== epochMicros(effectiveTime(newest)) ||
+      !deepEqual(copied.properties, newest.properties)
+    )
+      return written;
+    left = before;
+  }
+}
+
+/**
  * Find the explicit scheduled end of the latest retired stretch, before contradiction adjustments.
  *
  * @param versions (readonly Relation[]): all revisions of the relation.
@@ -4951,6 +5075,8 @@ export class Contradictions {
   private readonly certified = new Set<string>();
   private readonly versions = new Map<string, Relation[]>();
   private readonly starts = new Map<string, Date>();
+  private readonly cuts = new Map<string, Map<number, [string, Date]>>();
+  edges: ReadonlyMap<string, EdgeRow[]> = new Map();
 
   /**
    * Track the current relations at every endpoint a schema max_count constrains.
@@ -4977,10 +5103,9 @@ export class Contradictions {
       }
       for (const [slot] of capSlots(this.caps, rel.type, rel.from_entity, rel.to_entity)) {
         const key = JSON.stringify(slot);
-        this.past.set(
-          key,
-          (this.past.get(key) ?? new Map<string, Rank>()).set(rel.id, [...this.rank(rel), epochMicros(rel.created_at)]),
-        );
+        const rank = this.rank(rel);
+        const written = epochMicros(originalWrite(this.versions.get(rel.id)!));
+        this.past.set(key, (this.past.get(key) ?? new Map<string, Rank>()).set(rel.id, [...rank, written]));
       }
     }
     for (const rel of current) {
@@ -4995,8 +5120,9 @@ export class Contradictions {
    * Order a relation by effective time, then a current or restoring version by write time, and record when it began.
    *
    * A restored version ranks by its earliest stored write time, so a pointer revision added when its retirer is
-   * deleted does not move it ahead of a relation written later. The rank uses the newest statement's
-   * effective time even if it has a scheduled end; the stretch start is only for validity windows.
+   * deleted does not move it ahead of a relation written later. A copy ranks by the write time of the version it
+   * copies (see originalWrite). The rank uses the newest statement's effective time even if it has a scheduled end;
+   * the stretch start is only for validity windows.
    *
    * @param version (Relation): the relation version.
    * @param restored (boolean): whether a retired version is being restored as current.
@@ -5013,9 +5139,21 @@ export class Contradictions {
           (min, v) => (epochMicros(v.created_at) < epochMicros(min) ? v.created_at : min),
           version.created_at,
         )
-      : version.created_at;
+      : originalWrite(found);
     if (version.is_current) this.ended.delete(version.id);
     return rankOf(version, restored, written);
+  }
+
+  /**
+   * Take in a version this write adds, unless a newer one is known.
+   *
+   * @param version (Relation): the relation version.
+   * @return (void): nothing.
+   */
+  revise(version: Relation): void {
+    if ((this.versions.get(version.id) ?? []).some((v) => v.revision > version.revision)) return;
+    this.rank(version);
+    this.ended.delete(version.id);
   }
 
   /**
@@ -5088,6 +5226,9 @@ export class Contradictions {
   /**
    * Find the first time enough newer relations held the slot before an exclusive end.
    *
+   * A relation that came back later does not displace one that began during an earlier stretch of it: settle ends
+   * that stretch instead (see shorten).
+   *
    * @param newer (Array<[Rank, string]>): the newer relations' ranks and ids, oldest first.
    * @param limit (number): the endpoint's max_count.
    * @param old (string): the relation that may be displaced.
@@ -5113,7 +5254,8 @@ export class Contradictions {
       const rWindows = windows.get(rid) ?? [];
       for (const [s, e] of rWindows) {
         if (epochMicros(s) <= sinceUs && (e === null || sinceUs < epochMicros(e))) {
-          activeIds.add(rid);
+          const earlier = () => displacedStretches(stretchesOf(this.versions.get(rid) ?? []));
+          if (epochMicros(s) === sinceUs || !earlier().has(epochMicros(s))) activeIds.add(rid);
           break;
         }
       }
@@ -5168,6 +5310,97 @@ export class Contradictions {
     }
 
     return null;
+  }
+
+  /**
+   * Record where relations that began later displaced each earlier stretch of a relation that came back.
+   *
+   * @param rid (string): the relation id.
+   * @param stretches (readonly Relation[][]): its stretches, oldest first.
+   * @param limit (number): the endpoint's max_count.
+   * @param windows (ReadonlyMap<string, Array<[Date, Date | null]>>): validity windows at the endpoint.
+   * @return (void): nothing.
+   */
+  private shorten(
+    rid: string,
+    stretches: readonly Relation[][],
+    limit: number,
+    windows: ReadonlyMap<string, Array<[Date, Date | null]>>,
+  ): void {
+    for (const [start, end] of displacedStretches(stretches)) {
+      const later = [...windows]
+        .filter(([other]) => other !== rid)
+        .flatMap(([other, spans]) => spans.map(([s, e]) => ({ by: other, at: s, from: epochMicros(s), until: e })))
+        .filter(({ from }) => start < from && from < end)
+        .sort((a, b) => a.from - b.from || comparePy(a.by, b.by));
+      const cut = later.find(
+        ({ from }) =>
+          later.filter((w) => w.from <= from && (w.until === null || from < epochMicros(w.until))).length >= limit,
+      );
+      if (cut === undefined) continue;
+      const cuts = this.cuts.get(rid) ?? new Map<number, [string, Date]>();
+      this.cuts.set(rid, cuts);
+      const known = cuts.get(start);
+      if (known === undefined || cut.from < epochMicros(known[1])) cuts.set(start, [cut.by, cut.at]);
+    }
+  }
+
+  /**
+   * The revisions that end the earlier stretches the last settle found displaced sooner than stored.
+   *
+   * @param held (readonly EdgeRow[]): the edge rows this write already holds.
+   * @param at (Date): the write's timestamp.
+   * @return (EdgeRow[]): the edge rows to write.
+   */
+  shortened(held: readonly EdgeRow[], at: Date): EdgeRow[] {
+    return [...this.cuts].flatMap(([rid, cuts]) => {
+      const own = [...(this.edges.get(rid) ?? []), ...held.filter((e) => idOf(e.props) === rid)];
+      const stored = [...new Map(own.map((e) => [revisionOf(e), e])).values()];
+      return restatedEdges(stored, stretchesOf(stored.map(relationOf)), cuts, at);
+    });
+  }
+
+  /**
+   * The revisions that give an earlier stretch back the end it had before a deleted relation shortened it.
+   *
+   * That is the last later end that a stored relation set, else the first one.
+   *
+   * @param edges (readonly EdgeRow[]): every edge row of a relation that came back.
+   * @param gone (ReadonlySet<string>): the ids of the deleted relations.
+   * @param at (Date): the write's timestamp.
+   * @return (EdgeRow[]): the edge rows to write, none when no stretch had another end.
+   */
+  lengthened(edges: readonly EdgeRow[], gone: ReadonlySet<string>, at: Date): EdgeRow[] {
+    const versions = edges.map(relationOf);
+    const stretches = stretchesOf(versions);
+    const latest = stretches.at(-1)!;
+    const ends = new Map<number, [string, Date]>();
+    const lost = (by: string | null) => by === null || gone.has(by) || !this.edges.has(by);
+    const plan = stretches.slice(0, -1).map((stretch) => {
+      const start = epochMicros(effectiveTime(stretch[0]!));
+      let found = stretch;
+      let before = gone.has(stretch.at(-1)!.invalidated_by ?? "") ? stretch : undefined;
+      while (before !== undefined && (found === stretch || lost(found.at(-1)!.invalidated_by))) {
+        const { revision } = before.at(-1)!;
+        const older: Relation[][] = stretchesOf(versions.filter((v) => v.revision < revision));
+        before = older.find((s) => s.length && epochMicros(effectiveTime(s[0]!)) === start);
+        const { invalidated_by: by = null, invalidated_at: end = null } = before?.at(-1) ?? {};
+        if (before && by && end && epochMicros(end) > epochMicros(found.at(-1)!.invalidated_at!)) {
+          found = before;
+          ends.set(start, [by, end]);
+        }
+      }
+      return found;
+    });
+    plan.push(latest);
+    const { id: rid, type, from_entity, to_entity } = latest[0]!;
+    this.cuts.clear();
+    for (const [slot, limit] of capSlots(this.caps, type, from_entity, to_entity)) {
+      const key = JSON.stringify(slot);
+      const facts = [...(this.past.get(key)?.keys() ?? []), ...(this.groups.get(key)?.keys() ?? [])];
+      this.shorten(rid, plan, limit, new Map(facts.map((fact) => [fact, this.factWindows(fact)])));
+    }
+    return restatedEdges(edges, plan, new Map([...ends, ...(this.cuts.get(rid) ?? [])]), at);
   }
 
   /**
@@ -5364,7 +5597,8 @@ export class Contradictions {
    * relation, which stays current with a "certified_kept" warning. A retired relation is invalidated by the fact that
    * displaced it in time order, the max_count-th newer fact at the endpoint with retired history counted, at the time
    * it displaced it (see displacedAt). Each retired relation gets one warning: "contradiction_out_of_order" when it was
-   * written by this write after that fact was current, else "relation_superseded".
+   * written by this write after that fact was current, else "relation_superseded". An earlier stretch of a relation
+   * that came back ends where a later fact displaced it, without a warning (see shortened).
    *
    * @return ([Map<string, [string, Date]>, InsertWarning[]]): each retired relation id with the id that invalidated it and when, and the warnings.
    */
@@ -5444,6 +5678,7 @@ export class Contradictions {
         this.ended.set(rid, displaced);
         windows.set(rid, this.factWindows(rid, retired));
       }
+      for (const rid of facts.keys()) this.shorten(rid, stretchesOf(this.versions.get(rid) ?? []), limit, windows);
     }
     const warnings: InsertWarning[] = [];
     for (const slot of slots) {
@@ -5715,6 +5950,7 @@ async function contradictionCheck(
     counted(history),
     new Map([...every].map(([rid, edges]) => [rid, edges.map(relationOf)])),
   );
+  tracker.edges = every;
   return [tracker, new Map([...history, ...existing])];
 }
 
@@ -5852,6 +6088,59 @@ async function applyWithdrawals(
 }
 
 /**
+ * Add the revisions that give back the ends deleted relations had shortened (see Contradictions.lengthened).
+ *
+ * An older revision whose pointer an unmerge clears gets the end back too, for a known_at read of that time.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param caps (ReadonlyMap<string, RelationCap>): the schema's max_count limits.
+ * @param every (ReadonlyMap<string, EdgeRow[]>): every version at the deleted relations' endpoints, by relation id.
+ * @param deleted (ReadonlySet<string>): the ids of the deleted relations.
+ * @param rows (EdgeWrite[]): the edge rows about to be written.
+ * @param at (Date): the write's timestamp.
+ * @return (EdgeWrite[]): the edge rows to write.
+ */
+async function withEndsGivenBack(
+  runner: Runner,
+  ns: string,
+  caps: ReadonlyMap<string, RelationCap>,
+  every: ReadonlyMap<string, EdgeRow[]>,
+  deleted: ReadonlySet<string>,
+  rows: EdgeWrite[],
+  at: Date,
+): Promise<EdgeWrite[]> {
+  const cut = [...every.values()].filter(
+    (edges) =>
+      edges.some((e) => deleted.has(e.props.invalidated_by as string)) && stretchesOf(edges.map(relationOf)).length > 1,
+  );
+  if (!cut.length) return rows;
+  const ends = cut.map(([e]) => [e!.type, e!.from_id, e!.to_id] as const);
+  const [tracker] = await contradictionCheck(runner, ns, { contradiction: "supersede", caps }, ends);
+  if (tracker === null) return rows;
+  const pending = rows
+    .map(([type, from_id, to_id, props]): EdgeRow => ({ type, from_id, to_id, props }))
+    .sort((a, b) => revisionOf(a) - revisionOf(b));
+  for (const edge of pending) tracker.revise(relationOf(edge));
+  const written = new Map(pending.map((e) => [`${idOf(e.props)}:${revisionOf(e)}`, e]));
+  for (const edges of cut) {
+    const rid = idOf(edges[0]!.props);
+    const last = Math.max(...edges.map(revisionOf));
+    const own = pending.filter((e) => idOf(e.props) === rid);
+    const held = new Map([...edges, ...own.filter((e) => revisionOf(e) >= last)].map((e) => [revisionOf(e), e]));
+    for (const edge of tracker.lengthened([...held.values()], deleted, at)) {
+      written.set(`${rid}:${revisionOf(edge)}`, edge);
+      const { invalidated_at, invalidated_by, event_time } = edge.props;
+      for (const { props } of invalidated_at ? own.filter((e) => revisionOf(e) < last) : []) {
+        if (props.event_time !== event_time) continue;
+        Object.assign(props, { invalidated_at, invalidated_by, invalidated_known_at: props.created_at });
+      }
+    }
+  }
+  return [...written.values()].map((e): EdgeWrite => [e.type, e.from_id, e.to_id, e.props]);
+}
+
+/**
  * Settle again each max_count endpoint a deleted or moved relation sat at, as supersede would settle it now.
  *
  * A relation that comes back is a new revision, with a bounded interval when a future rival still displaces it. With inPlace the retired version becomes current again under its own revision, and one another relation still retires keeps its revision with the new pointer. A relation only turns away no longer displaces the others, unless keep names it. With kept, the moved relations stay as retired versions, so one that comes back starts no earlier than the latest end of a moved relation at its slot, or of the moved relation its invalidated_by names.
@@ -5932,8 +6221,10 @@ export async function resettleEndpoints(
       older.set(`${rid}:${revisionOf(edge)}`, [edge.type, edge.from_id, edge.to_id, props]);
     }
   }
+  const deleted = new Set([...movedIds].filter((rid) => !found.has(rid)));
   if (!stale.length) {
-    if (older.size) await runner.createEdges(ns, L_ENTITY, L_ENTITY, [...older.values()]);
+    const writes = await withEndsGivenBack(runner, ns, limits, every, deleted, [...older.values()], at);
+    if (writes.length) await runner.createEdges(ns, L_ENTITY, L_ENTITY, writes);
     return 0;
   }
   const [tracker, read] = await contradictionCheck(
@@ -5971,7 +6262,7 @@ export async function resettleEndpoints(
       if (prev === undefined || end > prev) until.set(key, end);
     }
   }
-  const rows: EdgeWrite[] = [];
+  let rows: EdgeWrite[] = [];
   const starts = new Map<string, Date>();
   const explicitEnds = new Map<string, Date>();
   for (const edge of stale) {
@@ -6025,6 +6316,12 @@ export async function resettleEndpoints(
     }
     rows.push([gone.type, gone.from_id, gone.to_id, gone.props]);
   }
+  const held = rows.map(([type, from_id, to_id, props]): EdgeRow => ({ type, from_id, to_id, props }));
+  const writes = new Map(
+    [...held, ...(tracker?.shortened(held, at) ?? [])].map((e) => [`${idOf(e.props)}:${revisionOf(e)}`, e]),
+  );
+  rows = [...writes.values()].map((e): EdgeWrite => [e.type, e.from_id, e.to_id, e.props]);
+  rows = await withEndsGivenBack(runner, ns, limits, every, deleted, rows, at);
   precheckEdges(runner, ns, L_ENTITY, L_ENTITY, rows);
   if (rows.length) {
     await schedule(
@@ -6334,6 +6631,31 @@ async function correctedRelations(
 }
 
 /**
+ * Add the revisions that end earlier stretches sooner to a write (see Contradictions.shortened).
+ *
+ * @param tracker (Contradictions | null): the settled tracker, or null when contradictions are off.
+ * @param current (Map<string, EdgeRow>): the newest edge row of each relation in the write, updated in place.
+ * @param retires (ReadonlyMap<string, readonly [string, Props]>): the retired versions about to be written.
+ * @param writes (Map<string, readonly [string, Props]>): the other versions about to be written, added to in place.
+ * @param at (Date): the write's timestamp.
+ * @return (void): nothing.
+ */
+function shortenStretches(
+  tracker: Contradictions | null,
+  current: Map<string, EdgeRow>,
+  retires: ReadonlyMap<string, readonly [string, Props]>,
+  writes: Map<string, readonly [string, Props]>,
+  at: Date,
+): void {
+  const held = [...retires.values(), ...writes.values()].map(([rid, props]) => ({ ...current.get(rid)!, props }));
+  for (const edge of tracker?.shortened(held, at) ?? []) {
+    const rid = idOf(edge.props);
+    writes.set(JSON.stringify([rid, edge.props.revision]), [rid, edge.props]);
+    current.set(rid, edge);
+  }
+}
+
+/**
  * Insert-semantics upsert of many relations: merge properties, versioning on change, recording evidence.
  *
  * Relations are read and written in batches; inputs that share an id are folded into one input first, so a
@@ -6531,6 +6853,7 @@ export async function upsertRelations(
     (writes.has(key) ? writes : retires).set(key, [old, gone.props]);
     current.set(old, gone);
   }
+  shortenStretches(tracker, current, retires, writes, createdAt);
 
   const rows = [...retires.values(), ...writes.values()].map(([rid, props]): EdgeWrite => {
     const edge = current.get(rid)!;
@@ -6677,6 +7000,7 @@ export async function createRelation(
       .map(([old, [by, at]]) => retiredEdge(existing.get(old)!, by, at, createdAt));
     const own = ended.get(rid);
     if (own !== undefined) written = retiredEdge(edge, ...own, createdAt).props;
+    retires.push(...tracker.shortened([...retires, { ...edge, props: written }], createdAt));
   }
   const retired: EdgeWrite[] = retires.map((e) => [e.type, e.from_id, e.to_id, e.props]);
   precheckEdges(runner, ns, L_ENTITY, L_ENTITY, [[ends.type, ends.from_entity, ends.to_entity, written], ...retired]);
@@ -7119,6 +7443,9 @@ async function settleUncertified(
     [...ended].map(([old, [by, when]]) => [found.get(old)!, by, when] as const),
     at,
   );
+  const held = [...ended].map(([old, [by, when]]) => retiredEdge(found.get(old)!, by, when, at));
+  const rows = tracker.shortened(held, at).map((e): EdgeWrite => [e.type, e.from_id, e.to_id, e.props]);
+  if (rows.length) await runner.createEdges(ns, L_ENTITY, L_ENTITY, rows);
   return [...warnings, ...foundWarnings];
 }
 

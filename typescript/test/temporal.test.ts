@@ -1283,6 +1283,181 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it("2174: a late fact shows when an earlier relation came back later", async () => {
+    /** G19 then G23 is one job since 2019 (#271). The 12 orders with G23 before G19 lose the 2023 return (#2235). */
+    const jobs = { G19: ["globex", 2019], I20: ["initech", 2020], A21: ["acme", 2021], G23: ["globex", 2023] } as const;
+    type Job = keyof typeof jobs;
+    const orders = (left: Job[]): Job[][] =>
+      left.length ? left.flatMap((job) => orders(left.filter((j) => j !== job)).map((rest) => [job, ...rest])) : [[]];
+    const expected: Record<string, string> = {};
+    const found: Record<string, string> = {};
+    for (const order of orders(Object.keys(jobs) as Job[])) {
+      const key = order.join(" ");
+      expected[key] = "globex initech acme acme globex";
+      if (key.startsWith("G19 G23")) {
+        expected[key] = "globex globex globex globex globex";
+      } else if (order.indexOf("G23") < order.indexOf("G19")) {
+        expected[key] = "globex initech acme acme acme";
+      }
+      const g = await graph("supersede");
+      for (const job of order) await insert(g, [annAt(jobs[job][0], jobs[job][1])]);
+      const years: string[] = [];
+      for (let year = 2019; year < 2024; year++) {
+        const { items } = await g.relations.list({ as_of: `${year}-06-01` });
+        years.push(items.map((r) => r.to_entity.split(":")[1]).join("+"));
+      }
+      found[key] = years.join(" ");
+    }
+    expect(Object.keys(found)).toHaveLength(24);
+    expect(found).toEqual(expected);
+  });
+
+  type Job = readonly [string, string];
+  const INITECH_2020: Job = ["initech", "2020-01-01"];
+  const HOOLI_2020: Job = ["hooli", "2020-08-01"];
+
+  const stateJob = (g: SelfGraph, [company, start]: Job, person = "person:ann", properties: JsonObject = {}) =>
+    g.insert.facts(
+      { relations: [{ ...worksAt(person, `company:${company}`), event_time: start, properties }] },
+      { source_id: `${company}-${start}` },
+    );
+
+  const cameBack = async (late: readonly Job[] = [], first = "globex 2019 acme 2021 globex 2023", maxCount = 1) => {
+    const spec: Schema = { relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: maxCount } }] };
+    const g = open({ schema: spec, contradiction: "supersede" });
+    const companies = ["Hooli", "Umbrella", "Wayne"].map((name) => ({ type: "Company", name }));
+    await g.insert.facts({ entities: [...PEOPLE, ...companies, { type: "Person", name: "Annie" }] });
+    for (const [, company, year] of first.matchAll(/(\w+) (\d+)/g)) {
+      const properties = { title: `title-${year}`, [`only_${year}`]: `value-${year}` };
+      await stateJob(g, [company!, `${year}-01-01`], "person:ann", properties);
+    }
+    for (const job of late) await stateJob(g, job);
+    return g;
+  };
+
+  const companiesOf = (relations: readonly { to_entity: string }[]) =>
+    relations.map((r) => r.to_entity.split(":")[1]!).sort();
+
+  const jobsHeld = async (g: SelfGraph, known?: Date) => {
+    const reads: string[] = [];
+    for (const as_of of ["2019-06-01", "2020-06-01", "2020-10-01", "2021-06-01", "2023-06-01"]) {
+      const { items } = await g.relations.list({ from_entity: "person:ann", as_of, known_at: known });
+      reads.push(companiesOf(items).join("+") || "none");
+    }
+    return reads.join(" ");
+  };
+
+  it("2174: a late fact adds two versions and repeats add none", async () => {
+    const g = await cameBack();
+    await g.relations.certify(GLOBEX, { by: "ann" });
+    const before = (await g.relations.get(GLOBEX))!;
+    const known = await instant();
+    const late = await stateJob(g, INITECH_2020);
+    expect(late.warnings.map((w) => w.code)).toEqual(["contradiction_out_of_order"]);
+    expect(await jobsHeld(g)).toBe("globex initech initech acme globex");
+    expect(await jobsHeld(g, known)).toBe("globex globex globex acme globex");
+    const after = (await g.relations.get(GLOBEX))!;
+    expect([after.certified_at, after.certified_by]).toEqual([before.certified_at, "ann"]);
+    expect([after.source_count, after.properties, after.event_time]).toEqual([2, before.properties, before.event_time]);
+    const versions = await g.relations.versions(GLOBEX, { newest_first: false });
+    const year = (date: Date | null) => date?.getUTCFullYear() ?? null;
+    expect(versions.map((v) => [year(v.event_time), year(v.invalidated_at), v.is_current])).toEqual([
+      [2019, 2021, false],
+      [2023, null, false],
+      [2019, 2020, false],
+      [2023, null, true],
+    ]);
+    await stateJob(g, INITECH_2020);
+    await stateJob(g, ["globex", "2023-01-01"], "person:ann", { title: "title-2023", only_2023: "value-2023" });
+    expect(await g.relations.versions(GLOBEX, { newest_first: false })).toEqual(versions);
+    expect(await g.relations.versions(late.relations[0]!.id)).toHaveLength(1);
+  });
+
+  it("2174: two late facts leave no gap or overlap when erased", async () => {
+    const alone: Record<string, string> = {
+      initech: "globex initech initech acme globex",
+      hooli: "globex globex hooli acme globex",
+    };
+    const late: [Job, Job] = [INITECH_2020, HOOLI_2020];
+    const orders = [late, late.toReversed() as typeof late];
+    for (const [first, second] of orders) {
+      for (const erased of orders) {
+        const g = await cameBack([first]);
+        expect(await jobsHeld(g)).toBe(alone[first[0]]);
+        await stateJob(g, second);
+        expect(await jobsHeld(g)).toBe("globex initech hooli acme globex");
+        await g.sources.erase(erased[0].join("-"));
+        expect(await jobsHeld(g)).toBe(alone[erased[1][0]]);
+        await g.sources.erase(erased[1].join("-"));
+        expect(await jobsHeld(g)).toBe("globex globex globex acme globex");
+      }
+    }
+  });
+
+  it("2174: retiring or unmerging a late fact leaves no gap", async () => {
+    const retired = await cameBack([INITECH_2020]);
+    await retired.sources.retire("initech-2020-01-01");
+    expect(await jobsHeld(retired)).toBe("globex initech initech acme globex");
+    const g = await cameBack();
+    await stateJob(g, INITECH_2020, "person:annie");
+    const merged = await g.entities.merge("person:ann", "person:annie");
+    expect(await jobsHeld(g)).toBe("globex initech initech acme globex");
+    const known = await instant();
+    await g.entities.unmerge(merged.merges[0]!.id);
+    expect(await jobsHeld(g)).toBe("globex globex globex acme globex");
+    expect(await jobsHeld(g, known)).toBe("globex globex globex acme globex");
+  });
+
+  it("2174: erase leaves no value in the added versions", async () => {
+    for (const year of [2019, 2023]) {
+      for (const restored of [false, true]) {
+        const g = await cameBack([INITECH_2020]);
+        const known: Array<Date | undefined> = [undefined, await instant()];
+        expect(await jobsHeld(g)).toBe("globex initech initech acme globex");
+        if (restored) {
+          await g.sources.erase("initech-2020-01-01");
+          known.push(await instant());
+        }
+        await g.sources.erase(`globex-${year}-01-01`);
+        const versions = await g.relations.versions(GLOBEX);
+        expect(versions).toHaveLength(restored ? 6 : 4);
+        const seen = [...versions];
+        for (let when = 2019; when < 2025; when++) {
+          for (const known_at of known)
+            seen.push(...(await g.relations.list({ as_of: `${when}-06-01`, known_at })).items);
+        }
+        const text = JSON.stringify(seen.map((r) => r.properties));
+        expect(text).not.toContain(`-${year}`);
+        expect(text).toContain(`-${4042 - year}`);
+      }
+    }
+  });
+
+  it("2174: a late fact does not change which of two equal starts wins", async () => {
+    const first = "globex 2019 acme 2020 initech 2021 globex 2023 acme 2023";
+    const kept = async (jobs: string, late: readonly Job[], erase: readonly Job[] = [], edit = false) => {
+      const g = await cameBack([], jobs, 2);
+      for (const job of late) {
+        await stateJob(g, job);
+        expect(companiesOf((await g.relations.list({ as_of: job[1] })).items)).toContain(job[0]);
+      }
+      for (const job of erase) await g.sources.erase(job.join("-"));
+      if (edit) await g.relations.update(GLOBEX, { set_properties: { title: "edited" } });
+      await stateJob(g, ["wayne", "2095-01-01"]);
+      return companiesOf((await g.relations.list({ as_of: "2096-01-01" })).items);
+    };
+    const umbrella: Job = ["umbrella", "2020-04-01"];
+    for (const late of [[], [HOOLI_2020], [HOOLI_2020, umbrella], [umbrella, HOOLI_2020]]) {
+      expect(await kept(first, late)).toEqual(["acme", "wayne"]);
+      expect(await kept(first, late, late.slice(0, 1))).toEqual(["acme", "wayne"]);
+      expect(await kept(first, late, late)).toEqual(["acme", "wayne"]);
+      expect(await kept(first, late, [], true)).toEqual(["globex", "wayne"]);
+    }
+    const scheduled = "globex 2019 globex 2090 acme 2090";
+    expect(await kept(scheduled, [])).toEqual(["acme", "wayne"]);
+    expect(await kept(scheduled, [], [], true)).toEqual(["globex", "wayne"]);
+  });
+
   it("a relation ends at the earliest endpoint that displaces it in any order", async () => {
     const spec: Schema = {
       entities: [{ name: "Person" }, { name: "Company" }],
