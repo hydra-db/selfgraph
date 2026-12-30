@@ -1,15 +1,18 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 
 import { beforeAll, describe, expect, it } from "vitest";
 import { graphHtml } from "../src/diagram.js";
 import {
+  type DecisionTrace,
   type Entity,
   type ImpactResult,
   type NeighborsResult,
   neighborsDot,
   neighborsMermaid,
   type PathResult,
+  type Preference,
   type Relation,
   type SelfGraph,
 } from "../src/index.js";
@@ -172,6 +175,61 @@ describe("diagram labels", () => {
     expect(html).toContain("viewBox");
     expect(html).toContain("typeColor");
     expect(html).toContain("marksOf");
+  });
+
+  it("draws a self relation, a decision's alternatives, and a preference's about entity", () => {
+    interface Drawn {
+      tag: string;
+      attrs: Record<string, unknown>;
+      textContent: string;
+    }
+    const drawn: Drawn[] = [];
+    const element = (tag: string) => {
+      const node = {
+        tag,
+        attrs: {} as Record<string, unknown>,
+        textContent: "",
+        setAttribute: (key: string, value: unknown) => {
+          node.attrs[key] = value;
+        },
+        append: () => {},
+        addEventListener: () => {},
+      };
+      drawn.push(node);
+      return node;
+    };
+    const html = graphHtml({
+      entities: [entity("a", "Ann"), entity("r", "Rust"), entity("g", "Go"), entity("p", "Project")],
+      relations: [relation("relation:m", "a", "MANAGES", "a")],
+      preferences: [
+        {
+          id: "preference:l",
+          stance: "preference",
+          key: "language",
+          subject_entity: "a",
+          value_entity: "r",
+          about_entity: "p",
+        } as Preference,
+      ],
+      decisions: [
+        {
+          id: "decision:d",
+          title: "Use Rust",
+          status: "completed",
+          actor_entity: "a",
+          outcome_entity: "r",
+          alternative_entities: ["g"],
+        } as DecisionTrace,
+      ],
+    });
+    runInNewContext(html.split("<script>")[1]!.split("</script>")[0]!, {
+      document: { querySelector: () => element("root"), createElementNS: (_: string, tag: string) => element(tag) },
+      window: { addEventListener: () => {} },
+    });
+    const labels = drawn.filter((node) => node.attrs.class === "edge").map((node) => node.textContent);
+    expect(labels).toEqual(["MANAGES", "preference", "language", "about", "actor", "outcome", "alternative"]);
+    const edges = drawn.filter((node) => node.attrs["marker-end"]);
+    expect(edges.map((node) => node.tag)).toEqual(["path", ...Array(6).fill("line")]);
   });
 
   it("escapes every less-than sign in the embedded JSON", () => {

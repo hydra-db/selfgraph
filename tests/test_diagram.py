@@ -304,6 +304,12 @@ def test_html_view_escapes_every_less_than_sign_in_the_embedded_json():
     assert "<" not in data and '"name": "see \\u003c!--\\u003cscript> tag"' in data
 
 
+def test_html_view_draws_self_relations_alternatives_and_about_entities():
+    html = graph_html({})
+    assert "loop=x1===x2&&y1===y2" in html
+    assert "'alternative'" in html and "'about'" in html
+
+
 def test_historical_view_drops_evidence_its_context_records_do_not_cite(tmp_path):
     import time
 
