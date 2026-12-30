@@ -1060,6 +1060,30 @@ function suite(spec: StoreSpec) {
     expect(await stored(g, BOB_XENA)).toEqual([[["s1", null]], 1]);
   });
 
+  it("strips its sources from the survivor when the other merge has none", async () => {
+    const g = open({ resolver: "default" });
+    const bobby = entityId("Person", "Bobby");
+    const xena = entityId("Person", "Xena");
+    await seed(g, { type: "Person", name: "Robert", aliases: ["Bob", "Bobby"] }, { type: "Person", name: "Xena" });
+    const first = await g.insert.facts(
+      {
+        entities: [{ type: "Person", name: "Bob" }],
+        relations: [{ from_entity: BOB, type: "KNOWS", to_entity: xena }],
+      },
+      { source_id: "s1" },
+    );
+    await g.insert.facts({
+      entities: [{ type: "Person", name: "Bobby" }],
+      relations: [{ from_entity: bobby, type: "KNOWS", to_entity: xena }],
+    });
+    await g.entities.unmerge(first.merges[0]!.id);
+    const sources = async (id: string) => (await g.relations.evidence(id)).items.map((e) => e.source_id);
+    const survivor = relationId(ROBERT, "KNOWS", xena);
+    expect(await sources(survivor)).toEqual([]);
+    expect((await g.relations.get(survivor))?.source_count).toBe(0);
+    expect(await sources(relationId(BOB, "KNOWS", xena))).toEqual(["s1"]);
+  });
+
   it("keeps the relation another live merge rewrote onto when one merge is unmerged", async () => {
     const g = open({ resolver: "default" });
     const bobby = entityId("Person", "Bobby");
@@ -1115,7 +1139,7 @@ function suite(spec: StoreSpec) {
       "note:initech note: hand:initech merge": ["initech"],
       "note:globex note: hand:globex other:initech merge": ["globex", "initech"],
       "note:partner note: hand:partner merge": ["partner"],
-      "note:initech merge note: hand:globex": ["initech"],
+      "note:initech merge note: hand:globex": ["globex"],
       "note:initech merge note:": [],
       "other:globex note:initech merge note:": ["globex"],
       "note:globex note: other:initech merge": ["initech"],

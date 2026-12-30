@@ -1089,6 +1089,19 @@ def test_insert_tools_send_ids_and_counts_unless_full_result(server):
 
 
 @needs_mcp
+def test_insert_text_cuts_the_source_diff_and_counts_it(server):
+    facts = _people_at_missing_companies(srv.DEFAULT_PAGE_LIMIT + 6)
+    run(server.call_tool("insert_facts", {"facts": facts, "placeholders": True, "source_id": "staff"}))
+    run(server.call_tool("insert_facts", {"facts": {"relations": facts["relations"][:1]}}))
+    added = run(server.call_tool("insert_text", {"text": "staff list", "source_id": "staff", "facts": facts}))
+    assert added.structured_content["counts"]["relations"] == srv.DEFAULT_PAGE_LIMIT + 6
+    args = {"text": "nobody", "source_id": "staff", "replace_source": True, "facts": {"entities": []}}
+    replaced = run(server.call_tool("insert_text", args)).structured_content
+    assert replaced["counts"]["source_diff"] == {"kept": 0, "added": 0, "retired": srv.DEFAULT_PAGE_LIMIT + 5}
+    assert len(replaced["source_diff"]["retired"]) == srv.DEFAULT_PAGE_LIMIT and replaced["truncated"] is True
+
+
+@needs_mcp
 def test_results_are_compact_json_without_null_or_empty_fields(server):
     run(server.call_tool("insert_facts", {"facts": AB_FACTS}))
     result = run(server.call_tool("get_entity", {"id": "t:a"}))

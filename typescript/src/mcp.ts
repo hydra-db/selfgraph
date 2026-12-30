@@ -18,11 +18,11 @@ import { realPath } from "./internal/filePath.js";
 import { Lazy } from "./internal/lazy.js";
 import { loadOptional } from "./internal/optional.js";
 import { comparePy, cpLen, PY_WORD_CLASS, PY_WS_CLASS, pyRepr, pyStrip } from "./internal/py.js";
+import { SessionEvidence } from "./internal/sessionEvidence.js";
 import { setEntrypoint, telemetryOwners } from "./internal/telemetry.js";
 import { summarizeError } from "./llm/index.js";
 import { RESULT_MODELS, TOOL_OPTIONS, TOOL_OUTPUTS } from "./mcpSpec.js";
 import {
-  type ContextEvidence,
   DEFAULT_STANCE,
   DEFAULT_STATUS,
   type EvidenceInput,
@@ -755,7 +755,7 @@ export const TOOLS: Tool[] = [
         graph.set(switched);
       } else selected.graph = switched;
       const evidence = heldEvidence();
-      evidence.length = 0;
+      evidence.clear();
       evidenceGraphs.set(evidence, switched);
       const listed = await switched.namespaces();
       const held = listed.find((n) => n.namespace === a.namespace);
@@ -1558,8 +1558,9 @@ export const TOOLS: Tool[] = [
     name: "forget_source",
     description:
       "Take back what one source said. retire: the facts only it states stop counting from now and history is kept, " +
-      "so as_of before now still reads them. erase: delete its versions, passages, and evidence and the facts no other " +
-      "source backs, for good. dry_run (erase only) lists what the erase would delete and writes nothing.",
+      "so as_of before now still reads them. erase: delete its versions, passages, and evidence and the facts only it " +
+      "wrote, for good. A fact also written without a source_id stays current either way. dry_run (erase only) " +
+      "lists what the erase would delete and writes nothing.",
     input: { source_id: str, mode: z.enum(["retire", "erase"]), dry_run: z.boolean().default(false) },
     run: (g, a) => {
       if (a.mode === "erase") return g.sources.erase(a.source_id, { dry_run: a.dry_run });
@@ -1681,7 +1682,7 @@ export const TOOLS: Tool[] = [
           valid_mode: a.valid_mode,
           at_commit: a.at_commit,
           seeds: a.seeds,
-          numbered: a.numbered ? held.length + 1 : false,
+          numbered: a.numbered ? held.records.length + 1 : false,
           number_passages_only: a.number_passages_only,
           rerank: a.rerank,
           diversity: a.diversity,
@@ -1692,7 +1693,7 @@ export const TOOLS: Tool[] = [
           relation_types: a.relation_types,
           source_ids: a.source_ids,
         });
-        if ((evidenceGraphs.get(held) ?? g) === g) held.push(...(result.evidence ?? []));
+        if ((evidenceGraphs.get(held) ?? g) === g) held.hold(result.evidence ?? []);
         return result;
       };
       const result = await (a.numbered ? inEvidenceTurn(held, fetch) : fetch());
@@ -1712,9 +1713,12 @@ export const TOOLS: Tool[] = [
     input: { answer: str },
     run: async (_g, a) => {
       const held = heldEvidence();
-      if (!held.length)
+      if (!held.records.length)
         throw new ValidationError("no numbered retrieve in this session; call retrieve with numbered true first");
-      return checkCitations(a.answer, held);
+      return checkCitations(
+        a.answer,
+        held.records.map((record, i) => ({ n: i + 1, ...record })),
+      );
     },
   }),
   tool({
@@ -1977,18 +1981,18 @@ for (const [original, name] of [
 }
 
 let settings: GraphSettings | null = null;
-const sessionEvidence: ContextEvidence[] = [];
-let serverEvidence = new WeakMap<Set<string>, ContextEvidence[]>();
-const evidenceScope = new AsyncLocalStorage<ContextEvidence[]>();
+const sessionEvidence = new SessionEvidence();
+let serverEvidence = new WeakMap<Set<string>, SessionEvidence>();
+const evidenceScope = new AsyncLocalStorage<SessionEvidence>();
 let serverGraphs = new WeakMap<Set<string>, { graph: SelfGraph | null }>();
 const graphScope = new AsyncLocalStorage<{ graph: SelfGraph | null }>();
 
 /**
  * The evidence of the server session running the current call, or the shared list for a call made without a server.
  *
- * @return (ContextEvidence[]): the evidence check_citations checks against.
+ * @return (SessionEvidence): the evidence check_citations checks against.
  */
-function heldEvidence(): ContextEvidence[] {
+function heldEvidence(): SessionEvidence {
   return evidenceScope.getStore() ?? sessionEvidence;
 }
 
@@ -2001,17 +2005,17 @@ function heldEvidence(): ContextEvidence[] {
 function slimSeed({ id, score, matched, parts }: RetrievalSeed): Omit<RetrievalSeed, "entity"> {
   return parts ? { id, score, matched, parts } : { id, score, matched };
 }
-const evidenceTurns = new WeakMap<ContextEvidence[], Promise<unknown>>();
-const evidenceGraphs = new WeakMap<ContextEvidence[], SelfGraph>();
+const evidenceTurns = new WeakMap<SessionEvidence, Promise<unknown>>();
+const evidenceGraphs = new WeakMap<SessionEvidence, SelfGraph>();
 
 /**
  * Run a numbered retrieve after the session's earlier ones settle, so concurrent calls never share a number.
  *
- * @param held (ContextEvidence[]): the session's evidence.
+ * @param held (SessionEvidence): the session's evidence.
  * @param run (() => Promise<T>): the retrieve that numbers from held and appends to it.
  * @return (Promise<T>): the retrieve's result.
  */
-function inEvidenceTurn<T>(held: ContextEvidence[], run: () => Promise<T>): Promise<T> {
+function inEvidenceTurn<T>(held: SessionEvidence, run: () => Promise<T>): Promise<T> {
   const turn = (evidenceTurns.get(held) ?? Promise.resolve()).then(run, run);
   evidenceTurns.set(
     held,
@@ -2040,7 +2044,7 @@ const graph = new Lazy(async () => {
  */
 export async function configure(value: GraphSettings | null = null): Promise<void> {
   settings = value ?? settingsFromEnv();
-  sessionEvidence.length = 0;
+  sessionEvidence.clear();
   serverEvidence = new WeakMap();
   serverGraphs = new WeakMap();
   await close();
@@ -2390,7 +2394,7 @@ async function respond(
   refuse?: (name: string) => ValidationError,
   profile = "all",
 ) {
-  if (!serverEvidence.has(hinted)) serverEvidence.set(hinted, []);
+  if (!serverEvidence.has(hinted)) serverEvidence.set(hinted, new SessionEvidence());
   if (!serverGraphs.has(hinted)) serverGraphs.set(hinted, { graph: null });
   const { result, isError } = await graphScope.run(serverGraphs.get(hinted)!, () =>
     evidenceScope.run(serverEvidence.get(hinted)!, () =>
