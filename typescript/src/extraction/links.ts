@@ -68,7 +68,7 @@ function fields(rows: string[], schema: ParsedSchema | null, source: string) {
         const id = canonicalEntityId(canonicalEntityRef(value, type, schema));
         if (!id.startsWith("decision:")) {
           ops.placeholderIdentity(id);
-          if (!data.type) ops.requireIdMatchesType(id, type);
+          ops.requireIdMatchesType(id, type);
         }
         given = id;
       }

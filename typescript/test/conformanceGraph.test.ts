@@ -108,9 +108,9 @@ function expectSharedResults(ops: unknown, store: string): void {
   ]);
   const wiki = (ops as { wiki_links: { entities: unknown[]; relations: { from_entity: string }[] } }).wiki_links;
   expect(wiki.entities).toContainEqual(expect.objectContaining({ id: "company:acme", type: "Company" }));
-  expect(ops).toMatchObject({ ignored_fields: ["Guide.md", "Lists.md", "Quoted.md"] });
+  expect(ops).toMatchObject({ ignored_fields: ["Checkout.md", "Guide.md", "Lists.md", "Quoted.md"] });
   const sources = wiki.relations.map((r) => r.from_entity);
-  expect(sources).toEqual(expect.arrayContaining(["note:guide", "service:lists", "note:quoted"]));
+  expect(sources).toEqual(expect.arrayContaining(["service:checkout", "note:guide", "service:lists", "note:quoted"]));
   const quoted = wiki.relations.filter((r) => r.from_entity === "note:quoted");
   expect(quoted).toMatchObject([{ type: "LINKS_TO", to_entity: "note:real", evidence: [{ quote: "See [[Real]]." }] }]);
   const plural = (ops as { retrieval_plural_seeds: Record<string, { seeds: string[]; verdict: string }> })

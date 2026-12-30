@@ -237,8 +237,7 @@ def _parse_note(text: str, stem: str, schema: Schema | None, source: str) -> tup
                 candidate = canonical_entity_id(canonical_entity_ref(value, kind, schema))
                 if not candidate.startswith("decision:"):
                     _ops.placeholder_identity(candidate)
-                    if "type" not in fields:
-                        _ops._require_id_matches_type(candidate, kind)
+                    _ops._require_id_matches_type(candidate, kind)
                 eid = candidate
         except ValidationError:
             del fields[key]

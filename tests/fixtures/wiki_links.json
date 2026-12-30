@@ -1,5 +1,6 @@
 {
   "Acme.md": "---\ntype: Org\nid: company:acme\n---\n# Acme",
+  "Checkout.md": "---\ntype: Service\nid: note:checkout\n---\n# Checkout\nUses [[DB]].",
   "Quoted.md": "---\ntype: [note, idea]\n---\n- Example\n\t> ~~~\n\t> - USES [[Fake]]\n\t> ~~~\n\n- Parent\n  > ~~~\n  > code\n  > ~~~\n    See [[Real]].",
   "Lists.md": "---\nid: my-note\ntype: Service\n---\n- Storage\n\n\tUses [[DB]].\n\n<!-- a ` b --> [[Shown]] `x`\n[[Second]]",
   "Hand.md": "---\nid: \"note:hand\"\ntype: \"Note\"\ntags: [dev]\n---\n# Project [[B]]\n\n- Parent\n\t- Child\n\t~~~\n\t- USES [[Fake]]\n\t~~~\n\n[[Real]]\n\n- Parent\n    - Child\n        ~~~\n        code\n        ~~~\n    See [[Real]].\n\n## Properties\n- Owner: [[Alice]]",
