@@ -2622,7 +2622,11 @@ async def upsert_entities(
     by_type: dict[str, list[tuple[str, dict]]] = {}
     for eid, props in writes.items():
         by_type.setdefault(props["type"], []).append((eid, props))
+    typed = getattr(runner, "upsert_typed_nodes", None)
     fresh = getattr(runner, "upsert_new_nodes", None)
+    if typed is not None:
+        await typed(ns, L_ENTITY, by_type)
+        by_type = {}
     for etype, rows in by_type.items():
         new = fresh is not None and stored.keys().isdisjoint(eid for eid, _ in rows)
         await (fresh if new else runner.upsert_nodes)(ns, L_ENTITY, rows, extra_label=etype)
