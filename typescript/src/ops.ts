@@ -144,7 +144,7 @@ export const NO_DELETES: Readonly<DeleteResult> = Object.freeze({
 });
 
 const RESERVED_LABELS = new Set(LABELS.map(lower));
-const SCHEDULE_MONTH = /^m[0-9]{6}$/;
+export const SCHEDULE_MONTH = /^m[0-9]{6}$/;
 const SCHEDULE_BUCKET = 32;
 const TYPE_CHAR = new RegExp(`[${ALNUM_CLASS} _.-]`, "u");
 export const ENTITY_UPDATE_FIELDS = keysOf<UpdateEntityFields>({
