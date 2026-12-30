@@ -780,6 +780,30 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     await g.close();
   });
 
+  it("counts a chunk without stored counts from its text", async () => {
+    const [g, store] = open("mixed-counts.sqlite");
+    await load(g);
+    const db = new sqlite!.DatabaseSync(join(dir, "mixed-counts.sqlite"));
+    db.exec("DELETE FROM passage_counts_v2 WHERE rowid % 2 = 0");
+    db.close();
+    const held = pending("mixed-counts.sqlite");
+    const chunks = await store.matchNodes("words", "Chunk", { limit: 1000 });
+    const missing = chunks.map((c) => c.id as string).filter((id) => !held.has(id));
+    expect(missing.length).toBe(16);
+    const inner = store as unknown as { packWords(chunks: ReadonlyMap<string, unknown>): Map<string, unknown> };
+    const pack = inner.packWords.bind(store);
+    const counted: string[] = [];
+    inner.packWords = (some) => {
+      counted.push(...some.keys());
+      return pack(some);
+    };
+    const mixed = await snapshot(store);
+    expect(counted.sort()).toEqual(missing.sort());
+    expect(mixed.size).toBe(33);
+    await sameAsScan(g, store);
+    await g.close();
+  });
+
   it("indexes a file anew whose index has no table of counts", async () => {
     const [g] = open("no-counts.sqlite");
     await load(g);

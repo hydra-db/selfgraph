@@ -394,6 +394,28 @@ def test_an_insert_that_fails_leaves_no_counts(tmp_path):
     run(g.close())
 
 
+def test_a_chunk_without_stored_counts_is_counted_from_its_text(tmp_path, monkeypatch):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    conn = sqlite3.connect(path)
+    with conn:
+        conn.execute("DELETE FROM passage_counts_v2 WHERE rowid % 2 = 0")
+    conn.close()
+    missing = marked(path) - pending(path)[1].keys()
+    assert len(missing) == 16
+    counted, real = [], SQLiteStore._pack_words
+    monkeypatch.setattr(SQLiteStore, "_pack_words", lambda self, chunks: counted.extend(chunks) or real(self, chunks))
+    mixed = snapshot(g)
+    assert sorted(counted) == sorted(missing) and len(mixed) == 33
+    assert_same_as_scan(g)
+    run(g.close())
+    drop_index(path)
+    g = open_graph(path)
+    assert snapshot(g) == mixed and len(counted) == 16 + 33
+    run(g.close())
+
+
 def test_a_file_whose_index_has_no_table_of_counts_is_indexed_anew(tmp_path):
     path = tmp_path / "g.sqlite"
     g = open_graph(path)
@@ -575,10 +597,10 @@ def test_retrieve_by_entity_id_reads_only_the_passages_of_its_sources(tmp_path, 
 
 def test_each_passage_is_indexed_once(tmp_path, monkeypatch):
     g = open_graph(tmp_path / "g.sqlite")
-    load(g)
     counted = []
     real = retrieval._count_passage
     monkeypatch.setattr(retrieval, "_count_passage", lambda *a: counted.append(a) or real(*a))
+    load(g)
     run(g.search("invoice", kinds=["passage"]))
     chunks = len(run(g.store.match_nodes("words", "Chunk")))
     assert len(counted) == chunks

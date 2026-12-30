@@ -110,6 +110,8 @@ const wordDrops = (listed: string): string[] => [
   `DELETE FROM passage_counts_v2 WHERE ${listed}`,
   `DELETE FROM passage_chunks_v2_dirty WHERE ${listed}`,
 ];
+const COUNTED = ["identity", "quoted", "body", "length", "words", "counts", "stems"] as const;
+type Counted = Record<(typeof COUNTED)[number], SQLInputValue>;
 const LIVE_VERSION = `label = '${L_SOURCE_VERSION}' AND json_extract(doc, '$.replaced_at') IS NULL`;
 const CURRENT =
   "FROM passage_chunks_v2 WHERE ns = ? AND version IN " +
@@ -800,26 +802,39 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       `SELECT d.id AS id FROM passage_chunks_v2_dirty d WHERE d.ns = ? AND d.id IN (${marks([...chunks])}) AND NOT EXISTS ` +
       "(SELECT 1 FROM passage_counts_v2 c WHERE c.ns = d.ns AND c.id = d.id)";
     try {
-      const rows: unknown[][] = [];
-      const key = this.wordKeys();
-      for (const { id } of this.rows(sql, [ns, ...chunks.keys()])) {
-        const props = chunks.get(id as string)!;
-        const text = typeof props.text === "string" ? pyStrip(props.text) : "";
-        if (!text) continue;
-        const section = typeof props.section === "string" ? props.section : "";
-        const [length, counts, order, digests] = passageWords(section, text);
-        const words = Buffer.alloc(6 * counts.size);
-        let at = 0;
-        for (const word of counts.keys()) at = words.writeUIntBE(key(word), at, 6);
-        const times = new Uint8Array(Uint32Array.from(counts.values()).buffer);
-        const hashes = digests.map((d) => Buffer.from(d, "hex"));
-        rows.push([ns, id, ...hashes, length, words, times, narrow(order, counts.size)]);
-      }
-      this.insert("passage_counts_v2(ns, id, identity, quoted, body, length, words, counts, stems)", rows);
+      const waiting = this.rows(sql, [ns, ...chunks.keys()]).map((r) => r.id as string);
+      const counted = this.packWords(new Map(waiting.map((id) => [id, chunks.get(id)!])));
+      const rows = [...counted].map(([id, row]) => [ns, id, ...COUNTED.map((column) => row[column])]);
+      this.insert(`passage_counts_v2(ns, id, ${COUNTED.join(", ")})`, rows);
     } catch (exc) {
       if (!errorMessage(exc).includes("no such table: passage_")) throw exc;
       this.worded = false;
     }
+  }
+
+  /**
+   * Count the words of some chunks as the table of waiting counts holds them.
+   *
+   * @param chunks (ReadonlyMap<string, Props>): the encoded chunk properties by id, at most one batch.
+   * @return (Map<string, Counted>): the COUNTED columns of each chunk that has a text.
+   */
+  private packWords(chunks: ReadonlyMap<string, Props>): Map<string, Counted> {
+    const counted = new Map<string, Counted>();
+    if (!chunks.size) return counted;
+    const key = this.wordKeys();
+    for (const [id, props] of chunks) {
+      const text = typeof props.text === "string" ? pyStrip(props.text) : "";
+      if (!text) continue;
+      const section = typeof props.section === "string" ? props.section : "";
+      const [length, held, order, digests] = passageWords(section, text);
+      const [identity, quoted, body] = digests.map((d) => Buffer.from(d, "hex")) as [Buffer, Buffer, Buffer];
+      const words = Buffer.alloc(6 * held.size);
+      let at = 0;
+      for (const word of held.keys()) at = words.writeUIntBE(key(word), at, 6);
+      const counts = new Uint8Array(Uint32Array.from(held.values()).buffer);
+      counted.set(id, { identity, quoted, body, length, words, counts, stems: narrow(order, held.size) });
+    }
+    return counted;
   }
 
   /**
@@ -831,27 +846,38 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   private wordNumbers(words: Iterable<string>): Map<string, number> {
     const key = this.wordKeys();
     const keys = [...new Set(words)].map((word) => [word, key(word)] as const);
-    const found = new Map<number, number>();
-    for (let i = 0; i < keys.length; i += BATCH) {
-      const batch = keys.slice(i, i + BATCH).map(([, k]) => k);
-      const sql = `SELECT word, no FROM passage_vocabulary_v2 WHERE word IN (${marks(batch)})`;
-      for (const r of this.rows(sql, batch)) found.set(r.word as number, r.no as number);
-    }
+    const found = this.keyNumbers(keys.map(([, k]) => k));
     return new Map(keys.flatMap(([word, k]) => (found.has(k) ? [[word, found.get(k)!]] : [])));
   }
 
   /**
-   * Give each word stem a short number, adding the stems the word index does not hold yet.
+   * Look up the short numbers of some stem digests in the word index.
    *
-   * @param words (ReadonlySet<string>): the word stems.
-   * @return (Map<string, number>): each stem's number.
+   * @param keys (readonly number[]): the digests, from wordKeys.
+   * @return (Map<number, number>): the number of each digest the index holds.
    */
-  private numberWords(words: ReadonlySet<string>): Map<string, number> {
-    const found = this.wordNumbers(words);
-    const added = [...words].filter((word) => !found.has(word));
+  private keyNumbers(keys: readonly number[]): Map<number, number> {
+    const found = new Map<number, number>();
+    for (let i = 0; i < keys.length; i += BATCH) {
+      const batch = keys.slice(i, i + BATCH);
+      const sql = `SELECT word, no FROM passage_vocabulary_v2 WHERE word IN (${marks(batch)})`;
+      for (const r of this.rows(sql, batch)) found.set(r.word as number, r.no as number);
+    }
+    return found;
+  }
+
+  /**
+   * Give each stem digest a short number, adding the ones the word index does not hold yet.
+   *
+   * @param keys (ReadonlySet<number>): the digests, from wordKeys.
+   * @return (Map<number, number>): each digest's number.
+   */
+  private numberKeys(keys: ReadonlySet<number>): Map<number, number> {
+    const found = this.keyNumbers([...keys]);
+    const added = [...keys].filter((key) => !found.has(key)).sort((a, b) => a - b);
     const add = this.db.prepare("INSERT INTO passage_vocabulary_v2(word) VALUES (?)");
-    for (const key of [...new Set(added.map(this.wordKeys()))].sort((a, b) => a - b)) add.run(key);
-    return new Map([...found, ...this.wordNumbers(added)]);
+    for (const key of added) add.run(key);
+    return new Map([...found, ...this.keyNumbers(added)]);
   }
 
   /**
@@ -865,7 +891,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Index the words of a namespace's new and changed chunks, a batch per transaction. Writes run between the batches of the chunks that waited at the start. One last turn in the write queue indexes what those writes added, so a busy writer cannot keep a search waiting. Each batch lets the event loop turn before it leaves the queue, because a writer that never pauses would otherwise hold the loop. The last turn holds only the queue, so each batch still commits on its own and another process can write in between. A batch rewrites pages all over the word table, so SQLite copies its log back to the file less often meanwhile.
+   * Index the words of a namespace's new and changed chunks, a batch per transaction. Writes run between the batches of the chunks that waited at the start. One last turn in the write queue indexes what those writes added, so a busy writer cannot keep a search waiting. Each batch lets the event loop turn before it leaves the queue, because a writer that never pauses would otherwise hold the loop. The last turn holds only the queue, so each batch still commits on its own and another process can write in between. A batch rewrites pages all over the word table, so SQLite copies its log back to the file less often meanwhile. Only a chunk without stored counts is read and counted here, such as one an older release wrote.
    *
    * @param ns (string): namespace.
    * @param read (() => PassageIndex | null): reads the index in the last turn, before another write can run.
@@ -873,9 +899,11 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    */
   private async refreshWords(ns: string, read: () => PassageIndex | null): Promise<PassageIndex | null> {
     const sql =
-      "SELECT d.id AS id, n.doc AS doc, (SELECT e.from_id FROM edges e WHERE e.ns = d.ns AND e.to_id = d.id AND " +
-      "e.etype = ? LIMIT 1) AS version FROM (SELECT ns, id FROM passage_chunks_v2_dirty WHERE ns = ? LIMIT ?) d " +
-      "LEFT JOIN nodes n ON n.ns = d.ns AND n.id = d.id AND n.label = ?";
+      "SELECT d.id AS stored_id, d.ns AS stored_ns, CASE WHEN c.id IS NULL THEN n.doc END AS doc, " +
+      "(SELECT e.from_id FROM edges e WHERE e.ns = d.ns AND e.to_id = d.id AND e.etype = ? LIMIT 1) AS version, " +
+      `${COUNTED.join(", ")} FROM (SELECT ns, id FROM passage_chunks_v2_dirty WHERE ns = ? LIMIT ?) d ` +
+      "LEFT JOIN nodes n ON n.ns = d.ns AND n.id = d.id AND n.label = ? " +
+      "LEFT JOIN passage_counts_v2 c ON c.ns = n.ns AND c.id = n.id";
     const batches = (): Promise<number> => this.retry(() => Math.ceil(this.wordsWaiting(ns) / BATCH));
     const index = async (count: number): Promise<void> => {
       for (let i = 0; i < count; i++) {
@@ -883,13 +911,19 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
           await this.atomic(() => {
             this.checkpointEvery(64);
             const rows = this.rows(sql, [R_HAS_CHUNK, ns, BATCH, L_CHUNK]);
+            const texts = rows.filter((r) => r.doc != null).map((r) => [r.stored_id as string, parseDoc(r)] as const);
+            const counted = this.packWords(new Map(texts));
+            for (const r of rows) if (r.words != null) counted.set(r.stored_id as string, r as unknown as Counted);
             this.dropWords(
               ns,
-              rows.map((r) => r.id as string),
+              rows.map((r) => r.stored_id as string),
             );
             this.writeWords(
               ns,
-              rows.filter((r) => r.doc != null),
+              rows.flatMap(({ stored_id: id, version }) => {
+                const row = counted.get(id as string);
+                return row ? [[id as string, version as string | null, row] as const] : [];
+              }),
             );
           });
           this.checkpointEvery(32);
@@ -915,33 +949,30 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * Add chunks to the word index.
    *
    * @param ns (string): namespace.
-   * @param rows (CypherRow[]): each chunk's id, source version id, and stored document.
+   * @param rows (ReadonlyArray<readonly [string, string | null, Counted]>): each chunk's id, source version id, and COUNTED columns.
    */
-  private writeWords(ns: string, rows: CypherRow[]): void {
-    const counted: Array<[no: number, counts: Map<string, number>, order: Uint32Array]> = [];
+  private writeWords(ns: string, rows: ReadonlyArray<readonly [string, string | null, Counted]>): void {
+    const counted: Array<[no: number, keys: number[], counts: Uint32Array, stems: SQLInputValue]> = [];
     this.sqlite(() => {
       const addChunk = this.db.prepare(
         "INSERT INTO passage_chunks_v2(ns, id, version, identity, quoted, body, length) VALUES (?, ?, ?, ?, ?, ?, ?)",
       );
       const addOrder = this.db.prepare("INSERT INTO passage_orders_v2 VALUES (?, ?, ?)");
       const addWord = this.db.prepare("INSERT INTO passage_words_v2 VALUES (?, ?, ?, ?)");
-      for (const row of rows) {
-        const props = parseDoc({ doc: row.doc, stored_id: row.id, stored_ns: ns });
-        const text = typeof props.text === "string" ? pyStrip(props.text) : "";
-        if (!text) continue;
-        const section = typeof props.section === "string" ? props.section : "";
-        const [length, counts, order, digests] = passageWords(section, text);
-        const id = [ns, row.id, row.version].map(bind);
-        const no = Number(addChunk.run(...id, ...digests.map((d) => Buffer.from(d, "hex")), length).lastInsertRowid);
-        counted.push([no, counts, order]);
+      for (const [id, version, { identity, quoted, body, length, words, counts, stems }] of rows) {
+        const no = Number(addChunk.run(ns, id, version, identity, quoted, body, length).lastInsertRowid);
+        const digests = Buffer.from(words as Uint8Array);
+        const keys = Array.from({ length: digests.length / 6 }, (_, i) => digests.readUIntBE(6 * i, 6));
+        counted.push([no, keys, new Uint32Array(Uint8Array.from(counts as Uint8Array).buffer), stems]);
       }
-      const numbers = this.numberWords(new Set(counted.flatMap(([, counts]) => [...counts.keys()])));
+      const numbers = this.numberKeys(new Set(counted.flatMap(([, keys]) => keys)));
       const words: Array<[word: number, no: number, n: number, first: number]> = [];
-      for (const [no, counts, order] of counted) {
-        const own = Array.from(counts.keys(), (word) => numbers.get(word)!);
-        let first = 0;
-        for (const n of counts.values()) words.push([own[first]!, no, n, first++]);
-        addOrder.run(no, gaps(own), narrow(order, counts.size));
+      for (const [no, keys, counts, stems] of counted) {
+        const own = keys.map((key) => numbers.get(key)!);
+        counts.forEach((n, first) => {
+          words.push([own[first]!, no, n, first]);
+        });
+        addOrder.run(no, gaps(own), stems);
       }
       words.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
       for (const word of words) addWord.run(...word);

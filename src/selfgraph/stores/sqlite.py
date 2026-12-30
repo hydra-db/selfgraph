@@ -112,6 +112,7 @@ _UNCOUNTED = (
     "SELECT d.id AS id FROM passage_chunks_v2_dirty d WHERE d.ns = ? AND d.id IN ({}) AND NOT EXISTS "
     "(SELECT 1 FROM passage_counts_v2 c WHERE c.ns = d.ns AND c.id = d.id)"
 )
+_COUNTED = "identity, quoted, body, length, words, counts, stems"
 _WORDS_WAIT = "SELECT count(*) AS n FROM passage_chunks_v2_dirty WHERE ns = ?"
 _WORDS_OF = (
     "(SELECT sum(w.value) OVER (PARTITION BY o.chunk ORDER BY w.key) AS no, o.chunk AS chunk FROM passage_orders_v2 o, "
@@ -804,49 +805,66 @@ class SQLiteStore(AutoCommitStore):
         @return (None): nothing.
         """
         ids = list(chunks)
-        counted = []
         try:
-            for row in self._fetch(_UNCOUNTED.format(_marks(ids)), [ns, *ids]):
-                section, text = chunks[row["id"]].get("section"), chunks[row["id"]].get("text")
-                if isinstance(text, str) and (text := text.strip()):
-                    counted.append((row["id"], passage_words(section if isinstance(section, str) else "", text)))
-            if not counted:
-                return
-            keys = self._word_keys({word for _, (_, counts, _, _) in counted for word in counts})
-            rows = [
-                (
-                    *(ns, id, *digests, length),
-                    b"".join(keys[word].to_bytes(6, "big") for word in counts),
-                    array("I", counts.values()).tobytes(),
-                    _narrow(order, len(counts)),
-                )
-                for id, (length, counts, order, digests) in counted
-            ]
-            self._insert("passage_counts_v2(ns, id, identity, quoted, body, length, words, counts, stems)", rows)
+            waiting = self._fetch(_UNCOUNTED.format(_marks(ids)), [ns, *ids])
+            counted = self._pack_words({r["id"]: chunks[r["id"]] for r in waiting})
+            self._insert(f"passage_counts_v2(ns, id, {_COUNTED})", [(ns, id, *row) for id, row in counted.items()])
         except StoreError as exc:
             if "no such table: passage_" not in str(exc):
                 raise
             self._worded = False
 
+    def _pack_words(self, chunks: Mapping[str, dict]) -> dict[str, tuple]:
+        """Count the words of some chunks as the table of waiting counts holds them.
+
+        @param chunks (Mapping[str, dict]): the encoded chunk properties by id, at most one batch.
+        @return (dict[str, tuple]): the _COUNTED columns of each chunk that has a text.
+        """
+        counted = {}
+        for id, props in chunks.items():
+            section, text = props.get("section"), props.get("text")
+            if isinstance(text, str) and (text := text.strip()):
+                counted[id] = passage_words(section if isinstance(section, str) else "", text)
+        if not counted:
+            return {}
+        keys = self._word_keys({word for _, counts, _, _ in counted.values() for word in counts})
+        return {
+            id: (
+                *digests,
+                length,
+                b"".join(keys[word].to_bytes(6, "big") for word in counts),
+                array("I", counts.values()).tobytes(),
+                _narrow(order, len(counts)),
+            )
+            for id, (length, counts, order, digests) in counted.items()
+        }
+
     def _index_batch(self, ns: str) -> bool:
         """Index the words of one batch of a namespace's new and changed chunks, in one transaction.
 
+        Only a chunk without stored counts is read and counted here, such as one an older release wrote.
         A batch rewrites pages all over the word table, so SQLite copies its log back to the file less often meanwhile.
 
         @param ns (str): namespace.
         @return (bool): False when changed chunks remain because the file is read-only or locked.
         """
         sql = (
-            "SELECT d.id AS id, n.doc AS doc, (SELECT e.from_id FROM edges e WHERE e.ns = d.ns AND e.to_id = d.id AND "
-            "e.etype = ? LIMIT 1) AS version FROM (SELECT ns, id FROM passage_chunks_v2_dirty WHERE ns = ? LIMIT ?) d "
-            "LEFT JOIN nodes n ON n.ns = d.ns AND n.id = d.id AND n.label = ?"
+            "SELECT d.id AS stored_id, d.ns AS stored_ns, CASE WHEN c.id IS NULL THEN n.doc END AS doc, "
+            "(SELECT e.from_id FROM edges e WHERE e.ns = d.ns AND e.to_id = d.id AND e.etype = ? LIMIT 1) AS version, "
+            f"{_COUNTED} FROM (SELECT ns, id FROM passage_chunks_v2_dirty WHERE ns = ? LIMIT ?) d "
+            "LEFT JOIN nodes n ON n.ns = d.ns AND n.id = d.id AND n.label = ? "
+            "LEFT JOIN passage_counts_v2 c ON c.ns = n.ns AND c.id = n.id"
         )
         _checkpoint_every(self._execute, 64)
         try:
             with self._atomic():
                 rows = self._fetch(sql, (R_HAS_CHUNK, ns, _BATCH, L_CHUNK))
-                self._drop_words(ns, [r["id"] for r in rows])
-                self._write_words(ns, [(r["id"], r["version"], r["doc"]) for r in rows if r["doc"] is not None])
+                columns = _COUNTED.split(", ")
+                counted = {r["stored_id"]: tuple(r[c] for c in columns) for r in rows if r["words"] is not None}
+                counted |= self._pack_words({r["stored_id"]: parse_doc(r) for r in rows if r["doc"] is not None})
+                versions = {r["stored_id"]: r["version"] for r in rows}
+                self._drop_words(ns, list(versions))
+                self._write_words(ns, [(id, versions[id], counted[id]) for id in versions if id in counted])
         except StoreError as exc:
             if isinstance(exc, TransientError) or exc.code == "read_only_store":
                 return False
@@ -856,32 +874,30 @@ class SQLiteStore(AutoCommitStore):
                 _checkpoint_every(self._execute, 32)
         return True
 
-    def _write_words(self, ns: str, rows: list[tuple[str, str | None, str]]) -> None:
+    def _write_words(self, ns: str, rows: list[tuple[str, str | None, tuple]]) -> None:
         """Add chunks to the word index.
 
         @param ns (str): namespace.
-        @param rows (list[tuple[str, str | None, str]]): each chunk's id, source version id, and stored document.
+        @param rows (list[tuple[str, str | None, tuple]]): each chunk's id, source version id, and _COUNTED columns.
         @return (None): nothing.
         """
-        counted: list[tuple[int, dict[str, int], bytes]] = []
-        for id, version, doc in rows:
-            props = parse_doc({"doc": doc, "stored_id": id, "stored_ns": ns})
-            text = (props.get("text") or "").strip()
-            if not text:
-                continue
-            length, counts, order, digests = passage_words(props.get("section") or "", text)
+        counted: list[tuple[int, list[int], array[int], bytes]] = []
+        for id, version, (*digests, length, words, counts, stems) in rows:
             row = self._execute(
                 "INSERT INTO passage_chunks_v2(ns, id, version, identity, quoted, body, length) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (ns, id, version, *digests, length),
             )
-            counted.append((cast(int, row.lastrowid), counts, order))
-        numbers = self._number_words({word for _, counts, _ in counted for word in counts})
-        words = ((numbers[word], no, n, at) for no, counts, _ in counted for at, (word, n) in enumerate(counts.items()))
-        orders = (
-            (no, _gaps(numbers[word] for word in counts), _narrow(order, len(counts))) for no, counts, order in counted
+            keys = [int.from_bytes(words[at : at + 6], "big") for at in range(0, len(words), 6)]
+            counted.append((cast(int, row.lastrowid), keys, array("I", counts), stems))
+        numbers = self._number_keys({key for _, keys, _, _ in counted for key in keys})
+        held = (
+            (numbers[key], no, n, at)
+            for no, keys, counts, _ in counted
+            for at, (key, n) in enumerate(zip(keys, counts, strict=True))
         )
-        self._sqlite(self._conn.executemany, "INSERT INTO passage_words_v2 VALUES (?, ?, ?, ?)", sorted(words))
+        orders = ((no, _gaps(numbers[key] for key in keys), stems) for no, keys, _, stems in counted)
+        self._sqlite(self._conn.executemany, "INSERT INTO passage_words_v2 VALUES (?, ?, ?, ?)", sorted(held))
         self._sqlite(self._conn.executemany, "INSERT INTO passage_orders_v2 VALUES (?, ?, ?)", orders)
 
     def _word_numbers(self, words: Iterable[str]) -> dict[str, int]:
@@ -891,25 +907,33 @@ class SQLiteStore(AutoCommitStore):
         @return (dict[str, int]): the number of each stem the index holds.
         """
         keys = self._word_keys(words)
-        wanted = list(keys.values())
-        found: dict[int, int] = {}
-        for i in range(0, len(wanted), _BATCH):
-            batch = wanted[i : i + _BATCH]
-            sql = f"SELECT word, no FROM passage_vocabulary_v2 WHERE word IN ({_marks(batch)})"
-            found.update((r["word"], r["no"]) for r in self._fetch(sql, batch))
+        found = self._key_numbers(list(keys.values()))
         return {word: found[key] for word, key in keys.items() if key in found}
 
-    def _number_words(self, words: set[str]) -> dict[str, int]:
-        """Give each word stem a short number, adding the stems the word index does not hold yet.
+    def _key_numbers(self, keys: list[int]) -> dict[int, int]:
+        """Look up the short numbers of some stem digests in the word index.
 
-        @param words (set[str]): the word stems.
-        @return (dict[str, int]): each stem's number.
+        @param keys (list[int]): the digests, from _word_keys.
+        @return (dict[int, int]): the number of each digest the index holds.
         """
-        found = self._word_numbers(words)
-        new = words - found.keys()
-        rows = [(key,) for key in sorted(set(self._word_keys(new).values()))]
+        found: dict[int, int] = {}
+        for i in range(0, len(keys), _BATCH):
+            batch = keys[i : i + _BATCH]
+            sql = f"SELECT word, no FROM passage_vocabulary_v2 WHERE word IN ({_marks(batch)})"
+            found.update((r["word"], r["no"]) for r in self._fetch(sql, batch))
+        return found
+
+    def _number_keys(self, keys: set[int]) -> dict[int, int]:
+        """Give each stem digest a short number, adding the ones the word index does not hold yet.
+
+        @param keys (set[int]): the digests, from _word_keys.
+        @return (dict[int, int]): each digest's number.
+        """
+        found = self._key_numbers(list(keys))
+        new = sorted(keys - found.keys())
+        rows = [(key,) for key in new]
         self._sqlite(self._conn.executemany, "INSERT INTO passage_vocabulary_v2(word) VALUES (?)", rows)
-        return found | self._word_numbers(new)
+        return found | self._key_numbers(new)
 
     def _state(self, ns: str) -> tuple[str, int, int]:
         """Name the state of the file for a namespace's cached reads.
