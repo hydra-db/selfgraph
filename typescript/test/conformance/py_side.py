@@ -3678,22 +3678,6 @@ async def sources_erase(graph):
     await g.sources.erase("import")
     plan = await g.sources.erase("crm", dry_run=True)
     done = await g.sources.erase("crm")
-    errors = []
-    for call in (lambda: g.sources.erase("crm"), lambda: g.sources.erase("wiki", dry_run="yes")):
-        try:
-            await call()
-        except SelfGraphError as exc:
-            errors.append([exc.code, exc.field, str(exc).replace(g.namespace, "NS")])
-    capped = SelfGraph(
-        store=graph.store, namespace=f"{graph.namespace}_erase_cap", schema=SUPERSEDE_SCHEMA, contradiction="supersede"
-    )
-    moved = {**works, "to_entity": "company:bo"}
-    await capped.insert.facts({"entities": people[:2], "relations": [works]}, source_id="hr", event_time="2020-01-01")
-    await capped.insert.facts(
-        {"entities": [ann, people[2]], "relations": [moved]}, source_id="bad", event_time="2022-01-01"
-    )
-    undone = await capped.sources.erase("bad")
-    history = await capped.relations.versions(ids.relation_id(**works))
     past = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_past")
     annie = {"type": "Person", "name": "Annie"}
     plain = {"entities": [{"type": "Person", "name": "Ann"}, annie, *people[1:]], "relations": [{**works}]}
@@ -3718,13 +3702,39 @@ async def sources_erase(graph):
 
     before = await recorded()
     await past.sources.erase("crm")
+    errors = []
+    for call in (lambda: g.sources.erase("crm"), lambda: g.sources.erase("wiki", dry_run="yes")):
+        try:
+            await call()
+        except SelfGraphError as exc:
+            errors.append([exc.code, exc.field, str(exc).replace(g.namespace, "NS")])
+    capped = SelfGraph(
+        store=graph.store, namespace=f"{graph.namespace}_erase_cap", schema=SUPERSEDE_SCHEMA, contradiction="supersede"
+    )
+    moved = {**works, "to_entity": "company:bo"}
+    await capped.insert.facts({"entities": people[:2], "relations": [works]}, source_id="hr", event_time="2020-01-01")
+    await capped.insert.facts(
+        {"entities": [ann, people[2]], "relations": [moved]}, source_id="bad", event_time="2022-01-01"
+    )
+    undone = await capped.sources.erase("bad")
+    history = await capped.relations.versions(ids.relation_id(**works))
+    stance = {"subject_entity": "person:ann", "key": "job", "value_entity": "company:acme"}
+    for source, held, start in (("old", "disinterest", "2010-01-01"), ("new", "preference", "2015-01-01")):
+        stated = {**stance, "stance": held, "event_time": start}
+        await capped.insert.facts({"entities": people[:2], "preferences": [stated]}, source_id=source)
+    await capped.sources.erase("new")
+    [back] = (await capped.preferences.list()).items
     return {
-        "past": [before, await recorded()],
+        "stance": [
+            [v.stance, v.revision, v.is_current, json_iso(v.event_time), json_iso(v.invalidated_at)]
+            for v in await capped.preferences.versions(back.id)
+        ],
         "plan": counts(plan),
         "done": [*counts(done), done.deleted_relation_versions],
         "left": [s.source_id for s in (await g.sources.list()).items],
         "shared": (await g.relations.get(ids.relation_id(**works))).source_count,
         "created": (await g.entities.get("company:bo")).source_count,
+        "past": [before, await recorded()],
         "values": values,
         "by_hand": by_hand,
         "kept": (await g.entities.get("person:ann")).model_dump(include={"aliases", "properties"}),

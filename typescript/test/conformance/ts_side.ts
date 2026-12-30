@@ -4942,31 +4942,6 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   await g.sources.erase("import");
   const plan = await g.sources.erase("crm", { dry_run: true });
   const done = await g.sources.erase("crm");
-  const errors: unknown[] = [];
-  for (const call of [() => g.sources.erase("crm"), () => g.sources.erase("wiki", { dry_run: "yes" as never })]) {
-    try {
-      await call();
-    } catch (exc) {
-      if (!(exc instanceof SelfGraphError)) throw exc;
-      errors.push([exc.code, exc.field ?? null, exc.message.replace(g.namespace, "NS")]);
-    }
-  }
-  const capped = new SelfGraph(graph.store, {
-    namespace: `${graph.namespace}_erase_cap`,
-    schema: SUPERSEDE_SCHEMA,
-    contradiction: "supersede",
-  });
-  const moved = { ...works, to_entity: "company:bo" };
-  await capped.insert.facts(
-    { entities: people.slice(0, 2), relations: [works] },
-    { source_id: "hr", event_time: "2020-01-01" },
-  );
-  await capped.insert.facts(
-    { entities: [ann, people[2]!], relations: [moved] },
-    { source_id: "bad", event_time: "2022-01-01" },
-  );
-  const undone = await capped.sources.erase("bad");
-  const history = await capped.relations.versions(ids.relationId(works.from_entity, works.type, works.to_entity));
   const past = new SelfGraph(graph.store, { namespace: `${graph.namespace}_erase_past` });
   const annie = { type: "Person", name: "Annie" };
   const plain = { entities: [{ type: "Person", name: "Ann" }, annie, ...people.slice(1)], relations: [works] };
@@ -4996,13 +4971,54 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   };
   const before = await recorded();
   await past.sources.erase("crm");
+  const errors: unknown[] = [];
+  for (const call of [() => g.sources.erase("crm"), () => g.sources.erase("wiki", { dry_run: "yes" as never })]) {
+    try {
+      await call();
+    } catch (exc) {
+      if (!(exc instanceof SelfGraphError)) throw exc;
+      errors.push([exc.code, exc.field ?? null, exc.message.replace(g.namespace, "NS")]);
+    }
+  }
+  const capped = new SelfGraph(graph.store, {
+    namespace: `${graph.namespace}_erase_cap`,
+    schema: SUPERSEDE_SCHEMA,
+    contradiction: "supersede",
+  });
+  const moved = { ...works, to_entity: "company:bo" };
+  await capped.insert.facts(
+    { entities: people.slice(0, 2), relations: [works] },
+    { source_id: "hr", event_time: "2020-01-01" },
+  );
+  await capped.insert.facts(
+    { entities: [ann, people[2]!], relations: [moved] },
+    { source_id: "bad", event_time: "2022-01-01" },
+  );
+  const undone = await capped.sources.erase("bad");
+  const history = await capped.relations.versions(ids.relationId(works.from_entity, works.type, works.to_entity));
+  const stance = { subject_entity: "person:ann", key: "job", value_entity: "company:acme" };
+  for (const [source_id, held, event_time] of [
+    ["old", "disinterest", "2010-01-01"],
+    ["new", "preference", "2015-01-01"],
+  ] as const) {
+    const stated = { ...stance, stance: held, event_time };
+    await capped.insert.facts({ entities: people.slice(0, 2), preferences: [stated] }, { source_id });
+  }
+  await capped.sources.erase("new");
+  const [back] = (await capped.preferences.list()).items;
   return {
-    past: [before, await recorded()],
+    stance: (await capped.preferences.versions(back!.id)).map((v) => [
+      v.stance,
+      v.revision,
+      v.is_current,
+      ...[v.event_time, v.invalidated_at].map((t) => (t ? jsonIso(t) : null)),
+    ]),
     plan: counts(plan),
     done: [...counts(done), done.deleted_relation_versions],
     left: (await g.sources.list()).items.map((s) => s.source_id),
     shared: (await g.relations.get(ids.relationId(works.from_entity, works.type, works.to_entity)))!.source_count,
     created: (await g.entities.get("company:bo"))!.source_count,
+    past: [before, await recorded()],
     values,
     by_hand: byHand,
     kept: (({ aliases, properties }) => ({ aliases, properties }))((await g.entities.get("person:ann"))!),
