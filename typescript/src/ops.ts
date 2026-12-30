@@ -3710,7 +3710,19 @@ export async function deleteEntities(
   for (const batch of batches(merges)) await runner.deleteNodes(ns, L_MERGE, batch);
   counts.deleted_entities = eids.length;
   counts.warnings = certifiedDeleted(newest.values());
-  counts.restored_relations = await resettleEndpoints(runner, ns, newest.values(), caps, at);
+  counts.restored_relations = await resettleEndpoints(
+    runner,
+    ns,
+    newest.values(),
+    caps,
+    at,
+    false,
+    null,
+    new Set(),
+    false,
+    [],
+    "",
+  );
   return counts;
 }
 
@@ -4045,6 +4057,7 @@ export function addCounts(total: DeleteResult, counts: DeleteResult): void {
  * @param caps (ReadonlyMap<string, RelationCap> | null | undefined): the schema's max_count limits, or null without a schema.
  * @param cause (Tombstone["cause"]): what the tombstones record as the cause, "delete" or "prune".
  * @param keepProperties (boolean): keep the properties in the tombstones' versions; false stores them empty.
+ * @param erasing (string): the source being erased, or empty for a plain deletion.
  * @return (DeleteResult): counts of what was removed and restored, and a warning per certified relation removed.
  */
 export async function deleteRelations(
@@ -4054,6 +4067,7 @@ export async function deleteRelations(
   caps?: ReadonlyMap<string, RelationCap> | null,
   cause: Tombstone["cause"] = "delete",
   keepProperties = true,
+  erasing = "",
 ): Promise<DeleteResult> {
   const counts: DeleteResult = { ...NO_DELETES, warnings: [] };
   const versions = await relationVersions(runner, ns, dedupList(rids));
@@ -4075,7 +4089,19 @@ export async function deleteRelations(
   counts.deleted_relation_versions = [...versions.values()].flat().length;
   for (const batch of batches(evidence.map(idOf))) await runner.deleteNodes(ns, L_EVIDENCE, batch);
   counts.warnings = certifiedDeleted(newest);
-  counts.restored_relations = await resettleEndpoints(runner, ns, newest, caps, at);
+  counts.restored_relations = await resettleEndpoints(
+    runner,
+    ns,
+    newest,
+    caps,
+    at,
+    false,
+    null,
+    new Set(),
+    false,
+    [],
+    erasing,
+  );
   return counts;
 }
 
@@ -4896,6 +4922,73 @@ export class Contradictions {
     return found;
   }
 
+  /**
+   * Keep an earlier displacement even when the rival was itself withdrawn, and find which withdrawals freed a slot: one
+   * that ended a candidate or its rival, or that kept a stated candidate below max_count newer ones.
+   *
+   * @param ids (readonly string[]): the candidates no longer stated after a deletion.
+   * @param stated (readonly string[]): the candidates still stated.
+   * @param ended (Map<string, [string, Date]>): their pending ends, shortened in place.
+   * @return (string[]): the relations whose withdrawal freed a slot.
+   */
+  checkWithdrawals(ids: readonly string[], stated: readonly string[], ended: Map<string, [string, Date]>): string[] {
+    const withdrawn = new Set(ids);
+    const rivals = new Map<string, Map<string, Rank>>();
+    for (const versions of this.versions.values()) {
+      const rel = versions.reduce((a, b) => (a.revision > b.revision ? a : b));
+      if (!bySource(rel.invalidated_by)) continue;
+      withdrawn.add(rel.id);
+      for (const [slot] of capSlots(this.caps, rel.type, rel.from_entity, rel.to_entity)) {
+        const key = JSON.stringify(slot);
+        rivals.set(key, (rivals.get(key) ?? new Map<string, Rank>()).set(rel.id, [...this.rank(rel, true), 0]));
+      }
+    }
+    const slots = new Map<string, Array<[string, number]>>();
+    const ranks = new Map<string, Rank>();
+    const facts = new Map<string, Map<string, Rank>>();
+    for (const rid of [...ids, ...stated]) {
+      if (!ended.has(rid)) continue;
+      const rel = this.versions.get(rid)!.at(-1)!;
+      const found = capSlots(this.caps, rel.type, rel.from_entity, rel.to_entity);
+      slots.set(
+        rid,
+        found.map(([slot, limit]) => [JSON.stringify(slot), limit]),
+      );
+      ranks.set(rid, this.rank(rel, true));
+      for (const [key] of slots.get(rid)!) {
+        const at = [this.past, this.groups, rivals].flatMap((held) => [...(held.get(key) ?? [])]);
+        if (!facts.has(key)) facts.set(key, new Map(at));
+      }
+    }
+    const freed = new Set<string>();
+    const windows = new Map<string, Array<[Date, Date | null]>>();
+    const gone = ids.filter((rid) => ended.has(rid));
+    for (const rid of gone.sort((a, b) => compareRanked([ranks.get(b)!, b], [ranks.get(a)!, a]))) {
+      for (const [key, limit] of slots.get(rid)!) {
+        if (!rivals.has(key)) continue;
+        const newer = this.newer(facts.get(key)!, rid);
+        for (const [, o] of newer) if (!windows.has(o)) windows.set(o, this.factWindows(o, ended));
+        const displaced = this.overlapBefore(newer, limit, rid, windows, ended.get(rid)![1]);
+        if (displaced) ended.set(rid, displaced);
+      }
+      const [by] = ended.get(rid)!;
+      if (bySource(by)) freed.add(rid);
+      else if (!ended.has(by) && withdrawn.has(by)) freed.add(by);
+    }
+    for (const rid of stated) {
+      const above = (slots.get(rid) ?? []).map(([key]) => this.newer(facts.get(key)!, rid).map(([, o]) => o));
+      const held = (slots.get(rid) ?? []).some(([key, limit], i) => {
+        const group = this.groups.get(key);
+        return above[i]!.filter((o) => !withdrawn.has(o) && (slots.has(o) || group?.has(o))).length >= limit;
+      });
+      if (held) continue;
+      for (const o of above.flat()) {
+        if (withdrawn.has(o) && (!ended.has(o) || bySource(ended.get(o)![0]))) freed.add(o);
+      }
+    }
+    return [...freed];
+  }
+
   private seat(slot: Slot, rid: string, rank: Rank, effective: Date): void {
     const key = JSON.stringify(slot);
     const group = this.groups.get(key) ?? new Map<string, Rank>();
@@ -5429,6 +5522,55 @@ export async function retireRelations(
 }
 
 /**
+ * End a displaced relation at its last withdrawal unless a surviving rival displaced it earlier.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param erasing (string): the source being erased, or empty for a plain deletion.
+ * @param ids (string[]): relations displaced at the deleted endpoint.
+ * @param tracker (Contradictions): the settled endpoint and its history.
+ * @param ended (Map<string, [string, Date]>): the displacements to correct with source retirements.
+ * @return (string[]): the relations whose withdrawal freed a slot.
+ */
+async function applyWithdrawals(
+  runner: Runner,
+  ns: string,
+  erasing: string,
+  ids: string[],
+  tracker: Contradictions,
+  ended: Map<string, [string, Date]>,
+): Promise<string[]> {
+  const stated = await statedElsewhere(runner, ns, erasing, ids);
+  const withdrawn = ids.filter((id) => !stated.has(id));
+  if (!withdrawn.length) return [];
+  const found = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", withdrawn);
+  const byHand = found.filter(isHand);
+  const rows = found.filter((row) => !isHand(row) && row.source_id !== erasing);
+  const versions = await evidenceVersions(runner, ns, rows);
+  const latest = new Map<string, [Date, Date, string]>();
+  for (const row of rows) {
+    const rid = row.target_id as string;
+    const version = versions.get(row.source_version as string)!;
+    const history = loadsStored<Array<Record<string, string | null>>>(version, "replacements_json", [], "array");
+    const when = fromIso(version.replaced_at)!;
+    const known = fromIso(history.at(-1)?.known_at) ?? when;
+    const by = version.replaced_by as string;
+    const prev = latest.get(rid);
+    const order = prev
+      ? epochMicros(known) - epochMicros(prev[0]) || epochMicros(when) - epochMicros(prev[1]) || comparePy(by, prev[2])
+      : 1;
+    if (order > 0) latest.set(rid, [known, when, by]);
+  }
+  for (const [rid, [, when, by]] of latest) {
+    if (byHand.some((row) => row.target_id === rid && handStands(row, when))) continue;
+    const rival = ended.get(rid);
+    if (!rival || epochMicros(when) < epochMicros(rival[1])) ended.set(rid, [by, when]);
+  }
+  const kept = ids.filter((id) => stated.has(id));
+  return tracker.checkWithdrawals(withdrawn, kept, ended);
+}
+
+/**
  * Settle again each max_count endpoint a deleted or moved relation sat at, as supersede would settle it now.
  *
  * A relation that comes back is a new revision, with a bounded interval when a future rival still displaces it. With inPlace the retired version becomes current again under its own revision, and one another relation still retires keeps its revision with the new pointer. A relation only turns away no longer displaces the others, unless keep names it. With kept, the moved relations stay as retired versions, so one that comes back starts no earlier than the latest end of a moved relation at its slot, or of the moved relation its invalidated_by names.
@@ -5443,6 +5585,7 @@ export async function retireRelations(
  * @param keep (ReadonlySet<string>): the ids only turns away that a source still states.
  * @param kept (boolean): the moved relations were retired, not deleted.
  * @param back (readonly EdgeRow[]): the newest edge rows of other retired relations to bring back as well.
+ * @param deleting (string | null): on deletion, the erased source id or empty string. Null for moves and retirements.
  * @return (number): how many relations came back.
  */
 export async function resettleEndpoints(
@@ -5456,6 +5599,7 @@ export async function resettleEndpoints(
   keep: ReadonlySet<string> = new Set(),
   kept = false,
   back: readonly EdgeRow[] = [],
+  deleting: string | null = null,
 ): Promise<number> {
   const limits = caps ?? new Map<string, RelationCap>();
   const slotsOf = (edge: EdgeRow) => capSlots(limits, edge.type, edge.from_id, edge.to_id);
@@ -5533,6 +5677,9 @@ export async function resettleEndpoints(
     );
   }
   const [ended] = tracker ? tracker.settle() : [new Map<string, [string, Date]>()];
+  const candidates = deleting !== null ? stale.map((e) => idOf(e.props)) : [];
+  const withdrawn =
+    deleting !== null && tracker ? await applyWithdrawals(runner, ns, deleting, candidates, tracker, ended) : [];
   const until = new Map<string, Date>();
   for (const edge of kept ? moved : []) {
     if (!edge.props.invalidated_at) continue;
@@ -5606,6 +5753,11 @@ export async function resettleEndpoints(
     );
     await runner.createEdges(ns, L_ENTITY, L_ENTITY, rows);
   }
+  if (withdrawn.length && deleting !== null) {
+    const stated = (ids: string[]) => statedElsewhere(runner, ns, deleting, ids);
+    restored += await resettleRetired(runner, ns, withdrawn, caps, at, stated);
+  }
+  if (deleting !== null && restored) await recountSources(runner, ns, candidates);
   return restored;
 }
 
@@ -7596,6 +7748,18 @@ export async function relationsAsOf(
 }
 
 /**
+ * Read the type of every relation version in the namespace, ended and scheduled ones included, decoding none.
+ *
+ * @param runner (Runner): graph runner.
+ * @param ns (string): namespace.
+ * @return (Set<string>): the types.
+ */
+export async function relationTypesEver(runner: Runner, ns: string): Promise<Set<string>> {
+  const edges = await allEdges(runner, ns, { from_label: L_ENTITY, to_label: L_ENTITY }, PAGE);
+  return new Set(edges.map((e) => e.type).filter(isRelationType));
+}
+
+/**
  * Report whether a source version stood replaced as the graph knew it at a cutoff.
  *
  * @param version (Props | undefined): the stored source version, or undefined for hand-added evidence.
@@ -8443,6 +8607,31 @@ export async function returnedTargets(
   const dropped = [...stated].filter((id) => !prior.has(id)).sort(comparePy);
   const rows = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", dropped);
   return new Set(rows.filter((row) => row.source_id === sourceId).map((row) => row.target_id as string));
+}
+
+/**
+ * Report whether a source with no stored evidence was never recorded, and states only entities and relations.
+ *
+ * Such a source has no version to replace and no fact that comes back, and nothing its insert reads after its first write depends on that write, so a store that can hold the writes commits them together.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string | null): the source, or null for none.
+ * @param facts (ParsedExtraction): the facts the source states.
+ * @param warnings (readonly InsertWarning[]): what extraction reported; an incomplete source is not first stated.
+ * @return (Promise<boolean>): true for a source this insert writes for the first time.
+ */
+export async function firstStatement(
+  runner: Runner,
+  ns: string,
+  sourceId: string | null,
+  facts: ParsedExtraction,
+  warnings: readonly InsertWarning[],
+): Promise<boolean> {
+  if (sourceId === null || warnings.length || facts.preferences.length || facts.decisions.length) return false;
+  if (await runner.nodeExists(ns, L_SOURCE, ids.sourceNodeId(sourceId))) return false;
+  runner.holdWrites?.();
+  return true;
 }
 
 /**
@@ -9502,7 +9691,7 @@ export async function eraseSource(
   for (const eid of [...new Set(newest.map((e) => e.from_id))].sort(comparePy)) {
     await runner.lockNode(ns, L_ENTITY, eid);
   }
-  const deleted = [await deleteRelations(runner, ns, kinds.get("relation")!, caps, "delete", false)];
+  const deleted = [await deleteRelations(runner, ns, kinds.get("relation")!, caps, "delete", false, sourceId)];
   const kept = (retired?.[0] ?? []).filter((rid) => !gone.has(rid));
   const stated = (ids: string[]) => statedElsewhere(runner, ns, sourceId, ids);
   const heirs = successors(newest);

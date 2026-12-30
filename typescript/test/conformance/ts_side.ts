@@ -4905,8 +4905,8 @@ async function sourcesCheckQuotes(graph: SelfGraph): Promise<object> {
  *
  * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
  * @return (Promise<object>): the dry run and erase counts, the sources left, the shared relation's count, the created
- * entity's count, the values the evidence keeps, what the shared facts keep, the errors, and the erase of a source
- * that superseded a capped relation with that relation's versions after it.
+ * entity's count, the values the evidence keeps, what the shared facts keep, the errors, and how erasing a rival
+ * affects a capped relation with and without current support.
  */
 async function sourcesErase(graph: SelfGraph): Promise<object> {
   const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_erase` });
@@ -4978,17 +4978,50 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
     schema: SUPERSEDE_SCHEMA,
     contradiction: "supersede",
   });
-  const moved = { ...works, to_entity: "company:bo" };
-  await capped.insert.facts(
-    { entities: people.slice(0, 2), relations: [works] },
-    { source_id: "hr", event_time: "2020-01-01" },
-  );
-  await capped.insert.facts(
-    { entities: [ann, people[2]!], relations: [moved] },
-    { source_id: "bad", event_time: "2022-01-01" },
-  );
+  const move = { entities: [ann, people[2]!], relations: [{ ...works, to_entity: "company:bo" }] };
+  const first = { ...works, to_entity: "company:prior" };
+  const jobs = {
+    entities: [...people.slice(0, 2), { type: "Company", name: "Prior" }],
+    relations: [{ ...first, event_time: "2015-01-01" }, works],
+  };
+  await capped.insert.facts(jobs, { source_id: "hr", event_time: "2020-01-01" });
+  await capped.insert.facts(move, { source_id: "bad", event_time: "2022-01-01" });
   const undone = await capped.sources.erase("bad");
   const history = await capped.relations.versions(ids.relationId(works.from_entity, works.type, works.to_entity));
+  await capped.insert.facts(move, { source_id: "later", event_time: "2023-01-01" });
+  await capped.sources.retire("hr", { at: "2024-01-01" });
+  const erased = await capped.sources.erase("later");
+  const withdrawn = (await capped.relations.versions(history[0]!.id))[0]!;
+  await capped.insert.facts(move, { source_id: "backdated", event_time: "2017-01-01" });
+  await capped.sources.erase("backdated");
+  const earlier = (await capped.relations.versions(ids.relationId(first.from_entity, first.type, first.to_entity)))[0]!;
+  const chain = new SelfGraph(graph.store, {
+    namespace: `${graph.namespace}_erase_chain`,
+    schema: SUPERSEDE_SCHEMA,
+    contradiction: "supersede",
+  });
+  const old = {
+    entities: [ann, { type: "Company", name: "Old" }],
+    relations: [{ ...works, to_entity: "company:old" }],
+  };
+  await chain.insert.facts(old, { source_id: "old", event_time: "2010-01-01" });
+  await chain.insert.facts(move, { source_id: "hr", event_time: "2018-01-01" });
+  await chain.insert.facts(jobs, { source_id: "crm", event_time: "2020-01-01" });
+  await chain.sources.retire("crm", { at: "2024-01-01" });
+  const restored = await chain.sources.erase("hr");
+  const roomy = new SelfGraph(graph.store, {
+    namespace: `${graph.namespace}_erase_roomy`,
+    schema: { relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 2 } }] },
+    contradiction: "supersede",
+  });
+  for (const [name, year] of Object.entries({ Bo: 2016, Old: 2011, Acme: 2021, Prior: 2020, New: 2015 })) {
+    const job = { ...works, to_entity: `company:${name.toLowerCase()}` };
+    const held = { entities: [ann, { type: "Company", name }], relations: [job] };
+    await roomy.insert.facts(held, { source_id: name, event_time: `${year}-01-01` });
+  }
+  await roomy.sources.retire("New", { at: "2023-01-01" });
+  await roomy.sources.retire("Prior", { at: "2024-01-01" });
+  const refilled = await roomy.sources.erase("Acme");
   const stance = { subject_entity: "person:ann", key: "job", value_entity: "company:acme" };
   for (const [source_id, held, event_time] of [
     ["old", "disinterest", "2010-01-01"],
@@ -5021,6 +5054,29 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
       undone.erased,
       undone.restored_relations,
       history.map((v) => [v.revision, v.is_current, v.event_time ? jsonIso(v.event_time) : null]),
+    ],
+    withdrawn: [
+      erased.restored_relations,
+      (await capped.relations.list()).items.map((r) => r.to_entity),
+      (await capped.relations.list({ as_of: "2023-06-01" })).items.map((r) => r.to_entity),
+      withdrawn.invalidated_by,
+      withdrawn.invalidated_at ? jsonIso(withdrawn.invalidated_at) : null,
+      earlier.invalidated_by,
+      earlier.invalidated_at ? jsonIso(earlier.invalidated_at) : null,
+    ],
+    restored: [
+      restored.restored_relations,
+      (await chain.relations.list()).items.map((r) => [
+        r.to_entity,
+        r.event_time ? jsonIso(r.event_time) : null,
+        r.source_count,
+      ]),
+    ],
+    refilled: [
+      refilled.restored_relations,
+      (await roomy.relations.list()).items
+        .map((r) => [r.to_entity, r.event_time ? jsonIso(r.event_time) : null, r.source_count] as const)
+        .sort((x, y) => comparePy(x[0], y[0])),
     ],
   };
 }
@@ -6932,6 +6988,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.retrieval_superseded = await supersededContext(graph);
   out.retrieval_plural_seeds = await pluralSeeds(graph);
   out.retrieval_weak_seeds = await weakSeeds(graph);
+  out.retrieval_unused_relation_terms = await unusedRelationTerms(graph);
   out.search = await searchHits(graph);
   const propertyOrder = new SelfGraph(graph.store, { namespace: `${graph.namespace}_property_order` });
   await propertyOrder.insert.facts({
@@ -8053,9 +8110,42 @@ async function weakSeeds(graph: SelfGraph): Promise<Record<string, unknown>> {
     const result = await g.retrieve("Quartz outage", { strategy, max_nodes: 9, budget_tokens: 80 });
     out[strategy] = { entities: result.subgraph.entities.map((e) => e.id), context: result.context };
     out[`${strategy}_all`] = (await g.retrieve("Quartz outage", { strategy })).context;
+    for (const query of ["NEEDS", "what cites or lists a report"]) {
+      const typed = await g.retrieve(query, { strategy });
+      out[`${strategy} ${query}`] = [typed.seeds.map((s) => [s.id, s.score]), typed.context];
+    }
   }
   await g.entities.create("listItems", "Thing", { aliases: ["item lister"] });
   out.type_words = (await g.retrieve("things about an outage", { max_nodes: 6 })).context;
+  return out;
+}
+
+/**
+ * Retrieve now and as of a time by a schema term of a relation type before and after a relation of it is stored.
+ *
+ * @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+ * @return (Promise<unknown[]>): the seed ids and scores and the context of each read.
+ */
+async function unusedRelationTerms(graph: SelfGraph): Promise<unknown[]> {
+  const settles = { type: "SETTLES", synonyms: ["payments"], from: { types: ["Person"] }, to: { types: ["Item"] } };
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_unused`, schema: { relations: [settles] } });
+  await g.insert.facts({
+    entities: [
+      { type: "Service", name: "Payment API" },
+      { type: "Person", name: "Ann" },
+      { type: "Item", name: "Boat" },
+    ],
+  });
+  const out: unknown[] = [];
+  for (const type of ["OWNS", "SETTLES"]) {
+    await g.relations.create("person:ann", type, "item:boat");
+    for (const query of ["who owns payments", "payments", "zebra"]) {
+      for (const as_of of [undefined, "2100-01-01"]) {
+        const result = await g.retrieve(query, { as_of });
+        out.push([result.seeds.map((s) => [s.id, s.score]), result.context]);
+      }
+    }
+  }
   return out;
 }
 
@@ -8086,6 +8176,7 @@ async function pluralSeeds(
     "which engineer",
     "statuses",
     "ромашки",
+    "OWNS",
   ];
   const out: Record<string, { seeds: string[]; context: string; verdict: string }> = {};
   for (const query of queries) {

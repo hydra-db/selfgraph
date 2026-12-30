@@ -620,6 +620,7 @@ class SelfGraph:
         self._embeddings = EmbeddingCache()
         self._seed_index: dict[str, tuple[str | None, list | None]] = {}
         self._answer_index: dict[str, tuple[str | None, tuple]] = {}
+        self._relation_types: dict[str, tuple[str | None, set[str]]] = {}
         self._schedule: dict[str, tuple[tuple[str, str], dict | None]] = {}
         preset = tiers.PRESETS[level]
         if extraction is not None:
@@ -1077,6 +1078,7 @@ class SelfGraph:
         finally:
             self._seed_index.clear()
             self._answer_index.clear()
+            self._relation_types.clear()
             self._schedule.clear()
             if writes:
                 await self._in_tx(_wrote_raw)
@@ -1938,6 +1940,7 @@ class SelfGraph:
             finally:
                 self._seed_index.clear()
                 self._answer_index.clear()
+                self._relation_types.clear()
                 self._schedule.clear()
 
     async def _write(self, op: Callable[..., Awaitable[_T]], *args: object, **kwargs: object) -> _T:
@@ -2231,7 +2234,9 @@ class SelfGraph:
             await _ops.require_preference_identities(tx, ns, resolved.preferences)
             replaced = source_id if replace_source else None
             prior = await _ops.source_targets(tx, ns, replaced) if replaced else set()
-            returned = await _ops.returned_targets(tx, ns, replaced, prior, resolved)
+            plain = restated and fingerprint is None and not (judged or caps or (resolution and resolution.changed))
+            fresh = plain and not prior and await _ops.first_statement(tx, ns, replaced, resolved, warnings)
+            returned = set() if fresh else await _ops.returned_targets(tx, ns, replaced, prior, resolved)
             judgment = None
             if judged and self._judge_llm is not None:
                 planned = await _ops.upsert_relations(
@@ -2259,7 +2264,7 @@ class SelfGraph:
             )
             source_version: str | None = None
             base_evidence = []
-            had = await _ops.current_versions(tx, ns, source_id) if source_id is not None else []
+            had = [] if fresh or source_id is None else await _ops.current_versions(tx, ns, source_id)
             before = version = None
             if source_id is not None:
                 version = await insert_version(tx, ns, source_id, parsed_text, sizes, facts, replace_source)
@@ -2418,7 +2423,7 @@ class SelfGraph:
             if (replace_source or completes) and source_id is not None and source_version is not None:
                 if not replace_source:
                     prior = await _ops.source_targets(tx, ns, source_id, only=source_version)
-                produced = {r.id for r in relations}
+                produced = _ops.relation_ids(resolved.relations)
                 at = aware(default_event_time or created_at)
                 stale = prior - produced - stated
                 if stale and not replace_source and self._adds_only:
@@ -2433,7 +2438,7 @@ class SelfGraph:
                 kept = await _ops.keep_held(tx, ns, source_id, source_version, kept, stale, base_evidence, created_at)
                 retired, notes, marks = (
                     ([], [], [])
-                    if withheld or (incomplete and held is None)
+                    if fresh or withheld or (incomplete and held is None)
                     else await _ops.replace_source(
                         tx,
                         ns,
@@ -2453,7 +2458,7 @@ class SelfGraph:
                 loose = stale - kept - {e.id for e in entities} if retried else set()
                 await _ops.drop_stand_ins(tx, ns, source_id, loose, _FALLBACK_TYPE)
                 if replace_source:
-                    touched = [*prior, *(e.id for e in entities)]
+                    touched = [] if fresh else [*prior, *(e.id for e in entities)]
                     trimmed = await _ops.drop_withdrawn_aliases(tx, ns, touched, created_at, marks, spared)
                     entities = [trimmed.get(e.id, e) for e in entities]
                     if marks:

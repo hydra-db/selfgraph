@@ -3892,7 +3892,7 @@ async def delete_entities(
         await runner.delete_nodes(ns, L_MERGE, batch)
     counts["deleted_entities"] = len(eids)
     counts["warnings"] = _certified_deleted(newest.values())
-    counts["restored_relations"] = await resettle_endpoints(runner, ns, newest.values(), caps, at)
+    counts["restored_relations"] = await resettle_endpoints(runner, ns, newest.values(), caps, at, deleting="")
     return counts
 
 
@@ -3903,6 +3903,7 @@ async def delete_relations(
     caps: Mapping[str, RelationCap] | None = None,
     cause: str = "delete",
     keep_properties: bool = True,
+    erasing: str = "",
 ) -> dict[str, Any]:
     """Delete many relations with every version, skipping ids that are not stored, reading and deleting in batches.
 
@@ -3916,6 +3917,7 @@ async def delete_relations(
     @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
     @param cause (str): what the tombstones record as the cause, "delete" or "prune".
     @param keep_properties (bool): keep the properties in the tombstones' versions; False stores them empty.
+    @param erasing (str): the source being erased, or empty for a plain deletion.
     @return (dict[str, Any]): counts of what was removed and restored, and a warning per certified relation removed.
     """
     counts: dict[str, Any] = dict(_NO_DELETES)
@@ -3940,7 +3942,7 @@ async def delete_relations(
     for batch in _batches([row["id"] for row in evidence]):
         await runner.delete_nodes(ns, L_EVIDENCE, batch)
     counts["warnings"] = _certified_deleted(newest)
-    counts["restored_relations"] = await resettle_endpoints(runner, ns, newest, caps, at)
+    counts["restored_relations"] = await resettle_endpoints(runner, ns, newest, caps, at, deleting=erasing)
     return counts
 
 
@@ -4741,6 +4743,61 @@ class Contradictions:
                 return valid[limit - 1], t
         return None
 
+    def check_withdrawals(
+        self, ids: Collection[str], stated: Collection[str], ended: dict[str, tuple[str, datetime]]
+    ) -> list[str]:
+        """Keep an earlier displacement even when the rival was itself withdrawn, and find which withdrawals freed a
+        slot: one that ended a candidate or its rival, or that kept a stated candidate below max_count newer ones.
+
+        @param ids (Collection[str]): the candidates no longer stated after a deletion.
+        @param stated (Collection[str]): the candidates still stated.
+        @param ended (dict[str, tuple[str, datetime]]): their pending ends, shortened in place.
+        @return (list[str]): the relations whose withdrawal freed a slot.
+        """
+        withdrawn = set(ids)
+        rivals: dict[tuple[str, str, str], dict[str, tuple]] = {}
+        for versions in self._versions.values():
+            rel = max(versions, key=lambda v: v.revision)
+            if _by_source(rel.invalidated_by):
+                withdrawn.add(rel.id)
+                for key, _ in _cap_slots(self._caps, rel.type, rel.from_entity, rel.to_entity):
+                    rivals.setdefault(key, {})[rel.id] = (*self.rank(rel, restored=True), 0)
+        newest = {rid: self._versions[rid][-1] for rid in [*ids, *stated] if rid in ended}
+        slots = {rid: _cap_slots(self._caps, rel.type, rel.from_entity, rel.to_entity) for rid, rel in newest.items()}
+        facts = {
+            key: {**self._past.get(key, {}), **self._groups.get(key, {}), **rivals.get(key, {})}
+            for found in slots.values()
+            for key, _ in found
+        }
+        freed = []
+        windows: dict[str, list[tuple[datetime, datetime | None]]] = {}
+        gone = [rid for rid in ids if rid in ended]
+        for rid in sorted(gone, key=lambda rid: (self.rank(newest[rid], restored=True), rid), reverse=True):
+            for key, limit in slots[rid]:
+                if key not in rivals:
+                    continue
+                newer = self._newer(facts[key], rid)
+                windows.update((o, self._fact_windows(o, ended)) for _, o in newer if o not in windows)
+                displaced = self._overlap_before(newer, limit, rid, windows, ended[rid][1])
+                if displaced is not None:
+                    ended[rid] = displaced
+            by = ended[rid][0]
+            if _by_source(by):
+                freed.append(rid)
+            elif by not in ended and by in withdrawn:
+                freed.append(by)
+        for rid in stated:
+            above: list[str] = []
+            for key, limit in slots.get(rid, ()):
+                group = self._groups.get(key, {})
+                newer = [o for _, o in self._newer(facts[key], rid)]
+                if sum(o not in withdrawn and (o in slots or o in group) for o in newer) >= limit:
+                    break
+                above += newer
+            else:
+                freed += [o for o in above if o in withdrawn and (o not in ended or _by_source(ended[o][0]))]
+        return _dedup_list(freed)
+
     def _shared_displacement(
         self,
         rid: str,
@@ -5216,6 +5273,48 @@ def _clear_older_pointers(every: dict[str, list[dict]], newest: dict[str, dict],
     return list(cleared.values())
 
 
+async def _apply_withdrawals(
+    runner: GraphPrimitives,
+    ns: str,
+    erasing: str,
+    ids: list[str],
+    tracker: Contradictions,
+    ended: dict[str, tuple[str, datetime]],
+) -> list[str]:
+    """End a displaced relation at its last withdrawal unless a surviving rival displaced it earlier.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param erasing (str): the source being erased, or empty for a plain deletion.
+    @param ids (list[str]): relations displaced at the deleted endpoint.
+    @param tracker (Contradictions): the settled endpoint and its history.
+    @param ended (dict[str, tuple[str, datetime]]): the displacements to correct with source retirements.
+    @return (list[str]): the relations whose withdrawal freed a slot.
+    """
+    stated = await _stated_elsewhere(runner, ns, erasing, ids)
+    withdrawn = [rid for rid in ids if rid not in stated]
+    if not withdrawn:
+        return []
+    rows = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", withdrawn)
+    by_hand = [row for row in rows if is_hand(row)]
+    rows = [row for row in rows if not is_hand(row) and row["source_id"] != erasing]
+    versions = await _evidence_versions(runner, ns, rows)
+    latest: dict[str, tuple[datetime, datetime, str]] = {}
+    for row in rows:
+        rid = row["target_id"]
+        version = versions[row["source_version"]]
+        history = _stored_json(version, "replacements_json", [], list)
+        when = _parse_iso(version["replaced_at"])
+        known = _parse_iso(history[-1]["known_at"]) if history else when
+        latest[rid] = max(latest.get(rid, (_NEVER, _NEVER, "")), (known, when, version["replaced_by"]))
+    for rid, (_, when, by) in latest.items():
+        if any(row["target_id"] == rid and hand_stands(row, when) for row in by_hand):
+            continue
+        if rid not in ended or when < ended[rid][1]:
+            ended[rid] = by, when
+    return tracker.check_withdrawals(withdrawn, [rid for rid in ids if rid in stated], ended)
+
+
 async def resettle_endpoints(
     runner: GraphPrimitives,
     ns: str,
@@ -5228,6 +5327,7 @@ async def resettle_endpoints(
     keep: Collection[str] = (),
     kept: bool = False,
     back: Iterable[dict] = (),
+    deleting: str | None = None,
 ) -> int:
     """Settle again each max_count endpoint a deleted or moved relation sat at, as supersede would settle it now.
 
@@ -5249,6 +5349,7 @@ async def resettle_endpoints(
     @param keep (Collection[str]): the ids only turns away that a source still states.
     @param kept (bool): the moved relations were retired, not deleted.
     @param back (Iterable[dict]): the newest edge rows of other retired relations to bring back as well.
+    @param deleting (str | None): on deletion, the erased source id or empty string. None for moves and retirements.
     @return (int): how many relations came back.
     """
     caps = caps or {}
@@ -5300,6 +5401,10 @@ async def resettle_endpoints(
                 rel.id, rel.type, rel.from_entity, rel.to_entity, tracker.rank(rel, restored=True), restored=True
             )
         ended, _ = tracker.settle()
+    candidates = [e["props"]["id"] for e in stale] if deleting is not None else []
+    withdrawn = []
+    if deleting is not None and tracker is not None:
+        withdrawn = await _apply_withdrawals(runner, ns, deleting, candidates, tracker, ended)
     until: dict[tuple[str, str, str], datetime] = {}
     for edge in moved if kept else ():
         if edge["props"].get("invalidated_at"):
@@ -5376,6 +5481,11 @@ async def resettle_endpoints(
     if rows:
         await schedule(runner, ns, [props for *_, props in rows])
         await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
+    if withdrawn and deleting is not None:
+        stated = partial(_stated_elsewhere, runner, ns, deleting)
+        restored += await _resettle_retired(runner, ns, withdrawn, caps, at, stated)
+    if deleting is not None and restored:
+        await recount_sources(runner, ns, candidates)
     return restored
 
 
@@ -7108,6 +7218,17 @@ async def relations_as_of(
     return await with_known_sources(runner, ns, picked, as_of.known) if count_sources else picked
 
 
+async def relation_types_ever(runner: GraphPrimitives, ns: str) -> set[str]:
+    """Read the type of every relation version in the namespace, ended and scheduled ones included, decoding none.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @return (set[str]): the types.
+    """
+    fetch = partial(runner.match_edges, ns, from_label=L_ENTITY, to_label=L_ENTITY)
+    return {e["type"] async for edges in _pages(fetch) for e in edges if _is_relation_type(e["type"])}
+
+
 _Sourced = TypeVar("_Sourced", Entity, Relation)
 _Ranked = TypeVar("_Ranked")
 _LIVE_SLACK = 16
@@ -7856,6 +7977,14 @@ async def source_targets(runner: GraphPrimitives, ns: str, source_id: str, only:
     return {row["target_id"] for row in rows if row.get("source_version") == only} - others
 
 
+def relation_ids(relations: Iterable[RelationInput]) -> set[str]:
+    """The ids some relations are stored under. @param relations (Iterable[RelationInput]): the relations, resolved.
+
+    @return (set[str]): the ids.
+    """
+    return {r.id or _ids.relation_id(r.from_entity, r.type, r.to_entity) for r in relations}
+
+
 async def returned_targets(
     runner: GraphPrimitives, ns: str, source_id: str | None, prior: Collection[str], facts: Extraction
 ) -> set[str]:
@@ -7870,10 +7999,35 @@ async def returned_targets(
     """
     if not source_id:
         return set()
-    stated = {r.id or _ids.relation_id(r.from_entity, r.type, r.to_entity) for r in facts.relations}
+    stated = relation_ids(facts.relations)
     stated |= {p.id or _ids.preference_id(p.subject_entity, p.stance, p.key, p.value_entity) for p in facts.preferences}
     rows = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", sorted(stated.difference(prior)))
     return {row["target_id"] for row in rows if row["source_id"] == source_id}
+
+
+async def first_statement(
+    runner: GraphPrimitives, ns: str, source_id: str | None, facts: Extraction, warnings: Sequence[InsertWarning]
+) -> bool:
+    """Report whether a source with no stored evidence was never recorded, and states only entities and relations.
+
+    Such a source has no version to replace and no fact that comes back, and nothing its insert reads after its first
+    write depends on that write, so a store that can hold the writes commits them together.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_id (str | None): the source, or None for none.
+    @param facts (Extraction): the facts the source states.
+    @param warnings (Sequence[InsertWarning]): what extraction reported; an incomplete source is not first stated.
+    @return (bool): True for a source this insert writes for the first time.
+    """
+    if source_id is None or warnings or facts.preferences or facts.decisions:
+        return False
+    if await runner.node_exists(ns, L_SOURCE, _ids.source_node_id(source_id)):
+        return False
+    hold = getattr(runner, "hold_writes", None)
+    if hold is not None:
+        hold()
+    return True
 
 
 async def _version_nodes(runner: GraphPrimitives, ns: str, source_id: str) -> list[dict]:
@@ -8731,7 +8885,7 @@ async def erase_source(
     newest = [max(edges, key=_revision) for edges in versions_of.values()]
     for eid in sorted({e["from_id"] for e in newest}):
         await runner.lock_node(ns, L_ENTITY, eid)
-    deleted = [await delete_relations(runner, ns, kinds["relation"], caps, keep_properties=False)]
+    deleted = [await delete_relations(runner, ns, kinds["relation"], caps, keep_properties=False, erasing=source_id)]
     kept = [rid for rid in (retired[0] if retired else []) if rid not in gone]
     stated = partial(_stated_elsewhere, runner, ns, source_id)
     heirs = _successors(newest)
