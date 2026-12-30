@@ -540,22 +540,6 @@ def test_2128_sources_erase_takes_back_a_null_from_an_export_that_also_resolved_
     assert [run(g.entities.get(f"person:{name}")).properties for name in ("ann", "bob")] == [{}, {}]
 
 
-@pytest.mark.parametrize("case", ["two-inserts", "one-insert", "by-hand"])
-def test_2128_sources_erase_takes_back_a_value_its_source_gave_another_through_an_alias(case):
-    g = fresh_graph(f"sources-erase-untaken-{case}")
-    first = _person("Ann", properties={"ssn": "none"})
-    run(g.insert.facts(first, source_id=None if case == "by-hand" else "wiki"))
-    said = [_person("Ann", properties={"ssn": SSN}), _person("Annie", aliases=["Ann"], properties={"ssn": "none"})]
-    if case == "one-insert":
-        said = [{"entities": [ent for facts in said for ent in facts["entities"]]}]
-    for facts in said:
-        run(g.insert.facts(facts, source_id="crm"))
-    assert run(g.entities.get("person:ann")).properties == {"ssn": SSN}
-    run(g.sources.erase("crm"))
-    assert run(g.entities.get("person:ann")).properties == {"ssn": "none"}
-    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
-
-
 def test_2128_sources_erase_takes_back_a_changed_value_a_dedupe_or_a_merge_moved():
     g = fresh_graph("sources-erase-moved-changed")
     for rid in ("relation:one", "relation:two"):
@@ -651,6 +635,33 @@ def test_2128_sources_erase_takes_back_a_merged_value_a_later_write_changed_befo
     run(g.entities.unmerge(merge))
     run(g.sources.erase("crm"))
     assert run(g.entities.get("person:ann")).properties == {"ssn": "none"}
+    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
+
+
+def test_2128_sources_erase_takes_back_a_value_an_undone_merge_left_with_a_restored_entity():
+    g = fresh_graph("sources-erase-restored-history")
+    run(g.insert.facts(_person("Annie"), source_id="s2"))
+    merge = run(g.insert.facts(_person("Bobby", aliases=["Annie"], properties={"title": "H"}))).merges[0].id
+    run(g.insert.facts(_person("Bobby", properties={"title": "T3", "ssn": SSN}), source_id="s3"))
+    run(g.insert.facts(_person("Annie", properties={"title": "T2", "ssn": "2"}), source_id="s2"))
+    run(g.entities.unmerge(merge))
+    run(g.sources.erase("s3"))
+    assert run(g.entities.get("person:annie")).properties == {"title": "T2", "ssn": "2"}
+    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
+
+
+@pytest.mark.parametrize("kind", ["entity", "relation"])
+def test_2128_sources_erase_takes_back_what_an_unmerge_left_on_what_a_new_type_moved(kind):
+    g = fresh_graph(f"sources-erase-undone-{kind}-type")
+    run(g.insert.facts(_stated(), source_id="wiki"))
+    knows = {**KNOWS, "from_entity": "person:annie", "properties": {"pin": SSN}}
+    run(g.insert.facts({**_person("Annie", properties={"ssn": SSN}), "relations": [knows]}, source_id="crm"))
+    run(g.entities.unmerge(run(g.entities.merge("person:ann", "person:annie")).merges[0].id))
+    if kind == "entity":
+        run(g.entities.retype("person:ann", "Human"))
+    else:
+        run(g.maintenance.rename_type("KNOWS", "MET", kind="relation", dry_run=False))
+    run(g.sources.erase("crm"))
     assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
 
 

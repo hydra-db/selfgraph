@@ -1278,18 +1278,6 @@ def _add_values(held: Mapping[str, Any], more: Mapping[str, Any], at: str | None
     return {k: v for k, v in out.items() if v}
 
 
-def _untaken_first(held: Mapping[str, Any], given: Mapping[str, Any]) -> tuple[Mapping[str, Any], dict[str, Any]]:
-    """Put the values a merged candidate gave that its target did not take before those an evidence record holds, so
-    none counts as the newest one its source stated of the target.
-
-    @param held (Mapping[str, Any]): the values held.
-    @param given (Mapping[str, Any]): the values added, with those not taken under untaken.
-    @return (tuple[Mapping[str, Any], dict[str, Any]]): the values held with those not taken, and the others added.
-    """
-    rest = {k: v for k, v in given.items() if k != "untaken"}
-    return (_add_values({"properties": given["untaken"]}, held) if "untaken" in given else held), rest
-
-
 def _json_key(value: Any) -> Hashable:
     """Index a stored JSON value, so two values share a key exactly when _json_equal finds them equal.
 
@@ -1808,8 +1796,7 @@ async def _plan_evidence(
                 more = given.get("properties", {}).items()
                 anew = [k for k, v in more if last.get(k, start) < since or not _json_equal(old.get(k), v)]
                 given = {**given, "again": dict.fromkeys(anew, taken)}
-            before, given = _untaken_first(had, given)
-            more = _add_values(given, before) if moving else _add_values(before, given, taken)
+            more = _add_values(given, had) if moving else _add_values(had, given, taken)
             if new_via or not _json_equal(more, had):
                 grown: dict[str, Any] = {"via": [*held_via, *new_via]} if new_via else {}
                 if DIRECT in new_via and is_hand(stored[evid]):
@@ -1819,7 +1806,7 @@ async def _plan_evidence(
         props = encode_evidence_props(ns=ns, id=evid, target_id=target, evidence=ev)
         if list(statements) != [DIRECT]:
             props["via"] = list(statements)
-        props.update(_values_props(_add_values(*_untaken_first({}, gave.get(evid, {})))))
+        props.update(_values_props(_add_values({}, gave.get(evid, {}))))
         props.update(made.get(evid, {}))
         records.append((evid, props))
         if hand:

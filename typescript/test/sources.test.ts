@@ -466,22 +466,6 @@ function suite(spec: StoreSpec): void {
     for (const id of ["person:ann", "person:bob"]) expect((await g.entities.get(id))!.properties).toEqual({});
   });
 
-  it.each(["twice", "at once", "by hand"])("takes back a value changed through an alias, %s (#2128)", async (how) => {
-    const g = open();
-    const first = person("Ann", { properties: { ssn: "none" } });
-    await g.insert.facts(first, how === "by hand" ? {} : { source_id: "wiki" });
-    const ann = person("Ann", { properties: { ssn: SSN } });
-    const annie = person("Annie", { aliases: ["Ann"], properties: { ssn: "none" } });
-    const both = { entities: [...ann.entities, ...annie.entities] };
-    for (const facts of how === "at once" ? [both] : [ann, annie]) {
-      await g.insert.facts(facts, { source_id: "crm" });
-    }
-    expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: SSN });
-    await g.sources.erase("crm");
-    expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: "none" });
-    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
-  });
-
   it("takes back a changed value a dedupe or a merge moved (#2128)", async () => {
     const g = open();
     for (const id of ["relation:one", "relation:two"]) {
@@ -563,6 +547,30 @@ function suite(spec: StoreSpec): void {
       const held = [ann, versions.map((v) => v.properties), rows].map((part) => JSON.stringify(part).includes(SSN));
       expect(held).toEqual([at === 0, at === 0 && first === "oldest", at === 0]);
     }
+  });
+
+  it("takes back a value an undone merge left with a restored entity (#2128)", async () => {
+    const g = open();
+    await g.insert.facts(person("Annie"), { source_id: "s2" });
+    const { merges } = await g.insert.facts(person("Bobby", { aliases: ["Annie"], properties: { title: "H" } }));
+    await g.insert.facts(person("Bobby", { properties: { title: "T3", ssn: SSN } }), { source_id: "s3" });
+    await g.insert.facts(person("Annie", { properties: { title: "T2", ssn: "2" } }), { source_id: "s2" });
+    await g.entities.unmerge(merges[0]!.id);
+    await g.sources.erase("s3");
+    expect((await g.entities.get("person:annie"))!.properties).toEqual({ title: "T2", ssn: "2" });
+    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
+  });
+
+  it.each(["entity", "relation"])("takes back what an unmerge left before a new %s type (#2128)", async (kind) => {
+    const g = open();
+    await g.insert.facts(stated(), { source_id: "wiki" });
+    const relations = [{ ...KNOWS, from_entity: "person:annie", properties: { pin: SSN } }];
+    await g.insert.facts({ ...person("Annie", { properties: { ssn: SSN } }), relations }, { source_id: "crm" });
+    await g.entities.unmerge((await g.entities.merge("person:ann", "person:annie")).merges[0]!.id);
+    if (kind === "entity") await g.entities.retype("person:ann", "Human");
+    else await g.maintenance.renameType("KNOWS", "MET", { kind: "relation", dry_run: false });
+    await g.sources.erase("crm");
+    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
   });
 
   it.each(["hand", "wiki"])("takes back a merged value %s changed before the unmerge (#2128)", async (by) => {

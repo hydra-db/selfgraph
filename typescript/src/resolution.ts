@@ -1991,13 +1991,8 @@ export async function planResolution(
   for (const [i, { ent, eid, ename }] of keyed.entries()) {
     const [target, statement] = redirected.get(i) ?? [eid, ops.DIRECT];
     entityVia.set(target, (entityVia.get(target) ?? new Set<string>()).add(statement));
-    const held = new Map(Object.entries(merge(null, entities[i]!.properties)));
-    const said = Object.entries(merge(null, ent.properties));
-    const taken = said.filter(([key, value]) => held.has(key) && deepEqual(held.get(key), value));
-    const untaken = Object.fromEntries(said.filter((entry) => !taken.includes(entry)));
-    const had = entityStated.get(target) ?? {};
-    const more = { properties: Object.fromEntries(taken), aliases: [...ent.aliases, ename] };
-    entityStated.set(target, { ...ops.addValues(had, more), untaken: { ...had.untaken, ...untaken } });
+    const said = { properties: merge(null, ent.properties), aliases: [...ent.aliases, ename] };
+    entityStated.set(target, ops.addValues(entityStated.get(target) ?? {}, said));
   }
   const warnings: InsertWarning[] = [];
   const via = new Map<string, Set<string>>();

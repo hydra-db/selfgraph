@@ -1103,6 +1103,7 @@ async function retype(
     merges.map((m) => [m.id as string, { ...m, survivor_id: swap(m.survivor_id as string) }]),
   );
   await moveMergeRewrites(runner, ns, moved, { relation: rids, preference: pids, decision: dids });
+  await moveUndone(runner, ns, new Map([...moved, ...rids]));
   for (const did of [...tids].sort(comparePy)) {
     if (dids.get(did) !== did) await ops.deleteMovedTrace(runner, ns, did, touching.get(did));
   }
@@ -1255,6 +1256,30 @@ async function moveMergeRewrites(
 }
 
 /**
+ * Point what undone merge records keep of the evidence they moved at the new ids of its targets, so an erase still
+ * finds the values there.
+ *
+ * @param runner (GraphPrimitives): the graph runner.
+ * @param ns (string): the namespace.
+ * @param moved (ReadonlyMap<string, string>): each entity and relation id to its new id.
+ * @return (Promise<void>): nothing.
+ */
+async function moveUndone(runner: GraphPrimitives, ns: string, moved: ReadonlyMap<string, string>): Promise<void> {
+  const at = (id: string): string => moved.get(id) ?? id;
+  const changed: NodeRow[] = [];
+  for await (const page of ops.scanNodes(runner, ns, L_MERGE)) {
+    for (const record of page) {
+      const kept = ops.movedOf(record);
+      const rows = kept.rows.map((row) => ({ ...row, target_id: at(row.target_id as string) }));
+      const back = kept.back.map(([target, original]) => [at(target), at(original)]);
+      if (deepEqual([rows, back], [kept.rows, kept.back])) continue;
+      changed.push([record.id as string, { ...record, moved_json: dumps({ ...kept, rows, back }) }]);
+    }
+  }
+  for (const batch of ops.batches(changed)) await runner.upsertNodes(ns, L_MERGE, batch);
+}
+
+/**
  * Give every relation of one type, with every version, a new type, deriving its id again when it was derived.
  *
  * Evidence, decision steps, and the relations each one retired follow the new ids before the old versions are deleted, so a run cut off part way leaves them for the next run to finish. Nothing is written when a new id is already stored by another relation.
@@ -1299,6 +1324,7 @@ export async function renameRelationType(
   if (!apply) return result;
   if (result.conflicts.length) throw new ConflictError("Relation", result.conflicts[0]!);
   await ops.repointSteps(runner, ns, tids.keys(), await moveRelations(runner, ns, edges, new Map(), type));
+  await moveUndone(runner, ns, rids);
   const dropped = new Set(changed);
   await ops.clearPendingTombstones(
     runner,

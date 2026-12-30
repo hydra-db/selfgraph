@@ -1106,8 +1106,6 @@ export interface StatedValues {
   moved?: boolean;
   /** What was stated for a preference by key, oldest first. */
   said?: Record<string, Statement[]>;
-  /** The values a merged candidate gave that its target did not take, never stored as such. */
-  untaken?: JsonObject;
 }
 
 type Span = [begun: string | null, end: string] | null;
@@ -1184,18 +1182,6 @@ export function addValues(
   const past = { earlier: Object.fromEntries(earlier), ended: Object.fromEntries(ended) };
   const out = { ...held, ...more, properties, aliases, ...past, again, moved, said, since: undefined };
   return filledValues(out);
-}
-
-/**
- * Put the values a merged candidate gave that its target did not take before those an evidence record holds, so none
- * counts as the newest one its source stated of the target.
- *
- * @param held (StatedValues): the values held.
- * @param given (StatedValues): the values added.
- * @return ([StatedValues, StatedValues]): the values held with those not taken, and the others added.
- */
-function untakenFirst(held: StatedValues, { untaken, ...rest }: StatedValues): [StatedValues, StatedValues] {
-  return [untaken && Object.keys(untaken).length ? addValues({ properties: untaken }, held) : held, rest];
 }
 
 /**
@@ -1788,8 +1774,7 @@ async function planEvidence(
         const anew = more.filter(([k, v]) => before(k) || !deepEqual(holds.properties[k], v));
         if (anew.length) given = { ...given, again: Object.fromEntries(anew.map(([k]) => [k, taken])) };
       }
-      const [first, rest] = untakenFirst(had, given);
-      const more = moving ? addValues(rest, first) : addValues(first, rest, taken);
+      const more = moving ? addValues(given, had) : addValues(had, given, taken);
       if (newVia.length || !deepEqual(more, had)) {
         const grown: Props = newVia.length ? { via: [...heldVia, ...newVia] } : {};
         if (newVia.includes(DIRECT) && isHand(prior)) grown.direct_at = null;
@@ -1799,7 +1784,7 @@ async function planEvidence(
     }
     const props = encodeEvidenceProps({ ns, id: evid, target_id: target, evidence: ev });
     if (statements.size !== 1 || !statements.has(DIRECT)) props.via = [...statements];
-    Object.assign(props, valuesProps(addValues(...untakenFirst({}, gave.get(evid) ?? {}))));
+    Object.assign(props, valuesProps(addValues({}, gave.get(evid) ?? {})));
     Object.assign(props, made.get(evid));
     records.push([evid, props]);
     if (isHand(ev)) continue;
@@ -10060,7 +10045,7 @@ export interface MovedValues {
  * @param record (Props): the stored merge record node.
  * @return (MovedValues): the sources and statements, empty for a merge no unmerge touched.
  */
-function movedOf(record: Props): MovedValues {
+export function movedOf(record: Props): MovedValues {
   return { sources: [], rows: [], back: [], ...loadsStored<Partial<MovedValues>>(record, "moved_json", {}, "object") };
 }
 
@@ -10156,9 +10141,9 @@ function movedByOthers(record: Props, sourceId: string, at: string): Props | nul
  * Take the values undone merges brought from an erased source off what stayed with their survivors.
  *
  * A relation another source kept on the survivor loses them in every version. The survivor loses them from the
- * property sets it held while it was merged, for the keys it got from the merge, or from every set it holds when the unmerge
- * was cut off, which may also have restored an original without moving its evidence back. A value another undone merge
- * brought too stays while its source does, and that merge's record answers for the key from then on.
+ * property sets it held while it was merged, for the keys it got from the merge, or from every set it holds when the
+ * unmerge was cut off, which may also have restored an original without moving its evidence back. A value another
+ * undone merge brought too stays while its source does, and that merge's record answers for the key from then on.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
