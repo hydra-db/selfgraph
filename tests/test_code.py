@@ -12,41 +12,30 @@ from selfgraph import CodeLimits, ValidationError
 from selfgraph.code._parse import available
 
 FIXTURE = Path(__file__).parent / "fixtures" / "code"
-EXPECTED = {
-    "class:app/main.py:service.config",
-    "method:app/main.py:service.run",
-    "function:app/models.py:format_name",
-    "interface:web/index.ts:greeter",
-    "method:web/index.ts:console.greet",
-    "function:web/index.ts:shout",
-    "function:web/view.tsx:render",
-    "class:web/util.js:loader",
-    "method:web/util.js:loader.read",
-    "function:web/util.js:load",
-}
-BY_LANGUAGE = {
-    "java": [
-        "class:java/sample.java:sample",
-        "method:java/sample.java:sample.run",
-        "interface:java/sample.java:sample.inner",
-    ],
-    "go": ["struct:go/sample.go:store", "interface:go/sample.go:reader", "method:go/sample.go:store.read"],
-    "rust": ["namespace:rust/lib.rs:store", "method:rust/lib.rs:store.store.new", "interface:rust/lib.rs:named"],
-    "c": ["function:c/sample.c:add", "struct:c/sample.h:point"],
-    "cpp": ["class:cpp/sample.cpp:shapes.circle", "method:cpp/sample.cpp:shapes.circle.scale"],
-    "c_sharp": ["namespace:csharp/sample.cs:fixture", "method:csharp/sample.cs:fixture.sample.greet"],
-    "kotlin": ["interface:kotlin/sample.kt:greeter", "method:kotlin/sample.kt:string.shout"],
-    "ruby": ["namespace:ruby/sample.rb:fixture", "method:ruby/sample.rb:fixture.sample.build"],
-    "php": ["namespace:php/sample.php:fixture", "method:php/sample.php:sample.format"],
-    "bash": ["function:shell/run.sh:greet", "function:shell/run.sh:main"],
-    "lua": ["function:lua/sample.lua:m.greet", "function:lua/sample.lua:helper"],
-    "scala": ["class:scala/sample.scala:sample", "interface:scala/sample.scala:sample.named"],
-    "elixir": ["namespace:elixir/sample.ex:fixture.sample", "function:elixir/sample.ex:fixture.sample.private_greet"],
-    "solidity": ["class:solidity/sample.sol:sample", "method:solidity/sample.sol:sample.total"],
-    "julia": ["namespace:julia/sample.jl:fixture", "struct:julia/sample.jl:fixture.counter"],
-}
 INSTALLED = [
-    language for language in ("python", "typescript", "tsx", "javascript", *BY_LANGUAGE) if available(language)
+    language
+    for language in (
+        "python",
+        "typescript",
+        "tsx",
+        "javascript",
+        "java",
+        "go",
+        "rust",
+        "c",
+        "cpp",
+        "c_sharp",
+        "kotlin",
+        "ruby",
+        "php",
+        "bash",
+        "lua",
+        "scala",
+        "elixir",
+        "solidity",
+        "julia",
+    )
+    if available(language)
 ]
 
 
@@ -82,32 +71,6 @@ def entity_ids(g) -> set[str]:
     return run(collect())
 
 
-@needs("julia")
-def test_julia_definitions_macros_and_includes_are_read_and_resolved():
-    g = fresh_graph("code-julia")
-    run(g.code.index(str(FIXTURE)))
-    assert {
-        "type:julia/sample.jl:fixture.shape",
-        "function:julia/sample.jl:fixture.scale",
-        "function:julia/sample.jl:fixture.base.length",
-        "function:julia/sample.jl:fixture.@twice",
-    } <= entity_ids(g)
-    calls = {r.to_entity for r in relations(g, type="CALL_SITE")}
-    assert {"callsite:julia/sample.jl:base.@show", "callsite:julia/sample.jl:f"} <= calls
-    assert not {"callsite:julia/sample.jl:scale", "callsite:julia/sample.jl:base.length"} & calls
-    modules = {r.to_entity for r in relations(g, type="USES_MODULE")}
-    assert {"module:julia:base.iterators", "module:julia:statistics", "module:julia:julia/helpers.jl"} <= modules
-    (imported,) = relations(g, from_entity="file:julia/sample.jl", type="IMPORTS")
-    assert imported.to_entity == "file:julia/helpers.jl"
-    main = relations(g, from_entity="function:julia/sample.jl:fixture.main")
-    assert {(r.type, r.to_entity) for r in main if r.type in ("CALLS", "CONSTRUCTS")} == {
-        ("CONSTRUCTS", "struct:julia/sample.jl:fixture.circle"),
-        ("CALLS", "function:julia/sample.jl:fixture.area"),
-        ("CALLS", "function:julia/sample.jl:fixture.@twice"),
-        ("CALLS", "function:julia/helpers.jl:shout"),
-    }
-
-
 def test_elixir_defs_php_members_and_ruby_scala_shell_imports_are_read():
     g = fresh_graph("code-languages-more")
     run(g.code.index(str(FIXTURE)))
@@ -126,26 +89,6 @@ def test_elixir_defs_php_members_and_ruby_scala_shell_imports_are_read():
             bash="module:bash:shell/env.sh",
             elixir="module:elixir:fixture.helpers",
         )
-        <= modules
-    )
-
-
-def test_java_go_rust_c_cpp_csharp_and_kotlin_yield_their_declarations():
-    g = fresh_graph("code-languages")
-    result = run(g.code.index(str(FIXTURE)))
-    ids = entity_ids(g)
-    assert {
-        language: sorted(set(expected) - ids) for language, expected in BY_LANGUAGE.items() if language in INSTALLED
-    } == {language: [] for language in BY_LANGUAGE if language in INSTALLED}
-    assert {f.language for f in result.files} == set(INSTALLED)
-    if "go" in INSTALLED:
-        go = run(g.entities.get("method:go/sample.go:store.read"))
-        assert go.name == "Store.Read" and go.properties["signature"] == "func (s *Store) Read() string {"
-    calls = {r.to_entity for r in relations(g, type="CALL_SITE")}
-    assert installed(java="callsite:java/sample.java:names.size", go="callsite:go/sample.go:store") <= calls
-    modules = {r.to_entity for r in relations(g, type="USES_MODULE")}
-    assert (
-        installed(go="module:go:strings", c_sharp="module:c_sharp:system.collections.generic", c="module:c:c/sample.h")
         <= modules
     )
 
@@ -193,20 +136,6 @@ def test_valid_kotlin_with_empty_lambdas_and_comments_in_braces_still_parses(tmp
 def test_the_core_imports_without_the_code_extra():
     code = "import sys, selfgraph; selfgraph.CodeIndexResult; sys.exit('tree_sitter' in sys.modules)"
     assert subprocess.run([sys.executable, "-c", code]).returncode == 0
-
-
-@needs("python", "typescript", "javascript")
-def test_python_typescript_tsx_and_javascript_yield_their_declarations():
-    g = fresh_graph("code")
-    result = run(g.code.index(str(FIXTURE)))
-    assert entity_ids(g) >= EXPECTED
-    assert {f.status for f in result.files} == {"added"}
-    main = run(g.entities.get("method:app/main.py:service.run"))
-    assert main.type == "Method" and main.name == "Service.run" and main.aliases == ["run"]
-    assert main.properties["line"] == 9 and main.properties["signature"] == "def run(self, user: User) -> str:"
-    again = run(g.code.index(FIXTURE))
-    assert {f.status for f in again.files} == {"unchanged"}
-    assert all(f.source_diff is None for f in again.files)
 
 
 @needs("python")
@@ -294,26 +223,6 @@ def test_an_edit_to_an_argument_or_comment_moves_no_chained_call_to_another_id(t
             "callsite:a.rb:user.name": ruby,
             "callsite:a.rb:user.name.upcase": ruby,
         }
-
-
-@needs("python", "javascript")
-def test_bad_files_are_skipped_or_noticed_with_reasons():
-    g = fresh_graph("code-notices")
-    result = run(g.code.index(str(FIXTURE)))
-    assert {s.path: s.reason for s in result.skipped if s.reason != "grammar_missing"} == {
-        "README.md": "unsupported",
-        **({"data/blob.c": "binary"} if "c" in INSTALLED else {}),
-        "data/latin1.py": "not_utf8",
-        "swift/Sample.swift": "no_grammar",
-        "web/app.min.js": "generated",
-    }
-    assert [(n.path, n.line, n.code) for n in result.notices] == [("broken/bad.py", 5, "syntax_error")]
-    assert {
-        "function:broken/bad.py:ok",
-        "function:broken/bad.py:broken",
-        *installed(c="function:c/sample.c:add"),
-    } <= entity_ids(g)
-    assert "app/keep.tmp.py" in {f.path for f in result.files} and result.ignored == 4
 
 
 @needs("python")

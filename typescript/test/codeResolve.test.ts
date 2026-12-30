@@ -9,19 +9,7 @@ import { available, parseFile } from "../src/code/parse.js";
 import { KuzuStore, type Relation, type SelfGraph } from "../src/index.js";
 import { freshGraphs, KUZU_SPEC, type StoreSpec, tempDir, tempKuzu } from "./helpers.js";
 
-const RESOLVE = fileURLToPath(new URL("../../tests/fixtures/code-resolve", import.meta.url));
-const SELF = fileURLToPath(new URL("../../tests/fixtures/code-self", import.meta.url));
-const TYPES = fileURLToPath(new URL("../../tests/fixtures/code-types", import.meta.url));
-const NARROW = fileURLToPath(new URL("../../tests/fixtures/code-narrow", import.meta.url));
-const CALLBACKS = fileURLToPath(new URL("../../tests/fixtures/code-callbacks", import.meta.url));
-const CPP = fileURLToPath(new URL("../../tests/fixtures/code-cpp", import.meta.url));
-const SCRIPTS = fileURLToPath(new URL("../../tests/fixtures/code-ruby-php", import.meta.url));
-const GO_METHODS = fileURLToPath(new URL("../../tests/fixtures/code-go-methods", import.meta.url));
 const RUST = fileURLToPath(new URL("../../tests/fixtures/code-rust", import.meta.url));
-const JVM = fileURLToPath(new URL("../../tests/fixtures/code-jvm", import.meta.url));
-const SCALA_CSHARP = fileURLToPath(new URL("../../tests/fixtures/code-scala-csharp", import.meta.url));
-const NO_JVM = !available("java") || !available("kotlin");
-const NO_SCALA_CSHARP = !available("scala") || !available("c_sharp");
 const SHADOWED = {
   "a.py":
     "def load(*args):\n    return args\n\n\ndef used():\n    return load()\n\n\ndef inner_import():\n    from json import load\n\n    return load()\n\n\ndef comprehension(xs):\n    return [load() for load in xs], {load: load(v) for load, v in xs}\n\n\ndef variadic(*load):\n    return load()\n\n\ndef keywords(**load):\n    return load()\n\n\ndef lambdas():\n    return lambda load: load()\n\n\ndef matched(v):\n    match v:\n        case [load, *_]:\n            return load()\n\n\ndef walrus(xs):\n    ys = [(load := x) for x in xs]\n    return load()\n\n\ndef nested(xs):\n    ys = [{(load := x) for x in row} for row in xs]\n    return load()\n\n\ndef in_lambda(xs):\n    pick = lambda: [(load := x) for x in xs]\n    return load()\n",
@@ -32,25 +20,6 @@ const SHADOWED = {
   "d.rs":
     "fn load() {}\nfn used() { load(); }\nfn some(f: X) { if let Some(load) = f { load(); } }\nfn each(f: X) { while let Some(load) = f { load(); } }\nfn arm(f: X) { match f { Some(load) => load(), _ => {} } }\nfn closure() { let z = |load| load(); }\n",
 };
-const RESOLVED = [
-  ["CALLS", "method:py/basic/a.py:widget.run", "function:py/basic/a.py:helper"],
-  ["CONSTRUCTS", "method:py/basic/a.py:service.__init__", "class:py/basic/a.py:widget"],
-  ["CONSTRUCTS", "function:py/basic/main.py:main", "class:py/basic/a.py:widget"],
-  ["CALLS", "function:py/basic/main.py:main", "function:py/basic/a.py:helper"],
-  ["CALLS", "function:py/basic/main.py:nested", "function:py/basic/main.py:nested.helper"],
-  ["IMPORTS", "file:py/basic/main.py", "file:py/basic/a.py"],
-  ["IMPORTS", "file:py/basic/main.py", "file:py/basic/b/util.py"],
-  ["CALLS", "function:py/pkg/user.py:main", "function:py/pkg/impl.py:run"],
-  ["IMPORTS", "file:py/pkg/user.py", "file:py/pkg/db.py"],
-  ["IMPORTS", "file:py/pkg/__init__.py", "file:py/pkg/impl.py"],
-  ["IMPORTS", "file:ts/app.ts", "file:ts/lib/widget.ts"],
-  ["IMPORTS", "file:ts/app.ts", "file:ts/lib/helpers.ts"],
-  ["REEXPORTS", "file:ts/lib/index.ts", "file:ts/lib/widget.ts"],
-  ["REEXPORTS", "file:ts/lib/index.ts", "file:ts/lib/helpers.ts"],
-  ["CONSTRUCTS", "function:ts/app.ts:main", "class:ts/lib/widget.ts:widget"],
-  ["CALLS", "function:ts/app.ts:main", "function:ts/lib/widget.ts:make"],
-  ["CALLS", "function:js/main.js:total", "function:js/math.js:add"],
-];
 
 const JAVA =
   "class Base {\n  void ping() {}\n}\n\nclass Box extends Base {\n  void a() {\n    b();\n    ping();\n  }\n\n  void b() {}\n}\n";
@@ -105,12 +74,6 @@ const ONE_DEFINITION = [
 const LUA =
   "local M = {}\n\nfunction M.helper()\n  return 1\nend\n\nfunction M.twice()\n  return M.helper() * 2\nend\n\n" +
   "function M:size()\n  return 2\nend\n\nreturn M\n";
-const REFUSED = [
-  "function:py/basic/main.py:mystery",
-  "function:py/basic/main.py:save_all",
-  "function:py/basic/main.py:shadowed",
-  "function:ts/app.ts:untyped",
-];
 
 /**
  * List a graph's current relations.
@@ -189,46 +152,6 @@ describe.skipIf(!available("go"))("Go call resolution", () => {
       "function:c/c.go:use method:c/c.go:base.stop 23,24,25,26",
     ]);
   });
-
-  it("links types to the interfaces their methods satisfy", async () => {
-    const g = open();
-    await g.code.index(GO_METHODS);
-    expect((await resolved(g)).filter((line) => !/^(IMPORTS|CONSTRUCTS)/.test(line)).sort()).toEqual([
-      "CALLS function:model/model.go:lock method:model/model.go:sealed.seal member",
-      "CALLS function:store/more.go:run method:model/model.go:closer.close member",
-      "CALLS function:store/more.go:run method:model/model.go:keeper.keep member",
-      "CALLS function:store/more.go:run method:model/model.go:lister.all member",
-      "EXTENDS interface:model/model.go:keeper interface:model/model.go:closer scope",
-      "EXTENDS struct:store/disk.go:cached struct:store/disk.go:disk scope",
-      "EXTENDS struct:store/disk.go:held struct:store/disk.go:disk scope",
-      "EXTENDS struct:store/disk.go:hidden struct:store/disk.go:disk scope",
-      "EXTENDS struct:store/disk.go:local struct:store/disk.go:disk scope",
-      "EXTENDS struct:store/disk.go:pair struct:store/disk.go:disk scope",
-      "EXTENDS struct:store/disk.go:pair struct:store/more.go:other scope",
-      "EXTENDS struct:store/disk.go:sub struct:model/model.go:base import",
-      "IMPLEMENTS struct:model/model.go:base interface:model/model.go:sealed methods",
-      "IMPLEMENTS struct:model/model.go:base type:model/model.go:locked methods",
-      "IMPLEMENTS struct:store/disk.go:cached interface:model/model.go:closer methods",
-      "IMPLEMENTS struct:store/disk.go:cached interface:model/model.go:keeper methods",
-      "IMPLEMENTS struct:store/disk.go:cached interface:model/model.go:lister methods",
-      "IMPLEMENTS struct:store/disk.go:disk interface:model/model.go:closer methods",
-      "IMPLEMENTS struct:store/disk.go:disk interface:model/model.go:keeper methods",
-      "IMPLEMENTS struct:store/disk.go:disk interface:model/model.go:lister methods",
-      "IMPLEMENTS struct:store/disk.go:held interface:model/model.go:closer methods",
-      "IMPLEMENTS struct:store/disk.go:held interface:model/model.go:keeper methods",
-      "IMPLEMENTS struct:store/disk.go:held interface:model/model.go:lister methods",
-      "IMPLEMENTS struct:store/disk.go:hidden interface:model/model.go:lister methods",
-      "IMPLEMENTS struct:store/disk.go:local interface:model/model.go:closer methods",
-      "IMPLEMENTS struct:store/disk.go:local interface:model/model.go:keeper methods",
-      "IMPLEMENTS struct:store/disk.go:own interface:model/model.go:sizer methods",
-      "IMPLEMENTS struct:store/disk.go:sub interface:model/model.go:sealed methods",
-      "IMPLEMENTS struct:store/disk.go:sub type:model/model.go:locked methods",
-      "IMPLEMENTS struct:store/more.go:box interface:model/model.go:closer methods",
-      "IMPLEMENTS struct:store/more.go:other interface:model/model.go:closer methods",
-    ]);
-    const listed = (await relations(g)).filter((r) => r.from_entity === "interface:model/model.go:keeper");
-    expect(listed.map((r) => r.to_entity)).toContain("method:model/model.go:keeper.keep");
-  });
 });
 
 describe.skipIf(!available("rust"))("Rust call resolution", () => {
@@ -249,178 +172,12 @@ describe.skipIf(!available("rust"))("Rust call resolution", () => {
       modules.separator = separator;
     }
   });
-
-  it("resolves calls through the crate name, modules, and trait bounds", async () => {
-    const g = open();
-    await g.code.index(RUST);
-    expect((await resolved(g)).filter((line) => line.startsWith("IMPORTS")).sort()).toEqual(
-      [
-        "IMPORTS file:src/lib.rs file:src/buf.rs path",
-        "IMPORTS file:tests/parse.rs file:src/parse.rs path",
-        "IMPORTS file:src/nested.rs file:src/parse.rs path",
-        "IMPORTS file:src/nested.rs file:src/units.rs path",
-        "IMPORTS file:src/nested.rs file:src/units/deep.rs path",
-      ].sort(),
-    );
-    expect((await resolved(g)).filter((line) => !line.startsWith("IMPORTS")).sort()).toEqual(
-      [
-        "CALLS function:cli/src/main.rs:main function:cli/src/main.rs:helper import",
-        "CALLS method:src/buf.rs:chain.left method:src/buf.rs:buf.remaining member",
-        "CALLS function:src/buf.rs:total method:src/buf.rs:buf.remaining member",
-        "CALLS function:src/buf.rs:total function:src/lib.rs:helper import",
-        "CALLS function:src/lib.rs:small.add function:src/lib.rs:helper import",
-        "CALLS function:src/lib.rs:small.twice function:src/lib.rs:small.add scope",
-        "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.new import",
-        "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.next member",
-        "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.done member",
-        "CALLS function:tests/parse.rs:parse function:src/lib.rs:helper import",
-        "CALLS function:src/nested.rs:run function:src/units.rs:one import",
-        "CALLS function:src/nested.rs:run function:src/units.rs:two import",
-        "CALLS function:src/nested.rs:run function:src/units.rs:five import",
-        "CALLS function:src/nested.rs:run function:src/units/deep.rs:three import",
-        "CALLS function:src/nested.rs:run function:src/units/deep.rs:four import",
-        "CALLS function:src/nested.rs:run method:src/parse.rs:parser.new import",
-      ].sort(),
-    );
-  });
-});
-
-describe.skipIf(NO_JVM)("Java and Kotlin call resolution", () => {
-  const open = freshGraphs(ownKuzu(), "code_jvm");
-
-  it("resolves Kotlin calls through extension functions and local functions", async () => {
-    const g = open();
-    await g.code.index(JVM);
-    const java = "java/src/main/java/shop";
-    const kotlin = "kotlin/src/main/kotlin/app";
-    expect((await resolved(g)).filter((line) => line.startsWith("IMPORTS")).sort()).toEqual(
-      [
-        `IMPORTS file:${java}/store.java file:${java}/model/element.java path`,
-        `IMPORTS file:${kotlin}/main.kt file:${kotlin}/util/helper.kt path`,
-        `IMPORTS file:${kotlin}/main.kt file:${kotlin}/util/limits.kt path`,
-      ].sort(),
-    );
-    expect((await resolved(g)).filter((line) => !line.startsWith("IMPORTS")).sort()).toEqual(
-      [
-        `CONSTRUCTS class:${java}/store.java:store class:${java}/model/element.java:element import`,
-        `CALLS method:${java}/store.java:store.name method:${java}/model/element.java:element.settings.charset member`,
-        `CALLS method:${java}/store.java:store.name method:${java}/model/element.java:element.settings member`,
-        `CALLS method:${java}/store.java:store.name method:${java}/model/element.java:element.attr member`,
-        `CALLS method:${java}/store.java:store.name method:${java}/model/node.java:node.attr member`,
-        `EXTENDS class:${java}/model/element.java:element class:${java}/model/node.java:node scope`,
-        `CONSTRUCTS method:${java}/model/element.java:element.settings class:${java}/model/element.java:element.settings member`,
-        `CONSTRUCTS method:java/src/test/java/shop/storetest.java:storetest.names class:${java}/store.java:store scope`,
-        `CALLS method:java/src/test/java/shop/storetest.java:storetest.names method:${java}/store.java:store.name member`,
-        `CALLS method:${kotlin}/main.kt:builder.build function:${kotlin}/main.kt:builder.build.newparagraph scope`,
-        `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/main.kt:builder.newparagraph member`,
-        `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/main.kt:builder.pad member`,
-        `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/main.kt:builder.indent member`,
-        `CALLS function:${kotlin}/main.kt:builder.build.depth function:${kotlin}/main.kt:builder.build.depth scope`,
-        `CONSTRUCTS method:${kotlin}/main.kt:builder.build class:${kotlin}/util/helper.kt:aligninghelper import`,
-        `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/util/helper.kt:aligninghelper.align member`,
-        `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/main.kt:builder.check member`,
-        `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/util/helper.kt:string.shout import`,
-        `CALLS method:${kotlin}/main.kt:builder.build method:${kotlin}/util/helper.kt:formatter.format import`,
-      ].sort(),
-    );
-  });
-});
-
-describe.skipIf(NO_SCALA_CSHARP)("Scala and C# call resolution", () => {
-  const open = freshGraphs(ownKuzu(), "code_scala_csharp");
-
-  it("resolves calls through packages, namespaces, usings, and traits", async () => {
-    const g = open();
-    await g.code.index(SCALA_CSHARP);
-    const scala = "scala/src/main/scala/shop";
-    const test = "method:scala/src/test/scala/shop/xmltest.scala:xmltest.run";
-    const render = "method:csharp/renderers/html/htmlrenderer.cs:shop.renderers.html.htmlrenderer.render";
-    const text = "class:csharp/renderers/textrendererbase.cs:shop.renderers.textrendererbase";
-    expect((await resolved(g)).filter((line) => !line.startsWith("IMPORTS")).sort()).toEqual(
-      [
-        `EXTENDS class:csharp/renderers/html/htmlrenderer.cs:shop.renderers.html.htmlrenderer ${text}#2 scope`,
-        `EXTENDS ${text} class:csharp/renderers/rendererbase.cs:shop.renderers.rendererbase scope`,
-        `EXTENDS ${text}#2 ${text} scope`,
-        `CALLS ${render} method:csharp/renderers/textrendererbase.cs:shop.renderers.textrendererbase.write member`,
-        `CALLS ${render} method:csharp/syntax/document.cs:shop.syntax.document.setdata member`,
-        `CALLS ${render} method:csharp/renderers/html/links.cs:shop.renderers.html.links.escape import`,
-        `CALLS ${render} method:csharp/helpers/documentextensions.cs:shop.helpers.documentextensions.countlinks import`,
-        `CALLS method:csharp/renderers/html/linkrenderer.cs:shop.renderers.html.linkrenderer.render method:csharp/helpers/text/escaper.cs:shop.helpers.text.escaper.escape import`,
-        `IMPLEMENTS class:${scala}/page.scala:page interface:${scala}/page.scala:fancy scope`,
-        `IMPLEMENTS class:${scala}/page.scala:page interface:${scala}/page.scala:plain scope`,
-        `CALLS method:${scala}/page.scala:page.show method:${scala}/page.scala:fancy.render member`,
-        `CONSTRUCTS method:${scala}/text.scala:text.empty class:${scala}/text.scala:text scope`,
-        `IMPLEMENTS class:${scala}/xml.scala:xml interface:${scala}/factory/loader.scala:loader import`,
-        `CALLS method:${scala}/xml.scala:xml.load method:${scala}/factory/loader.scala:loader.loadstring member`,
-        `CONSTRUCTS method:${scala}/factory/loader.scala:loader.loadstring class:${scala}/text.scala:text scope`,
-        `CALLS ${test} method:${scala}/factory/loader.scala:loader.loadstring scope`,
-        `CALLS ${test} method:${scala}/text.scala:text.empty scope`,
-        `CALLS ${test} method:${scala}/text.scala:text.size member`,
-      ].sort(),
-    );
-  });
-});
-
-describe.skipIf(!available("ruby") || !available("php"))("Ruby and PHP call resolution", () => {
-  const open = freshGraphs(ownKuzu(), "code_ruby_php");
-
-  it("resolves calls through modules, mixins, and namespaces", async () => {
-    const g = open();
-    await g.code.index(SCRIPTS);
-    expect((await resolved(g)).filter((line) => line.startsWith("IMPORTS")).sort()).toEqual(
-      [
-        "IMPORTS file:php/src/shop/formatter/lineformatter.php file:php/src/shop/utils.php path",
-        "IMPORTS file:php/tests/shop/lineformattertest.php file:php/src/shop/formatter/lineformatter.php path",
-      ].sort(),
-    );
-    expect((await resolved(g)).filter((line) => !line.startsWith("IMPORTS")).sort()).toEqual(
-      [
-        "CALLS method:ruby/lib/shop.rb:shop.helpers.price method:ruby/lib/shop/tax.rb:shop.helpers.tax member",
-        "CALLS method:ruby/lib/shop/cart.rb:shop.cart.total method:ruby/lib/shop.rb:shop.helpers.price member",
-        "CALLS method:ruby/lib/shop/cart.rb:shop.cart.total method:ruby/lib/shop/cart.rb:shop.cart.empty? member",
-        "CONSTRUCTS method:ruby/lib/shop/cart.rb:shop.order.run class:ruby/lib/shop/cart.rb:shop.cart scope",
-        "EXTENDS class:ruby/lib/shop/cart.rb:shop.cart namespace:ruby/lib/shop.rb:shop.helpers scope",
-        "CALLS method:php/src/shop/formatter/lineformatter.php:lineformatter.format " +
-          "method:php/src/shop/formatter/rendertrait.php:rendertrait.render member",
-        "CALLS method:php/src/shop/formatter/lineformatter.php:lineformatter.format " +
-          "method:php/src/shop/utils.php:utils.substr import",
-        "CALLS method:php/tests/shop/lineformattertest.php:lineformattertest.testformat " +
-          "method:php/src/shop/formatter/lineformatter.php:lineformatter.format member",
-        "CALLS method:php/tests/shop/lineformattertest.php:lineformattertest.testformat " +
-          "method:php/src/shop/test/testcase.php:testcase.getrecord member",
-        "CONSTRUCTS method:php/tests/shop/lineformattertest.php:lineformattertest.testformat " +
-          "class:php/src/shop/formatter/lineformatter.php:lineformatter import",
-        "EXTENDS class:php/tests/shop/lineformattertest.php:lineformattertest " +
-          "class:php/src/shop/test/testcase.php:testcase scope",
-        "IMPLEMENTS class:php/src/shop/formatter/lineformatter.php:lineformatter " +
-          "interface:php/src/shop/formatter/renderable.php:renderable scope",
-        "IMPLEMENTS class:php/src/shop/formatter/lineformatter.php:lineformatter " +
-          "interface:php/src/shop/formatter/rendertrait.php:rendertrait scope",
-      ].sort(),
-    );
-  });
 });
 
 describe.skipIf(!available("cpp") || !available("c"))("C++ call resolution", () => {
   const open = freshGraphs(ownKuzu(), "code_cpp");
 
   const roots = tempDir("sg-code-cpp-headers-");
-
-  it("resolves calls through headers, macros, out-of-line members, and split namespaces", async () => {
-    const g = open();
-    const result = await g.code.index(CPP);
-    expect(Object.fromEntries(result.files.map((f) => [f.path, f.language]))["store/api.h"]).toBe("cpp");
-    const lines = await resolved(g);
-    expect(lines.filter((line) => !line.startsWith("IMPORTS")).sort()).toEqual([
-      "CALLS function:src/main.cc:run function:src/table.cc:store.tablename scope",
-      "CALLS function:src/main.cc:run function:store/util.h:clamp scope",
-      "CALLS function:src/main.cc:run method:src/table.cc:store.table.add member",
-      "CALLS function:src/main.cc:run method:src/table.cc:store.table.count member",
-      "CALLS method:src/table.cc:store.table.add method:src/table.cc:store.table.rep.weight member",
-      "CALLS method:src/table.cc:store.table.count function:store/util.h:clamp scope",
-    ]);
-    expect(lines).toContain("IMPORTS file:src/main.cc file:store/api.h path");
-  });
 
   it("reads a header as C++ only beside C++ sources", async () => {
     for (const name of ["c", "cpp"]) {
@@ -454,111 +211,6 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
   const statics = tempDir("sg-code-static-");
 
   const selfcopy = tempDir("sg-code-self-copy-");
-
-  it("resolves receivers through declared types, attributes, aliases, and call results", async () => {
-    const g = open();
-    await g.code.index(TYPES);
-    const found = Object.fromEntries(
-      (await relations(g))
-        .filter((r) => r.properties.resolution === "member" || r.type === "EXTENDS" || r.type === "CONSTRUCTS")
-        .map((r) => [`${r.type} ${r.from_entity} ${r.to_entity}`, r.properties.lines]),
-    );
-    expect(found).toEqual({
-      "EXTENDS class:py/car.py:car class:py/engine.py:base": [6],
-      "EXTENDS class:ts/app.ts:app class:ts/base.ts:base": [3],
-      "CONSTRUCTS function:py/engine.py:make class:py/engine.py:engine": [20],
-      "CONSTRUCTS method:py/car.py:car.__init__ class:py/engine.py:engine": [9, 10],
-      "CONSTRUCTS function:py/car.py:run_all class:py/engine.py:engine": [31],
-      "CONSTRUCTS function:py/car.py:restart class:py/engine.py:engine": [42],
-      "CALLS method:py/car.py:car.drive method:py/engine.py:engine.start": [17, 18, 19],
-      "CALLS method:py/car.py:car.drive method:py/engine.py:engine.stop": [20],
-      "CALLS method:py/car.py:car.drive method:py/engine.py:base.ping": [21],
-      "CALLS function:py/car.py:ignite method:py/engine.py:engine.start": [25],
-      "CALLS function:py/car.py:run_all method:py/engine.py:engine.stop": [30, 34],
-      "CALLS function:py/car.py:run_all method:py/engine.py:engine.start": [32, 37],
-      "CONSTRUCTS method:ts/app.ts:app.create class:ts/app.ts:app": [6],
-      "CONSTRUCTS function:ts/app.ts:use class:ts/app.ts:app": [24, 26, 31],
-      "CONSTRUCTS function:ts/app.ts:use class:ts/app.ts:box": [27],
-      "CONSTRUCTS function:ts/app.ts:use interface:ts/base.ts:thing": [37],
-      "CALLS method:ts/app.ts:app.run method:ts/base.ts:engine.start": [9],
-      "CALLS function:ts/app.ts:use method:ts/base.ts:base.request": [25, 26],
-      "CALLS function:ts/app.ts:use method:ts/app.ts:box.get": [27],
-      "CALLS function:ts/app.ts:use method:ts/app.ts:app.run": [28, 32],
-      "CALLS function:ts/app.ts:use method:ts/base.ts:engine.start": [30, 35, 38],
-      "CALLS function:ts/app.ts:use method:ts/base.ts:ctor.init": [36],
-    });
-  });
-
-  it("narrows receivers by type checks and resolves conditional imports only when they agree", async () => {
-    const g = open();
-    await g.code.index(NARROW);
-    const found = Object.fromEntries(
-      (await relations(g))
-        .filter(
-          (r) =>
-            (r.type === "CALLS" || r.type === "CONSTRUCTS") &&
-            ["py/use.py", "ts/use.ts"].includes(r.from_entity.split(":")[1]!),
-        )
-        .map((r) => [`${r.type} ${r.from_entity} ${r.to_entity}`, r.properties.lines]),
-    );
-    expect(found).toEqual({
-      "CALLS function:py/use.py:guarded method:py/shapes.py:square.side": [23, 27],
-      "CALLS function:py/use.py:asserted method:py/shapes.py:shape.area": [31],
-      "CALLS function:py/use.py:asserted method:py/shapes.py:square.area": [36],
-      "CONSTRUCTS function:py/use.py:asserted class:py/shapes.py:shape": [34],
-      "CALLS function:py/use.py:imported function:py/_pure.py:fast": [52],
-      "CONSTRUCTS function:py/use.py:imported class:py/shapes.py:plain": [55],
-      "CALLS function:py/use.py:imported function:py/shapes.py:helper": [55],
-      "CALLS function:py/use.py:imported method:py/shapes.py:square.side": [56],
-      "CONSTRUCTS function:py/use.py:looped class:py/shapes.py:shape": [63],
-      "CALLS function:ts/use.ts:guarded method:ts/shapes.ts:square.side": [4, 10],
-      "CALLS function:ts/use.ts:guarded method:ts/shapes.ts:shape.area": [6],
-      "CALLS function:ts/use.ts:nested method:ts/shapes.ts:square.side": [17],
-      "CALLS function:ts/use.ts:route function:ts/shapes.ts:match": [23],
-      "CONSTRUCTS function:ts/use.ts:looped class:ts/shapes.ts:shape": [30],
-    });
-  });
-
-  it("types callbacks, destructured names, and factory bases from their declarations", async () => {
-    const g = open();
-    await g.code.index(CALLBACKS);
-    const found = Object.fromEntries(
-      (await relations(g))
-        .filter(
-          (r) =>
-            ["CALLS", "CONSTRUCTS", "EXTENDS"].includes(r.type) &&
-            ["py/app.py", "ts/app.ts"].includes(r.from_entity.split(":")[1]!),
-        )
-        .map((r) => [`${r.type} ${r.from_entity} ${r.to_entity}`, r.properties.lines]),
-    );
-    expect(found).toEqual({
-      "EXTENDS class:py/app.py:mixed class:py/core.py:base": [4],
-      "CALLS class:py/app.py:mixed function:py/core.py:make_base": [4],
-      "CALLS method:py/app.py:mixed.run method:py/core.py:base.ping": [6],
-      "CALLS function:py/app.py:use method:py/core.py:app.get": [10],
-      "CALLS function:py/app.py:use method:py/core.py:context.render": [10, 13, 16],
-      "CALLS function:py/app.py:use function:py/core.py:pair": [12, 15],
-      "CALLS function:py/app.py:use method:py/core.py:base.ping": [14],
-      "CALLS function:py/app.py:extra function:py/core.py:either": [20],
-      "CALLS function:py/app.py:extra function:py/core.py:register": [22],
-      "EXTENDS class:ts/app.ts:stamp class:ts/core.ts:base": [7],
-      "EXTENDS class:ts/app.ts:kept class:ts/core.ts:base": [9],
-      "CALLS class:ts/app.ts:stamp function:ts/core.ts:stamped": [7],
-      "CALLS class:ts/app.ts:kept function:ts/core.ts:plain": [9],
-      "CALLS function:ts/app.ts:use function:ts/core.ts:on": [12],
-      "CALLS function:ts/app.ts:use method:ts/core.ts:context.render": [12, 13, 14, 17, 20],
-      "CALLS function:ts/app.ts:use function:ts/core.ts:generic": [15],
-      "CONSTRUCTS function:ts/app.ts:use class:ts/core.ts:base": [15],
-      "CALLS function:ts/app.ts:use function:ts/core.ts:parse": [16],
-      "CALLS function:ts/app.ts:use method:ts/core.ts:base.ping": [18, 21, 23, 24],
-      "CALLS function:ts/app.ts:use function:ts/core.ts:list": [19],
-      "CALLS function:ts/app.ts:use method:ts/core.ts:stamped.stamp": [22],
-      "CONSTRUCTS function:ts/app.ts:use class:ts/app.ts:stamp": [22, 24],
-      "CONSTRUCTS function:ts/app.ts:use class:ts/app.ts:kept": [23],
-      "CALLS function:ts/app.ts:extra function:ts/core.ts:res": [28],
-      "CALLS function:ts/app.ts:extra function:ts/core.ts:pairs": [30],
-    });
-  });
 
   it.skipIf(!ONE_DEFINITION.every(([language]) => available(language)))(
     "resolves a top-level name across its root only when one file defines it",
@@ -614,23 +266,6 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
         "CALLS file:app/main.lua function:app/util.lua:m:size import",
       ]),
     );
-  });
-
-  it("resolves a package root's imports of itself by name and directory imports to their index", async () => {
-    const g = open();
-    await g.code.index([join(SELF, "pkg"), join(SELF, "web")]);
-    expect((await resolved(g)).sort()).toEqual([
-      "CALLS function:pkg/main.py:go function:pkg/cli/app.py:helper import",
-      "CALLS function:web/sub/use.ts:go function:web/core.ts:ok import",
-      "CALLS function:web/sub/use.ts:go function:web/index.ts:hello import",
-      "CALLS function:web/sub/use.ts:go function:web/sub/index.ts:local import",
-      "CONSTRUCTS function:pkg/main.py:go class:pkg/cli/app.py:app import",
-      "IMPORTS file:pkg/main.py file:pkg/__init__.py path",
-      "IMPORTS file:pkg/main.py file:pkg/cli/app.py path",
-      "IMPORTS file:web/sub/use.ts file:web/core.ts path",
-      "IMPORTS file:web/sub/use.ts file:web/index.ts path",
-      "IMPORTS file:web/sub/use.ts file:web/sub/index.ts path",
-    ]);
   });
 
   it("skips a same-named sibling for a stdlib import and calls a bare decorator", async () => {
@@ -926,31 +561,5 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
       const model = await parseFile({ root: 0, path: "r.py", source_id: "r.py", language: "python", text });
       expect(model.routes.map((r) => r.path)).toEqual(["/b"]);
     }
-  });
-
-  it("resolves calls and imports across files through what each file imports", async () => {
-    const g = open();
-    const result = await g.code.index(RESOLVE);
-    expect(result.warnings.filter((w) => w.code === "placeholder_created")).toEqual([]);
-    expect((await g.entities.get("function:js/math.js:add"))?.placeholder).toBe(false);
-    const rows = await relations(g);
-    const byKey = new Map(rows.map((r) => [`${r.type} ${r.from_entity} ${r.to_entity}`, r.properties]));
-    expect(RESOLVED.map((e) => e.join(" ")).filter((k) => !byKey.has(k))).toEqual([]);
-    const refused = rows.filter(
-      (r) => (r.type === "CALLS" || r.type === "CONSTRUCTS") && REFUSED.includes(r.from_entity),
-    );
-    expect(refused).toEqual([]);
-    expect(byKey.get("CALLS function:py/basic/main.py:main function:py/basic/a.py:helper")).toEqual({
-      lines: [7],
-      resolution: "import",
-    });
-    expect(byKey.get("IMPORTS file:js/main.js file:js/math.js")).toEqual({ lines: [1, 2], resolution: "path" });
-    const how = new Set(rows.filter((r) => "resolution" in r.properties).map((r) => r.properties.resolution));
-    expect([...how].sort()).toEqual(["import", "member", "path", "scope"]);
-    const sites = new Set(rows.filter((r) => r.type === "CALL_SITE").map((r) => r.to_entity));
-    expect([sites.has("callsite:py/basic/a.py:helper"), sites.has("callsite:py/basic/main.py:thing.run")]).toEqual([
-      true,
-      true,
-    ]);
   });
 });

@@ -24,7 +24,6 @@ test/connectionDrop.test.ts
 test/declarations.test.ts
 test/docsDrift.test.ts
 test/docsSnippets.test.ts
-test/errorFields.test.ts
 test/glob.test.ts
 test/hydradbScope.test.ts
 test/install.test.ts

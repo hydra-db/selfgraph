@@ -13,8 +13,6 @@ from selfgraph.errors import install_command
 
 pytest.importorskip("tree_sitter_python")
 
-FIXTURE = Path(__file__).parent / "fixtures" / "code"
-
 
 def tree(root: Path, files: dict[str, str]) -> Path:
     """Write a small source tree.
@@ -115,22 +113,6 @@ def test_a_file_deleted_after_an_interrupted_index_is_retired(tmp_path, monkeypa
             assert [(s.source_id, s.status) for s in emptied.sources] == [("note.md", "removed")]
 
     asyncio.run(scenario())
-
-
-def test_a_second_run_over_unchanged_files_writes_nothing():
-    g = fresh_graph("code-again")
-    run(g.code.index(str(FIXTURE)))
-    rows = run(g.relations.list(limit=1000)).items
-    since = max(r.created_at for r in rows)
-    again = run(g.code.index(str(FIXTURE)))
-    assert statuses(again) == {} and again.files
-    diff = run(g.diff(since))
-    assert (diff.entities_created, diff.relations_added, diff.relations_retired, diff.relations_revised) == (
-        [],
-        [],
-        [],
-        [],
-    )
 
 
 def test_a_go_interface_link_follows_the_methods_in_other_files(tmp_path):

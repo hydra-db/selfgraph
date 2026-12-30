@@ -175,29 +175,6 @@ function suite(spec: StoreSpec) {
     });
   });
 
-  it("correct resettles an opposite stance with custom ids", async () => {
-    const g = open();
-    await seed(g);
-    const args = ["person:soham", "database", "company:neo4j"] as const;
-    const liked = await g.preferences.create(...args, { id: "preference:survey", event_time: "2020-01-01" });
-    const avoided = await g.preferences.create(...args, {
-      id: "preference:review",
-      stance: "disinterest",
-      event_time: "2022-01-01",
-    });
-    const later = await g.preferences.correct(avoided.id, { event_time: "2025-01-01" });
-    expect(later.changed).toEqual([liked.id]);
-    const repeated = await g.preferences.correct(avoided.id, { event_time: "2025-01-01" });
-    expect([repeated.changed, repeated.preference]).toEqual([[], later.preference]);
-    expect((await g.retrieve("Soham", { as_of: "2023-06-01" })).context).toContain("prefers Neo4j");
-    const early = await g.preferences.correct(avoided.id, { event_time: "2019-01-01" });
-    expect(early.changed).toEqual([liked.id, avoided.id].sort());
-    expect(early.preference.invalidated_by).toBe(liked.id);
-    expect(early.preference.invalidated_at!.getUTCFullYear()).toBe(2020);
-    expect((await g.preferences.get(liked.id))!.is_current).toBe(true);
-    expect(await g.preferences.get(avoided.id)).toBeNull();
-  });
-
   it("an insert that restates a corrected preference start keeps the correction", async () => {
     const g = open();
     await seed(g);

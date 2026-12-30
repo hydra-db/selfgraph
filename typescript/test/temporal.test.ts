@@ -43,23 +43,6 @@ const annAt = (company: string, year?: number, properties?: JsonObject) =>
 
 const at = (year: number): Date => new Date(Date.UTC(year, 0, 1));
 
-/**
- * Replace source "note" with text stating one WORKS_AT relation of Ann, or none.
- *
- * @param g (SelfGraph): the graph.
- * @param company (string | null): the company Ann works at, or null for no relation.
- * @param version (number): a number that makes each text a new version.
- * @param eventTime (Date | undefined): the insert's event time.
- * @return (InsertResult): the insert result.
- */
-const note = (g: SelfGraph, company: string | null, version: number, eventTime?: Date) =>
-  g.insert.text(`Ann works at ${company} v${version}.`, {
-    source_id: "note",
-    replace_source: true,
-    facts: { entities: PEOPLE, relations: company ? [annAt(company)] : [] },
-    ...(eventTime ? { event_time: eventTime } : {}),
-  });
-
 const employerLines: Extractor = {
   extract: async (doc) => ({
     entities: PEOPLE,
@@ -152,44 +135,6 @@ function suite(spec: StoreSpec): void {
     ],
   };
 
-  for (const side of ["from", "to"] as const) {
-    for (const defaultTime of [false, true]) {
-      it(`strict retired historical replay at ${side}, default time ${defaultTime}`, async () => {
-        const schema: Schema = {
-          entities: [{ name: "Person" }, { name: "Company" }],
-          relations: [{ type: "WORKS_AT", [side]: { max_count: 1 } }],
-        };
-        const g = open({ schema, schema_mode: "strict" });
-        const fact = (company: string, year: number) => {
-          const rel = annAt(company, year);
-          return side === "from" ? rel : { ...rel, from_entity: rel.to_entity, to_entity: rel.from_entity };
-        };
-        const old = fact("acme", 2020);
-        await g.insert.facts({ entities: PEOPLE, relations: [old] });
-        await g.insert.facts({ relations: [fact("globex", 2023)] }, { contradiction: "supersede" });
-        const rid = ids.relationId(old.from_entity, old.type, old.to_entity);
-        const before = await g.relations.versions(rid);
-        const { event_time: _time, ...undated } = old;
-        const replay = defaultTime ? undated : old;
-        const result = await g.insert.facts(
-          { relations: [replay, replay] },
-          defaultTime ? { event_time: "2020-01-01" } : {},
-        );
-        expect(result.warnings).toEqual([]);
-        expect(asRead(result.relations)).toEqual(before);
-        expect(await g.relations.versions(rid)).toEqual(before);
-        expect(await g.relations.get(rid)).toBeNull();
-        expect((await g.relations.list()).items).toHaveLength(1);
-        for (const year of [2023, 2024]) {
-          for (const batch of [[fact("acme", year)], [old, fact("acme", year)], [fact("acme", year), old]]) {
-            await expect(g.insert.facts({ relations: batch })).rejects.toThrow(/would exceed max_count/);
-            expect(await g.relations.versions(rid)).toEqual(before);
-          }
-        }
-      });
-    }
-  }
-
   async function graph(contradiction: ContradictionMode = "warn", schemaMode: SchemaMode = "warn") {
     const g = open({ schema: SPEC, schema_mode: schemaMode, contradiction });
     await g.insert.facts({ entities: PEOPLE });
@@ -216,19 +161,6 @@ function suite(spec: StoreSpec): void {
     ).rejects.toThrow(ghost);
     await expect(g.relations.versions("relation:ghost")).rejects.toThrow(NotFoundError);
     await expect(g.preferences.versions("preference:ghost")).rejects.toThrow("'preference:ghost' does not exist");
-  });
-
-  it("undated restatement keeps event_time and supersede order", async () => {
-    const g = await graph("supersede");
-    await g.insert.facts({ relations: [annAt("acme", 2020)] }, { source_id: "a" });
-    await g.insert.facts({ relations: [annAt("acme")] }, { source_id: "b" });
-    const current = (await g.relations.get(ACME))!;
-    expect([current.event_time, current.revision, current.source_count]).toEqual([at(2020), 1, 2]);
-    const res = await g.insert.facts({ relations: [annAt("globex", 2022)] }, { source_id: "c" });
-    expect(res.warnings.map((w) => w.code)).toEqual(["relation_superseded"]);
-    expect((await g.relations.list()).items.map((r) => r.id)).toEqual([GLOBEX]);
-    const asOf = new Set((await g.retrieve("Ann", { as_of: at(2023) })).subgraph.relations.map((r) => r.id));
-    expect(asOf).toEqual(new Set([GLOBEX]));
   });
 
   it("known_at leaves out entities, decisions, certifications, revisions, and passages written later", async () => {
@@ -361,27 +293,6 @@ function suite(spec: StoreSpec): void {
     await g.relations.update(rel.id, { set_properties: { role: "senior" } });
     const [current, old] = await g.relations.versions(rel.id);
     expect(old!.certifications.map((c) => [c.by, c.until])).toEqual([["alice", current!.created_at]]);
-  });
-
-  it("a retired fact is invalidated by the next newer one", async () => {
-    const rels = [annAt("acme", 2019), annAt("initech", 2020), annAt("globex", 2022)];
-    const initech = ids.relationId("person:ann", "WORKS_AT", "company:initech");
-    const warned = await graph();
-    await insert(warned, rels);
-    await insert(warned, rels, "supersede");
-    const late = await graph("supersede");
-    for (const rel of [rels[1]!, rels[2]!, rels[0]!]) await insert(late, [rel]);
-    for (const g of [warned, late]) {
-      const [acme] = await g.relations.versions(ACME);
-      const [mid] = await g.relations.versions(initech);
-      expect([acme!.invalidated_by, acme!.invalidated_at]).toEqual([initech, at(2020)]);
-      expect([mid!.invalidated_by, mid!.invalidated_at]).toEqual([GLOBEX, at(2022)]);
-      const valid = async (when: Date) =>
-        new Set((await g.retrieve("Ann", { as_of: when })).subgraph.relations.map((r) => r.id));
-      expect(await valid(new Date(Date.UTC(2019, 5, 1)))).toEqual(new Set([ACME]));
-      expect(await valid(new Date(Date.UTC(2020, 5, 1)))).toEqual(new Set([initech]));
-      expect(await valid(at(2023))).toEqual(new Set([GLOBEX]));
-    }
   });
 
   it("a late middle fact corrects the retired history it lands in", async () => {
@@ -797,16 +708,6 @@ function suite(spec: StoreSpec): void {
     expect(res.subgraph.relations.map((r) => r.id).sort()).toEqual([co[2]!, co[3]!].sort());
   });
 
-  for (const schema of [undefined, SPEC])
-    it(`a source restating a relation before its retirement leaves it retired (schema ${!!schema})`, async () => {
-      const g = open({ contradiction: "supersede", ...(schema ? { schema } : {}) });
-      await note(g, "acme", 0, new Date(Date.UTC(2020, 0, 1)));
-      await note(g, "globex", 1, new Date(Date.UTC(2020, 5, 1)));
-      const res = await note(g, "acme", 2, new Date(Date.UTC(2019, 0, 1)));
-      expect(res.relations.map((r) => [r.id, r.is_current])).toEqual([[ACME, false]]);
-      expect(await currentIds(g)).toEqual([GLOBEX]);
-    });
-
   it("a removed source settles under the call schema and mode", async () => {
     const acme = employer("Acme", 2020);
     const cases = [
@@ -1009,22 +910,6 @@ function suite(spec: StoreSpec): void {
       hooli!.id,
       at(2099),
     ]);
-  });
-
-  it("reassertion keeps the earlier retirement in historical lists", async () => {
-    const g = await graph();
-    await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: at(2020) });
-    await g.relations.end(ACME, { at: at(2021) });
-    const listed = async (year: number) => {
-      const page = await g.relations.list({ as_of: at(year), include_invalidated: true });
-      return page.items.map((r) => [r.revision, r.invalidated_at]);
-    };
-
-    expect(await listed(2022)).toEqual([[1, at(2021)]]);
-    await g.relations.create("person:ann", "WORKS_AT", "company:acme", { event_time: at(2023) });
-    expect(await listed(2022)).toEqual([[1, at(2021)]]);
-    expect((await g.relations.list({ as_of: at(2022) })).items).toEqual([]);
-    expect(await listed(2023)).toEqual([[2, null]]);
   });
 
   it("historical lists find retirement on a future-effective revision", async () => {

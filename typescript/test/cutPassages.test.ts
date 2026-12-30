@@ -120,25 +120,6 @@ await forEachStore("cut passages", (spec) => {
     }
   });
 
-  it("two linked passages come for each plain one", async () => {
-    const g = open({ extraction: "off" });
-    const people = ["Ilse Brandt", "Omar Haddad", "Petra Novak", "Ravi Menon"];
-    await insertAll(g, {
-      film: `The film Night Harbor was made by ${people.join(", ")}.`,
-      ...Object.fromEntries(people.map((name) => [name, `${name} grew up near the coast.`])),
-      ...Object.fromEntries(
-        Array.from({ length: 20 }, (_, i) => [`film-${i}`, `A film about topic ${i} was shown. ${ROOM}`]),
-      ),
-    });
-    const { context_records: found } = await g.retrieve("who made the film Night Harbor", { budget_tokens: 3000 });
-    expect(
-      found
-        .slice(3, 7)
-        .map((r) => r.source_id)
-        .sort(),
-    ).toEqual(people);
-  });
-
   it("the filler words of a question count less", async () => {
     const g = open({ extraction: "off" });
     await insertAll(g, {

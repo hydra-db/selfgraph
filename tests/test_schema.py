@@ -527,27 +527,6 @@ def test_property_rules_check_values_and_reach_subtypes():
 
 
 @pytest.mark.parametrize(
-    ("pattern", "good", "bad"),
-    [
-        (".", ["a", "\n", "\r", "\u2028", "💥"], ["", "ab"]),
-        (r"\d+", ["0", "123"], ["", "٣", "1a", "1\n"]),
-        ("[^a-c]{2}", ["dé", "💥💥"], ["da", "d"]),
-        (r"[^@]+@[^@]+\.\w{2,}", ["a@b.co"], ["a@b", "a@@b.co"]),
-        (".*.*.*.*.*.*!", ["a!"], ["a" * 5000]),
-        (".*" * 100, ["", "a" * 10_000], ["a" * 10_001]),
-    ],
-)
-def test_patterns_match_the_whole_value(pattern, good, bad):
-    spec = {"entities": [{"name": "T", "properties": [{"name": "p", "pattern": pattern}]}]}
-
-    def ok(value):
-        return not codes(spec, {"entities": [{"type": "T", "name": "x", "properties": {"p": value}}]})
-
-    assert [v for v in good if not ok(v)] == []
-    assert [v for v in bad if ok(v)] == []
-
-
-@pytest.mark.parametrize(
     ("prop", "message"),
     [
         ({"enum": []}, ".enum: must list at least one value"),

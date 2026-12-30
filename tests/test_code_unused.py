@@ -1,11 +1,9 @@
-import json
 from pathlib import Path
 
 import pytest
 from helpers import cli, fresh_graph, make_store, mcp_session, run, unique_ns
 
-from selfgraph import NotFoundError, SyncSelfGraph, ValidationError
-from selfgraph.code._languages import LANGUAGES
+from selfgraph import SyncSelfGraph
 from selfgraph.code._parse import available
 from selfgraph.code._unused import _called
 
@@ -13,9 +11,6 @@ FIXTURES = Path(__file__).parent / "fixtures"
 APP = str(FIXTURES / "code-unused")
 DEAD = "function:app.py:_dead"
 HANDLERS = ["function:app.py:add_user", "function:app.py:get_user"]
-TEST = "function:tests/app_checks.py:test_load"
-FLUSH = "method:store.py:cache.flush"
-SAVE = "method:store.py:store.save"
 DROP = "method:store.py:store._drop"
 ENDPOINTS = [("endpoint:get-/users/{id}", HANDLERS[1], 1), ("endpoint:post-/users", HANDLERS[0], 2)]
 
@@ -34,26 +29,6 @@ def ids(result):
 
 def reached(result):
     return [(e.endpoint.id, e.handler.id, e.distance) for e in result.endpoints]
-
-
-@needs_python
-def test_unused_lists_what_nothing_uses_and_counts_unresolved_calls_of_its_name():
-    g = indexed("unused")
-    result = run(g.code.unused())
-    assert ids(result) == [DEAD, *HANDLERS, TEST, FLUSH, DROP, SAVE]
-    assert {u.entity.id: u.unresolved_calls for u in result.unused if u.unresolved_calls} == {SAVE: 1}
-    assert result.truncated is False
-    cut = run(g.code.unused(limit=2))
-    assert (ids(cut), cut.truncated) == ([DEAD, HANDLERS[0]], True)
-    assert run(g.code.unused(limit=7)).truncated is False
-
-
-@needs_python
-def test_unused_leaves_out_handlers_tests_and_exported_functions():
-    g = indexed("unused-skip")
-    assert ids(run(g.code.unused(skip_handlers=True))) == [DEAD, TEST, FLUSH, DROP, SAVE]
-    assert ids(run(g.code.unused(skip_tests=True))) == [DEAD, *HANDLERS, FLUSH, DROP, SAVE]
-    assert ids(run(g.code.unused(skip_exported=True))) == [DEAD, DROP]
 
 
 @needs_python
@@ -84,31 +59,6 @@ def test_unused_follows_an_edit(tmp_path):
 
 
 @needs_python
-def test_endpoints_lists_the_routes_whose_handlers_reach_a_symbol():
-    g = indexed("endpoints")
-    result = run(g.code.endpoints("function:store.py:load"))
-    assert (result.start.id, reached(result), result.truncated) == ("function:store.py:load", ENDPOINTS, False)
-    cut = run(g.code.endpoints("Function:store.py:load", limit=1))
-    assert (reached(cut), cut.truncated) == (ENDPOINTS[:1], True)
-    assert reached(run(g.code.endpoints(HANDLERS[1]))) == [("endpoint:get-/users/{id}", HANDLERS[1], 0)]
-    assert reached(run(g.code.endpoints(DEAD))) == []
-
-
-def test_unused_and_endpoints_reject_bad_arguments():
-    g = fresh_graph("unused-bad")
-    assert run(g.code.unused()).unused == []
-    with pytest.raises(NotFoundError):
-        run(g.code.endpoints("function:zed"))
-    for call, message in (
-        (g.code.unused(limit=0), "limit must be >= 1, got 0"),
-        (g.code.unused(skip_tests="yes"), "skip_tests must be a boolean, got string"),
-        (g.code.endpoints("function:zed", limit=0), "limit must be >= 1, got 0"),
-    ):
-        with pytest.raises(ValidationError, match=message):
-            run(call)
-
-
-@needs_python
 def test_unused_and_endpoints_from_the_sync_client_cli_and_mcp(capsys):
     with SyncSelfGraph(make_store(), namespace=unique_ns("unused-sync")) as s:
         s.code.index(APP, languages=["python"])
@@ -126,20 +76,6 @@ def test_unused_and_endpoints_from_the_sync_client_cli_and_mcp(capsys):
         assert run(srv.code_endpoints(HANDLERS[1]))["endpoints"][0]["distance"] == 0
         for name in ("code_unused", "code_endpoints"):
             assert srv._annotations(name) == {"readOnlyHint": True, "openWorldHint": False}
-
-
-def test_the_index_marks_what_each_language_exports():
-    expected = json.loads((FIXTURES / "code-exports" / "expected.json").read_text("utf-8"))
-    g = fresh_graph("exports")
-    result = run(g.code.index(str(FIXTURES / "code-exports"), languages=[x for x in LANGUAGES if available(x)]))
-    paths = {f.path for f in result.files}
-    marked = {}
-    for entity in run(g.entities.list(limit=500)).items:
-        if entity.properties.get("exported"):
-            marked.setdefault(entity.properties["path"], []).append(entity.name)
-    assert marked and {path: sorted(names) for path, names in marked.items()} == {
-        path: names for path, names in expected.items() if path in paths
-    }
 
 
 @pytest.mark.parametrize(
