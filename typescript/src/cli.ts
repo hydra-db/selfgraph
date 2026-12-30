@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, extname, isAbsolute, join, normalize, resolve, sep } from "node:path";
+import { dirname, extname, isAbsolute, join, normalize, parse, resolve, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import type { Command, OptionValues } from "@commander-js/extra-typings";
@@ -997,23 +997,27 @@ function exportedNotes(directory: string): Map<string, unknown> {
 }
 
 /**
- * Resolve a path through every link it and its folders follow, even when its tail does not exist yet. A ".." in a link goes up from the real folder before it, as the file system does it, so no path is normalized as text.
+ * Resolve a path one part at a time, as the file system does: follow each link, take ".." from the real folder before it, and go on past a part that does not exist yet.
  *
- * @param path (string): the path to resolve.
- * @return (string): the real path a write to it would reach.
+ * @param path (string): the absolute path to resolve.
+ * @return (string): the real path a write to it would reach once its missing folders exist.
  */
 function realTarget(path: string): string {
-  try {
-    return realpathSync.native(path);
-  } catch (exc) {
-    if ((exc as NodeJS.ErrnoException).code !== "ENOENT") throw exc;
+  let real = "";
+  let left: string[] = [];
+  const enter = (to: string) => {
+    if (isAbsolute(to)) real = parse(to).root;
+    left = [...(isAbsolute(to) ? to.slice(real.length) : to).split(sep === "/" ? "/" : /[\\/]/), ...left];
+  };
+  enter(path);
+  for (let links = 0; left.length; ) {
+    const part = left.shift()!;
+    const next = part === ".." ? dirname(real) : join(real, part);
+    if (part === ".." || !lstatSync(next, { throwIfNoEntry: false })?.isSymbolicLink()) real = next;
+    else if (++links > 40) return realpathSync.native(path);
+    else enter(readlinkSync(next));
   }
-  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
-    const link = readlinkSync(path);
-    return realTarget(isAbsolute(link) ? link : dirname(path) + sep + link);
-  }
-  const parent = dirname(path);
-  return parent === path ? path : join(realTarget(parent), basename(path));
+  return real;
 }
 
 const sha256 = (content: Buffer) => createHash("sha256").update(content).digest("hex");

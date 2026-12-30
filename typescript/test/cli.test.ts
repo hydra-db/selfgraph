@@ -13,6 +13,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -673,6 +674,25 @@ describe("built CLI against Kuzu", () => {
       if (planted === "dangling") expect(existsSync(join(outer, "notes/Ann.md"))).toBe(false);
       else expect(readFileSync(join(outer, "notes/Ann.md"), "utf8")).toBe("precious");
     }
+
+    const outer = join(dir, "unmade-export");
+    const vault = join(outer, "vault");
+    mkdirSync(vault, { recursive: true });
+    writeFileSync(join(outer, "victim"), "precious");
+    symlinkSync(join(outer, "victim"), join(vault, "trap"));
+    for (const [path, target] of [
+      [".selfgraph-export.json", "decisions/../trap"],
+      ["Ann.md", "decisions/new/../../trap"],
+    ] as const) {
+      symlinkSync(target, join(vault, path));
+      const result = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
+      expect([path, result.code]).toEqual([path, 2]);
+      expect(result.err).toContain(`${pyRepr(path)} resolves outside it`);
+      expect(readFileSync(join(outer, "victim"), "utf8")).toBe("precious");
+      rmSync(join(vault, path));
+    }
+    symlinkSync("Ann.md", join(vault, "Ann.md"));
+    expect(cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]).code).not.toBe(0);
   });
 
   it("writes, cleans, and records an export in the folder that a link followed by .. leads to", () => {
