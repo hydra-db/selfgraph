@@ -55,6 +55,7 @@ under Unreleased here.
 - The MCP `maintenance_decay` tool returns at most the 50 lowest entity and relation scores, with `counts` and `truncated`; `full_result: true` returns every score. The MCP tools refuse `globs: []` on `sync_folder` and `tables: []` on `draft_schema_from_tables`. **Python**: the MCP server no longer answers `prompts/*`, `resources/*`, or `subscriptions/*`, which it never served anything for (#2020).
 - `search -`, `retrieve -`, and `query -` read the query from stdin instead of using `-` as the query (#2014).
 - `install claude` in a project fails with `invalid_argument` when a skill file is a symlink to another file, instead of writing through it and overwriting that file (#2146).
+- `CodeIndexState` is a reserved label, so it cannot be used as an entity type (#2137).
 
 ### Fixed
 
