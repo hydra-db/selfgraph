@@ -408,16 +408,18 @@ function suite(spec: StoreSpec): void {
 
   it("takes back a null from an export that also resolved an entity (#2128)", async () => {
     const g = open();
-    await g.insert.facts(stated(), { source_id: "wiki" });
+    for (const name of ["Ann", "Bob"]) await g.entities.create(name, "Person");
     await g.insert.facts(person("Ann", { properties: { ssn: SSN } }), { source_id: "crm" });
     const annie = person("Annie", { aliases: ["Ann"], properties: { ssn: "none" } });
     const bob = person("Bob", { properties: { nickname: null } });
+    await new Promise((resolve) => setTimeout(resolve, 5));
     const facts = { entities: [...annie.entities, ...bob.entities], exported_at: new Date() };
-    expect((await g.insert.facts(facts, { source_id: "crm" })).merges).toHaveLength(1);
-    expect((await g.entities.get("person:bob"))!.properties).toEqual({ nickname: null });
+    expect((await g.insert.facts(facts, { source_id: "wiki" })).merges).toHaveLength(1);
     await g.sources.erase("crm");
-    expect((await g.entities.get("person:bob"))!.properties).toEqual({});
     expect((await g.exportSnapshot()).filter((row) => JSON.stringify(row).includes(SSN))).toEqual([]);
+    expect((await g.entities.get("person:bob"))!.properties).toEqual({ nickname: null });
+    await g.sources.erase("wiki");
+    for (const id of ["person:ann", "person:bob"]) expect((await g.entities.get(id))!.properties).toEqual({});
   });
 
   it("takes back a changed value from a deduped relation (#2128)", async () => {
