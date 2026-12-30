@@ -45,6 +45,12 @@ def save(g, company, event_time=None, **options):
     return run(g.insert.text(text, event_time=event_time, **given))
 
 
+def tell(g, clock, steps):
+    for company, day, hour, event_time in steps:
+        clock(hour, day=day)
+        save(g, company, event_time)
+
+
 def employers(g, **at):
     """List who Ann works for: by the current relations, by the graph lines of retrieve, and by the text it quotes.
 
@@ -58,6 +64,11 @@ def employers(g, **at):
     return sorted(r.to_entity.removeprefix("company:") for r in listed), sorted(
         line.removeprefix("SOURCE | Ann works at ").removesuffix(".").lower() for line in quoted
     )
+
+
+def passages(g, **at):
+    hits = run(g.search("Ann works at", kinds=["passage"], **at)).hits
+    return sorted(hit.passage.text.removeprefix("Ann works at ").removesuffix(".").lower() for hit in hits)
 
 
 def only(company):
@@ -111,17 +122,6 @@ def test_a_version_dated_before_the_undated_one_stays_history(clock, mode, older
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_only_the_date_alone_outranks_a_save_later_that_day(clock, mode):
-    for event_time, current in ((f"{DAY}T09:00:00Z", "acme"), ("6h", "acme"), (DAY, "globex")):
-        g = fresh_graph("sameday-time", **MODES[mode])
-        clock(10)
-        save(g, "Acme")
-        clock(15)
-        save(g, "Globex", event_time)
-        assert employers(g) == only(current)
-
-
-@pytest.mark.parametrize("mode", MODES)
 @pytest.mark.parametrize("again", [(18, 0, 17), (0, 1, 18)], ids=["same-day", "after-midnight"])
 def test_a_retry_of_a_version_dated_that_day_changes_nothing(clock, mode, again):
     g = fresh_graph("sameday-retry", **MODES[mode])
@@ -133,52 +133,52 @@ def test_a_retry_of_a_version_dated_that_day_changes_nothing(clock, mode, again)
     assert (employers(g), retry.warnings, retry.source_diff.retired) == (only("globex"), [], [])
 
 
-def test_the_day_of_an_undated_version_is_the_day_it_was_saved_not_the_day_of_the_call(clock):
-    g = fresh_graph("sameday-next")
-    clock(23, 50, 16)
-    save(g, "Acme")
-    clock(0, 10)
-    save(g, "Globex", "2026-06-16")
-    assert employers(g) == only("globex")
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize(
+    "steps",
+    [
+        [("Acme", 17, 10, None), ("Globex", 18, 10, None)],
+        [("Acme", 17, 10, None), ("Umbrella", 17, 14, None), ("Globex", 18, 10, None)],
+        [("Acme", 17, 10, None), ("Globex", 18, 10, "2026-06-18")],
+        [("Umbrella", 17, 9, "2020-01-01"), ("Acme", 17, 10, None), ("Globex", 18, 10, None)],
+        [("Acme", 17, 10, None), ("Globex", 17, 14, None)],
+        [("Acme", 17, 10, "2020-01-01"), ("Globex", 17, 14, None)],
+    ],
+    ids=["one-undated", "two-undated", "dated-after", "dated-before", "nothing-later", "nothing-later-dated"],
+)
+def test_a_dated_version_is_the_only_one_read_from_its_start_to_the_next(clock, mode, steps):
+    g = fresh_graph("sameday-between", **MODES[mode])
+    tell(g, clock, [*steps, ("Initech", 19, 10, DAY)])
+    clock(12, day=19)
+    assert employers(g) == only("globex" if steps[-1][1] == 18 else "initech")
+    for time in ("00:00", "09:30", "12:00", "15:00", "23:59"):
+        at = f"{DAY}T{time}:00Z"
+        assert (employers(g, as_of=at), passages(g, as_of=at)) == (only("initech"), ["initech"])
+    before = "2026-06-18T20:00:00Z"
+    assert employers(g, as_of=f"{DAY}T12:00:00Z", known_at=before) == only("acme")
+    assert employers(g, as_of="2026-06-18T12:00:00Z", known_at=before) == only("globex")
 
 
 @pytest.mark.parametrize("mode", MODES)
-def test_a_third_version_does_not_wait_for_one_a_date_replaced(clock, mode):
-    for last in (f"{DAY}T09:00:00Z", f"{DAY}T12:00:00Z", None, DAY):
-        g = fresh_graph("sameday-third", **MODES[mode])
-        clock(10)
-        save(g, "Acme")
-        clock(15)
-        save(g, "Globex", DAY)
-        clock(18)
-        save(g, "Initech", last)
-        assert employers(g) == only("initech")
-        save(g, "Umbrella", "2026-06-16")
-        assert employers(g) == only("initech")
-
-
-def test_a_time_given_for_the_first_version_outranks_the_date_alone(clock):
-    for given, current in ((f"{DAY}T09:00:00Z", "acme"), (None, "globex")):
-        g = fresh_graph("sameday-first")
-        clock(10)
-        save(g, "Acme", given)
-        clock(15)
-        save(g, "Globex", DAY)
-        assert employers(g) == only(current)
-
-
-def test_a_restored_version_counts_as_undated_unless_it_came_back_with_a_time(clock):
-    for given, current in ((f"{DAY}T12:00:00Z", "acme"), (None, "initech")):
-        g = fresh_graph("sameday-restored")
-        clock(10)
-        save(g, "Acme")
-        clock(11)
-        save(g, "Globex")
-        clock(13)
-        save(g, "Acme", given)
-        clock(15)
-        save(g, "Initech", DAY)
-        assert employers(g) == only(current)
+def test_the_order_of_versions_saved_or_dated_on_one_day(clock, mode):
+    acme, globex = ("Acme", 17, 10, None), ("Globex", 17, 15, DAY)
+    back = [acme, ("Globex", 17, 11, None)]
+    cases = [
+        ([("Acme", 17, 10, f"{DAY}T09:00:00Z"), globex], "acme"),
+        ([acme, ("Globex", 17, 15, f"{DAY}T09:00:00Z")], "acme"),
+        ([acme, ("Globex", 17, 15, "6h")], "acme"),
+        ([("Acme", 16, 23, None), ("Globex", 17, 1, "2026-06-16")], "globex"),
+        *(
+            ([acme, globex, ("Initech", 17, 18, last), ("Umbrella", 17, 19, "2026-06-16")], "initech")
+            for last in (f"{DAY}T09:00:00Z", f"{DAY}T12:00:00Z", None, DAY)
+        ),
+        ([*back, ("Acme", 17, 13, None), ("Initech", 17, 15, DAY)], "initech"),
+        ([*back, ("Acme", 17, 13, f"{DAY}T12:00:00Z"), ("Initech", 17, 15, DAY)], "acme"),
+    ]
+    for steps, current in cases:
+        g = fresh_graph("sameday-order", **MODES[mode])
+        tell(g, clock, steps)
+        assert employers(g) == only(current), steps
 
 
 def test_a_version_dated_the_day_its_source_was_retired_is_current(clock):
@@ -224,6 +224,19 @@ def test_preferences_and_decisions_follow_the_same_rule(clock):
     clock(16)
     save(g, "Initech", DAY, facts={"entities": PEOPLE})
     assert run(g.preferences.list("person:ann")).items == []
+
+
+def test_a_relation_another_source_states_keeps_its_time(clock):
+    g = fresh_graph("sameday-other", **MODES["supersede"])
+    save(g, "Acme", source_id="other")
+    save(g, "Acme")
+    clock(10, day=18)
+    save(g, "Globex")
+    clock(10, day=19)
+    save(g, "Initech", DAY)
+    assert employers(g, as_of=f"{DAY}T05:00:00Z")[0] == ["initech"]
+    assert employers(g, as_of=f"{DAY}T12:00:00Z")[0] == ["acme"]
+    assert passages(g, as_of=f"{DAY}T12:00:00Z") == ["acme", "initech"]
 
 
 def test_a_warning_that_another_source_keeps_its_relation_stays(clock):

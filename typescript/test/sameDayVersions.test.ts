@@ -17,6 +17,18 @@ const MODES: Array<[string, SelfGraphOptions]> = [
 type InsertOptions = NonNullable<Parameters<SelfGraph["insert"]["text"]>[1]>;
 type When = InsertOptions["event_time"];
 
+type Step = [company: string, day: number, hour: number, eventTime: When];
+const GLOBEX: Step = ["Globex", 18, 10, null];
+const ACME: Step = ["Acme", 17, 10, null];
+const EARLIER: Array<[string, ...Step[]]> = [
+  ["one undated", ACME, GLOBEX],
+  ["two undated", ACME, ["Umbrella", 17, 14, null], GLOBEX],
+  ["dated after", ACME, ["Globex", 18, 10, "2026-06-18"]],
+  ["dated before", ["Umbrella", 17, 9, "2020-01-01"], ACME, GLOBEX],
+  ["nothing later", ACME, ["Globex", 17, 14, null]],
+  ["nothing later, dated", ["Acme", 17, 10, "2020-01-01"], ["Globex", 17, 14, null]],
+];
+
 const turn = (hour: number, minute = 0, day = 17): void => {
   vi.setSystemTime(Date.UTC(2026, 5, day, hour, minute));
 };
@@ -29,6 +41,12 @@ const save = (g: SelfGraph, company: string, eventTime: When = null, options: Pa
     event_time: eventTime,
     ...options,
   });
+const tell = async (g: SelfGraph, steps: Step[]): Promise<void> => {
+  for (const [company, day, hour, eventTime] of steps) {
+    turn(hour, 0, day);
+    await save(g, company, eventTime);
+  }
+};
 const only = (company: string): [string[], string[]] => [[company], [company]];
 const codes = (result: { warnings: Array<{ code: string }> }): string[] => result.warnings.map((w) => w.code);
 
@@ -48,6 +66,11 @@ async function employers(g: SelfGraph, at: { as_of?: string; known_at?: string }
   return [listed.map((r) => r.to_entity.slice("company:".length)).sort(), quoted.sort()];
 }
 
+const passages = async (g: SelfGraph, asOf: string): Promise<string[]> =>
+  (await g.search("Ann works at", { kinds: ["passage"], as_of: asOf })).hits
+    .map((hit) => /at (\w+)\.$/.exec(hit.passage!.text)![1]!.toLowerCase())
+    .sort();
+
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "sameday");
 
@@ -61,130 +84,106 @@ function suite(spec: StoreSpec) {
     resetClock();
   });
 
-  it.each(
-    MODES.flatMap(([mode, options]) =>
-      [DAY, new Date(`${DAY}T00:00:00Z`), `${DAY}T00:00:00Z`].map((today) => ({ mode, options, today })),
-    ),
-  )("a version dated the day an undated one was saved replaces it: $mode $today", async ({ options, today }) => {
-    const g = open(options);
-    const first = await save(g, "Acme");
-    turn(15);
-    const second = await save(g, "Globex", today);
-    expect(await employers(g)).toEqual(only("globex"));
-    expect(codes(second)).toEqual(["fact_retired_by_source"]);
-    expect(second.source_diff!.retired).toEqual([first.relations[0]!.id]);
-    const [globex] = (await g.relations.list({ from_entity: "person:ann" })).items;
-    expect(globex!.event_time).toEqual(new Date(`${DAY}T00:00:00Z`));
-    turn(20);
-    for (const hour of ["05", "12"]) {
-      expect(await employers(g, { as_of: `${DAY}T${hour}:00:00Z` })).toEqual(only("globex"));
-    }
-    expect(await employers(g, { as_of: "2026-06-16T12:00:00Z" })).toEqual([[], []]);
-    expect(await employers(g, { known_at: `${DAY}T12:00:00Z` })).toEqual(only("acme"));
-    expect(await employers(g, { known_at: `${DAY}T16:00:00Z` })).toEqual(only("globex"));
-  });
+  it.each([DAY, new Date(`${DAY}T00:00:00Z`), `${DAY}T00:00:00Z`])(
+    "a version dated the day an undated one was saved replaces it: %s",
+    async (today) => {
+      for (const [, options] of MODES) {
+        turn(10);
+        const g = open(options);
+        const first = await save(g, "Acme");
+        turn(15);
+        const second = await save(g, "Globex", today);
+        expect(await employers(g)).toEqual(only("globex"));
+        expect(codes(second)).toEqual(["fact_retired_by_source"]);
+        expect(second.source_diff!.retired).toEqual([first.relations[0]!.id]);
+        const [globex] = (await g.relations.list({ from_entity: "person:ann" })).items;
+        expect(globex!.event_time).toEqual(new Date(`${DAY}T00:00:00Z`));
+        turn(20);
+        for (const hour of ["05", "12"]) {
+          expect(await employers(g, { as_of: `${DAY}T${hour}:00:00Z` })).toEqual(only("globex"));
+        }
+        expect(await employers(g, { as_of: "2026-06-16T12:00:00Z" })).toEqual([[], []]);
+        expect(await employers(g, { known_at: `${DAY}T12:00:00Z` })).toEqual(only("acme"));
+        expect(await employers(g, { known_at: `${DAY}T16:00:00Z` })).toEqual(only("globex"));
+      }
+    },
+  );
 
-  it.each(
-    MODES.flatMap(([mode, options]) =>
-      ["2026-06-16", "2026-05-17", "2026-05", "2025", "2026-06", "2026", "1d", `${DAY}T00:00:00+05:30`].map(
-        (older) => ({ mode, options, older }),
-      ),
-    ),
-  )("a version dated before the undated one stays history: $mode $older", async ({ mode, options, older }) => {
-    const g = open(options);
-    await save(g, "Acme");
-    turn(15);
-    const backfill = await save(g, "Globex", older);
-    expect(await employers(g)).toEqual(only("acme"));
-    expect(codes(backfill)).toEqual(mode === "warn" ? [] : ["contradiction_out_of_order"]);
-    expect(await employers(g, { as_of: `${DAY}T09:30:00Z` })).toEqual(only("globex"));
-    await save(g, "Initech", DAY);
-    expect(await employers(g)).toEqual(only("initech"));
-  });
+  it.each(["2026-06-16", "2026-05-17", "2026-05", "2025", "2026-06", "2026", "1d", `${DAY}T00:00:00+05:30`])(
+    "a version dated before the undated one stays history: %s",
+    async (older) => {
+      for (const [mode, options] of MODES) {
+        turn(10);
+        const g = open(options);
+        await save(g, "Acme");
+        turn(15);
+        const backfill = await save(g, "Globex", older);
+        expect(await employers(g)).toEqual(only("acme"));
+        expect(codes(backfill)).toEqual(mode === "warn" ? [] : ["contradiction_out_of_order"]);
+        expect(await employers(g, { as_of: `${DAY}T09:30:00Z` })).toEqual(only("globex"));
+        await save(g, "Initech", DAY);
+        expect(await employers(g)).toEqual(only("initech"));
+      }
+    },
+  );
 
-  it.each(MODES)("only the date alone outranks a save later that day: %s", async (_mode, options) => {
-    for (const [eventTime, current] of [
-      [`${DAY}T09:00:00Z`, "acme"],
-      ["6h", "acme"],
-      [DAY, "globex"],
-    ] as const) {
+  it.each([
+    ["that day", () => turn(18)],
+    ["after midnight", () => turn(0, 1, 18)],
+  ] as const)("a retry of a version dated that day changes nothing: %s", async (_when, again) => {
+    for (const [, options] of MODES) {
+      turn(10);
       const g = open(options);
-      turn(10);
       await save(g, "Acme");
-      turn(15);
-      await save(g, "Globex", eventTime);
-      expect(await employers(g)).toEqual(only(current));
+      turn(23, 59);
+      await save(g, "Globex", DAY);
+      again();
+      const retry = await save(g, "Globex", DAY);
+      expect([await employers(g), retry.warnings, retry.source_diff!.retired]).toEqual([only("globex"), [], []]);
     }
   });
 
-  it.each(
-    MODES.flatMap(([mode, options]) => [
-      { mode, options, when: "that day", again: () => turn(18) },
-      { mode, options, when: "after midnight", again: () => turn(0, 1, 18) },
-    ]),
-  )("a retry of a version dated that day changes nothing: $mode $when", async ({ options, again }) => {
-    const g = open(options);
-    await save(g, "Acme");
-    turn(23, 59);
-    await save(g, "Globex", DAY);
-    again();
-    const retry = await save(g, "Globex", DAY);
-    expect([await employers(g), retry.warnings, retry.source_diff!.retired]).toEqual([only("globex"), [], []]);
-  });
-
-  it("the day of an undated version is the day it was saved, not the day of the call", async () => {
-    const g = open();
-    turn(23, 50, 16);
-    await save(g, "Acme");
-    turn(0, 10);
-    await save(g, "Globex", "2026-06-16");
-    expect(await employers(g)).toEqual(only("globex"));
-  });
-
-  it.each(MODES)("a third version does not wait for one a date replaced: %s", async (_mode, options) => {
-    for (const last of [`${DAY}T09:00:00Z`, `${DAY}T12:00:00Z`, null, DAY]) {
+  it.each(EARLIER)("a dated version is the only one read from its start to the next: %s", async (_name, ...steps) => {
+    for (const [, options] of MODES) {
       const g = open(options);
-      turn(10);
-      await save(g, "Acme");
-      turn(15);
-      await save(g, "Globex", DAY);
-      turn(18);
-      await save(g, "Initech", last);
-      expect(await employers(g)).toEqual(only("initech"));
-      await save(g, "Umbrella", "2026-06-16");
-      expect(await employers(g)).toEqual(only("initech"));
+      await tell(g, [...steps, ["Initech", 19, 10, DAY]]);
+      turn(12, 0, 19);
+      expect(await employers(g)).toEqual(only(steps.at(-1)![1] === 18 ? "globex" : "initech"));
+      for (const time of ["00:00", "09:30", "12:00", "15:00", "23:59"]) {
+        const at = `${DAY}T${time}:00Z`;
+        expect([await employers(g, { as_of: at }), await passages(g, at)]).toEqual([only("initech"), ["initech"]]);
+      }
+      const known_at = "2026-06-18T20:00:00Z";
+      expect(await employers(g, { as_of: `${DAY}T12:00:00Z`, known_at })).toEqual(only("acme"));
+      expect(await employers(g, { as_of: "2026-06-18T12:00:00Z", known_at })).toEqual(only("globex"));
     }
   });
 
-  it("a time given for the first version outranks the date alone", async () => {
-    for (const [given, current] of [
-      [`${DAY}T09:00:00Z`, "acme"],
-      [null, "globex"],
-    ] as const) {
-      const g = open();
-      turn(10);
-      await save(g, "Acme", given);
-      turn(15);
-      await save(g, "Globex", DAY);
-      expect(await employers(g)).toEqual(only(current));
-    }
-  });
-
-  it("a restored version counts as undated unless it came back with a time", async () => {
-    for (const [given, current] of [
-      [`${DAY}T12:00:00Z`, "acme"],
-      [null, "initech"],
-    ] as const) {
-      const g = open();
-      turn(10);
-      await save(g, "Acme");
-      turn(11);
-      await save(g, "Globex");
-      turn(13);
-      await save(g, "Acme", given);
-      turn(15);
-      await save(g, "Initech", DAY);
-      expect(await employers(g)).toEqual(only(current));
+  it.each(MODES)("the order of versions saved or dated on one day: %s", async (_mode, options) => {
+    const globex: Step = ["Globex", 17, 15, DAY];
+    const back: Step[] = [ACME, ["Globex", 17, 11, null]];
+    const cases: Array<[Step[], string]> = [
+      [[["Acme", 17, 10, `${DAY}T09:00:00Z`], globex], "acme"],
+      [[ACME, ["Globex", 17, 15, `${DAY}T09:00:00Z`]], "acme"],
+      [[ACME, ["Globex", 17, 15, "6h"]], "acme"],
+      [
+        [
+          ["Acme", 16, 23, null],
+          ["Globex", 17, 1, "2026-06-16"],
+        ],
+        "globex",
+      ],
+      ...[`${DAY}T09:00:00Z`, `${DAY}T12:00:00Z`, null, DAY].map((last): [Step[], string] => [
+        [ACME, globex, ["Initech", 17, 18, last], ["Umbrella", 17, 19, "2026-06-16"]],
+        "initech",
+      ]),
+      [[...back, ["Acme", 17, 13, null], ["Initech", 17, 15, DAY]], "initech"],
+      [[...back, ["Acme", 17, 13, `${DAY}T12:00:00Z`], ["Initech", 17, 15, DAY]], "acme"],
+    ];
+    for (const [steps, current] of cases) {
+      const g = open(options);
+      await tell(g, steps);
+      expect(await employers(g), JSON.stringify(steps)).toEqual(only(current));
     }
   });
 
@@ -232,6 +231,19 @@ function suite(spec: StoreSpec) {
     turn(16);
     await save(g, "Initech", DAY, { facts: { entities: PEOPLE } });
     expect((await g.preferences.list("person:ann")).items).toEqual([]);
+  });
+
+  it("a relation another source states keeps its time", async () => {
+    const g = open(SUPERSEDE);
+    await save(g, "Acme", null, { source_id: "other" });
+    await save(g, "Acme");
+    turn(10, 0, 18);
+    await save(g, "Globex");
+    turn(10, 0, 19);
+    await save(g, "Initech", DAY);
+    expect((await employers(g, { as_of: `${DAY}T05:00:00Z` }))[0]).toEqual(["initech"]);
+    expect((await employers(g, { as_of: `${DAY}T12:00:00Z` }))[0]).toEqual(["acme"]);
+    expect(await passages(g, `${DAY}T12:00:00Z`)).toEqual(["acme", "initech"]);
   });
 
   it("a warning that another source keeps its relation stays", async () => {

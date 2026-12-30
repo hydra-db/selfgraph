@@ -4869,28 +4869,31 @@ async def _same_day_source(graph):
     """Replace an undated source with versions dated the day it was saved, taken from its stored time.
 
     @param graph (SelfGraph): the open graph whose store to use.
-    @return (list): per contradiction mode, the current employers and warning codes after each version.
+    @return (list): per contradiction mode, the current employers and warning codes after each version, then who a
+        read at the first save gives when a version dated the next day came between, now and as known before.
     """
+
+    async def say(g, company, time):
+        rel = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": f"company:{company.lower()}"}
+        people = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": company}]
+        facts, source = {"entities": people, "relations": [rel]}, {"source_id": "note", "replace_source": True}
+        return await g.insert.text(f"Ann works at {company}.", facts=facts, event_time=time, **source)
+
     out = []
     for mode, options in (("warn", {}), ("supersede", {"schema": SUPERSEDE_SCHEMA, "contradiction": "supersede"})):
         g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_same_day_{mode}", **options)
         day = None
         for company, time in (("Acme", None), ("Globex", ""), ("Globex", ""), ("Initech", "T00:00:00.000001Z")):
-            result = await g.insert.text(
-                f"Ann works at {company}.",
-                source_id="note",
-                event_time=None if time is None else f"{day}{time}",
-                replace_source=True,
-                facts={
-                    "entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": company}],
-                    "relations": [
-                        {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": f"company:{company.lower()}"}
-                    ],
-                },
-            )
+            result = await say(g, company, None if time is None else f"{day}{time}")
             day = day or json_iso(result.created_at)[:10]
             current = [r.to_entity for r in (await g.relations.list()).items]
             out.append([mode, current, [w.code for w in result.warnings]])
+        g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_next_day_{mode}", **options)
+        at = (await say(g, "Acme", None)).created_at
+        known = (await say(g, "Globex", (at + timedelta(days=1)).date().isoformat())).created_at
+        await say(g, "Initech", at.date().isoformat())
+        reads = [await g.retrieve("Ann", as_of=at), await g.retrieve("Ann", as_of=at, known_at=known)]
+        out.append([mode, *([r.to_entity for r in read.subgraph.relations] for read in reads)])
     return out
 
 

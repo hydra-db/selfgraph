@@ -181,10 +181,11 @@ print(result.source_diff)  # kept, added, and retired relation ids
 - A date with no time names the whole UTC day when the version already stored was
   saved that day without an `event_time`: the version saved later is the newer
   one and becomes current. Its facts keep the date you gave, so they start at
-  midnight UTC and `as_of` later that day reads them. Midnight UTC written out,
-  such as `2026-06-17T00:00:00Z`, is read the same way. An earlier day, or a time
-  before the save, still makes a backfill, and a month or year alone means its
-  first day.
+  midnight UTC and `as_of` later that day reads them and no longer the undated
+  version, also when a version from a later day stays current. Midnight UTC
+  written out, such as `2026-06-17T00:00:00Z`, is read the same way. An earlier
+  day, or a time before the save, still makes a backfill, and a month or year
+  alone means its first day.
 - Every entity and relation the older versions supported is recounted, so a
   source whose new text no longer states a fact stops counting in its
   `source_count`. Its evidence records stay. Text extracted again unchanged

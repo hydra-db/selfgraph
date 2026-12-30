@@ -654,11 +654,14 @@ async function finishSourceReplacement(
           args.was_current,
         );
   let written = args.entities;
-  let relations =
-    args.conflicts === "supersede" && retired.length
-      ? await ops.restoreStated(tx, ns, args.source_id, retired, args.relations, args.caps, args.created_at)
-      : args.relations;
-  if (args.conflicts === "supersede" && retired.length) {
+  const displaced =
+    args.conflicts === "supersede"
+      ? await ops.endDisplaced(tx, ns, args.source_id, args.source_version, marks, args.created_at)
+      : [];
+  const gone = args.conflicts === "supersede" ? [...retired, ...displaced] : [];
+  let relations = args.relations;
+  if (gone.length) {
+    relations = await ops.restoreStated(tx, ns, args.source_id, gone, relations, args.caps, args.created_at);
     args.warnings.splice(0, args.warnings.length, ...ops.dropDayOrder(args.warnings, relations, marks));
   }
   if (args.completes && !withheld && !(args.incomplete && args.held === null)) {

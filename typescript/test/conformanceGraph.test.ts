@@ -40,10 +40,12 @@ function expectSharedResults(ops: unknown, store: string): void {
     ["warn", ["company:globex"], ["fact_retired_by_source"]],
     ["warn", ["company:globex"], []],
     ["warn", ["company:initech"], ["fact_retired_by_source"]],
+    ["warn", ["company:initech"], ["company:acme"]],
     ["supersede", ["company:acme"], []],
     ["supersede", ["company:globex"], ["fact_retired_by_source"]],
     ["supersede", ["company:globex"], []],
     ["supersede", ["company:initech"], ["relation_superseded"]],
+    ["supersede", ["company:initech"], ["company:acme"]],
   ]);
   const dec = ids.decisionId("person:jane-doe", "Pick HydraDB");
   const step = ids.stepId(dec, 0);

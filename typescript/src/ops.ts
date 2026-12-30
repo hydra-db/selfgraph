@@ -9290,6 +9290,48 @@ export async function replaceSource(
 }
 
 /**
+ * End the relations a max_count or the LLM judge had displaced of the versions a version leaves no time, where those now end.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the source id.
+ * @param version (string): the version that replaced them.
+ * @param marks (readonly NodeRow[]): the version marks replaceSource returned.
+ * @param known (Date): the timestamp of the write.
+ * @return (string[]): the relation ids, whose endpoints to settle again.
+ */
+export async function endDisplaced(
+  runner: Runner,
+  ns: string,
+  sourceId: string,
+  version: string,
+  marks: readonly NodeRow[],
+  known: Date,
+): Promise<string[]> {
+  const gone = marks.filter(([, row]) => neverHeld(row, loadsStored(row, "replacements_json", [], "array")));
+  if (!gone.length) return [];
+  const stated = new Set(await versionTargets(runner, ns, sourceId, version));
+  const found = new Map<string, readonly [EdgeRow, string, Date]>();
+  for (const [id, row] of gone) {
+    for (const rid of await versionTargets(runner, ns, sourceId, id)) {
+      if (stated.has(rid)) continue;
+      const edge = newestEdge(await typedEdgeVersions(runner, ns, rid, isRelationType));
+      const by = (edge?.props.invalidated_by as string | null | undefined) ?? null;
+      if (edge !== null && by !== null && !bySource(by)) found.set(rid, [edge, version, fromIso(row.replaced_at)!]);
+    }
+  }
+  const kept = await statedElsewhere(runner, ns, sourceId, [...found.keys()]);
+  const ended = [...found].filter(([rid]) => !kept.has(rid));
+  await retireRelations(
+    runner,
+    ns,
+    ended.map(([, retirement]) => retirement),
+    known,
+  );
+  return ended.map(([rid]) => rid);
+}
+
+/**
  * Leave out that a relation is older than one that stays current, when its source version replaced one saved with no event_time on the day it is dated and the relation is current after all.
  *
  * @param warnings (readonly InsertWarning[]): the insert's warnings.
@@ -10840,6 +10882,23 @@ function namesDay(at: Date, start: Date, row: Props, history: Array<Record<strin
 }
 
 /**
+ * Tell whether a source version still holds at a time another one takes effect, or on the day that time names.
+ *
+ * @param at (Date): when the other version takes effect.
+ * @param row (Props): the stored source version.
+ * @param history (Array<Record<string, string | null>>): its decoded replacements_json.
+ * @return (boolean): true when the other version cuts it short.
+ */
+function reaches(at: Date, row: Props, history: Array<Record<string, string | null>>): boolean {
+  const start = sourceVersionStart(row, history);
+  const end = fromIso(row.replaced_at);
+  return (
+    (epochMicros(start) <= epochMicros(at) || namesDay(at, start, row, history)) &&
+    (end === null || epochMicros(at) < epochMicros(end))
+  );
+}
+
+/**
  * Find the version of a source that takes effect first after a time, other than the one being written. A version that never held does not count, nor does one saved with no event_time on the day the time names.
  *
  * @param rows (Props[]): every stored version of the source.
@@ -10883,16 +10942,16 @@ async function versionTargets(runner: Runner, ns: string, sourceId: string, vers
 }
 
 /**
- * End the relations of a backfilled source version, and of the version it cuts short, where their windows end.
+ * End the relations of a backfilled source version, and of the replaced ones a version cuts short, where their windows end.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param sourceId (string): the source id.
- * @param keep (string): the backfilled version.
+ * @param keep (string): the version being added or restored.
  * @param head (string | null): the version that stays current, or null when none does.
  * @param rows (Props[]): every stored version of the source, as read before the backfill's marks.
  * @param histories (Map<string, Array<Record<string, string | null>>>): each version's decoded replacements_json, by id.
- * @param at (Date): when the backfilled version takes effect.
+ * @param at (Date): when that version takes effect.
  * @param known (Date): the timestamp of the write.
  */
 async function endBackfill(
@@ -10907,23 +10966,21 @@ async function endBackfill(
   known: Date,
 ): Promise<void> {
   const later = nextVersion(rows, keep, at, histories);
-  if (later === undefined) return;
+  const cut = rows.filter((r) => idOf(r) !== keep && r.replaced_at && reaches(at, r, histories.get(idOf(r))!));
+  if (later === undefined && !cut.length) return;
   const stated = await versionTargets(runner, ns, sourceId, keep);
   const [support, active] = await sourceSupport(runner, ns, sourceId, head, stated);
   const retirements: Array<readonly [EdgeRow, string, Date]> = [];
-  for (const rid of stated) {
+  const next = later ?? { id: keep, start: at };
+  for (const rid of later === undefined ? [] : stated) {
     if ((support.get(rid) ?? []).some(active)) continue;
     const edge = await runner.getCurrentEdge(ns, rid);
     if (edge !== null && isRelationType(edge.type) && (edge.props.certified_at ?? null) === null) {
-      retirements.push([edge, later.id, later.start]);
+      retirements.push([edge, next.id, next.start]);
     }
   }
-  const atMicros = epochMicros(at);
   const backfilled = new Set(stated);
-  for (const row of rows) {
-    const start = epochMicros(sourceVersionStart(row, histories.get(idOf(row))!));
-    const end = fromIso(row.replaced_at);
-    if (idOf(row) === keep || start > atMicros || end === null || epochMicros(end) <= atMicros) continue;
+  for (const row of cut) {
     for (const rid of await versionTargets(runner, ns, sourceId, idOf(row))) {
       if (backfilled.has(rid)) continue;
       const edge = newestEdge(await typedEdgeVersions(runner, ns, rid, isRelationType));
@@ -10934,13 +10991,13 @@ async function endBackfill(
 }
 
 /**
- * Close a backfilled source version at the next version's effective start.
+ * Close a backfilled source version at the next version's effective start, and the versions a version cuts short at its own.
  * @param rows (Props[]): every stored version of the source.
  * @param keep (string): the version being added or restored.
  * @param at (Date): when the version takes effect.
  * @param known (Date): when the graph learned about the write.
  * @param histories (Map<string, Array<Record<string, string | null>>>): each version's decoded replacements_json, by id.
- * @return (NodeRow[] | null): the changed rows, or null for a write at the end of the timeline.
+ * @return ([boolean, NodeRow[]]): whether a version takes effect later, and the changed rows, without the current ones for a write at the end of the timeline.
  */
 function sourceBackfillMarks(
   rows: Props[],
@@ -10948,22 +11005,17 @@ function sourceBackfillMarks(
   at: Date,
   known: Date,
   histories: Map<string, Array<Record<string, string | null>>>,
-): NodeRow[] | null {
-  const atMicros = epochMicros(at);
+): [boolean, NodeRow[]] {
   const later = nextVersion(rows, keep, at, histories);
-  if (later === undefined) return null;
-  const starts = rows.map((row) => ({
-    row,
-    id: idOf(row),
-    start: sourceVersionStart(row, histories.get(idOf(row))!),
-  }));
+  const cut = new Set(rows.map(idOf).filter((id, i) => id !== keep && reaches(at, rows[i]!, histories.get(id)!)));
   const knownAt = toIso(known);
   const marks: NodeRow[] = [];
-  for (const { row, id, start } of starts) {
+  for (const row of rows) {
+    const id = idOf(row);
     const end = fromIso(row.replaced_at);
-    if (id !== keep && (epochMicros(start) > atMicros || (end && epochMicros(end) <= atMicros))) continue;
-    const boundary = id === keep ? later.start : at;
-    const successor = id === keep ? later.id : keep;
+    const next = id === keep ? later : cut.has(id) && (later || end) ? { id: keep, start: at } : undefined;
+    if (next === undefined) continue;
+    const { id: successor, start: boundary } = next;
     if (end !== null && epochMicros(end) === epochMicros(boundary) && row.replaced_by === successor) continue;
     const newEnd = toIso(boundary);
     const history = histories.get(id)!;
@@ -10974,7 +11026,7 @@ function sourceBackfillMarks(
     history.push({ at: newEnd, by: successor, known_at: knownAt, until: null });
     marks.push([id, { ...row, replaced_at: newEnd, replaced_by: successor, replacements_json: dumps(history) }]);
   }
-  return marks;
+  return [later !== undefined, marks];
 }
 
 /**
@@ -11021,9 +11073,10 @@ async function supersedeSource(
     ),
   );
   const knownAt = toIso(known);
-  const historicalMarks = keep === null || wasCurrent ? null : sourceBackfillMarks(rows, keep, at, known, histories);
+  const [backfill, marks] =
+    keep === null || wasCurrent ? [false, []] : sourceBackfillMarks(rows, keep, at, known, histories);
   const unreplaced = rows.find((row) => idOf(row) !== keep && (row.replaced_by ?? null) === null);
-  const head = historicalMarks === null ? keep : unreplaced === undefined ? null : idOf(unreplaced);
+  const head = !backfill ? keep : unreplaced === undefined ? null : idOf(unreplaced);
   const candidates = [...new Set(stale)].sort(comparePy);
   await dropWitnesses(runner, ns, candidates);
   const [support, active] = await sourceSupport(runner, ns, sourceId, head, candidates, restated);
@@ -11107,7 +11160,7 @@ async function supersedeSource(
     warnings.push(insertWarning("fact_retired_by_source", `relation ${rid} was retired: ${reason}`));
   }
   await retireRelations(runner, ns, retirements, known);
-  if (keep !== null && historicalMarks !== null) {
+  if (keep !== null && !wasCurrent) {
     await endBackfill(runner, ns, sourceId, keep, head, rows, histories, at, known);
   }
   await restoreStances(
@@ -11119,8 +11172,7 @@ async function supersedeSource(
     known,
     erased,
   );
-  const marks = historicalMarks ?? [];
-  for (const row of historicalMarks === null ? rows : []) {
+  for (const row of backfill ? [] : rows) {
     const history = histories.get(row.id as string)!;
     if (row.id === keep && row.replaced_by) {
       history.at(-1)!.until = knownAt;

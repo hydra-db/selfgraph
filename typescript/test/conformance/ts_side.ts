@@ -6001,15 +6001,24 @@ async function symbolEntityIds(graph: SelfGraph): Promise<Record<string, unknown
  * Replace an undated source with versions dated the day it was saved, taken from its stored time.
  *
  * @param graph (SelfGraph): the open graph whose store to use.
- * @return (Promise<unknown[]>): per contradiction mode, the current employers and warning codes after each version.
+ * @return (Promise<unknown[]>): per contradiction mode, the current employers and warning codes after each version, then who a read at the first save gives when a version dated the next day came between, now and as known before.
  */
 async function sameDaySource(graph: SelfGraph): Promise<unknown[]> {
+  const say = (g: SelfGraph, company: string, event_time: string | null) => {
+    const entities = [
+      { type: "Person", name: "Ann" },
+      { type: "Company", name: company },
+    ];
+    const rel = { from_entity: "person:ann", type: "WORKS_AT", to_entity: `company:${company.toLowerCase()}` };
+    const source = { source_id: "note", replace_source: true, event_time };
+    return g.insert.text(`Ann works at ${company}.`, { ...source, facts: { entities, relations: [rel] } });
+  };
   const out = [];
   for (const [mode, options] of [
     ["warn", {}],
     ["supersede", { schema: SUPERSEDE_SCHEMA, contradiction: "supersede" }],
   ] as const) {
-    const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_same_day_${mode}`, ...options });
+    let g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_same_day_${mode}`, ...options });
     let day = "";
     for (const [company, time] of [
       ["Acme", null],
@@ -6017,22 +6026,18 @@ async function sameDaySource(graph: SelfGraph): Promise<unknown[]> {
       ["Globex", ""],
       ["Initech", "T00:00:00.000001Z"],
     ] as const) {
-      const result = await g.insert.text(`Ann works at ${company}.`, {
-        source_id: "note",
-        event_time: time === null ? null : `${day}${time}`,
-        replace_source: true,
-        facts: {
-          entities: [
-            { type: "Person", name: "Ann" },
-            { type: "Company", name: company },
-          ],
-          relations: [{ from_entity: "person:ann", type: "WORKS_AT", to_entity: `company:${company.toLowerCase()}` }],
-        },
-      });
+      const result = await say(g, company, time === null ? null : `${day}${time}`);
       day ||= result.created_at.toISOString().slice(0, 10);
       const current = (await g.relations.list()).items.map((r) => r.to_entity);
       out.push([mode, current, result.warnings.map((w) => w.code)]);
     }
+    g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_next_day_${mode}`, ...options });
+    const as_of = (await say(g, "Acme", null)).created_at;
+    const next = new Date(as_of.getTime() + 86_400_000).toISOString().slice(0, 10);
+    const known_at = (await say(g, "Globex", next)).created_at;
+    await say(g, "Initech", as_of.toISOString().slice(0, 10));
+    const reads = [await g.retrieve("Ann", { as_of }), await g.retrieve("Ann", { as_of, known_at })];
+    out.push([mode, ...reads.map((read) => read.subgraph.relations.map((r) => r.to_entity))]);
   }
   return out;
 }
