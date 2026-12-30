@@ -9,7 +9,7 @@ import { contextPayload } from "./internal/payload.js";
 import { edgePreview } from "./internal/preview.js";
 import { comparePy, cpLen, deepEqual, pyFloatRepr, pyRepr, pySplit, pyStrip } from "./internal/py.js";
 import { epochMicros, fromIso, jsonIso, now, sleep, toIso } from "./internal/time.js";
-import { traced } from "./internal/tracing.js";
+import { llmAttributes, traced } from "./internal/tracing.js";
 import { DECIMAL_CLASS, LETTER_CLASS, UPPERCASE_CLASS } from "./internal/unicode.js";
 import {
   L_ENTITY,
@@ -592,10 +592,12 @@ const noMatch = (): ResolutionDecision => ({ target_id: null, confidence: 0, rea
  */
 function requireUnit(name: string, value: unknown, openLow: boolean): asserts value is number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new ValidationError(`${name} must be a number, got ${typeName(value)}`);
+    throw new ValidationError(`${name} must be a number, got ${typeName(value)}`, { field: name.split(" ")[0] });
   }
   if (value > 1 || value < 0 || (openLow && value === 0)) {
-    throw new ValidationError(`${name} must be in ${openLow ? "(0, 1]" : "[0, 1]"}, got ${pyFloatRepr(value)}`);
+    throw new ValidationError(`${name} must be in ${openLow ? "(0, 1]" : "[0, 1]"}, got ${pyFloatRepr(value)}`, {
+      field: name.split(" ")[0],
+    });
   }
 }
 
@@ -1159,7 +1161,7 @@ export class LLMResolver implements EntityResolver {
       .filter(([s]) => low <= s && s < high)
       .sort((p, q) => q[0] - p[0] || comparePy(p[1].id, q[1].id));
     for (const [similarity, ent] of band.slice(0, this.max_questions)) {
-      const answer = await traced("selfgraph.llm", { "selfgraph.llm.task": "resolution" }, () =>
+      const answer = await traced("selfgraph.llm", llmAttributes("resolution", this.llm), () =>
         this.llm.generate({ system: LLM_SYSTEM, user: question(candidate, ent), output: SameEntity }),
       );
       const parsed = SameEntity.safeParse(answer);
@@ -1319,7 +1321,17 @@ const statementKey = (rel: ParsedRelationInput): string =>
  * @return (string[]): the statements.
  */
 export function statementsOf(resolution: Resolution, rel: ParsedRelationInput): string[] {
-  return [...(resolution.via?.get(statementKey(rel)) ?? [ops.DIRECT])];
+  return resolution.via?.size ? [...(resolution.via.get(statementKey(rel)) ?? [ops.DIRECT])] : [ops.DIRECT];
+}
+
+/**
+ * Report whether resolving merged or rewrote anything.
+ *
+ * @param resolution (Resolution): the resolution the insert planned.
+ * @return (boolean): false when its facts are the insert's own.
+ */
+export function changedFacts({ merges, via, entity_via, held, bridges }: Resolution): boolean {
+  return Boolean(merges.length || via?.size || entity_via?.size || held?.length || bridges?.length);
 }
 
 const ridOf = (rel: ParsedRelationInput): string => rel.id || ids.relationId(rel.from_entity, rel.type, rel.to_entity);
@@ -1782,6 +1794,9 @@ export async function planResolution(
   schema: ParsedSchema | null,
   createdAt: Date,
 ): Promise<Resolution> {
+  if (facts.entities.every((ent) => ent.id && !Object.keys(ent.external_ids).length)) {
+    return { facts, merges: [], warnings: [] };
+  }
   const typeKeys = new Map<string, string>();
   const key = (etype: string): string => {
     let tkey = typeKeys.get(etype);
@@ -2409,6 +2424,53 @@ function evidenceWithVia(rw: MergeRewrite): Array<[Evidence, string[]]> {
 }
 
 /**
+ * A merge record as reads return it: without the hidden rows of a write that named no source (see ops.isHand), which stay stored because unmerge restores them.
+ *
+ * @param rec (MergeRecord): the stored record.
+ * @return (MergeRecord): the record to return.
+ */
+function withoutHand(rec: MergeRecord): MergeRecord {
+  const rewrites = rec.rewrites.map((rw) => {
+    const kept = evidenceWithVia(rw).filter(([ev]) => !ops.isHand(ev));
+    if (kept.length === rw.evidence.length) return rw;
+    const vias = kept.some(([, via]) => !isDirect(via)) ? kept.map(([, via]) => via) : [];
+    return { ...rw, evidence: kept.map(([ev]) => ev), evidence_via: vias };
+  });
+  return { ...rec, rewrites };
+}
+
+/**
+ * The alias marks a sourced insert's merges give: an alias of a merged input is from the source, unless the entity of a merge already in effect had it.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string | null): the inserted source; without one nothing is marked.
+ * @param resolution (Resolution | null): the planned merges, or null when none were.
+ * @return (Promise<Map<string, ops.AliasMarks>>): the marks (see ops.aliasMarks) by survivor id.
+ */
+export async function candidateMarks(
+  runner: Runner,
+  ns: string,
+  sourceId: string | null,
+  resolution: Resolution | null,
+): Promise<Map<string, ops.AliasMarks>> {
+  const merges = sourceId === null ? [] : (resolution?.merges ?? []);
+  const keyed = new Map(merges.map((m) => [ids.entityMergeId(m.survivor_id, m.absorbed_id), m]));
+  if (!keyed.size) return new Map();
+  const stored = await ops.nodesById(runner, ns, L_MERGE, [...keyed.keys()]);
+  const marks = new Map<string, ops.AliasMarks>();
+  for (const [mid, merge] of keyed) {
+    const live = stored.get(mid);
+    const record = live && live.reverted_at == null ? live : {};
+    const had = ops.folded(loadsStored<{ aliases?: string[] }>(record, "absorbed_json", {}, "object").aliases ?? []);
+    const own = [...ops.folded(merge.candidate.aliases)].filter((a) => !had.has(a)).sort(comparePy);
+    if (own.length)
+      marks.set(merge.survivor_id, { merged: { ...marks.get(merge.survivor_id)?.merged, [mid]: { own } } });
+  }
+  return marks;
+}
+
+/**
  * Write one record per merge, folding a repeat of the same merge into its live record so inserts stay idempotent.
  *
  * A reverted record of the same pair moves to an id of its own first, so the earlier merge and its undo stay listed. A dropped relation has no stored evidence to carry back, so its rewrite keeps the evidence it would have recorded.
@@ -2494,7 +2556,7 @@ export async function saveMerges(
   }
   const moves = new Map(keyed.map(([mid]) => [mid, moveId ?? stored.get(mid)?.move_id] as const));
   await writeMerges(runner, ns, [...archived, ...records], entries, moves);
-  return records;
+  return records.map(withoutHand);
 }
 
 /**
@@ -2980,9 +3042,15 @@ export async function mergeEntities(
   };
   const rowsOf = (target: string): Promise<Props[]> => ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", [target]);
   const raw = new Map<string, Props[]>();
-  for (const r of current) raw.set(r.id, await rowsOf(r.id));
+  for (const r of current) {
+    const rows = await rowsOf(r.id);
+    raw.set(r.id, rows.length || r.source_count ? rows : [ops.handRow(r.properties)]);
+  }
   const evidence = new Map([...raw].map(([rid, rows]) => [rid, rows.map(decodeEvidence)] as const));
   const own = await rowsOf(absorbedId);
+  if (!own.length && !absorbed.source_count && !absorbed.placeholder) {
+    own.push(ops.handRow(absorbed.properties, [...absorbed.aliases, absorbed.name]));
+  }
   const rids = ops.dedupList(edges.map((e) => e.props.id as string));
 
   const candidate = parseOrThrow(
@@ -3020,8 +3088,9 @@ export async function mergeEntities(
   );
   for (const [rw] of held) {
     const rid = ridOf(parseOrThrow(RelationInput, rw.original, "relation"));
-    rw.evidence = evidence.get(rid)!;
-    const vias = raw.get(rid)!.map(ops.evidenceVia);
+    const rows = raw.get(rid)!.filter((row) => "id" in row);
+    rw.evidence = rows.map(decodeEvidence);
+    const vias = rows.map(ops.evidenceVia);
     rw.evidence_via = vias.some((v) => !isDirect(v)) ? vias : [];
     evidence.delete(rid);
     raw.delete(rid);
@@ -3045,6 +3114,7 @@ export async function mergeEntities(
     new Map([[survivorId, own.map((row) => ops.movedVia(row, [merges[0]!.id]))]]),
     new Map([[survivorId, own.map(ops.evidenceValues)]]),
     true,
+    new Map([[survivorId, { merged: { [merges[0]!.id]: ops.aliasMarks(found.get(absorbedId)) } }]]),
   );
   if (found.get(absorbedId)!.manual) {
     const kept = (await runner.getNode(ns, L_ENTITY, survivorId))!;
@@ -3134,6 +3204,10 @@ export async function mergeEntities(
     );
   }
   await moveEvidence(runner, ns, moved);
+  const stated = [...moved.values(), ...stancesRetired.map(([rw]) => rw.id)];
+  if (!dryRun) {
+    await ops.renameStatedRefs(runner, ns, stated, new Map([[absorbedId, survivorId]]), merges[0]!.id);
+  }
   for (const tid of dryRun ? [] : [...tids].sort(comparePy))
     if (moved.get(tid) !== tid) await ops.deleteMovedTrace(runner, ns, tid, touching.get(tid));
   for (const pid of oldPids) if (moved.get(pid) !== pid) await runner.deleteEdges(ns, pid);
@@ -3353,7 +3427,7 @@ async function broughtBack(
 /**
  * Split a moved retired relation between what the merge carried and what was stated since.
  *
- * The evidence rows the merge tagged go back, and every other one stays. The versions the merge recorded go back with any later ones that only continue them, and the survivor keeps the versions from the first later statement on, or a copy of the newest one when the later evidence wrote no version. A version is one the merge recorded when its revision and its creation time both match, since a relation deleted and stated again starts at revision 1 again. When none of them is still stored, nothing moves back.
+ * The evidence rows the merge tagged go back, and every other one stays. The versions the merge recorded go back with any later ones that only continue them, and the survivor keeps the versions from the first later statement on, or a copy of the newest one when the later evidence wrote no version. A version is one the merge recorded when its revision and its creation time both match, since a relation deleted and stated again starts at revision 1 again. When none of them is still stored, nothing moves back. The record of hand updates goes to both, and the one that goes back keeps only those made before the versions that stay.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -3380,7 +3454,8 @@ async function partRetired(
   if (!held.size) return out;
   for (const row of await ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", [rw.id])) {
     const statements = ops.evidenceVia(row);
-    const hit = statements.filter((held) => held.split(" ").includes(mergeId));
+    const edited = row.source_version === ops.EDITED.source_version;
+    const hit = statements.filter((held) => edited || held.split(" ").includes(mergeId));
     const rest = statements.filter((held) => !hit.includes(held));
     const back = ops.dedupList(hit.map((held) => ops.viaOf(held.split(" ").filter((m) => m !== mergeId))));
     for (const [kept, rows] of [
@@ -3402,12 +3477,14 @@ async function partRetired(
   if (cut === -1 && !out.stated.length) return out;
   out.back = cut === -1 ? group : group.slice(0, cut);
   out.stay = cut === -1 ? group.slice(-1) : group.slice(cut);
+  out.stated.push(...out.carried.filter((row) => row.source_version === ops.EDITED.source_version));
+  if (cut !== -1) out.carried = ops.editsBefore(out.carried, group[cut]!.props.created_at as string);
   const last = out.back[out.back.length - 1]!;
   const newest = out.stay[out.stay.length - 1]!;
   const props: Props = { ...last.props };
   if (!carried(last) && !props.invalidated_at) props.is_current = true;
   if ("source_count" in props) {
-    const sources = new Set(out.carried.map((row) => row.source_id)).size;
+    const sources = new Set(out.carried.filter((row) => !ops.isHand(row)).map((row) => row.source_id)).size;
     props.source_count = Math.min(Number(props.source_count), sources);
     const count = (await ops.liveSources(runner, ns, out.stated)).get(rw.id)?.size ?? 0;
     out.stay = [...out.stay.slice(0, -1), { ...newest, props: { ...newest.props, source_count: count } }];
@@ -3690,7 +3767,7 @@ export async function listMerges(
  */
 export async function decodeMerges(runner: Runner, ns: string, rows: readonly Props[]): Promise<MergeRecord[]> {
   const entries = await loadEntries(runner, ns, rows);
-  return rows.map((r) => decodeMerge(r, entries.get(r.id as string)));
+  return rows.map((r) => withoutHand(decodeMerge(r, entries.get(r.id as string))));
 }
 
 type Moved = Array<[MergeRewrite, MergeRewrite]>;
@@ -3748,7 +3825,7 @@ const without = (entry: string, mergeId: string): string =>
 /**
  * Split a relation's evidence between the statement one rewrite carried onto it and the ones that stay.
  *
- * Each row lists the statements that wrote it (see ops.evidenceVia). The rewrite's statement moves with the merge, minus that merge's id, so a row another merge also carried keeps that merge on its new relation, and a row an earlier merge moved before this one keeps that merge. Every other statement, stated directly, by another merge, or by another rewrite of this one, stays, so a row both kinds wrote is on both relations.
+ * Each row lists the statements that wrote it (see ops.evidenceVia). The rewrite's statement moves with the merge, minus that merge's id, so a row another merge also carried keeps that merge on its new relation, and a row an earlier merge moved before this one keeps that merge. Every other statement, stated directly, by another merge, or by another rewrite of this one, stays, so a row both kinds wrote is on both relations. The record of a hand write moves with any statement this merge carried, since a retype since then changes the rewrite's statement.
  *
  * @param rows (Props[]): the relation's stored evidence rows.
  * @param statement (string): the rewrite's statement, from statementOf.
@@ -3760,7 +3837,8 @@ function splitEvidence(rows: Props[], statement: string, mergeId: string, earlie
   const out: Split = { carried: [], changed: [], emptied: [], sources: new Set() };
   for (const row of rows) {
     const statements = ops.evidenceVia(row);
-    const hit = statements.filter((s) => carries(s, statement, earlier));
+    const hand = ops.isHand(row);
+    const hit = statements.filter((s) => carries(s, statement, earlier) || (hand && s.split(" ").includes(mergeId)));
     const rest = statements.filter((s) => !hit.includes(s));
     if (hit.length) {
       out.carried.push([
@@ -3790,8 +3868,9 @@ function splitEvidence(rows: Props[], statement: string, mergeId: string, earlie
 async function leaveEvidence(runner: Runner, ns: string, relationId: string, split: Split): Promise<void> {
   await ops.dropWitnesses(runner, ns, [relationId]);
   const edge = await runner.getCurrentEdge(ns, relationId);
-  if (edge !== null && edge.props.source_count !== split.sources.size) {
-    await runner.updateCurrentEdge(ns, relationId, { source_count: split.sources.size });
+  const count = [...split.sources].filter((id) => id !== ops.HAND.source_id).length;
+  if (edge !== null && edge.props.source_count !== count) {
+    await runner.updateCurrentEdge(ns, relationId, { source_count: count });
   }
   await writeSplit(runner, ns, split);
 }
@@ -3829,8 +3908,9 @@ async function writeSplit(runner: Runner, ns: string, split: Split): Promise<voi
 async function leaveEntityEvidence(runner: Runner, ns: string, entityId: string, split: Split): Promise<void> {
   await ops.dropWitnesses(runner, ns, [entityId]);
   const props = await runner.getNode(ns, L_ENTITY, entityId);
-  if (props !== null && props.source_count !== split.sources.size) {
-    await runner.upsertNodes(ns, L_ENTITY, [[entityId, { ...props, source_count: split.sources.size }]], {
+  const count = [...split.sources].filter((id) => id !== ops.HAND.source_id).length;
+  if (props !== null && props.source_count !== count) {
+    await runner.upsertNodes(ns, L_ENTITY, [[entityId, { ...props, source_count: count }]], {
       extra_label: props.type as string,
     });
   }
@@ -3871,15 +3951,22 @@ function explained(
 /**
  * Put a relation that existed before the merge back to the version it had, when only the merge wrote after it.
  *
- * The versions the merge insert wrote carry its created_at. They are removed, and the version before them takes the place of the newest one, current or retired as it was, with any certification it had, only when nothing wrote after them, nothing certified their newest version, and the newest one is what the rewrites of every merge of that insert, reverted ones included, would have made of the version before, in some order. A version before them that was already retired stays retired as it was. Otherwise a direct statement or a later write shaped the relation, and it stays as it is.
+ * The versions the merge insert wrote carry its created_at. They are removed, and the version before them takes the place of the newest one, current or retired as it was, with any certification it had, only when nothing wrote after them, nothing certified their newest version, and the newest one is what the rewrites of every merge of that insert, reverted ones included, would have made of the version before, in some order. A version before them that was already retired stays retired as it was, unless someone wrote the relation by hand since. Otherwise a direct statement or a later write shaped the relation, and it stays as it is.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param rec (MergeRecord): the merge being reverted.
  * @param rw (MergeRewrite): one of its rewrites onto the existing relation.
+ * @param evidence (readonly Props[]): the relation's stored evidence rows.
  * @return (Promise<EdgeRow | null>): the newest edge row the undo removed, or null when it left the relation as it is.
  */
-async function undoRevision(runner: Runner, ns: string, rec: MergeRecord, rw: MergeRewrite): Promise<EdgeRow | null> {
+async function undoRevision(
+  runner: Runner,
+  ns: string,
+  rec: MergeRecord,
+  rw: MergeRewrite,
+  evidence: readonly Props[],
+): Promise<EdgeRow | null> {
   const edges = await ops.relationEdges(runner, ns, rw.id);
   const wrote = edges.map((e) => fromIso(e.props.created_at as string)!.getTime() === rec.created_at.getTime());
   const first = Math.max(0, wrote.indexOf(true));
@@ -3893,6 +3980,10 @@ async function undoRevision(runner: Runner, ns: string, rec: MergeRecord, rw: Me
     .filter((r) => r.kind === rw.kind && r.id === rw.id && r.existed && !r.dropped)
     .map((r) => parseOrThrow(RelationInput, r.rewritten, "relation"));
   if (newest.certifications.length > 0 || !explained(before, stated, newest)) return null;
+  const hand = evidence.filter((r) => ops.isHand(r) && ops.handStands(r) && ops.evidenceVia(r).includes(ops.DIRECT));
+  const since = epochMicros(rec.created_at);
+  if (before.invalidated_at && hand.some((r) => epochMicros(fromIso(r.direct_at ?? r.created_at)!) > since))
+    return null;
   const kept: EdgeWrite[] = edges.slice(0, first - 1).map((e) => [e.type, e.from_id, e.to_id, e.props]);
   const last = edges[first - 1]!;
   const ended = edges[edges.length - 1]!.props;
@@ -3906,8 +3997,8 @@ async function undoRevision(runner: Runner, ns: string, rec: MergeRecord, rw: Me
     Object.assign(ending, { certified_at: toIso(mark.at), certified_by: mark.by, certifications_json: dumps(history) });
   }
   kept.push([last.type, last.from_id, last.to_id, { ...last.props, ...ending }]);
-  await runner.deleteEdges(ns, rw.id);
   await runner.createEdges(ns, L_ENTITY, L_ENTITY, kept);
+  await runner.deleteEdges(ns, rw.id, edges.slice(first).map(ops.revisionOf));
   return edges[edges.length - 1]!;
 }
 
@@ -4024,13 +4115,13 @@ async function undoPreference(runner: Runner, ns: string, rec: MergeRecord, rw: 
         },
       };
   }
-  await runner.deleteEdges(ns, rw.id);
   await runner.createEdges(
     ns,
     L_PROFILE,
     L_ENTITY,
     kept.map((e): EdgeWrite => [e.type, e.from_id, e.to_id, e.props]),
   );
+  await runner.deleteEdges(ns, rw.id, edges.slice(kept.length).map(ops.revisionOf));
   return kept.at(-1)!.props.is_current ? [] : edges.slice(kept.length);
 }
 
@@ -4041,10 +4132,11 @@ async function undoPreference(runner: Runner, ns: string, rec: MergeRecord, rw: 
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
- * @param rows (Props[]): the stored evidence nodes of a relation.
+ * @param given (Props[]): the stored evidence nodes of a relation.
  * @return ([string, Date, string] | undefined): the replacing version, when it replaced, and when the last replacement was stored, or undefined when any record stands.
  */
-async function withdrawal(runner: Runner, ns: string, rows: Props[]): Promise<[string, Date, string] | undefined> {
+async function withdrawal(runner: Runner, ns: string, given: Props[]): Promise<[string, Date, string] | undefined> {
+  const rows = given.filter((r) => r.source_version !== ops.ENDED.source_version || ops.handStands(r));
   const stored = await ops.nodesById(
     runner,
     ns,
@@ -4319,7 +4411,7 @@ export async function unmerge(
   mergeId: string,
   caps?: ReadonlyMap<string, ops.RelationCap> | null,
 ): Promise<UnmergeResult> {
-  requireStr("merge id", mergeId);
+  requireStr("merge id", mergeId, "merge_id");
   await runner.lockNode(ns, L_MERGE, mergeId);
   const props = await runner.getNode(ns, L_MERGE, mergeId);
   if (props === null) {
@@ -4427,6 +4519,7 @@ export async function unmerge(
   const madeAt = held !== null ? at : rec.created_at;
   const restoring = rec.rewrites.filter((rw) => rw.kind === "relation").map((rw) => rw.original.id as string);
   await ops.dropWitnesses(runner, ns, [absorbedId, ...restoring]);
+  const brought = ops.aliasMarks(await runner.getNode(ns, L_ENTITY, rec.survivor_id)).merged?.[rec.id] ?? {};
   const [entity] = await ops.upsertEntities(
     runner,
     ns,
@@ -4436,6 +4529,8 @@ export async function unmerge(
     new Set(),
     new Map([[absorbedId, owned.carried.map(([, statements]) => statements)]]),
     new Map([[absorbedId, owned.carried.map(([, , values]) => values)]]),
+    false,
+    new Map([[absorbedId, brought]]),
   );
   await leaveEntityEvidence(runner, ns, rec.survivor_id, owned);
   const refs = originalIds(rec, "relation");
@@ -4550,7 +4645,7 @@ export async function unmerge(
     });
     if (keep) {
       if (rw.existed && !rec.source_ids.some((id) => split.sources.has(id)) && !backedElsewhere(rw, rec, siblings)) {
-        const edge = await undoRevision(runner, ns, rec, rw);
+        const edge = await undoRevision(runner, ns, rec, rw, rows);
         if (edge) undone.push(edge);
       }
       await leaveEvidence(runner, ns, rw.id, split);
@@ -4560,8 +4655,8 @@ export async function unmerge(
       gone.push(...(await ops.relationEdges(runner, ns, rw.id)).slice(-1));
       const earliest = new Date(Math.min(...versions.map((v) => v.created_at.getTime())));
       await ops.clearPendingTombstones(runner, ns, "relation", new Map([[rw.id, earliest]]));
-      await runner.deleteEdges(ns, rw.id);
       await ops.deleteEvidence(runner, ns, rw.id);
+      await runner.deleteEdges(ns, rw.id);
       deleted.set(rw.id, rel!.id);
     }
     const withdrawn = latest !== undefined && !latest.is_current && !existed;
@@ -4675,7 +4770,8 @@ export async function unmerge(
       const alternative = await end(o, rewritten.alternative_entities[i] ?? null);
       if (await exists(alternative)) alternatives.push(alternative);
     }
-    if (current !== null && !rw.existed && !deepEqual(current.alternative_entities, rewritten.alternative_entities)) {
+    const stored = ops.dedupList(rewritten.alternative_entities);
+    if (current !== null && !rw.existed && !deepEqual(current.alternative_entities, stored)) {
       alternatives.splice(0, alternatives.length, ...current.alternative_entities);
     }
     const restoredSteps: string[] = [];
@@ -4731,6 +4827,12 @@ export async function unmerge(
   const left = moved.filter(([rw]) => rw.kind !== "relation" && !rw.existed);
   const back = left.filter(([rw]) => !handed.has(JSON.stringify([rw.kind, rw.id])));
   await moveEvidence(runner, ns, new Map(back.map(([rw, to]) => [rw.id, to.id])));
+  const stated = [
+    ...rec.rewrites.filter((rw) => rw.kind === "preference").map((rw) => rw.id),
+    ...moved.map(([, to]) => to.id),
+    ...stances.map((part) => part.rw.original.id as string),
+  ];
+  await ops.renameStatedRefs(runner, ns, stated, new Map([[rec.survivor_id, absorbedId]]), rec.id, true);
   for (const [tid, found] of leftBehind) await ops.deleteMovedTrace(runner, ns, tid, found);
   const judged = await ops.retiredBy(runner, ns, gone, new Set(gone.map((edge) => edge.props.id as string)));
   const undid = await ops.retiredBy(runner, ns, undone, new Set(undone.map((edge) => edge.props.id as string)));
@@ -4753,8 +4855,12 @@ export async function unmerge(
     survivor = await ops.updateEntity(runner, ns, rec.survivor_id, fields, undefined, rec.added_external_ids);
     await runner.upsertNodes(ns, L_MERGE, respelled);
   }
+  const pair = [absorbedId, rec.survivor_id];
+  const trimmed = await ops.dropWithdrawnAliases(runner, ns, pair, at, [], new Set(), rec.id);
+  for (const shown of [entity!, survivor]) if (shown) shown.aliases = trimmed.get(shown.id)?.aliases ?? shown.aliases;
   const reverted: MergeRecord = { ...rec, reverted_at: at };
   await writeMerges(runner, ns, [reverted], new Map([[rec.id, entries]]));
+  await ops.forgetMergeMarks(runner, ns, rec.survivor_id, rec.id);
   if (plan.some((part) => part.stay.length || part.carried.length)) {
     await runner.upsertNodes(ns, L_MERGE, [[rec.id, { ...encodeMerge(ns, reverted), undo_json: null }]]);
   }
@@ -4765,5 +4871,12 @@ export async function unmerge(
   }
   if (held === null) entity!.outcome = "created";
   ops.stampOutcomes([entity, survivor, ...restoredRelations, ...preferences, ...decisions], at);
-  return { merge: reverted, entity: entity!, survivor, relations: restoredRelations, preferences, decisions };
+  return {
+    merge: withoutHand(reverted),
+    entity: entity!,
+    survivor,
+    relations: restoredRelations,
+    preferences,
+    decisions,
+  };
 }

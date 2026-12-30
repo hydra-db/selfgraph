@@ -62,6 +62,7 @@ _LINT_SEVERITY: dict[str, Literal["error", "warning", "info"]] = {
     "missing_required_property": "error",
     "property_type_mismatch": "error",
     "property_rule_violation": "error",
+    "undeclared_property": "error",
     "endpoint_type_violation": "error",
     "cardinality_violation": "error",
     "unresolved_placeholder": "warning",
@@ -387,7 +388,8 @@ async def _unreferenced(runner: GraphPrimitives, ns: str, eids: list[str]) -> li
     merged = {m[side] for m in await _live_merges_of(runner, ns, eids) for side in ("survivor_id", "absorbed_id")}
     preferences = [_ops._preference_of(edge) for edge in stances]
     used = referenced(relations, preferences, await _ops.get_traces(runner, ns, sorted(traces)), merged)
-    used.update(row["target_id"] for row in await _ops._nodes_where(runner, ns, L_EVIDENCE, "target_id", eids))
+    rows = await _ops._nodes_where(runner, ns, L_EVIDENCE, "target_id", eids)
+    used.update(row["target_id"] for row in rows if not _ops.is_hand(row))
     return [eid for eid in eids if eid not in used]
 
 
@@ -406,7 +408,8 @@ async def referenced_entities(runner: GraphPrimitives, ns: str, relations: list[
     decisions = [d async for rows in traces for d in await _ops.decode_traces(runner, ns, rows)]
     evidence = [row async for rows in _ops.scan_nodes(runner, ns, L_EVIDENCE) for row in rows]
     merged = {m[side] for m in await scan_live_merges(runner, ns) for side in ("survivor_id", "absorbed_id")}
-    return referenced(relations, preferences, decisions, merged) | {row["target_id"] for row in evidence}
+    sourced = {row["target_id"] for row in evidence if not _ops.is_hand(row)}
+    return referenced(relations, preferences, decisions, merged) | sourced
 
 
 def retired_versions(edges: list[dict], before: datetime) -> list[dict]:
@@ -637,10 +640,13 @@ async def merge_relations(
         return counts, True, None
     if not found:
         return counts, False, None
-    evidence = []
+    evidence, values = [], []
     for rel in found:
         rows = await _ops._paged(partial(runner.match_nodes, ns, L_EVIDENCE, equals={"target_id": rel.id}))
+        if not rows and rel is not None and not rel.source_count:
+            rows = [_ops.hand_row(rel.properties)]
         evidence.extend(decode_evidence(row) for row in rows)
+        values.extend(_ops.evidence_values(row) for row in rows)
     merged, conflicts = fold_properties(current, found)
     first = min((aware(r.event_time) for r in (current, *found) if r.event_time is not None), default=None)
     same_time = to_iso(first) == to_iso(current.event_time)
@@ -652,6 +658,7 @@ async def merge_relations(
         remove_properties=[],
         event_time=None if same_time else first,
         evidence=evidence,
+        values=values,
     )
     gone = [
         {
@@ -710,7 +717,7 @@ async def _move_evidence(runner: GraphPrimitives, ns: str, moved: Mapping[str, s
     fresh = []
     for row in rows:
         fresh.append(evidence_at(row, moved[row["target_id"]]))
-    await runner.upsert_nodes(ns, L_EVIDENCE, fresh)
+    await runner.upsert_nodes(ns, L_EVIDENCE, await _ops.join_said(runner, ns, fresh))
     await runner.delete_nodes(ns, L_EVIDENCE, [row["id"] for row in rows])
 
 
@@ -950,6 +957,7 @@ async def _retype(
     await runner.create_edges(ns, L_PROFILE, L_ENTITY, rows)
     dids = await _move_traces(runner, ns, tids, swap, rids)
     await _move_evidence(runner, ns, {**pids, **dids})
+    await _ops.rename_stated_refs(runner, ns, pids.values(), moved)
     merges = await _ops._nodes_where(runner, ns, L_MERGE, "survivor_id", eids)
     await runner.upsert_nodes(ns, L_MERGE, [(m["id"], {**m, "survivor_id": swap(m["survivor_id"])}) for m in merges])
     await _move_merge_rewrites(runner, ns, moved, {"relation": rids, "preference": pids, "decision": dids})
@@ -1172,10 +1180,10 @@ def lint(
     survivor is kept off it, since deleting it would delete the merge and lose its unmerge. unsupported_fact: a current
     relation with no evidence record. stale_decision_step: a decision with a step whose relation is no longer
     current. type_off_schema: with a schema, an entity other than a placeholder, or a relation, whose type it does not
-    declare. missing_required_property, property_type_mismatch, property_rule_violation, endpoint_type_violation, and
-    cardinality_violation: with a schema, a stored entity or current relation that the insert warning of that code
-    would name, counting current relations against max_count only. unresolved_placeholder: a placeholder entity that no
-    insert has filled in yet.
+    declare. missing_required_property, property_type_mismatch, property_rule_violation, undeclared_property,
+    endpoint_type_violation, and cardinality_violation: with a schema, a stored entity or current relation that the
+    insert warning of that code would name, counting current relations against max_count only. unresolved_placeholder:
+    a placeholder entity that no insert has filled in yet.
 
     @param entities (list[Entity]): every entity.
     @param relations (list[Relation]): every current relation.
@@ -1276,7 +1284,7 @@ async def inspect(runner: GraphPrimitives, ns: str, schema: Schema | None) -> tu
         "entity_types": _by_type(_entity_types(entities)),
         "relation_types": _by_type(r.type for r in relations),
     }
-    supported = {row["target_id"] for row in evidence}
+    supported = {row["target_id"] for row in evidence if not _ops.is_hand(row)}
     merged = {m[side] for m in await scan_live_merges(runner, ns) for side in ("survivor_id", "absorbed_id")}
     return counts, lint(entities, relations, preferences, decisions, supported, schema, merged)
 
@@ -1390,6 +1398,10 @@ async def migrate_attributes(
             f"cannot rename property {from_key!r} to {to_key!r}: entity {taken!r} already has {to_key!r}",
         )
     await _ops._precheck_nodes(runner, ns, L_ENTITY, [(eid, encoded) for eid, _, _, encoded, _ in planned])
+    if action == "rename" and from_key is not None and to_key is not None:
+        await _ops.rename_stated(runner, ns, [eid for eid, *_ in planned], from_key, to_key)
+    else:
+        await _ops.edit_hand(runner, ns, {e: {"properties": u, "remove_properties": x} for e, u, x, *_ in planned})
     for eid, updates, removes, encoded, etype in planned:
         await _ops.preserve_entity_writes(runner, ns, [(eid, {"properties": updates, "remove_properties": removes})])
         await runner.upsert_node(ns, L_ENTITY, eid, encoded, extra_label=etype)

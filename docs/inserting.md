@@ -148,16 +148,29 @@ print(result.source_diff)  # kept, added, and retired relation ids
 - A relation with evidence from the new version, or from another source whose
   version was not itself replaced, stays current. Evidence added by hand always
   counts. So a fact two sources stated is retired once both are replaced without
-  it. A [certified](trust.md#certification) relation stays current too, with a
+  it. A relation also written without a source (by `relations.create`, or an
+  insert with no `source_id`) is never retired this way, whichever of the two
+  came first. The graph keeps a record of the hand write next to the source's
+  evidence; it is not listed as evidence and does not count in `source_count`.
+  A relation that `relations.end` ended, and that a source then stated again, is
+  retired with that source, but a hand write with an end still ahead holds until
+  then. A [certified](trust.md#certification) relation stays current too, with a
   `certified_kept` warning.
 - A property value only the older versions stated stops being current on an
   entity, and on a relation that stays current. It goes back to the newest value
-  a current source or a hand write gives, or is dropped when there is none. The
-  entity keeps the old value in its history and the relation gets a new revision
-  that starts at the new version's effective time, so `as_of` before the change
-  still reads it. A certified relation keeps its values, with a `certified_kept`
-  warning. A value written by hand that the source already stated goes with the
-  source.
+  a current source or a hand write gives, whichever of them came first, or is
+  dropped when there is none. The entity keeps the old value in its history and
+  the relation gets a new revision that starts at the new version's effective
+  time, so `as_of` before the change still reads it. A certified relation keeps
+  its values, with a `certified_kept` warning. A value set by `entities.update`
+  or `relations.update` on a fact only sources wrote is not recorded as a hand
+  write, so it goes with a source that already stated the same value.
+- An entity loses an alias a version of the source added once no current source
+  states it, so a later fact about that name no longer lands on it. An alias the
+  entity had before, one written by hand, and the name and aliases of an entity
+  merged into it stay. Aliases keep no history, so an `as_of` read does not show
+  a dropped one. An alias stored by 0.4.0 or older stays, because nothing says
+  who added it.
 - The older versions are marked replaced, so retrieval stops quoting their
   passages, except when reading `as_of` a time before the replacement.
 - A version whose `event_time` is before a version already stored is a
@@ -198,8 +211,8 @@ print(result.source_diff)  # kept, added, and retired relation ids
   a `fact_retired_by_source` warning. A preference stops being current, and a decision is
   marked `reversed`.
   - One backed by another current source stays.
-  - One written without a source is never touched, even after a source states it too. Such
-    a decision also keeps its values when a source states others
+  - One also written without a source is never touched, whichever of the two came first. A
+    decision written without a source also keeps its values when a source states others
     ([decisions](resources.md#decisions)).
   - A hand edit, such as `preferences.update`, records no evidence, so it does not keep one
     a source stated.
@@ -240,13 +253,16 @@ Each source gets one status:
 | `unchanged` | The source's only current version has exactly this text (line endings and a leading BOM aside), is complete, and was extracted with the same extraction settings. Versions are content-addressed, so this takes a hash and two reads. | No extraction and no writes. |
 | `added` | The source has no current version. | One `insert.text` with `replace_source`. |
 | `updated` | The source has a current version with other text, or an incomplete one, or one with this text extracted with other settings, or `force` is set. | One `insert.text` with `replace_source`, which retires what the new text or extraction no longer says. |
+| `moved` | `remove_missing` is set, and the source has the text and extraction settings of exactly one source it would retire, and any `event_time` or `metadata` given for it is the one that source has. | The facts, passages, and evidence of that source move to the new id. Nothing is extracted. |
 | `removed` | The text is empty, or `remove_missing` is set and the mapping does not name a source an earlier sync with the same `folder` wrote. | Its relations and preferences are retired and its decisions are marked `reversed`. Nothing is extracted. |
 | `failed` | Syncing the source raised, for example when extraction failed. | It is left as it is. |
 
 - Every entry has `source_id`, `status`, and `source_version`. An `added` or
   `updated` entry also has the `InsertResult` as `result` and its
   `source_diff`. A `removed` entry has a `source_diff` whose `retired` lists the
-  retired relations only, and no `source_version`.
+  retired relations only, and no `source_version`. A `moved` entry has the old
+  source id as `moved_from`, which is `None` on every other entry, and the old
+  source has no entry of its own.
 - `warnings` collects the warnings of every source, each with its `source_id`.
 - Each source that is extracted logs `syncing SOURCE_ID (N/M)` at INFO on the
   `selfgraph` logger first, where `M` counts the sources given text.
@@ -254,8 +270,9 @@ Each source gets one status:
   retires an old version, as if the new text said nothing: relations and
   preferences only it stated get `invalidated_at` and, as `invalidated_by`, the
   source's last version id, and decisions only it stated are marked `reversed`.
-  Nothing is deleted, so `as_of` before the removal still reads them, and
-  retrieval stops quoting the source's passages. A relation that another
+  No fact is deleted, so `as_of` before the removal still reads them. Entities
+  lose the aliases only it added, and retrieval stops quoting the source's
+  passages. A relation that another
   source, hand-added evidence, or a certification keeps current stays current,
   as does a preference or decision another current source states. The removed
   source no longer counts in `source_count` or in readiness `counts["sources"]`.
@@ -263,6 +280,21 @@ Each source gets one status:
 - An empty text, or one of only whitespace, retires its source the same way,
   as a file emptied in place would. For a source with no current version it
   adds a `source_skipped` warning instead.
+- A moved or renamed file keeps its facts: with `remove_missing`, a new source
+  whose text and extraction settings match a source that is gone in the same call
+  takes over its facts with no LLM call. Relations and their `source_count` stay
+  as they are, and the evidence and passages are then under the new id. The old
+  source is retired but keeps its own passages and evidence, so an `as_of` or
+  `known_at` read from before the move still cites it, and erasing the text for
+  good takes a `sources.erase` of both ids.
+  - The match has to be one to one. When another source of the call has the same
+    text, or several gone sources had it, the new source is extracted as `added`
+    and the gone ones are retired. So is a file that was moved and edited, one
+    given an `event_time` or `metadata` its old id did not have, any source with
+    `force`, and one whose old id is cited by evidence recorded by
+    hand.
+  - A move that stops partway leaves the old source current, and the next sync
+    with `remove_missing` finishes it.
 - `dry_run=True` returns the status each source would get, with no extraction
   and no write. Its entries have no `result` or `source_diff`.
 - The relations a source retired give one `fact_retired_by_source` warning with
@@ -721,7 +753,10 @@ looks like a secret, so it never reaches the LLM provider or the graph's
 history:
 
 - A `<private>...</private>` block becomes `[private]`. One left open runs to
-  the end of the text.
+  the end of the text, also in fenced code. An opening tag that is all there is
+  in an inline code span, as in "wrap it in a `<private>` block", only names the
+  tag and hides nothing, unless a closing tag follows it before the next opening
+  tag. The `redacted` warning says how much of the text the blocks hide.
 - A provider key (`sk-`, `sk-proj-`, `sk-ant-`, `sk_live_`, `rk_live_`,
   `sk_test_`, `rk_test_`, `whsec_`, `ghp_`, `gho_`, `ghs_`, `ghu_`, `ghr_`,
   `github_pat_`, `glpat-`, `glrt-`, `gldt-`, `glptt-`, `xoxa-`, `xoxb-`,

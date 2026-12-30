@@ -20,7 +20,7 @@ import { EmbeddingCache } from "./internal/embeddingCache.js";
 import { log } from "./internal/log.js";
 import { cpLen, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
 import { countMethods, telemetryOwners, usageReporter } from "./internal/telemetry.js";
-import { epochMicros, now } from "./internal/time.js";
+import { epochMicros, jsonIso, now } from "./internal/time.js";
 import {
   neighborsAttributes,
   pathAttributes,
@@ -494,7 +494,8 @@ export class SelfGraph {
    */
   static fromEnv(overrides: Given<GraphSettings> = {}): SelfGraph {
     const settings = settingsFromEnv(overrides);
-    for (const [name, meant] of misspeltEnv(settings.llm_api_key_env)) log(misspeltEnvText(name, meant));
+    for (const [name, meant] of misspeltEnv(settings.llm_api_key_env, process.env, settings.auth_env ?? null))
+      log(misspeltEnvText(name, meant));
     return buildGraph(settings);
   }
 
@@ -590,6 +591,7 @@ export class SelfGraph {
     } finally {
       this.graph.seedIndex.clear();
       this.graph.answerIndex.clear();
+      this.graph.relationTypes.clear();
       this.graph.schedule.clear();
       if (writes) await this.graph.write(async () => undefined);
     }
@@ -646,6 +648,9 @@ export class SelfGraph {
     const cursor = decodeDiffCursor(options.cursor, isRelativeTime(since) ? null : start, given, eid);
     const from = cursor?.since ?? start;
     const end = cursor?.until ?? given ?? at;
+    if (epochMicros(end) < epochMicros(from) && until == null && cursor === null) {
+      throw new ValidationError(`since ${jsonIso(from)} is in the future; pass a time before now`, { field: "since" });
+    }
     if (epochMicros(end) < epochMicros(from)) throw new ValidationError("until must be at or after since");
     const result = await this.graph.read((runner, ns) => graphDiff(runner, ns, from, end));
     if (eid !== null) aboutEntity(result, eid);
@@ -740,7 +745,7 @@ export class SelfGraph {
    *
    * @param query (string): the query.
    * @param options (SearchOptions): types (keep only these entity types; a schema alias matches its type, and a type its subtypes), kinds ("entity", "passage", or both by default), k (the most hits, 20 by default), seeds and rerank (the graph's tiers when null), and as_of, known_at, valid_from, valid_to, and valid_mode, read as retrieve reads them; signal, an AbortSignal that rejects the call with its reason when it fires.
-   * @return (SearchResult): the hits as {kind, id, score, matched, entity, passage}, best first, ties by id, and the tiers that ran.
+   * @return (SearchResult): the hits as {kind, id, score, matched, entity, passage}, with via on a passage raised by a linked name, best first, ties by id, and the tiers that ran.
    */
   async search(query: string, options: SearchOptions & Abortable = {}): Promise<SearchResult> {
     return traced(
@@ -907,6 +912,7 @@ export class SelfGraph {
     return this.graph.read(async (store, ns) => {
       const evidence = new Map<string, Evidence[]>();
       for (const row of await ops.scan(ops.nodeListing(store, ns, L_EVIDENCE, {}))) {
+        if (ops.isHand(row)) continue;
         const records = evidence.get(row.target_id as string) ?? [];
         records.push(decodeEvidence(row));
         evidence.set(row.target_id as string, records);

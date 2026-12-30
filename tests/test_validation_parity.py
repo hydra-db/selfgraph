@@ -142,7 +142,7 @@ def test_399_unknown_store_option_is_coded():
     assert (exc.value.code, exc.value.field, exc.value.hint) == ("unknown_key", "max_db_sise", HINTS["unknown_key"])
     assert str(exc.value) == (
         f"unknown option 'max_db_sise' for {EmbeddedStore.__name__}; did you mean 'max_db_size'? "
-        "(valid options: buffer_pool_size, max_db_size, compression, read_only)"
+        "(valid options: buffer_pool_size, max_db_size, compression, read_only, busy_timeout)"
     )
 
 
@@ -213,6 +213,33 @@ def test_unknown_option_is_coded_on_every_public_method():
             if got != ("unknown_key", "bogus_option", HINTS["unknown_key"]):
                 wrong[f"{owner or 'graph'}.{name}"] = got
     assert wrong == {}
+
+
+def test_public_methods_can_be_tools_without_an_options_argument():
+    from mcp.server.mcpserver import MCPServer
+
+    def shown(graph):
+        return [
+            f"{owner or 'graph'}.{name}"
+            for owner, name, _, _ in _public_calls()
+            if "options"
+            in inspect.signature(getattr(graph if owner is None else getattr(graph, owner), name)).parameters
+        ]
+
+    async def scenario():
+        async with SelfGraph(make_store()) as graph:
+            assert shown(graph) == []
+            server = MCPServer("t")
+            server.add_tool(graph.retrieve)
+            server.add_tool(graph.entities.find)
+            await server.call_tool("retrieve", {"query": "Ann"})
+            await server.call_tool("find", {"name": "Ann"})
+            with pytest.raises(ValidationError, match="did you mean 'depth'"):
+                await graph.retrieve("Ann", dpth=2)
+
+    run(scenario())
+    with SyncSelfGraph(make_store()) as sync:
+        assert shown(sync) == []
 
 
 @pytest.mark.parametrize(

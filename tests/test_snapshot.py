@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from helpers import AUTO_COMMIT, WORKS_AT_SPEC, cli, fresh_graph, instant, run, utc, works_at
+from helpers import AUTO_COMMIT, KUZU, SQLITE, WORKS_AT_SPEC, cli, fresh_graph, instant, run, utc, works_at
 from pydantic import TypeAdapter
 
 from selfgraph import (
@@ -18,16 +18,22 @@ from selfgraph import (
     SnapshotRow,
     SQLiteStore,
     ValidationError,
+    _ops,
     relation_id,
 )
 from selfgraph._serde import (
     L_CHUNK,
+    L_EMBEDDING,
     L_ENTITY,
     L_EVIDENCE,
     L_MERGE,
+    L_MERGE_ENTRY,
+    L_PROFILE,
+    L_SCHEDULE,
     L_SCHEMA,
     L_SOURCE,
     L_SOURCE_VERSION,
+    L_STEP,
     L_TOMBSTONE,
     L_TRACE,
     LABELS,
@@ -114,8 +120,9 @@ def test_import_snapshot_needs_an_empty_namespace_and_valid_rows():
     )
     bad = [
         ({"rows": rows}, "snapshot must be a list of rows, got object"),
-        ([], "snapshot row 0 must be a header with kind 'snapshot' and version 1"),
-        ([{**rows[0], "version": 2}], "snapshot row 0 must be a header"),
+        ([], "snapshot is empty; it starts with a header row with kind 'snapshot' and version 1"),
+        ([END], "snapshot row 0 is not a header; a snapshot starts with a row with kind 'snapshot' and version 1"),
+        ([{**rows[0], "version": 2}], "snapshot version 2 is not supported; this release reads version 1"),
         (
             [rows[0], {**rows[1], "label": "Nope"}, {**END, "nodes": 1}],
             "snapshot row 1 is not a valid node or edge row",
@@ -163,7 +170,8 @@ def test_cli_exports_snapshot_jsonl_that_import_snapshot_restores(capsys, tmp_pa
     counts = {"nodes": len(rows) - 6, "edges": 4}
     assert cli(g, ["export", "snapshot", path], capsys) == {"file": path, **counts}
     back = _graph()
-    assert cli(back, ["import", "snapshot", path], capsys) == {"file": path, **counts, "nodes": len(rows) - 7}
+    imported = cli(back, ["import", "snapshot", path], capsys)
+    assert imported == {"file": path, "namespace": back.namespace, **counts, "nodes": len(rows) - 7}
     assert _rows(back)[1:] == rows[1:]
 
 
@@ -219,6 +227,28 @@ def test_cli_import_snapshot_replace_restores_into_a_namespace_that_holds_data(c
     assert run(g.entities.get("person:extra")) is None
 
 
+def test_cli_import_snapshot_names_the_file_line_and_another_source_namespace(capsys, tmp_path):
+    g = _graph()
+    header = {"kind": "snapshot", "version": 1, "namespace": "elsewhere"}
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text("\n" + "\n".join(json.dumps(row) for row in [header, {"kind": "x"}, END]), encoding="utf-8")
+    with pytest.raises(ValidationError) as exc:
+        cli(g, ["import", "snapshot", str(bad)], capsys)
+    assert str(exc.value) == f"snapshot row 1 is not a valid node or edge row (line 3 of {str(bad)!r})"
+    good = tmp_path / "good.jsonl"
+    good.write_text(f"{json.dumps(header)}\n{json.dumps(END)}\n", encoding="utf-8")
+    assert cli(g, ["import", "snapshot", str(good)], capsys) == {
+        "file": str(good),
+        "namespace": g.namespace,
+        "nodes": 0,
+        "edges": 0,
+    }
+    run(dispatch(g, build_parser().parse_args(["import", "snapshot", str(good)])))
+    assert (
+        f"the snapshot was exported from namespace 'elsewhere' and is now in {g.namespace!r}" in capsys.readouterr().err
+    )
+
+
 def test_cli_exports_snapshot_and_facts_to_stdout_for_a_dash(capsys, monkeypatch, tmp_path):
     g, _ = _filled()
     monkeypatch.chdir(tmp_path)
@@ -257,29 +287,92 @@ def test_import_snapshot_refuses_a_row_a_read_would_reject_before_writing():
     g, _ = _filled()
     run(g.preferences.create("person:ann", "employer", "company:acme"))
     run(g.decisions.create("Join Acme", steps=[ANN_ACME], actor_entity="person:ann"))
+    run(g.entities.create("Anna", "Person"))
+    run(g.relations.create("person:anna", "KNOWS", "company:acme", event_time=utc(2099, 1)))
+    run(g.entities.merge("person:ann", "person:anna"))
+    run(_ops.store_embeddings(g.store, g.namespace, {"person:ann": ("k", [0.5, 2.0])}))
     rows = _rows(g)
     back = _graph()
-    picks = [
-        next(i for i, r in enumerate(rows) if r.get("label") == L_ENTITY),
-        next(i for i, r in enumerate(rows) if r.get("label") == L_TRACE),
-        next(i for i, r in enumerate(rows) if r.get("type") == "WORKS_AT"),
-        next(i for i, r in enumerate(rows) if r.get("type") == "PREFERS"),
+    cases = [
+        (L_CHUNK, "text", 123, "a string"),
+        (L_CHUNK, "text", None, "a string"),
+        (L_CHUNK, "index", "first", "a whole number"),
+        (L_CHUNK, "end_offset", "9", "a whole number"),
+        (L_ENTITY, "created_at", "yesterday", "an ISO 8601 date or time"),
+        (L_ENTITY, "aliases", ["Ann", 5], "a list of strings"),
+        (L_ENTITY, "external_ids_json", '{"crm": 5}', "a JSON object of strings"),
+        (L_ENTITY, "history_json", [], "the text of a JSON array"),
+        (L_EVIDENCE, "values_json", "[]", "a JSON object"),
+        (L_EVIDENCE, "confidence", "high", "a number"),
+        (L_SOURCE, "source_id", 5, "a string"),
+        (L_SOURCE_VERSION, "replaced_at", "soon", "an ISO 8601 date or time"),
+        (L_SOURCE_VERSION, "applied_json", "{", "the text of a JSON object"),
+        (L_SOURCE_VERSION, "replacements_json", "{}", "a JSON array of objects"),
+        (L_MERGE, "note", 5, "a string"),
+        (L_MERGE, "matched_json", "[5]", "a JSON array of strings"),
+        (L_MERGE, "confidence", "high", "a number"),
+        (L_MERGE_ENTRY, "kind", "other", "'source' or 'rewrite'"),
+        (L_MERGE_ENTRY, "value_json", '{"kind": "relation"}', "a JSON object with a kind and an id"),
+        (L_SCHEDULE, "ids", None, "a JSON object of strings"),
+        (L_SOURCE_VERSION, "replacements_json", "[5]", "a JSON array of objects"),
+        (L_SOURCE_VERSION, "applied_json", '{"a": NaN}', "the text of a JSON object"),
+        (L_MERGE, "undo_json", '{"a": NaN}', "the text of a JSON object"),
+        (L_ENTITY, "history_json", "[NaN]", "the text of a JSON array"),
+        (L_STEP, "order", None, "a whole number"),
+        (L_PROFILE, "subject_entity", 5, "a string"),
+        (L_EMBEDDING, "vector", ["a"], "a list of numbers"),
+        (L_SCHEDULE, "m209901", "x", "a whole number up to 1000000"),
+        (L_SCHEDULE, "m209901", 2**53, "a whole number up to 1000000"),
+        (L_MERGE, "rewrite_entries", 1_000_001, "a whole number up to 1000000"),
+        (L_MERGE, "source_entries", 2**53, "a whole number up to 1000000"),
+        (L_ENTITY, "relevance", float("nan"), "a finite number"),
+        ("WORKS_AT", "relevance", float("inf"), "a finite number"),
+        (L_TRACE, "title", 5, "a string"),
+        ("WORKS_AT", "certified_by", 5, "a string"),
+        ("PREFERS", "strength", "strong", "a finite number"),
+        (L_TRACE, "status", "paused", None),
     ]
-    for i in picks:
+    for kind, name, value, holds in cases:
+        i = next(i for i, r in enumerate(rows) if kind in (r.get("label"), r.get("type")))
         row = rows[i]
-        what = f"{row['label']} node" if row["kind"] == "node" else f"{row['type']} edge"
-        bad = [*rows[:i], {**row, "props": {**row["props"], "created_at": "yesterday"}}, *rows[i + 1 :]]
+        what = f"{kind} {row['kind']} {row['props']['id']!r}"
+        bad = [*rows[:i], {**row, "props": {**row["props"], name: value}}, *rows[i + 1 :]]
         with pytest.raises(ValidationError) as err:
             run(back.import_snapshot(bad))
+        problem = f"{what} whose {name} is not {holds}" if holds else f"a malformed {what} that reads would reject"
         assert (str(err.value), err.value.code, err.value.field) == (
-            f"snapshot row {i} holds a malformed {what} {row['props']['id']!r} that reads would reject; "
-            "nothing was written",
+            f"snapshot row {i} holds {problem}; nothing was written",
             "invalid_argument",
             "snapshot",
         )
     assert _rows(back)[1:] == [END]
     assert run(back.import_snapshot(rows)).edges == rows[-1]["edges"]
-    assert _rows(back)[1:] == rows[1:]
+    assert json.dumps(_rows(back)[1:], sort_keys=True) == json.dumps(rows[1:], sort_keys=True)
+
+
+@pytest.mark.skipif(not (SQLITE or KUZU), reason="a server store does not take an object or a mixed list as a property")
+def test_import_snapshot_takes_values_that_reads_convert():
+    g, _ = _filled()
+    run(g.entities.create("Anna", "Person"))
+    run(g.entities.merge("person:ann", "person:anna"))
+    run(_ops.store_embeddings(g.store, g.namespace, {"person:ann": ("k", [float("nan"), float("inf")])}))
+    rows = _rows(g)
+    back = _graph()
+    run(back.import_snapshot(rows))
+    assert json.dumps(_rows(back)[1:], sort_keys=True) == json.dumps(rows[1:], sort_keys=True)
+    for row in rows[1:-1]:
+        props = row["props"]
+        props.update({key: str(props[key]) for key in ("index", "seq", "revision") if key in props})
+        if row.get("label") == L_MERGE:
+            props["confidence"] = str(props["confidence"])
+        if row.get("label") == L_EMBEDDING:
+            props["vector"] = [None, "1", 2]
+        if row.get("label") == L_EVIDENCE:
+            props["end_offset"] = 2**53
+        props.update({key: json.loads(props[key]) for key in ("properties_json", "matched_json") if key in props})
+    converted = _graph()
+    run(converted.import_snapshot(rows))
+    assert _view(converted, instant()) == _view(back, instant())
 
 
 def test_import_snapshot_refuses_a_schema_a_read_would_reject_before_writing():
@@ -606,6 +699,39 @@ def test_migrate_copies_into_the_store_the_settings_name_and_only_the_given_name
     )
 
 
+def test_migrate_copies_a_schema_only_namespace_reports_entities_and_refuses_a_kuzu_target(capsys, tmp_path):
+    source = str(tmp_path / "src.sqlite")
+    _fill(source, "team")
+    typed = SelfGraph(store=SQLiteStore(source), namespace="typed", schema={"entities": [{"name": "Person"}]})
+    run(typed.entities.create("Bo", "Person"))
+    rows = [r for r in run(typed.export_snapshot()) if r.kind == "snapshot" or getattr(r, "label", "") == "GraphSchema"]
+    run(typed.drop_namespace(confirm="typed"))
+    run(typed.import_snapshot([*rows, {"kind": "end", "nodes": 1, "edges": 0}]))
+    run(typed.close())
+    held = str(tmp_path / "held.sqlite")
+    other = SelfGraph(store=SQLiteStore(held), namespace="typed", schema={"entities": [{"name": "Place"}]})
+    run(other.entities.create("Rome", "Place"))
+    stored = [r for r in run(other.export_snapshot()) if getattr(r, "label", "GraphSchema") == "GraphSchema"]
+    run(other.drop_namespace(confirm="typed"))
+    run(other.import_snapshot([stored[0], stored[1], {"kind": "end", "nodes": 1, "edges": 0}]))
+    run(other.close())
+    for flags in (["--store", "sqlite", "--uri", held], []):
+        target = [] if flags else ["--to", held]
+        assert main([*flags, "migrate", "--from", source, *target]) == 2
+        assert f"cannot migrate into {held!r}: it already holds data" in capsys.readouterr().err
+    for target in ("copy.kuzu", "copy.ladybug"):
+        assert main(["migrate", "--from", source, "--to", str(tmp_path / target)]) == 2
+        assert "migrate writes a SQLite file, or a LadybugDB file with --to-store ladybug" in capsys.readouterr().err
+        assert not os.path.exists(tmp_path / target)
+    assert main(["migrate", "--from", source, "--to", str(tmp_path / "copy.sqlite")]) == 0
+    copied = json.loads(capsys.readouterr().out)["namespaces"]
+    assert [(n["namespace"], n["entities"], n["relations"]) for n in copied] == [("team", 1, 0), ("typed", 0, 0)]
+    back = SelfGraph(store=SQLiteStore(str(tmp_path / "copy.sqlite")), namespace="typed")
+    run(back.initialize())
+    assert back.schema is not None and [t.name for t in back.schema.entities] == ["Person"]
+    run(back.close())
+
+
 def test_migrate_refuses_to_copy_the_store_file_into_itself(capsys, monkeypatch, tmp_path):
     source, node, marker = _sqlite_node(monkeypatch, tmp_path)
     _fill(source, "default")
@@ -650,13 +776,26 @@ def test_migrate_copies_every_namespace_of_one_store_into_another(tmp_path):
         run(g.insert.facts({"entities": ENTITIES}))
         run(g.close())
     copied = run(migrate(SQLiteStore(source), SQLiteStore(target)))
-    assert copied == [{"namespace": "one", "nodes": 2, "edges": 0}, {"namespace": "two", "nodes": 2, "edges": 0}]
+    counts = {"nodes": 2, "edges": 0, "entities": 2, "relations": 0}
+    assert copied == [{"namespace": "one", **counts}, {"namespace": "two", **counts}]
     with pytest.raises(ValidationError) as err:
         run(migrate(SQLiteStore(source), SQLiteStore(target)))
     assert str(err.value) == (
         "cannot migrate into 'SQLiteStore': it already holds data in 'one', 'two'; drop each there first, or copy "
         "into another store"
     )
+
+
+def test_migrate_copies_a_namespace_whose_name_a_new_one_could_not_have(capsys, monkeypatch, tmp_path):
+    source, target = str(tmp_path / "graph.sqlite"), str(tmp_path / "copy.sqlite")
+    hidden = "te\u200bam"
+    monkeypatch.setattr("selfgraph.client.namespace_problem", lambda value: None)
+    g = SelfGraph(store=SQLiteStore(source), namespace=hidden)
+    run(g.entities.create("Ann", "Person"))
+    run(g.close())
+    monkeypatch.undo()
+    assert main(["migrate", "--from", source, "--to", target]) == 0
+    assert [(n["namespace"], n["entities"]) for n in json.loads(capsys.readouterr().out)["namespaces"]] == [(hidden, 1)]
 
 
 def test_migrate_copies_a_kuzu_graph_with_its_history_into_a_new_sqlite_file(capsys, monkeypatch, tmp_path):

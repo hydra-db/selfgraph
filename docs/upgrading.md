@@ -4,6 +4,28 @@ What to change when you move from 0.3.0 to the next release. The
 [changelog](../CHANGELOG.md) lists every change; this page covers the ones that
 need action.
 
+## Upgrade steps
+
+In each project where your agent uses SelfGraph, run:
+
+```bash
+uv tool install "selfgraph[mcp,kuzu]" --force   # or: pipx install --force "selfgraph[mcp,kuzu]"
+cd path/to/your/project
+selfgraph migrate                               # copy the 0.3 graph into this project's node
+selfgraph install claude                        # name the agents you set up before
+```
+
+Then restart the agent.
+
+- In a virtual environment, use `pip install -U "selfgraph[mcp,kuzu]"` for the
+  first line. Only reading the old file needs the `kuzu` extra.
+- Run `selfgraph install` again because the agent's MCP entry from 0.3 does not
+  start this release's node.
+- `selfgraph migrate` copies every namespace of `~/.selfgraph/default.kuzu` into
+  the project where you run it, so each project gets its own copy. To start a
+  project empty instead, run `selfgraph --store hydradb init` there once.
+- Keep `~/.selfgraph/default.kuzu` until every project is migrated.
+
 ## The default store and migrate
 
 0.3.0 kept every project's graph in one Kuzu file, `~/.selfgraph/default.kuzu`.
@@ -166,6 +188,17 @@ real path. Symlinks to a folder are not affected.
   `--allow-remote-code` or `SELFGRAPH_ALLOW_REMOTE_CODE=1`.
 - The `run_cypher` tool rejects `SHOW` statements. `run_cypher` in the Python and
   TypeScript API still runs them.
+- The `run_cypher` tool returns 50 rows by default and sets `truncated` when the
+  query returned more. Before, it returned every row, up to 10,000. Pass `limit`
+  (at most 10,000) for more:
+
+  ```
+  before: {"query": "MATCH (n) RETURN n.id AS id"}
+  after:  {"query": "MATCH (n) RETURN n.id AS id", "limit": 1000}
+  ```
+
+  `run_cypher` in the Python and TypeScript API and `selfgraph query` still return
+  every row.
 
 ## CLI
 
@@ -178,6 +211,10 @@ real path. Symlinks to a folder are not affected.
   warning for each one it drops. Before: `selfgraph install claude --tools write --read-only`, then
   `selfgraph install claude` kept `--tools write --read-only`. After: pass the flags on every run, or
   install with `--global`.
+- `selfgraph install claude` in a project refuses to replace a skill file that a symlink leads to, with
+  `--force` too. Before: it wrote through the link and overwrote the file at its end. After: it fails with
+  `invalid_argument` and changes nothing, so delete the link and run install again. Linked skill folders that
+  install wrote, and `--global`, work as before.
 - `selfgraph llm enable` installs the LLM extra with an isolated installer: an empty working folder, no uv
   configuration files, and uv only from absolute `PATH` entries. Before: an index or credential set in your own
   `uv.toml` applied to that install. After: it does not, so set `UV_INDEX_URL` or install the extra yourself when
@@ -225,6 +262,8 @@ point it at one this release has written to
 - `store_contract` (`storeContract`) has a new case, `a_closed_store_refuses_calls`. Before: a
   custom store could answer after `close()`. After: a read or write on it must raise
   `StoreError` with code `store_closed`. A store without a `close()` passes the case.
+- Retiring, replacing or syncing away a source takes the aliases only it added off their entities.
+  Before: they stayed. After: write an alias you want to keep by hand, with `entities.update`.
 - `llm_tasks` cannot disable all four extraction passes. Before: `insert.text` stored nothing and
   the next sync retired the source's facts. After: the graph fails to open with `invalid_setting`,
   so set `extraction="regex"` or enable a pass.
@@ -236,12 +275,31 @@ point it at one this release has written to
 - `retrieve` shows at most 200 characters of a property value in a context line. Before: one long
   value could fill the budget and leave no facts. After: the line ends in `...`, and `subgraph`
   keeps the whole value.
+- `retrieve` quotes up to 40 passages: the best three for the query, then the next best mixed with
+  passages that share a rare name with one of the best. Before: the best 6. After: `context` is longer
+  within the same `budget_tokens`, and the passages differ. Pass `max_passages=6` to get as few as before.
+- `retrieve` cuts long passages after the first 30% of `budget_tokens` to an extract. Before: a
+  passage record held the whole chunk. After: `text`, `start_offset` and `end_offset` cover only the
+  extract, and `id` still names the chunk. Call `search` where you need whole passages.
+- `search` with `kinds=["passage"]` raises passages that share a rare name with one of the best
+  three. Before: every hit held a query word, and `words + substring + phrase` was the score. After:
+  a hit can have an empty `matched` and a `via` that names the link, more hits pass a threshold on
+  `score`, and `parts` has a `link` to add. No score is lower than before. To drop the added hits,
+  skip those with an empty `matched`, or compare `words + phrase` from `explain=True`.
+- A `reranker=` gets up to 40 passages for each `retrieve`. Before: 6. After: set `max_passages` lower
+  if the model is slow or billed per passage.
 - Without the `tokenizer` extra, `retrieve` counts tokens more strictly, so the same
   `budget_tokens` holds fewer records. Raise the budget, or install the extra for exact counts.
 - A decision's outcome cannot also be an alternative. Before: `decisions.create` stored both.
   After: it raises `ValidationError`, so list only the entities not chosen.
 - `selfgraph diff` prints times with `Z` instead of `+00:00`, and `diff --timeline` ends a relation
   line with its endpoints and type. Adjust a script that parses these lines.
+- With `SELFGRAPH_READ_ONLY` on, `selfgraph query` runs only a single read. Before: some
+  stores ran a write. After: it fails with `read_only_query`, so unset the variable for a
+  `query` that writes.
+- `--output text` prints text for `neighbors`, `path`, `retrieve`, `namespaces`, and the
+  evidence commands, and `--output json` prints JSON for `diff`. Before: each printed the
+  other format. After: a script that parses these with `--output text` needs `--output json`.
 - Python sends `openai` with a `base_url` a `json_schema` response format. Before: a forced tool
   call. After: a gateway that supports only tool calls fails, as it did in TypeScript, so use one
   that takes `json_schema`.
@@ -291,6 +349,9 @@ point it at one this release has written to
 - TypeScript `insert.upsert_text` and `insert.upsert_facts` are now `upsertText` and
   `upsertFacts`, also on `graph.content`. Before: `graph.content.upsert_text(text)`. After:
   `graph.content.upsertText(text)`.
+- TypeScript: a function passed to `setLogger` also receives `"debug"` messages.
+  Before: only `"info"` and `"warning"`. After: return early
+  when the level is `"debug"` unless you want them.
 - TypeScript store constructors refuse unknown options. Before:
   `new SQLiteStore(path, { readonly: true })` opened a writable store. After: it throws
   `unknown_key`, so write `read_only: true`.
@@ -337,6 +398,16 @@ point it at one this release has written to
   `stored_kept`, so call `decisions.update` when the note is right.
 - A blank `by` in `relations.certify` says `by must be a non-empty string`, with `field` `by`.
   Before: `certified_by must be a non-empty string`, with no `field`.
+- A bad `level`, `max_tier`, `schema_mode`, `contradiction`, or `resolver` from a `SELFGRAPH_*`
+  variable, `from_env`, or `connect` fails with `invalid_setting`. Before: `invalid_argument`,
+  which the `SelfGraph` constructor still raises. After: catch both codes, or the class
+  `ValidationError`.
+- The MCP `maintenance_decay` tool returns the 50 lowest scores of `entities` and of
+  `relations`, with `counts` and `truncated`. Before: every score. After: pass
+  `full_result: true` for all of them. The library and the CLI still return every score.
+- The MCP tools refuse an empty `globs` on `sync_folder` and an empty `tables` on
+  `draft_schema_from_tables`. Before: the default patterns, and an empty schema. After:
+  leave `globs` out to use the default patterns.
 - An empty `SELFGRAPH_START_LOCAL` counts as unset. Before: it turned the local HydraDB node off.
   After: the default applies, which is on, so set it to `0`.
 - `selfgraph code index` and `code impact` cut their JSON output. Before: every record in full. After: the
@@ -363,6 +434,20 @@ point it at one this release has written to
 - The TypeScript `Schema` type is read-only at every level. Before: `schema.version = "2"` and
   `schema.entities.push(...)` compiled. After: build a new object, such as
   `{ ...schema, version: "2" }`.
+- `code index` names a method of an object literal by what holds it. Before: `method:m.js:act` and
+  `method:m.js:act#2`. After: `method:m.js:a.act` and `method:m.js:b.act`. The second of two files
+  whose paths differ only in case, and Rust use lists, get new ids too. Run `code index` again to
+  retire the old ids.
+- `sync` skips a link to a file it also syncs. Before: the file was stored twice. After: the copy
+  under the link's path is retired on the next `sync` that removes missing files.
+- A new namespace must be in Unicode NFC form, hold no invisible character, and stay
+  within 1024 bytes. A new `source_id` has the same size limit. Before: any text was taken.
+  After: `invalid_argument`. Namespaces and sources already stored can still be read,
+  retired, erased, and migrated.
+- `namespace` on `SelfGraph` and `SyncSelfGraph` is read-only. Before: setting it skipped
+  every check. After: `AttributeError`, so open another graph for another namespace.
+- `selfgraph migrate --to x.kuzu` fails. Before: it wrote a SQLite file under that name.
+  After: pass a `.sqlite` file, or a `.ladybug` file with `--to-store ladybug`.
 
 ## Changed ids
 

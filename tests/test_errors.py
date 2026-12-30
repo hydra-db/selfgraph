@@ -2,6 +2,7 @@ import ast
 import asyncio
 import errno
 import gc
+import json
 import logging
 import os
 import pathlib
@@ -9,6 +10,7 @@ import re
 import socket
 import sys
 import threading
+import time
 import types
 from concurrent.futures import Future
 from datetime import datetime, timezone
@@ -212,6 +214,75 @@ def test_a_falkordb_write_stops_once_its_lease_is_not_renewed(monkeypatch):
         )
         run(store.run_cypher("CREATE (:After)"))
         assert sent == ["CREATE (:First)", "CREATE (:After)"]
+
+
+def test_a_falkordb_write_drains_its_last_renewal_before_it_frees_the_lease(monkeypatch):
+    monkeypatch.setattr("selfgraph.stores.falkordb._WRITE_LEASE_MS", 600)
+    seen, paused = [], threading.Event()
+
+    async def execute_command(command, *args):
+        if command == "SET":
+            seen.append("take")
+            return "OK"
+        if "del" in args[0]:
+            seen.append("free")
+            return 1
+        seen.append("renew_start")
+
+        def answer_the_reply_already_owed():
+            paused.wait(5)
+            seen.append("renew_end")
+
+        await asyncio.to_thread(answer_the_reply_already_owed)
+        return 1
+
+    def answer_the_paused_renewal():
+        deadline = time.monotonic() + 0.5
+        while "free" not in seen and time.monotonic() < deadline:
+            time.sleep(0.005)
+        paused.set()
+
+    store = _busy_falkordb(monkeypatch)
+    store._db.connection = types.SimpleNamespace(execute_command=execute_command)
+    threading.Thread(target=answer_the_paused_renewal, daemon=True).start()
+
+    async def write():
+        async with store._hold_writers():
+            while "renew_start" not in seen:
+                await asyncio.sleep(0.005)
+
+    try:
+        run(write())
+    finally:
+        paused.set()
+    assert seen == ["take", "renew_start", "renew_end", "free"]
+
+
+def test_a_falkordb_write_frees_its_lease_when_the_renewal_reply_lags_past_the_drain(monkeypatch):
+    monkeypatch.setattr("selfgraph.stores.falkordb._WRITE_LEASE_MS", 600)
+    seen = []
+
+    async def execute_command(command, *args):
+        if command == "SET":
+            seen.append("take")
+            return "OK"
+        if "del" in args[0]:
+            seen.append("free")
+            return 1
+        seen.append("renew_start")
+        await asyncio.sleep(5)
+        return 1
+
+    store = _busy_falkordb(monkeypatch)
+    store._db.connection = types.SimpleNamespace(execute_command=execute_command)
+
+    async def write():
+        async with store._hold_writers():
+            while "renew_start" not in seen:
+                await asyncio.sleep(0.005)
+
+    run(write())
+    assert seen == ["take", "renew_start", "free"]
 
 
 class _PreferenceGraph:
@@ -502,6 +573,14 @@ def test_unsupported_hydradb_version_reaches_api_cli_and_mcp(monkeypatch, capsys
     result = run(call())
     assert result.is_error
     assert result.structured_content == {**caught.value.to_dict(), "tool": "get_schema"}
+
+
+def test_init_prints_a_servers_masked_address_and_version(monkeypatch, capsys):
+    _hydradb_server(monkeypatch, "Neo4j/5.26.0 compatible - SlateDBGraph/0.6.1")
+    monkeypatch.setenv("SELFGRAPH_URI", "bolt://neo4j:s3cret@127.0.0.1:1")
+    assert main(["init"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert (printed["uri"], printed["server_version"]) == ("bolt://***@127.0.0.1:1", "HydraDB/0.6.1")
 
 
 def test_hydradb_quickstart_python_snippet(monkeypatch, capsys):
@@ -1110,7 +1189,7 @@ def test_cypher_result_depth_is_a_coded_error(kind):
         ),
         (
             "store_locked",
-            "Another process has the embedded database open. Stop the process holding that database, or use a different database path, then open the store again. Do not delete database files to release the lock.",
+            "Another process has the embedded database open. On Linux and macOS, `lsof` with the file's path lists that process's id. Stop it, set `kuzu_busy_timeout` to wait for it, or use a different database path, then open the store again. Do not delete database files to release the lock.",
         ),
         (
             "store_auth_failed",
@@ -1279,9 +1358,12 @@ def test_library_warnings_carry_an_origin_and_host_loggers_stay_as_they_are(monk
 
 def test_a_graph_dropped_without_close_warns_naming_its_store():
     graph = SelfGraph(SQLiteStore(":memory:"))
-    with pytest.warns(ResourceWarning, match="^SelfGraph on SQLiteStore was not closed"):
+    with pytest.warns(ResourceWarning, match="^SelfGraph on SQLiteStore was not closed") as caught:
         del graph
-        gc.collect()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not any("was not closed" in str(w.message) for w in caught):
+            gc.collect()
+            time.sleep(0.01)
 
 
 def test_a_record_read_back_prints_without_empty_write_fields():
@@ -1307,3 +1389,182 @@ def test_a_custom_extractor_can_report_its_own_warning_code():
     result = run(graph.insert.text("Ann is here."))
     assert [e.id for e in result.entities] == ["person:ann"]
     assert "my_check" in {w.code for w in result.warnings}
+
+
+def test_identity_hints_name_retype_and_merge():
+    g = new_graph()
+    run(g.insert.facts({"entities": [{"name": "Ann", "type": "Person"}, {"name": "Ann", "type": "Tool"}]}))
+    with pytest.raises(ValidationError) as changed:
+        run(g.entities.update("person:ann", type="Tool"))
+    assert "Change an entity's type with `entities.retype`" in changed.value.hint
+    with pytest.raises(SelfGraphError) as taken:
+        run(g.entities.retype("person:ann", "Tool"))
+    assert taken.value.code == "already_exists"
+    assert "merge the two entities, or pick another type or name" in taken.value.hint
+
+
+def test_cli_and_mcp_name_their_own_fix():
+    from selfgraph.errors import EMBEDDER_HINT, RERANK_EMBEDDER_HINT, RETYPE_HINT, surface_hint
+
+    seeds = f"seeds 'embeddings' needs an embedder: {EMBEDDER_HINT}"
+    rerank = f"rerank 'embeddings' needs an embedder: {RERANK_EMBEDDER_HINT}"
+    assert surface_hint(seeds, mcp=True).endswith("the MCP server cannot take one; set seeds to bm25 or synonyms")
+    assert surface_hint(rerank, mcp=True).endswith("the MCP server cannot take one; set rerank to lexical")
+    assert surface_hint(RETYPE_HINT) == "run selfgraph entity retype ID TYPE to change its type"
+    with pytest.raises(ValidationError) as raised:
+        run(new_graph().entities.get("Acme"))
+    assert str(raised.value).endswith("; to look one up by name, use entities.find")
+    assert surface_hint(str(raised.value)).endswith("run selfgraph entity find NAME")
+    assert surface_hint(str(raised.value), mcp=True).endswith("call find_entities")
+
+
+def test_graph_errors_say_what_reads_the_llm_variables_and_that_a_store_is_needed(monkeypatch):
+    from selfgraph import SyncSelfGraph
+
+    monkeypatch.setenv("SELFGRAPH_LLM_PROVIDER", "openai")
+    monkeypatch.setenv("SELFGRAPH_LLM_MODEL", "gpt-x")
+    with pytest.raises(ValidationError, match=r"and use SelfGraph\.from_env\)$"):
+        SelfGraph(new_graph().store, level="max")
+    for make in (SelfGraph, SyncSelfGraph):
+        with pytest.raises(ValidationError, match="use SelfGraph.from_env") as raised:
+            make()
+        assert raised.value.field == "store"
+
+
+def test_input_errors_suggest_the_meant_key_and_list_every_unknown_one():
+    g = new_graph()
+    with pytest.raises(ValidationError, match=r"did you mean 'max_nodes' or 'k'\?$"):
+        run(g.retrieve("Ann", limit=5))
+    facts = {
+        "relations": [{"source": "person:ann", "type": "KNOWS", "target": "tool:ann"}],
+        "entities": [{"kind": "x", "type": "P", "name": "q"}],
+    }
+    with pytest.raises(ValidationError) as raised:
+        run(g.insert.facts(facts))
+    assert str(raised.value).startswith("unknown key 'kind' in facts.entities[0]")
+    assert str(raised.value).endswith("; also unknown: relations[0].source, relations[0].target")
+    assert raised.value.field == "entities[0].kind"
+    with pytest.raises(ValidationError, match="did you mean 'from_entity'"):
+        run(g.insert.facts({"relations": facts["relations"]}))
+
+
+def test_facts_errors_give_the_input_path_and_the_fix():
+    g = new_graph()
+    when = {"e": [1, {"dict": datetime(2024, 1, 1, tzinfo=timezone.utc)}]}
+    with pytest.raises(ValidationError) as raised:
+        run(g.insert.facts({"entities": [{"type": "P", "name": "q", "properties": when}]}))
+    assert str(raised.value) == (
+        "invalid facts: entities[0].properties.e[1].dict: cannot hold Date values; use an ISO 8601 string"
+    )
+    assert raised.value.field == "entities[0].properties.e[1].dict"
+    day = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    for properties, paths in (
+        ({"dict": {"a": day}, "a": 1}, ["dict.a"]),
+        ({"dict": {"dict": {"list": day}}}, ["dict.dict.list"]),
+        ({"list": [day, [day]], "0": 1}, ["list[0]", "list[1][0]"]),
+    ):
+        with pytest.raises(ValidationError) as raised:
+            run(g.insert.facts({"entities": [{"type": "P", "name": "q", "properties": properties}]}))
+        assert re.findall(r"entities\[0\]\.properties\.(\S+):", str(raised.value)) == paths
+        assert raised.value.field == f"entities[0].properties.{paths[0]}"
+    with pytest.raises(ValidationError, match=r"^invalid facts: expected object, got a string; parse the JSON first$"):
+        run(g.insert.facts('{"entities": []}'))
+
+
+def test_a_preference_names_every_unknown_entity():
+    g = new_graph()
+    with pytest.raises(ValidationError) as raised:
+        run(g.preferences.create("person:ann", "editor", "tool:vim", about_entity="project:x"))
+    assert str(raised.value) == (
+        "preference references unknown entity 'tool:vim'; preference about_entity references unknown entity 'project:x'"
+    )
+    assert (raised.value.code, raised.value.field) == ("unknown_reference", "value_entity")
+    preference = {"subject_entity": "person:ann", "key": "editor", "value_entity": "tool:vim"}
+    with pytest.raises(ValidationError) as raised:
+        run(g.insert.facts({"preferences": [preference]}))
+    assert (raised.value.code, raised.value.field) == ("unknown_reference", "preferences[0].subject_entity")
+    run(g.entities.create("Vim", "Tool"))
+    with pytest.raises(ValidationError, match="unknown subject entity 'person:ann'") as raised:
+        run(g.preferences.create("person:ann", "editor", "tool:vim"))
+    assert (raised.value.code, raised.value.field) == ("unknown_reference", "subject_entity")
+
+
+def test_bad_choices_name_the_argument_at_fault():
+    from selfgraph import DefaultResolver
+
+    g = new_graph()
+    run(g.entities.create("Ann", "Person"))
+    calls = {
+        "seeds": lambda: SelfGraph(g.store, seeds="foo"),
+        "extraction": lambda: SelfGraph(g.store, extraction="foo"),
+        "rerank": lambda: run(g.retrieve("Ann", rerank="foo")),
+        "strategy": lambda: run(g.retrieve("Ann", strategy="foo")),
+        "stance": lambda: run(g.preferences.create("person:ann", "k", "person:ann", stance="love")),
+        "threshold": lambda: DefaultResolver(threshold=2),
+    }
+    for field, call in calls.items():
+        with pytest.raises(ValidationError) as raised:
+            call()
+        assert raised.value.field == field, field
+
+
+def test_an_empty_text_names_the_argument_at_fault(capsys):
+    from selfgraph import entity_id
+    from selfgraph.cli import main
+
+    g = new_graph()
+    run(g.entities.create("Ann", "Person"))
+    ann = "person:ann"
+    for field, call in (
+        ("name", lambda: run(g.entities.create("", "Person"))),
+        ("type", lambda: run(g.entities.create("x", " "))),
+        ("name", lambda: run(g.entities.update(ann, name=""))),
+        ("type", lambda: run(g.entities.retype(ann, " "))),
+        ("name", lambda: run(g.entities.find(""))),
+        ("type", lambda: entity_id("", "x")),
+        ("from_entity", lambda: run(g.relations.create("", "KNOWS", ann))),
+        ("type", lambda: run(g.relations.create(ann, "", ann))),
+        ("type", lambda: run(g.relations.create(ann, "--", ann))),
+        ("id", lambda: run(g.relations.get(""))),
+        ("key", lambda: run(g.preferences.create(ann, "", ann))),
+        ("value_entity", lambda: run(g.preferences.create(ann, "editor", ""))),
+        ("title", lambda: run(g.decisions.create(""))),
+        ("actor_entity", lambda: run(g.decisions.create("Ship", actor_entity=""))),
+        ("merge_id", lambda: run(g.entities.unmerge(""))),
+        ("old", lambda: run(g.maintenance.rename_type("", "Tool"))),
+    ):
+        with pytest.raises(ValidationError, match="cannot be empty") as raised:
+            call()
+        assert raised.value.field == field, str(raised.value)
+    assert main(["--store", "sqlite", "--uri", ":memory:", "entity", "create", "--name", "", "--type", "P"]) == 2
+    assert "field: name" in capsys.readouterr().err.splitlines()
+
+
+def test_bad_level_and_schema_mode_variables_are_invalid_settings(monkeypatch):
+    for name in ("SELFGRAPH_LEVEL", "SELFGRAPH_SCHEMA_MODE", "SELFGRAPH_EXTRACTION"):
+        monkeypatch.setenv(name, "foo")
+        with pytest.raises(ValidationError) as raised:
+            check_settings(settings_from_env())
+        assert raised.value.code == "invalid_setting", name
+        monkeypatch.delenv(name)
+
+
+def test_swapped_entity_name_and_type_are_named_in_the_warning():
+    g = new_graph(schema={"entities": [{"name": "Person"}]})
+    created = run(g.entities.create("Person", "Bob Smith"))
+    assert [w.message for w in created.warnings if w.code == "unknown_entity_type"] == [
+        "entity bob-smith:person has unknown type 'Bob Smith'; its name 'Person' is a schema type, so name and type "
+        "look swapped"
+    ]
+
+
+def test_regex_extraction_without_spacy_names_the_install_command(monkeypatch):
+    from selfgraph.errors import install_command
+    from selfgraph.extraction import basic
+    from selfgraph.models import ParsedDocument
+
+    monkeypatch.setattr(basic, "_nlp", lambda: None)
+    monkeypatch.setattr(basic._SPACY, "has_lib", False)
+    extractor = basic.NERExtractor(engine="spacy")
+    run(extractor.extract(ParsedDocument(text="Ann met Bob.", media_type="text/plain")))
+    assert f"heuristic regex; run {install_command('ner')} for spaCy NER" in extractor._warnings[0].message

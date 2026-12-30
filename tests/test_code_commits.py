@@ -196,8 +196,9 @@ def test_code_commits_from_the_cli(repo, capsys):
 def test_the_hook_records_commits_after_indexing_when_asked():
     assert hook_line(["selfgraph"], {}, ["src", "a b"], "/repo", "", True) == (
         'if [ "$(git rev-parse --show-toplevel)" = /repo ]; then '
-        "(selfgraph code index src 'a b' && selfgraph code commits src 'a b') </dev/null "
-        '>"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 & fi\n'
+        'selfgraph_log="$(git rev-parse --git-dir)/selfgraph-hook.log"; rm -f "$selfgraph_log" || :; '
+        "( (selfgraph code index src 'a b' && selfgraph code commits src 'a b' "
+        '&& echo "exit 0" || echo "exit $?") & ) </dev/null >"$selfgraph_log" 2>&1 || :; fi\n'
     )
     assert "code commits" not in hook_line(["selfgraph"], {}, [], "/repo", "")
 
@@ -342,7 +343,10 @@ def test_messages_and_pull_requests_are_masked_like_insert_text(repo):
     redacted = sorted((w.source_id, w.message) for w in result.warnings if w.code == "redacted")
     assert redacted == [
         (f"commit:{sha}", "masked 2 secrets and 0 private blocks before the text was stored or sent to the LLM"),
-        ("pullrequest:3", "masked 1 secret and 1 private block before the text was stored or sent to the LLM"),
+        (
+            "pullrequest:3",
+            "masked 1 secret and 1 private block, 41% of the text, before the text was stored or sent to the LLM",
+        ),
     ]
     assert run(g.entities.get(f"commit:{sha}")).name == "Rotate [redacted]"
     assert run(g.entities.get("pullrequest:3")).name == "Use [redacted]"

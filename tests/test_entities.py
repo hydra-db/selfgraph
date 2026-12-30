@@ -232,7 +232,9 @@ def test_entity_types_and_ids_are_validated():
     )
     for call in calls:
         with pytest.raises(
-            ValidationError, match=r"^entity id must be 'type:name', e.g. 'person:jane', got 'nocolon'$"
+            ValidationError,
+            match=r"^entity id must be 'type:name', e.g. 'person:jane', got 'nocolon'; to look one up by name, "
+            r"use entities.find$",
         ):
             run(call("nocolon"))
 
@@ -655,7 +657,7 @@ def test_an_entity_update_reads_its_merge_records_with_the_entity_where_the_stor
     reads = overlap_reads(monkeypatch, g.store, "match_nodes")
     updated = run(g.entities.update("company:acme", aliases=["Acme Widgets"], properties={"hq": "SF"}))
     assert reads["peak"] == 2
-    assert [args[1] for _, args in reads["calls"]] == ["Entity", L_MERGE]
+    assert [args[1] for _, args in reads["calls"]] == ["Entity", L_MERGE, "Evidence"]
     assert (updated.aliases, updated.properties) == (["Acme Widgets"], {"hq": "SF"})
     [merge] = run(g.entities.merges("company:acme")).items
     run(g.entities.unmerge(merge.id))

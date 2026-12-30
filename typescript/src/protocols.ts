@@ -115,6 +115,44 @@ export interface Provider extends LLMClient, Embedder {
   rerank(query: string, texts: string[]): Promise<RerankScores>;
 }
 
+/** One chunk of a store's word index: its number, id, and source version, the digests of its section with its text, of the passage as quoted, and of its text, and its token count. */
+export interface PassageRow {
+  no: number;
+  id: string;
+  version: string;
+  identity: string;
+  quoted: string;
+  body: string;
+  length: number;
+}
+
+/** The indexed chunks by number, with the measures retrieval takes of them once for each read of the rows. */
+export class PassageRows extends Map<number, PassageRow> {
+  corpus?: PassageCorpus;
+  /** Whether most chunks the index held then are of other namespaces or replaced versions. */
+  others = false;
+}
+
+/** How many distinct passages there are and their total length, the chunks that repeat an earlier one, and for each chunk whose text another one has, all chunks with that text. */
+export interface PassageCorpus {
+  n: number;
+  total: number;
+  repeats: Set<number>;
+  twins: Map<number, number[]>;
+}
+
+/** Where each query stem stands: by stem, the chunks that hold it, with its first position and its count there. */
+export type PassageStems = Map<string, Map<number, [first: number, count: number]>>;
+
+export type PassageIndex = [rows: PassageRows, held: PassageStems];
+
+/** Where the words of a namespace's passages are read from: a store that keeps a word index, or a scan. */
+export interface PassageSource {
+  passageIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null>;
+  passageOrders(chunks: readonly number[]): Promise<Map<number, Uint32Array>>;
+  passageHolders(ns: string, names: readonly string[][], most: number): Promise<Array<Set<number>>>;
+}
+
 export interface AnswerVocabulary {
   types: Array<[string, unknown]>;
   relation_types: string[];
@@ -166,6 +204,17 @@ export interface GraphPrimitives {
    * @param options (UpsertNodeOptions): an additional label for every node.
    */
   upsertNewNodes?(ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions): Promise<void>;
+  /**
+   * Merge many nodes of one label in one call, given by the second label each takes, for a store that keeps no second label.
+   * @param ns (string): the namespace.
+   * @param label (string): the primary label matched on.
+   * @param byType (ReadonlyMap<string, readonly NodeRow[]>): (node id, properties) pairs by second label.
+   */
+  upsertTypedNodes?(ns: string, label: string, byType: ReadonlyMap<string, readonly NodeRow[]>): Promise<void>;
+  /**
+   * Keep the running transaction's writes until it ends and commit them together, for a store that commits each statement on its own. Reads until then see the graph as it was, so only a write that reads nothing it wrote may ask for this.
+   */
+  holdWrites?(): void;
   removeNodeLabel(ns: string, label: string, id: string, dropLabel: string): Promise<void>;
   matchNodes(ns: string, label: string, options?: MatchNodesOptions): Promise<Props[]>;
   countNodesInNs(ns: string, label: string): Promise<number>;
@@ -304,6 +353,30 @@ export interface GraphPrimitives {
    * @return (Props[]): the entities' properties.
    */
   answerCandidates?(ns: string, keys: string[], every: boolean): Promise<Props[]>;
+  /**
+   * Read the chunks of the source versions no newer one replaced, and where some word stems stand in them, for a store that keeps a word index.
+   *
+   * @param ns (string): the namespace.
+   * @param words (readonly string[]): the word stems.
+   * @return (PassageIndex | null): the chunks and the counts, or null when the index is missing or stale.
+   */
+  passageIndex?(ns: string, words: readonly string[]): Promise<PassageIndex | null>;
+  /**
+   * Read the stem order of some chunks, for a store that has passageIndex.
+   *
+   * @param chunks (readonly number[]): the chunk numbers, from passageIndex.
+   * @return (Map<number, Uint32Array>): each chunk's stem ids in text order, as passageWords gives them.
+   */
+  passageOrders?(chunks: readonly number[]): Promise<Map<number, Uint32Array>>;
+  /**
+   * Find the chunks that hold every word of a name, for a store that has passageIndex.
+   *
+   * @param ns (string): the namespace.
+   * @param names (readonly string[][]): each name's word stems, at least one.
+   * @param most (number): a name's chunks may be cut after one more than this.
+   * @return (Set<number>[]): the current chunk numbers per name.
+   */
+  passageHolders?(ns: string, names: readonly string[][], most: number): Promise<Array<Set<number>>>;
   /**
    * Read the distinct entity types, current relation types, and property keys of a namespace, for a store that has answerCandidates.
    *

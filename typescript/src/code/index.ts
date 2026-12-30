@@ -1,12 +1,14 @@
 import type { GraphAccess } from "../access.js";
 import { ValidationError } from "../errors.js";
-import { canonicalEntityId, contentHash, sourceNodeId, sourceVersionId } from "../ids.js";
+import { canonicalEntityId, contentHash, sourceNodeId, sourceVersionId, textDigest } from "../ids.js";
 import type { Insert } from "../insert.js";
+import { activeGenTrack } from "../internal/execution.js";
+import { loadsStored } from "../internal/json.js";
 import { comparePy, pyRepr, utf8 } from "../internal/py.js";
 import { countMethods } from "../internal/telemetry.js";
 import { now } from "../internal/time.js";
 import { codeIndexAttributes, traced } from "../internal/tracing.js";
-import { L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION } from "../labels.js";
+import { L_ENTITY, L_EVIDENCE, L_SOURCE, L_SOURCE_VERSION, R_HAS_VERSION } from "../labels.js";
 import {
   type ChangeImpactResult,
   type CodeFile,
@@ -41,6 +43,7 @@ import {
   suggestKey,
   typeName,
 } from "../validate.js";
+import * as cache from "./cache.js";
 import {
   type CommitFacts,
   commitFacts,
@@ -56,10 +59,36 @@ import { COMMIT_SOURCE, withUserConfig, workTreeCommit } from "./git.js";
 import { ignored, parseRules } from "./ignore.js";
 import { LANGUAGES, languageFor } from "./languages.js";
 import type { FileModel, ResolvedEdge } from "./model.js";
-import { available, parseFile } from "./parse.js";
+import * as parse from "./parse.js";
 import { withRoots } from "./remote.js";
 import { resolve } from "./resolve.js";
+import { ReadIndexes, readIndexes, type ScipIndex } from "./scip.js";
+import { settle } from "./scipLinks.js";
 import { type CodeEndpointsOptions, type CodeUnusedOptions, codeEndpoints, codeUnused } from "./unused.js";
+
+/**
+ * Warn when a run retires every file an earlier run indexed, as a subfolder or a file URL of the same code does.
+ *
+ * @param stored (Map<string, string>): each indexed file id with its path.
+ * @param gone (Map<string, string>): each file id this run retires with its path.
+ * @param removeMissing (boolean): whether the run retires the files it did not find.
+ * @param parsed (number): the files the run parsed.
+ * @return (InsertWarning[]): the code_root_changed warning, or nothing.
+ */
+function rootChanged(
+  stored: Map<string, string>,
+  gone: Map<string, string>,
+  removeMissing: boolean,
+  parsed: number,
+): InsertWarning[] {
+  const earlier = new Set(stored.values());
+  const retiring = new Set(gone.values());
+  if (!removeMissing || !parsed || !earlier.size || ![...earlier].every((path) => retiring.has(path))) return [];
+  const message =
+    `every file an earlier run indexed is retired, ${earlier.size} in all, as when a ` +
+    "subfolder or a file:// URL of the same code is indexed; index the earlier root to keep them";
+  return [{ code: "code_root_changed", message, source_id: null, chunk_id: null, merge_id: null }];
+}
 
 /**
  * Replace a file's per-relation fact_retired_by_source warnings with one that counts them.
@@ -91,22 +120,70 @@ export function retiredNotes(
 }
 
 /**
- * Count a code index run: files by status, skipped files, stated entities and relations, and retirements.
+ * Count a code index run: files by status, skipped files by reason, calls, stated entities and relations, and retirements.
  *
  * @param files (readonly CodeFile[]): each file's status.
  * @param skipped (readonly CodeSkip[]): the skipped files.
+ * @param calls (Record<string, number>): the resolved and unresolved calls of the indexed files.
  * @return (CodeTotals): the totals.
  */
-function totalsOf(files: readonly CodeFile[], skipped: readonly CodeSkip[]): CodeTotals {
+function totalsOf(files: readonly CodeFile[], skipped: readonly CodeSkip[], calls: Record<string, number>): CodeTotals {
   const statuses: Record<string, number> = { added: 0, updated: 0, unchanged: 0, removed: 0 };
   for (const entry of files) statuses[entry.status]! += 1;
+  const reasons = new Map<string, number>();
+  for (const s of skipped) reasons.set(s.reason, (reasons.get(s.reason) ?? 0) + 1);
   return {
     files: statuses,
     skipped: skipped.length,
+    skipped_by_reason: Object.fromEntries([...reasons].sort(([a], [b]) => comparePy(a, b))),
+    calls,
     entities: files.reduce((sum, f) => sum + f.entities, 0),
     relations: files.reduce((sum, f) => sum + f.relations, 0),
     retired: files.reduce((sum, f) => sum + (f.source_diff?.retired.length ?? 0), 0),
   };
+}
+
+/**
+ * Warn about the files skipped because their grammar is not installed, naming each language and its file count.
+ *
+ * @param skipped (readonly CodeSkip[]): the skipped files.
+ * @return (InsertWarning[]): one grammar_missing warning, or none.
+ */
+function grammarMissing(skipped: readonly CodeSkip[]): InsertWarning[] {
+  const missing = new Map<string, number>();
+  const grammars = new Set<string>();
+  for (const s of skipped.filter((s) => s.reason === "grammar_missing")) {
+    const { name, grammar } = languageFor(s.path.split("/").pop()!)!;
+    missing.set(name, (missing.get(name) ?? 0) + 1);
+    grammars.add(grammar!.npm);
+  }
+  if (!missing.size) return [];
+  const named = [...missing]
+    .sort(([a], [b]) => comparePy(a, b))
+    .map(([name, n]) => `${name} (${n} file${n === 1 ? "" : "s"})`)
+    .join(", ");
+  return [
+    {
+      code: "grammar_missing",
+      message:
+        `no grammar is installed for ${named}, so these files were not parsed; install them with ` +
+        'pip install "selfgraph[code]" in Python, or npm install web-tree-sitter ' +
+        `${[...grammars].sort(comparePy).join(" ")} in TypeScript`,
+      source_id: null,
+      chunk_id: null,
+      merge_id: null,
+    },
+  ];
+}
+
+/**
+ * Take the SCIP indexes of a run: read from the files it names, or already read by the MCP server.
+ *
+ * @param given (unknown): the scip option.
+ * @return (ScipIndex[]): the indexes.
+ */
+function scipIndexes(given: unknown): ScipIndex[] {
+  return given instanceof ReadIndexes ? given.indexes : readIndexes(strings("scip", given));
 }
 
 export interface CodeIndexOptions {
@@ -115,6 +192,7 @@ export interface CodeIndexOptions {
   ignore?: readonly string[] | null | undefined;
   limits?: Given<CodeLimits> | null | undefined;
   remove_missing?: boolean | undefined;
+  scip?: readonly string[] | null | undefined;
 }
 
 export interface CodeCommitsOptions {
@@ -128,13 +206,21 @@ const LAPSING: Readonly<Record<string, "unresolved" | "resolution">> = {
   CALL_SITE: "unresolved",
   EXPOSES: "resolution",
 };
-const KEPT_SKIPS = new Set(["not_selected", "no_grammar", "grammar_missing", "unreadable", "source_taken"]);
+const KEPT_SKIPS = new Set([
+  "not_selected",
+  "no_grammar",
+  "grammar_missing",
+  "unreadable",
+  "source_taken",
+  "merge_conflict",
+]);
 const INDEX_KEYS = keysOf<CodeIndexOptions>({
   ref: true,
   languages: true,
   ignore: true,
   limits: true,
   remove_missing: true,
+  scip: true,
 });
 
 /**
@@ -164,27 +250,63 @@ interface RunOutput {
 type SourceState = [Map<string, Record<string, unknown>>, Map<string, string[]>];
 
 /**
- * Read the versions no other version replaced of many sources at once, oldest first per source.
+ * Read the linked versions no other version replaced of many sources at once, oldest first per source, without those a
+ * stopped run left unfinished.
  *
  * @param store (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace.
  * @param sourceIds (string[]): the source ids.
  * @return (Map<string, string[]>): each source's current version ids, for the sources that have any.
  */
-export async function currentVersions(
+async function currentVersions(
   store: GraphPrimitives,
   ns: string,
   sourceIds: string[],
 ): Promise<Map<string, string[]>> {
-  const rows = await ops.nodesWhere(store, ns, L_SOURCE_VERSION, "source_id", sourceIds);
+  const linked = new Map<string, string>();
+  let rows: Record<string, unknown>[];
+  if (sourceIds.length === 1) {
+    rows = await ops.versionsOf(store, ns, sourceIds[0]!);
+    for (const row of rows) linked.set(String(row.id), sourceIds[0]!);
+  } else {
+    const sources = new Map(sourceIds.map((source) => [sourceNodeId(source), source]));
+    for (const from_in of ops.batches([...sources.keys()])) {
+      const links = await ops.allEdges(store, ns, {
+        from_label: L_SOURCE,
+        to_label: L_SOURCE_VERSION,
+        type: R_HAS_VERSION,
+        from_in,
+      });
+      for (const edge of links) linked.set(edge.to_id, sources.get(edge.from_id)!);
+    }
+    rows = [...(await ops.nodesById(store, ns, L_SOURCE_VERSION, [...linked.keys()])).values()];
+  }
   const versions = new Map<string, string[]>();
   rows.sort((a, b) => comparePy(String(a.created_at), String(b.created_at)) || comparePy(String(a.id), String(b.id)));
   for (const row of rows) {
-    if (row.replaced_by != null) continue;
+    if (row.replaced_by != null || row.unfinished || linked.get(String(row.id)) !== row.source_id) continue;
     const id = String(row.source_id);
     versions.set(id, [...(versions.get(id) ?? []), String(row.id)]);
   }
   return versions;
+}
+
+/**
+ * Pick the sources with something to retire: a version no other replaced, linked or left unlinked by a stopped run,
+ * or left unfinished by one. A damaged history of any version refuses the write that is about to replace them.
+ *
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace.
+ * @param sourceIds (string[]): the source ids.
+ * @return (Set<string>): the ids of the sources that hold such a version.
+ */
+export async function heldSources(store: GraphPrimitives, ns: string, sourceIds: string[]): Promise<Set<string>> {
+  const held = new Set<string>();
+  for (const row of await ops.nodesWhere(store, ns, L_SOURCE_VERSION, "source_id", sourceIds)) {
+    loadsStored(row, "replacements_json", [], "array");
+    if (ops.retirable(row)) held.add(String(row.source_id));
+  }
+  return held;
 }
 
 class SourceTaken extends Error {}
@@ -384,17 +506,19 @@ export class Code {
    * Mask a commit or pull request text with the graph's redactor, as insert.text does.
    *
    * @param text (string): the text.
-   * @return ([string, number, number]): the masked text, the secrets masked, and the private blocks masked.
+   * @return ([string, number, number, number | null]): the masked text, the secrets masked, the private blocks masked, and the percent of the text those hide, or null without any.
    */
-  private masked(text: string): [string, number, number] {
-    return this.redact === null ? [text, 0, 0] : this.redact.mask(text);
+  private masked(text: string): [string, number, number, number | null] {
+    if (this.redact === null) return [text, 0, 0, null];
+    const [out, secrets, hidden] = this.redact.mask(text);
+    return [out, secrets, hidden, hidden ? this.redact.privatePercent(text) : null];
   }
 
   /**
    * Write a commit or pull request source unless its text and digested facts are unchanged.
    *
    * @param sourceId (string): the source id; a pull request replaces its source, a commit only adds to it.
-   * @param masked ([string, number, number]): the source text, masked when the graph redacts, with the secrets and private blocks masked.
+   * @param masked ([string, number, number, number | null]): the source text, masked when the graph redacts, with the secrets and private blocks masked and the percent of the text the blocks hide.
    * @param facts (CommitFacts): the facts, whose first entity carries their digest.
    * @param metadata (JsonObject): the source metadata.
    * @param eventTime (string | null): the ISO 8601 event time, or null.
@@ -404,21 +528,29 @@ export class Code {
    */
   private async source(
     sourceId: string,
-    masked: [string, number, number],
+    masked: [string, number, number, number | null],
     facts: CommitFacts,
     metadata: JsonObject,
     eventTime: string | null,
     state: SourceState,
     warnings: InsertWarning[],
   ): Promise<SyncedSource> {
-    let [text, secrets, hidden] = masked;
+    const [text, , , percent] = masked;
+    let [, secrets, hidden] = masked;
     const current = state[1].get(sourceId) ?? [];
     const stored = state[0].get(canonicalEntityId(sourceId));
     const version = sourceVersionId(sourceId, contentHash(utf8(text)));
     const entity = facts.entities[0]!;
     const same = current.length === 1 && current[0] === version;
     if (same && stored != null && decodeEntity(stored).properties.digest === entity.properties.digest) {
-      return { source_id: sourceId, status: "unchanged", source_version: version, source_diff: null, result: null };
+      return {
+        source_id: sourceId,
+        status: "unchanged",
+        source_version: version,
+        source_diff: null,
+        result: null,
+        moved_from: null,
+      };
     }
     const replace = sourceId.startsWith("pullrequest:");
     let extraction = parseOrThrow(Extraction, facts, "facts");
@@ -445,7 +577,7 @@ export class Code {
         media_type: "text/plain",
         metadata,
         default_event_time: parseTime(eventTime, "event_time"),
-        warnings: [...(extracted?.[1] ?? []), ...redactedWarning(secrets, hidden)],
+        warnings: [...(extracted?.[1] ?? []), ...redactedWarning(secrets, hidden, percent)],
         replace_source: replace,
         restated: replace,
         held_facts: extracted?.[2] ?? [],
@@ -464,6 +596,7 @@ export class Code {
       source_version: result.source_version,
       source_diff: result.source_diff,
       result,
+      moved_from: null,
     };
   }
 
@@ -475,7 +608,7 @@ export class Code {
    * Each file is a source whose id is its path relative to its root (prefixed with the root's directory name when there are several roots). A file whose facts and text are unchanged since the last run costs no write. A changed file replaces its source, so what it no longer states is retired. The project is never run, built, or installed.
    *
    * @param roots (string | readonly string[]): up to eight local directories or remote git URLs.
-   * @param options (CodeIndexOptions): ref selects a remote branch, tag or commit; the language ids to index (null for every language with an installed grammar), extra ignore patterns in .gitignore syntax applied at each root, bounds on files, bytes, entries, entities, and relations, and remove_missing to retire the files indexed before that this run did not index, except the ones skipped for their language, grammar, or being unreadable, and files under an unreadable directory (default true).
+   * @param options (CodeIndexOptions): ref selects a remote branch, tag or commit; the language ids to index (null for every language with an installed grammar), extra ignore patterns in .gitignore syntax applied at each root, bounds on files, bytes, entries, entities, and relations, and remove_missing to retire the files indexed before that this run did not index, except the ones skipped for their language, grammar, or being unreadable, and files under an unreadable directory (default true); and scip, SCIP index files built for the roots beforehand: a call one settles links to that declaration with resolution "scip", and the usual rules decide the others.
    * @return (CodeIndexResult): each file's status, the skipped files with reasons, the notices, and the warnings.
    */
   async index(roots: string | readonly string[], options: CodeIndexOptions = {}): Promise<CodeIndexResult> {
@@ -526,16 +659,30 @@ export class Code {
     for (const [i, path] of real.entries()) {
       if (remote.has(path)) prefixes[i] = `${remote.get(path)}/`;
     }
-    const stored = await this.indexed();
-    const indexed = new Set(stored.values());
+    const indexes = scipIndexes(options.scip);
+    const indexed = await this.indexedPaths(selected);
+    const available = cache.memoAvailable();
     const found = await walk(real, prefixes, { languages: selected, patterns, limits: bounds, available, indexed });
+    const commits = withUserConfig((config) => real.map((root) => workTreeCommit(root, config)));
+    const outRoots = real.map((path) => remote.get(path) ?? path);
+    const meta = {
+      roots: outRoots,
+      prefixes,
+      languages: selected,
+      patterns,
+      remove_missing: removeMissing,
+      scip: indexes.map((i) => [i.path, i.digest]),
+    };
+    const [digest, genBefore, hit] = await cache.checkCache(this.graph, meta, found, commits, bounds, available);
+    if (hit !== null) return hit;
+    const stored = await this.indexed();
     const skipped: CodeSkip[] = [...found.skipped];
     const notices: CodeNotice[] = [...found.notices];
     const parsed: FileModel[] = [];
     for (const source of found.files) {
       let model: FileModel;
       try {
-        model = await parseFile(source);
+        model = await parse.parseFile(source);
       } catch {
         if (!source.context) {
           skipped.push({ path: source.source_id, reason: "unparsable", message: "the parser could not read it" });
@@ -551,14 +698,33 @@ export class Code {
     const foreign = new Set(taken);
     for (const model of chosen) model.source.context = foreign.has(model.source.source_id);
     const project = { roots: real, names: prefixes, files: parsed, configs: found.configs };
-    assignIds(project);
+    const kept = new Set([...ids, ...skipped.filter((s) => KEPT_SKIPS.has(s.reason)).map((s) => s.path)]);
+    const unreadableDirs = [
+      ...notices.filter((n) => n.code === "unreadable_directory"),
+      ...skipped.filter((s) => s.reason === "unreadable"),
+    ].map(({ path }) => (!path || path.endsWith("/") ? path : `${path}/`));
+    const gone = new Map(
+      [...stored].filter(([, path]) => !kept.has(path) && !unreadableDirs.some((d) => d === "" || path.startsWith(d))),
+    );
+    const read = new Set(parsed.map((model) => model.source.source_id));
+    const held = [...stored].filter(([id, path]) => !gone.has(id) && !read.has(path));
+    assignIds(
+      project,
+      held.map(([id]) => id),
+    );
     const edges = new Map<string, ResolvedEdge[]>();
-    for (const edge of await this.storedEdges(parsed, resolve(project))) {
+    const [resolved, unused] = settle(project, resolve(project), indexes);
+    notices.push(...unused);
+    for (const edge of await this.storedEdges(parsed, resolved)) {
       edges.set(edge.source_id, [...(edges.get(edge.source_id) ?? []), edge]);
     }
     const models = parsed.filter((model) => !model.source.context);
     for (const model of models) notices.push(...model.notices);
     const facts = models.map((model) => [model, fileFacts(model, edges.get(model.source.source_id) ?? [])] as const);
+    const unresolved = facts
+      .flatMap(([, f]) => f.relations)
+      .reduce((sum, r) => sum + (r.properties.unresolved ?? 0), 0);
+    const calls = { resolved: models.reduce((sum, m) => sum + m.calls.length, 0) - unresolved, unresolved };
     for (const kind of ["entities", "relations"] as const) {
       const bound = bounds[kind];
       if (facts.reduce((sum, [, f]) => sum + f[kind].length, 0) > bound) {
@@ -567,54 +733,47 @@ export class Code {
         );
       }
     }
-    const commits = withUserConfig((config) => real.map((root) => workTreeCommit(root, config)));
-    const kept = new Set([
-      ...models.map((model) => model.source.source_id),
-      ...skipped.filter((s) => KEPT_SKIPS.has(s.reason)).map((s) => s.path),
-    ]);
-    const unreadableDirs = [
-      ...notices.filter((n) => n.code === "unreadable_directory"),
-      ...skipped.filter((s) => s.reason === "unreadable"),
-    ].map(({ path }) => (!path || path.endsWith("/") ? path : `${path}/`));
-    const gone = new Map(
-      [...stored].filter(([, path]) => !kept.has(path) && !unreadableDirs.some((d) => d === "" || path.startsWith(d))),
-    );
     const files: CodeFile[] = [];
     const warnings: InsertWarning[] = [];
     const out: RunOutput = { files, warnings, skipped };
-    await this.write(facts, gone, out);
-    if (removeMissing) await this.remove([...new Set(gone.values())], out);
-    await this.mark(chosen, commits, patterns);
-    const missing = [
-      ...new Set(
-        skipped.filter((s) => s.reason === "grammar_missing").map((s) => languageFor(s.path.split("/").pop()!)!.name),
-      ),
-    ].sort(comparePy);
-    if (missing.length && !chosen.length) {
-      warnings.push({
-        code: "grammar_missing",
-        message:
-          `no file was parsed because no grammar is installed for ${missing.join(", ")}; install them with ` +
-          'pip install "selfgraph[code]" in Python, or npm install web-tree-sitter and the grammar packages of ' +
-          "your languages in TypeScript",
-        source_id: null,
-        chunk_id: null,
-        merge_id: null,
-      });
-    }
-    return {
-      roots: real.map((path) => remote.get(path) ?? path),
+    warnings.push(...rootChanged(stored, gone, removeMissing, chosen.length));
+    const track: [string | null, boolean, boolean, object] = [genBefore, true, false, this.graph];
+    await activeGenTrack.run(track, async () => {
+      await this.write(facts, gone, out);
+      if (removeMissing) await this.remove([...new Set(gone.values())], out);
+      await this.mark(chosen, commits, patterns);
+    });
+    warnings.push(...grammarMissing(skipped));
+    const result: CodeIndexResult = {
+      roots: outRoots,
       files: files.sort((a, b) => comparePy(a.path, b.path)),
       skipped: skipped.sort((a, b) => comparePy(a.path, b.path)),
       notices: notices.sort((a, b) => comparePy(a.path, b.path) || (a.line ?? 0) - (b.line ?? 0)),
       ignored: found.ignored,
       warnings,
-      totals: totalsOf(files, skipped),
+      totals: totalsOf(files, skipped, calls),
     };
+    const counts = [found.files.length, facts.length] as const;
+    await cache.saveCache(this.graph, [digest, track[0], track[1], track[2]], counts, result);
+    return result;
+  }
+
+  /** Return stored file paths when filtering languages. @param selected (readonly string[] | null): languages. @return (Promise<Set<string> | undefined>): paths. */
+  private async indexedPaths(selected: readonly string[] | null): Promise<Set<string> | undefined> {
+    return selected !== null ? new Set((await this.indexed()).values()) : undefined;
+  }
+
+  /** Read the paths of the files a stopped run was writing or retiring. */
+  private async unfinished(): Promise<string[]> {
+    const rows = await this.graph.read((store, ns) =>
+      ops.nodesWhere(store, ns, L_SOURCE_VERSION, "unfinished", [true]),
+    );
+    return [...new Set(rows.map((row) => String(row.source_id)))];
   }
 
   /**
-   * Read the path of every file entity an earlier run wrote.
+   * Read the path of every file entity an earlier run wrote, with those a stopped run left without their properties or
+   * did not write yet.
    *
    * @return (Map<string, string>): each path by file entity id.
    */
@@ -622,11 +781,18 @@ export class Code {
     const listed = await this.graph.read((store, ns) =>
       ops.scan((skip, limit) => ops.listEntities(store, ns, { type: "File", skip, limit, placeholder: false })),
     );
-    return new Map(
-      listed.flatMap(({ id, properties }): [string, string][] =>
+    const open = await this.unfinished();
+    const rows = await this.graph.read((store, ns) => ops.nodesWhere(store, ns, L_EVIDENCE, "source_id", open));
+    return new Map([
+      ...rows.flatMap((row): [string, string][] => {
+        const stated = ops.evidenceValues(row).properties ?? {};
+        const path = String(row.source_id);
+        return stated.path === path && Object.hasOwn(stated, "digest") ? [[String(row.target_id), path]] : [];
+      }),
+      ...listed.flatMap(({ id, properties }): [string, string][] =>
         typeof properties.path === "string" && Object.hasOwn(properties, "digest") ? [[id, properties.path]] : [],
       ),
-    );
+    ]);
   }
 
   /**
@@ -675,25 +841,35 @@ export class Code {
         facts.map(([model]) => model.source.source_id),
       ),
     );
+    const unfinished = new Set(await this.unfinished());
+    const same = new Set(
+      facts
+        .filter(([{ id, source }, fact]) => {
+          const props = stored.get(id);
+          const current = versions.get(source.source_id) ?? [];
+          return (
+            !unfinished.has(source.source_id) &&
+            current.length === 1 &&
+            current[0] === sourceVersionId(source.source_id, textDigest(source.text)) &&
+            props !== undefined &&
+            decodeEntity(props).properties.digest === fact.entities[0]!.properties.digest
+          );
+        })
+        .map(([model]) => model.source.source_id),
+    );
+    const changed = facts.map(([model]) => model.source.source_id).filter((path) => !same.has(path));
+    await this.graph.read((store, ns) => heldSources(store, ns, changed));
     for (const [model, fact] of facts) {
       const source = model.source;
       const path = source.source_id;
-      const version = sourceVersionId(path, contentHash(utf8(source.text)));
       const current = versions.get(path) ?? [];
       const counts = { entities: fact.entities.length, relations: fact.relations.length };
-      const props = stored.get(model.id);
-      const digest = fact.entities[0]!.properties.digest;
-      if (
-        current.length === 1 &&
-        current[0] === version &&
-        props !== undefined &&
-        decodeEntity(props).properties.digest === digest
-      ) {
+      if (same.has(path)) {
         files.push({
           path,
           status: "unchanged",
           language: source.language,
-          source_version: version,
+          source_version: current[0]!,
           ...counts,
           source_diff: null,
         });
@@ -717,6 +893,7 @@ export class Code {
             warnings: [],
             replace_source: true,
             restated: true,
+            stopped: unfinished.has(path),
           },
           null,
           null,
@@ -796,18 +973,26 @@ export class Code {
   }
 
   /**
-   * Retire the sources of indexed files that are gone, keeping one that another insert wrote to.
+   * Retire the sources of indexed files that are gone, linked or left unlinked by a stopped run, keeping one that another insert wrote to.
    *
    * @param paths (string[]): the source ids.
    * @param out (RunOutput): the run's file statuses, warnings, and skipped files, appended to.
    * @return (Promise<void>): nothing.
    */
   private async remove(paths: string[], { files, warnings, skipped }: RunOutput): Promise<void> {
-    const versions = await this.graph.read((store, ns) => currentVersions(store, ns, paths));
+    const [held, taken] = await this.graph.read(async (store, ns) => {
+      const cur = await heldSources(store, ns, paths);
+      const ids = [...cur];
+      return [cur, new Set(ids.length ? await takenSources(store, ns, ids, "source_id", ids) : [])] as const;
+    });
     const { contradiction, caps } = this.graph.contradictionFor(null, this.graph.schema);
     const settle = contradiction === "supersede" ? caps : null;
     for (const path of paths) {
-      if (!versions.has(path)) continue;
+      if (!held.has(path)) continue;
+      if (taken.has(path)) {
+        skipped.push(takenSkip(path));
+        continue;
+      }
       const at = now();
       const removed = await unlessTaken(
         path,
@@ -815,7 +1000,7 @@ export class Code {
         this.graph.write(async (tx, ns) => {
           await ops.lockKeys(tx, ns, [sourceNodeId(path)]);
           await requireOwn(tx, ns, path);
-          return ops.removeSource(tx, ns, path, at, at, settle);
+          return ops.removeSource(tx, ns, path, at, at, settle, true, new Set(), true);
         }),
       );
       if (removed === null) continue;

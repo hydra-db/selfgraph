@@ -5,7 +5,7 @@ import functools
 import inspect
 import threading
 from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
-from typing import Any, Concatenate, ParamSpec, TypeVar, cast
+from typing import Any, Concatenate, ParamSpec, TypeVar, cast, get_args
 
 from typing_extensions import Unpack
 
@@ -47,8 +47,8 @@ def _sync_iter(
     def call(self: SyncSelfGraph | _SyncResource, *args: _P.args, **kwargs: _P.kwargs) -> Iterator[_Item]:
         return _drain(self._run, getattr(self._target, method.__name__)(*args, **kwargs))
 
-    sig = inspect.signature(method)
-    call.__signature__ = sig.replace(return_annotation=str(sig.return_annotation).removeprefix("Async"))  # type: ignore[attr-defined]
+    sig = inspect.signature(method, eval_str=True)
+    call.__signature__ = sig.replace(return_annotation=Iterator[get_args(sig.return_annotation)[0]])  # type: ignore[attr-defined]
     return call
 
 
@@ -174,7 +174,7 @@ class _SyncCode(_SyncResource):
 class SyncSelfGraph:
     """Build and query a knowledge graph through synchronous methods."""
 
-    def __init__(self, store: GraphStore, **kwargs: Unpack[_GraphOptions]) -> None:
+    def __init__(self, store: GraphStore | None = None, **kwargs: Unpack[_GraphOptions]) -> None:
         self._bind(SelfGraph(store, **kwargs))
 
     @classmethod
@@ -228,7 +228,6 @@ class SyncSelfGraph:
         self._loop_lock = threading.RLock()
         self._target = graph
         self.store = graph.store
-        self.namespace = graph.namespace
         self.entities = _SyncEntities(graph.entities, self._run)
         self.relations = _SyncRelations(graph.relations, self._run)
         self.preferences = _SyncPreferences(graph.preferences, self._run)
@@ -246,6 +245,14 @@ class SyncSelfGraph:
         @return (SelfGraph): the graph.
         """
         return self._target
+
+    @property
+    def namespace(self) -> str:
+        """The namespace this graph reads and writes, read-only; open another graph for another one.
+
+        @return (str): the namespace.
+        """
+        return self._target.namespace
 
     @property
     def schema(self) -> Schema | None:

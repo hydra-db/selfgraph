@@ -226,17 +226,15 @@ const NAMED_ESCAPES: Record<string, string> = {
   "\t": "\\t",
 };
 
+// biome-ignore lint/suspicious/noControlCharactersInRegex: JSON escapes control characters.
+const ESCAPED = /["\\\u0000-\u001f]/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: JSON escapes control characters.
+const ESCAPED_ASCII = /["\\\u0000-\u001f\u007f-\uffff]/g;
+
+const escapeUnit = (ch: string): string => NAMED_ESCAPES[ch] ?? `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`;
+
 function jsonString(s: string, ensureAscii: boolean): string {
-  let out = '"';
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i]!;
-    const code = s.charCodeAt(i);
-    const named = NAMED_ESCAPES[ch];
-    if (named !== undefined) out += named;
-    else if (code < 0x20 || (ensureAscii && code > 0x7e)) out += `\\u${code.toString(16).padStart(4, "0")}`;
-    else out += ch;
-  }
-  return `${out}"`;
+  return `"${s.replace(ensureAscii ? ESCAPED_ASCII : ESCAPED, escapeUnit)}"`;
 }
 
 /**
@@ -330,3 +328,16 @@ export function deepEqual(a: unknown, b: unknown): boolean {
  */
 export const shellQuote = (part: string): string =>
   !part ? "''" : /[^\w@%+=:,./-]/.test(part) ? `'${part.replaceAll("'", `'"'"'`)}'` : part;
+
+/**
+ * Join a command into one line for this system's shell: PowerShell on Windows, else a POSIX shell.
+ *
+ * @param parts (string[]): the program and its arguments.
+ * @return (string): the command line.
+ */
+export function commandLine(parts: string[]): string {
+  if (process.platform !== "win32") return parts.map(shellQuote).join(" ");
+  return parts
+    .map((part) => (/^[\w%+=:./\\-]+$/.test(part) ? part : `'${part.replace(/['\u2018-\u201b]/g, "$&$&")}'`))
+    .join(" ");
+}

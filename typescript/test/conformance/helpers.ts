@@ -43,12 +43,14 @@ export function py(
     | "code_narrow"
     | "code_callbacks"
     | "code_cpp"
+    | "code_may_call"
     | "code_ruby_php"
     | "code_go"
     | "code_go_methods"
     | "code_rust"
     | "code_jvm"
     | "code_scala_csharp"
+    | "code_scip"
     | "pinned_unicode"
     | "term_folding"
     | "answerable_passages"
@@ -148,6 +150,8 @@ export function mask(value: unknown): unknown {
           return [k, "<ts>"];
         if (Object.hasOwn(MASKED, k)) return [k, MASKED[k]];
         if (k === "evidence_json" && typeof v === "string") return [k, mask(v)];
+        if (k === "values_json" && typeof v === "string")
+          return [k, mask(v.replace(/, "\d{4}-\d\d-\d\dT[^"]*"(?=[,\]])/g, ', "<ts>"'))];
         if (k === "history_json" && typeof v === "string") return [k, mask(JSON.parse(v))];
         return [mask(k) as string, mask(v)];
       }),

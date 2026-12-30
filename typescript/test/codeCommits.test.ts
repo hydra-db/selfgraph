@@ -402,7 +402,10 @@ function suite(spec: StoreSpec): void {
       .sort();
     expect(redacted).toEqual([
       [`commit:${sha}`, "masked 2 secrets and 0 private blocks before the text was stored or sent to the LLM"],
-      ["pullrequest:3", "masked 1 secret and 1 private block before the text was stored or sent to the LLM"],
+      [
+        "pullrequest:3",
+        "masked 1 secret and 1 private block, 41% of the text, before the text was stored or sent to the LLM",
+      ],
     ]);
     expect((await g.entities.get(`commit:${sha}`))?.name).toBe("Rotate [redacted]");
     expect((await g.entities.get("pullrequest:3"))?.name).toBe("Use [redacted]");
@@ -448,8 +451,9 @@ describe("code commits from the CLI and the hook", () => {
   it("records commits after indexing when asked", () => {
     expect(hookLine(["selfgraph"], {}, ["src", "a b"], "/repo", "", true)).toBe(
       'if [ "$(git rev-parse --show-toplevel)" = /repo ]; then ' +
-        "(selfgraph code index src 'a b' && selfgraph code commits src 'a b') </dev/null " +
-        '>"$(git rev-parse --git-dir)/selfgraph-hook.log" 2>&1 & fi\n',
+        'selfgraph_log="$(git rev-parse --git-dir)/selfgraph-hook.log"; rm -f "$selfgraph_log" || :; ' +
+        "( (selfgraph code index src 'a b' && selfgraph code commits src 'a b' " +
+        '&& echo "exit 0" || echo "exit $?") & ) </dev/null >"$selfgraph_log" 2>&1 || :; fi\n',
     );
     expect(hookLine(["selfgraph"], {}, [], "/repo", "")).not.toContain("code commits");
   });

@@ -43,6 +43,7 @@ from ..protocols import StorePlan
 from ._cypher import (
     AutoCommitStore,
     QueueLock,
+    check_busy_timeout,
     count_of,
     counts_by_ns,
     entity_keys,
@@ -489,12 +490,12 @@ def _readable(rows: Iterable[dict]) -> list[tuple[str, dict]]:
     return out
 
 
-def _jv(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, default=str)
+_jv = json.JSONEncoder(ensure_ascii=False, default=str).encode
 
 
 _BY_SID = "MATCH (a:N {pk:$src})-[r:R]->(b:N) WHERE r.ns = $ns AND r.sid = $sid"
 _MERGE_EDGE_KEY = " WITH a, row, row.k AS k MERGE (e:E {pk: k}) SET e.src = a.pk"
+_STORED_EDGE_KEYS = "UNWIND $pks AS seek MATCH (e:E {pk:seek}) RETURN e.pk AS pk"
 _UPSERT_NODES = (
     "UNWIND $rows AS row WITH row, row.pk AS k MERGE (n:N {pk: k}) "
     "SET n.id = row.id, n.ns = $ns, n.label = $label, n.doc = row.doc"
@@ -609,10 +610,13 @@ class KuzuStore(AutoCommitStore):
     minimum = _MIN_KUZU
     python = (3, 10)
 
-    def __init__(self, path: str = "selfgraph_kuzu", **db_kwargs: object) -> None:
+    def __init__(self, path: str = "selfgraph_kuzu", *, busy_timeout: float = 0, **db_kwargs: object) -> None:
         """Open a Kuzu store on a path, sharing one cached database per path in this process.
 
         @param path (str): the database directory or file.
+        @param busy_timeout (float): seconds to wait for another process to close the file before store_locked;
+            0, the default, waits not at all. The wait blocks the calling thread, and a file others only read opens
+            read-only once it ends.
         @param db_kwargs (object): kuzu.Database options, applied when this process first opens the path;
             a second store on the path must not pass different values.
         @return (None): nothing.
@@ -644,8 +648,9 @@ class KuzuStore(AutoCommitStore):
         check_options(
             name,
             (key for key in db_kwargs if key not in inspect.signature(kuzu.Database).parameters),
-            ("buffer_pool_size", "max_db_size", "compression", "read_only"),
+            ("buffer_pool_size", "max_db_size", "compression", "read_only", "busy_timeout"),
         )
+        wait = check_busy_timeout(busy_timeout)
         max_db_size = db_kwargs.get("max_db_size")
         if max_db_size is not None and (type(max_db_size) is not int or max_db_size < 1):
             raise ValidationError(f"max_db_size must be a positive integer of bytes, got {max_db_size!r}")
@@ -662,6 +667,52 @@ class KuzuStore(AutoCommitStore):
             key: object = object()
         else:
             path = key = _real_path(path)
+        deadline = time.monotonic() + wait
+        while True:
+            last = time.monotonic() >= deadline
+            try:
+                db = self._acquire(kuzu, key, path, db_kwargs, last and "read_only" not in db_kwargs)
+                break
+            except StoreError as exc:
+                if last or exc.code != "store_locked":
+                    raise
+            time.sleep(_CLOCK_TICK)
+        self._cache_key = key
+        self._path = path
+        self._read_only = _DATABASE_OPTIONS[key]["read_only"]
+        self._edge_keys = True
+        self._token_table = True
+        self._db = db
+        self._connect = lambda: kuzu.Connection(self._db)
+        self._statements = 0
+        self._leases = 0
+        self._raw = False
+        self._plans: OrderedDict[str, Any] = OrderedDict()
+        self._plans_gen = _schema_gen(key)
+        try:
+            with _CACHE.lock:
+                self._db = _DATABASES[key]
+                saver = _SAVERS.get(key)
+                self._conn: Any = None if saver is not None and saver.closed else self._connect()
+                _LIVE.add(self)
+        except Exception:
+            _release_store(key)
+            raise
+        self._plans_conn = self._conn
+
+    def _acquire(
+        self, kuzu: ModuleType, key: object, path: str, db_kwargs: dict[str, Any], fallback: bool
+    ) -> kuzu.Database:
+        """Open the path's database, or join the one this process has open, and count this store on it.
+
+        @param kuzu (ModuleType): the loaded package.
+        @param key (object): the cache key of the path.
+        @param path (str): the database path.
+        @param db_kwargs (dict[str, Any]): the database options the caller passed.
+        @param fallback (bool): whether a file other processes only read may be opened read-only.
+        @return (kuzu.Database): the database; raises StoreError with code store_locked when another process has it.
+        """
+        name = type(self).__name__
         with _CACHE.lock:
             db = _DATABASES.get(key)
             if db is None:
@@ -677,7 +728,7 @@ class KuzuStore(AutoCommitStore):
                 native = dict(options)
                 if not self.checkpoints_safely:
                     native["auto_checkpoint"] = False
-                db = _open_database(kuzu, path, native, fallback="read_only" not in db_kwargs, engine=self.engine)
+                db = _open_database(kuzu, path, native, fallback=fallback, engine=self.engine)
                 try:
                     self._load_extensions(kuzu, db)
                     if hold is not None:
@@ -712,28 +763,7 @@ class KuzuStore(AutoCommitStore):
             _OPEN_STORES[key] = _OPEN_STORES.get(key, 0) + 1
             self._lock = _LOCKS.setdefault(key, QueueLock())
             self._write_lock = _WRITE_LOCKS.setdefault(key, QueueLock())
-        self._cache_key = key
-        self._path = path
-        self._read_only = _DATABASE_OPTIONS[key]["read_only"]
-        self._edge_keys = True
-        self._token_table = True
-        self._db = db
-        self._connect = lambda: kuzu.Connection(self._db)
-        self._statements = 0
-        self._leases = 0
-        self._raw = False
-        self._plans: OrderedDict[str, Any] = OrderedDict()
-        self._plans_gen = _schema_gen(key)
-        try:
-            with _CACHE.lock:
-                self._db = _DATABASES[key]
-                saver = _SAVERS.get(key)
-                self._conn: Any = None if saver is not None and saver.closed else self._connect()
-                _LIVE.add(self)
-        except Exception:
-            _release_store(key)
-            raise
-        self._plans_conn = self._conn
+        return db
 
     def _require_open(self) -> None:
         """Fail with store_locked in a forked child, whose copy of the parent's database cannot run queries.
@@ -1294,7 +1324,7 @@ class KuzuStore(AutoCommitStore):
         found: set[str] = set()
         for batch in _batches(list(dict.fromkeys(ids)), _SEEK_BATCH):
             res = await self._run(
-                self._on(label, "MATCH (n:N) WHERE n.pk IN $pks AND n.label = $label RETURN n.pk AS pk"),
+                self._on(label, "UNWIND $pks AS seek MATCH (n:N {pk:seek}) WHERE n.label = $label RETURN n.pk AS pk"),
                 {"pks": [_pk(ns, id) for id in batch], "label": label},
             )
             hits = {row["pk"] for row in res.rows}
@@ -1393,6 +1423,17 @@ class KuzuStore(AutoCommitStore):
             write = (_CREATE_EDGES if no_sid or no_rev else _MERGE_EDGES) + ("" if no_sid else _MERGE_EDGE_KEY)
             await self._run(_EDGE_ROWS + write, {"rows": batch, "ns": ns, "fl": from_label, "tl": to_label})
 
+    async def _stored_edge_keys(self, keys: list[str]) -> set[str]:
+        """Find which edge keys are stored.
+
+        @param keys (list[str]): the edge keys.
+        @return (set[str]): the stored ones.
+        """
+        found: set[str] = set()
+        for batch in _batches(keys, _SEEK_BATCH):
+            found.update(r["pk"] for r in (await self._run(_STORED_EDGE_KEYS, {"pks": batch})).rows)
+        return found
+
     async def remove_node_label(self, ns: str, label: str, id: str, drop_label: str) -> None:
         return None
 
@@ -1412,18 +1453,20 @@ class KuzuStore(AutoCommitStore):
             return []
         where = ["n.ns = $ns", "n.label = $label"]
         params: dict[str, Any] = {"ns": ns, "label": label}
+        any_of = dict(any_of or {})
+        ids = any_of.get("id")
+        match = "MATCH (n:N)"
+        if isinstance((equals or {}).get("id"), str):
+            params["seek"] = _pk(ns, equals["id"])
+            match = "MATCH (n:N {pk:$seek})"
+        elif ids:
+            del any_of["id"]
+            params["seek"] = [_pk(ns, id) for id in dict.fromkeys(ids)]
+            match = "UNWIND $seek AS seek MATCH (n:N {pk:seek})"
         _where_doc_equals("n", equals, where, params)
         _where_doc_any_of(ns, any_of, where, params)
         where_after("n.id", id_gt, where, params)
         ob = "n.id" if order_by == "id" else f"json_extract(n.doc, '{require_identifier(order_by, 'order_by')}')"
-        match = "MATCH (n:N)"
-        ids = (any_of or {}).get("id")
-        if isinstance((equals or {}).get("id"), str):
-            params["seek"] = _pk(ns, equals["id"])
-            match = "MATCH (n:N {pk:$seek})"
-        elif ids and len(set(ids)) == 1:
-            params["seek"] = _pk(ns, ids[0])
-            match = "MATCH (n:N {pk:$seek})"
         query = (
             f"{match} WHERE {' AND '.join(where)} "
             f"RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns"
@@ -1674,10 +1717,15 @@ class KuzuStore(AutoCommitStore):
         """
         if len(ids) > 256:
             return None
-        if not ids:
+        order = {rid: i for i, rid in enumerate(ids)}
+        stored = ids
+        if self._edge_keys and ids:
+            pks = {_pk(ns, rid): rid for rid in ids}
+            stored = [pks[key] for key in sorted(await self._stored_edge_keys(list(pks)))]
+        if not stored:
             return []
         where = ["r.ns = $ns", "r.sid IN $ids"]
-        params: dict[str, Any] = {"ns": ns, "ids": ids}
+        params: dict[str, Any] = {"ns": ns, "ids": stored}
         for alias, label in (("a", from_label), ("b", to_label)):
             if label is not None:
                 where.append(f"{alias}.label = ${alias}_label")
@@ -1688,7 +1736,6 @@ class KuzuStore(AutoCommitStore):
             params,
         )
         rows = [edge_row(row) for row in result.rows]
-        order = {rid: i for i, rid in enumerate(ids)}
         return sorted(rows, key=lambda row: order[row["props"]["id"]])
 
     async def update_current_edge(self, ns: str, id: str, props: dict) -> None:

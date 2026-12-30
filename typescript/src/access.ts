@@ -6,16 +6,19 @@ import {
   TransientError,
   ValidationError,
 } from "./errors.js";
+import { namespaceProblem } from "./ids.js";
 import { EmbeddingCache } from "./internal/embeddingCache.js";
-import { activeStores, activeWrites, activeWriteWarnings, warnSchema } from "./internal/execution.js";
+import { activeGenTrack, activeStores, activeWrites, activeWriteWarnings, warnSchema } from "./internal/execution.js";
 import { Lazy } from "./internal/lazy.js";
 import { log } from "./internal/log.js";
 import { deepEqual, pyRepr } from "./internal/py.js";
 import type { UsageReporter } from "./internal/telemetry.js";
 import { sleep, upcoming } from "./internal/time.js";
+import { openSpan, traced } from "./internal/tracing.js";
 import { type LLMTasks, taskCap } from "./llm/tasks.js";
 import type { InsertWarning } from "./models.js";
 import {
+  applyGen,
   bumpWriteGeneration,
   type RelationCap,
   type ScheduleHeld,
@@ -24,6 +27,7 @@ import {
   storedSchema,
   storeSchema,
   withClaims,
+  writeGeneration,
 } from "./ops.js";
 import type { Embedder, GraphPrimitives, GraphStore, LLMClient, Reranker } from "./protocols.js";
 import type { AnswerIndex, SeedDoc } from "./retrieval.js";
@@ -38,8 +42,9 @@ import {
   requireSchemaForMode,
   requireSchemaNotOlder,
   type SchemaMode,
+  schemaChanges,
 } from "./schema.js";
-import { dropRows } from "./snapshot.js";
+import { dropRows, holdsRows, migrationReceipt } from "./snapshot.js";
 import { clamp, type Level, type RerankTier, requireTier, type SeedTier } from "./tiers.js";
 
 const MAX_TX_RETRIES = 12;
@@ -60,6 +65,19 @@ function warnUnisolated(store: GraphStore): void {
       "on other store objects for the same graph can exceed max_count and lose merges, so route writes " +
       "through one store object (docs/backends.md#concurrency)",
   );
+}
+
+/** Bump a generation slot and update the tracked generation when continuity holds. @param tx (GraphPrimitives): tx. @param ns (string): ns. @param tracked (boolean): whether tracking. @param cur ([string | null, boolean]): generation and continuity. @param check (boolean): re-read generation before bumping. @return (Promise<[string | null, boolean]>): updated state. */
+async function stepGen(
+  tx: GraphPrimitives,
+  ns: string,
+  tracked: boolean,
+  [expected, ok]: [string | null, boolean],
+  check = true,
+): Promise<[string | null, boolean]> {
+  const stillOk = check && tracked && ok ? (await writeGeneration(tx, ns)) === expected : ok;
+  const [slot, tok] = await bumpWriteGeneration(tx, ns);
+  return [tracked ? applyGen(expected, slot, tok) : expected, stillOk];
 }
 
 const CLOSED_MESSAGE = "this SelfGraph is closed; create a new SelfGraph to keep using the store";
@@ -170,6 +188,7 @@ export class GraphAccess {
   schemaUnsaved: boolean;
   readonly seedIndex = new Map<string, readonly [string | null, SeedDoc[] | null]>();
   readonly answerIndex = new Map<string, readonly [string | null, AnswerIndex]>();
+  readonly relationTypes = new Map<string, readonly [string | null, Set<string>]>();
   readonly schedule: ScheduleHeld = new Map();
   telemetry: UsageReporter | null = null;
   adds_only = false;
@@ -261,10 +280,22 @@ export class GraphAccess {
    * @param incoming (unknown): the schema the coming write stores, which strict mode accepts, or null.
    */
   private async prepare(incoming: unknown = null): Promise<void> {
-    await this.store.initialize();
-    warnUnisolated(this.store);
-    await this.loadSchema();
-    requireSchemaForMode(this.schemaMode, this.schema ?? incoming);
+    await traced("selfgraph.open", { "selfgraph.namespace": this.namespace }, async () => {
+      await this.store.initialize();
+      warnUnisolated(this.store);
+      const problem = namespaceProblem(this.namespace);
+      if (
+        problem !== null &&
+        !migrationReceipt.getStore() &&
+        !(await this.readNow((store, ns) => holdsRows(store, ns)))
+      ) {
+        if ((await this.readNow((store, ns) => storedSchema(store, ns))) === null) {
+          throw new ValidationError(problem, { field: "namespace" });
+        }
+      }
+      await this.loadSchema();
+      requireSchemaForMode(this.schemaMode, this.schema ?? incoming);
+    });
   }
 
   /**
@@ -286,8 +317,9 @@ export class GraphAccess {
     } else if (outdated !== null) {
       log(`${outdated}; this graph's writes fail with schema_outdated`);
     } else if (document !== null && !deepEqual(stored, this.schema)) {
+      const changes = stored === null ? "" : schemaChanges(stored, this.schema);
       log(
-        `namespace ${pyRepr(this.namespace)} stores a different schema; this graph uses the one passed and stores it on its next write`,
+        `namespace ${pyRepr(this.namespace)} stores a different schema${changes ? ` (${changes})` : ""}; this graph uses the one passed and stores it on its next write`,
       );
     }
     this.schemaUnsaved = !deepEqual(stored, this.schema);
@@ -487,23 +519,39 @@ export class GraphAccess {
    */
   private async runWrite<T>(op: GraphOp<T>, bump: boolean): Promise<T> {
     const bumps = bump && !this.store.seedCandidates;
+    const held = bumps ? activeGenTrack.getStore() : undefined;
+    const track = held && held[3] === this ? held : undefined;
     for (let attempt = 0; ; attempt++) {
+      const locked = await openSpan("selfgraph.write.lock");
       try {
+        let expected: string | null = null;
+        let ok = false;
         const written = await this.store.transaction((tx) =>
           withClaims(() => {
+            locked();
             const found: InsertWarning[] = [];
             return activeWriteWarnings.run(found, async () => {
-              if (bumps && this.store.lockRefreshesReads === false) await bumpWriteGeneration(tx, this.namespace);
+              expected = track ? track[0] : null;
+              ok = Boolean(track?.[1] && (await writeGeneration(tx, this.namespace)) === expected);
+              if (bumps && this.store.lockRefreshesReads === false) {
+                [expected, ok] = await stepGen(tx, this.namespace, Boolean(track), [expected, ok], false);
+              }
               await this.saveSchema(tx);
               const result = await this.noted(tx, op, found);
-              if (bumps) await bumpWriteGeneration(tx, this.namespace);
+              if (bumps) [expected, ok] = await stepGen(tx, this.namespace, Boolean(track), [expected, ok]);
               return result;
             });
           }),
         );
+        if (track) {
+          track[0] = expected;
+          track[1] = ok;
+          track[2] = true;
+        }
         this.schemaUnsaved = false;
         return written;
       } catch (exc) {
+        locked(exc);
         if (!(exc instanceof TransientError) || this.store.waitsForWriters) throw exc;
         if (attempt === MAX_TX_RETRIES - 1) {
           throw new TransientError(
@@ -512,10 +560,13 @@ export class GraphAccess {
             { cause: exc, code: exc.code },
           );
         }
-        await sleep(Math.random() * Math.min(TX_RETRY_BASE_DELAY_MS * 2 ** attempt, TX_RETRY_MAX_DELAY_MS));
+        const backoff = Math.min(TX_RETRY_BASE_DELAY_MS * 2 ** attempt, TX_RETRY_MAX_DELAY_MS);
+        const retry = { "selfgraph.attempt": attempt + 1, "selfgraph.retry.code": exc.code };
+        await traced("selfgraph.write.retry", retry, () => sleep(Math.random() * backoff));
       } finally {
         this.seedIndex.clear();
         this.answerIndex.clear();
+        this.relationTypes.clear();
         this.schedule.clear();
       }
     }

@@ -11,7 +11,7 @@ from typing import Any, TypeVar, cast
 
 from ._marks import FORMAT_CLASS, MARK_CLASS
 from ._unicode import ALNUM_CLASS, DECIMAL_CLASS, SYMBOL_CLASS, WORD_CLASS, LazyPattern, casefold, lower, upper
-from .errors import ValidationError
+from .errors import FIND_HINT, ValidationError
 
 __all__ = [
     "slug",
@@ -81,17 +81,22 @@ _MAX_JSON_DEPTH = 64
 MAX_SAFE_INTEGER = 2**53 - 1
 
 
+_ATOMS = frozenset({str, int, float, bool, type(None)})
+
+
 def _reject_proto_keys(value: _T) -> _T:
     """Reject __proto__ keys before property or external-id values are parsed.
 
     @param value (_T): the raw input, traversed through mappings and sequences.
     @return (_T): the unchanged input; raises ValidationError for a __proto__ key.
     """
+    if type(value) is dict and "__proto__" not in value and all(type(item) in _ATOMS for item in value.values()):
+        return value
     pending = [value]
     seen = set()
     while pending:
         item = pending.pop()
-        if not isinstance(item, Mapping | list | tuple) or id(item) in seen:
+        if type(item) in _ATOMS or not isinstance(item, Mapping | list | tuple) or id(item) in seen:
             continue
         seen.add(id(item))
         if isinstance(item, Mapping):
@@ -223,9 +228,12 @@ def _require_str(label: str, value: object, field: str | None = None) -> None:
 
     @param label (str): the field name for the error message.
     @param value (object): the value to check.
-    @param field (str | None): the argument at fault, for the error's field.
+    @param field (str | None): the argument at fault, for the error's field; None takes the label's last word, unless
+        that is id.
     @return (None): nothing; raises ValidationError when not a clean, non-empty string.
     """
+    if field is None and (last := label.rsplit(" ", 1)[-1]) != "id":
+        field = last
     if not isinstance(value, str):
         raise ValidationError(f"{label} must be a string, got {type_name(value)}", field=field)
     if _is_blank(value):
@@ -261,6 +269,34 @@ def _require_namespace(value: object) -> None:
         raise ValidationError("namespace cannot start or end with whitespace", field="namespace")
 
 
+def namespace_problem(value: str) -> str | None:
+    """Check the rules a new namespace follows: no invisible character, NFC form, and at most 1024 bytes.
+
+    @param value (str): a namespace that passed _require_namespace.
+    @return (str | None): why a new namespace cannot have this name, or None when it can.
+    """
+    if _FORMAT.search(value) or _HIDDEN.search(value):
+        return f"namespace {value!r} holds an invisible character; remove it"
+    if normalize_text(value) != value:
+        return f"namespace {value!r} is not in Unicode NFC form, so it would differ from the same text in NFC; use NFC"
+    size = len(value.encode("utf-8"))
+    if size > _MAX_ID_BYTES:
+        return f"namespace is too long ({size} bytes); keep namespaces under {_MAX_ID_BYTES} bytes"
+    return None
+
+
+def _require_id_size(kind: str, oid: str) -> None:
+    """Reject an id whose UTF-8 encoding exceeds the storable id size.
+
+    @param kind (str): the object kind, for the message.
+    @param oid (str): the id.
+    @return (None): nothing; raises ValidationError on an oversized id.
+    """
+    size = len(oid.encode("utf-8"))
+    if size > _MAX_ID_BYTES:
+        raise ValidationError(f"{kind} id is too long ({size} bytes); keep ids under {_MAX_ID_BYTES} bytes")
+
+
 def _require_no_control(label: str, value: str, field: str | None = None) -> None:
     """Reject text holding a control or surrogate character.
 
@@ -290,6 +326,7 @@ _HAN_KANA = (
 )
 _HAN_KANA_GAP = re.compile(f"(?<=[{_HAN_KANA}])\\s+(?=[{_HAN_KANA}])")
 _NON_IDENT = LazyPattern(rf"[^{WORD_CLASS}{MARK_CLASS}]+")
+_MAX_ID_BYTES = 1024
 _ASCII_GAP = re.compile(r"[^0-9A-Za-z\x80-\U0010ffff]+")
 _DOTTED = LazyPattern(
     rf"(?:(?<![{WORD_CLASS}{MARK_CLASS}])(?<![a-z]\.)|(?<=[{WORD_CLASS}{MARK_CLASS}][a-z]\.))(?:[a-z]\.)+[a-z]\.?$"
@@ -360,17 +397,8 @@ def _hash(*parts: str | None) -> str:
     @param parts (str | None): the parts to hash, in order.
     @return (str): a 24-hex-char digest.
     """
-    h = hashlib.blake2b(digest_size=12)
-    for part in parts:
-        if part is None:
-            h.update(b"N\x00")
-            continue
-        h.update(b"S")
-        h.update(str(len(part)).encode("utf-8"))
-        h.update(b"\x00")
-        h.update(part.encode("utf-8"))
-        h.update(b"\x00")
-    return h.hexdigest()
+    text = "".join("N\x00" if part is None else f"S{len(part)}\x00{part}\x00" for part in parts)
+    return hashlib.blake2b(text.encode("utf-8"), digest_size=12).hexdigest()
 
 
 def _is_mark(ch: str) -> bool:
@@ -550,8 +578,10 @@ def _memo(fn: _F) -> _F:
 
     @wraps(fn)
     def call(*args: object, **kwargs: object) -> object:
-        plain = all(type(arg) is str for arg in (*args, *kwargs.values()))
-        return cached(*args, **kwargs) if plain else fn(*args, **kwargs)
+        for arg in (*args, *kwargs.values()) if kwargs else args:
+            if type(arg) is not str:
+                return fn(*args, **kwargs)
+        return cached(*args, **kwargs)
 
     return cast(_F, call)
 
@@ -599,7 +629,7 @@ def _require_entity_shape(eid: str) -> None:
     @return (None): nothing; raises ValidationError on a malformed id.
     """
     if ":" not in eid:
-        raise ValidationError(f"entity id must be 'type:name', e.g. 'person:jane', got {eid!r}")
+        raise ValidationError(f"entity id must be 'type:name', e.g. 'person:jane', got {eid!r}; {FIND_HINT}")
     prefix_part, name_part = eid.split(":", 1)
     if not prefix_part.strip() or not name_part.strip():
         raise ValidationError(f"entity id must be 'type:name' with a non-empty prefix and name, got {eid!r}")
@@ -632,7 +662,9 @@ def normalize_rel_type(type: str) -> str:
     normalized = upper(_NON_IDENT.sub("_", lower(_CAMEL.sub("_", normalize_text(type).strip()))).strip("_"))
     normalized = normalize_text(_DIGIT_LETTER.sub("_", normalized))
     if not normalized:
-        raise ValidationError("relation type cannot be empty; use a verb phrase, e.g. 'works at' or 'WORKS_AT'")
+        raise ValidationError(
+            "relation type cannot be empty; use a verb phrase, e.g. 'works at' or 'WORKS_AT'", field="type"
+        )
     return normalized
 
 
@@ -726,10 +758,18 @@ def text_version_id(source_id: str, text: str, sizes: tuple[int, int] | None = N
     @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
     @return (str): the derived source version id.
     """
+    return source_version_id(source_id, text_digest(text, sizes))
+
+
+def text_digest(text: str, sizes: tuple[int, int] | None = None) -> str:
+    """The digest of a source text that text_version_id builds a version id from, the same for every source.
+
+    @param text (str): the source text.
+    @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
+    @return (str): the digest.
+    """
     digest = content_hash(text.encode("utf-8"))
-    if sizes is not None:
-        digest = content_hash(f"{digest}:{sizes[0]}:{sizes[1]}".encode())
-    return source_version_id(source_id, digest)
+    return digest if sizes is None else content_hash(f"{digest}:{sizes[0]}:{sizes[1]}".encode())
 
 
 def content_hash(content: bytes) -> str:

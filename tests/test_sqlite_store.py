@@ -9,14 +9,14 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 import pytest
 from helpers import AB_FACTS, extracting_llm, run
 
 from selfgraph import SelfGraph, SQLiteStore
 from selfgraph.errors import StoreError, TransientError
-from selfgraph.stores.sqlite import _KEY_SCHEMA, _PROPERTY_INDEXES, _SCHEMA, _TERMS
+from selfgraph.stores.sqlite import _KEY_SCHEMA, _PROPERTY_INDEXES, _SCHEMA, _TERMS, _WORDS
 
 
 def test_sqlite_store_persists_a_graph_across_reopen(tmp_path):
@@ -398,7 +398,7 @@ def test_sqlite_store_opens_a_new_file_while_another_process_creates_it_and_keep
             g = SelfGraph(store=SQLiteStore(path), namespace="sq")
             listed = asyncio.create_task(g.entities.list())
             await asyncio.sleep(0.3)
-            sql(*_SCHEMA, *_PROPERTY_INDEXES, *_KEY_SCHEMA, *_TERMS, "COMMIT", "BEGIN IMMEDIATE")
+            sql(*_SCHEMA, *_PROPERTY_INDEXES, *_KEY_SCHEMA, *_TERMS, *_WORDS, "COMMIT", "BEGIN IMMEDIATE")
             try:
                 return (await listed).items
             finally:
@@ -724,6 +724,97 @@ def test_sqlite_store_reads_the_edges_of_one_entity_through_the_endpoint_indexes
     run(g.close())
 
 
+_TOUCHING_A = [("LINKS", "a", "b"), ("LINKS", "b", "a"), ("LINKS", "a", "a")]
+
+
+def _store_with_edges(namespaces, edges):
+    store = SQLiteStore(":memory:")
+    run(store.initialize())
+    for ns in namespaces:
+        run(store.upsert_nodes(ns, "Entity", [(i, {"id": i, "ns": ns}) for i in "abc"]))
+        rows = [(t, a, b, {"id": f"{a}-{t}-{b}", "ns": ns, "revision": 1, "is_current": True}) for t, a, b in edges]
+        run(store.create_edges(ns, "Entity", "Entity", rows))
+    return store
+
+
+def _stored_edges(store, ns):
+    return {tuple(row) for row in store._conn.execute("SELECT etype, from_id, to_id FROM edges WHERE ns = ?", (ns,))}
+
+
+def _stored_entities(store, ns):
+    return {n["id"] for n in run(store.match_nodes(ns, "Entity"))}
+
+
+@contextmanager
+def _second_edge_delete_fails(store):
+    execute, deletes = store._execute, []
+
+    def fail_second(sql, params=()):
+        if sql.startswith("DELETE FROM edges "):
+            deletes.append(sql)
+            if len(deletes) == 2:
+                raise RuntimeError("boom")
+        return execute(sql, params)
+
+    store._execute = fail_second
+    try:
+        with pytest.raises(RuntimeError, match="^boom$"):
+            yield
+    finally:
+        store._execute = execute
+
+
+def test_sqlite_deletes_the_edges_of_a_type_at_each_end_of_an_entity_through_that_ends_index():
+    others = [("LINKS", "b", "c"), ("LIKES", "a", "b"), ("LIKES", "b", "a")]
+    store = _store_with_edges(("sq", "other"), _TOUCHING_A + others)
+    with _recorded(store) as seen:
+        run(store.delete_edges_touching_by_type("sq", "Entity", "a", "LINKS"))
+    assert _stored_edges(store, "sq") == set(others)
+    assert _stored_edges(store, "other") == {*_TOUCHING_A, *others}
+    plans = [row[3] for sql, params in seen for row in store._conn.execute(f"EXPLAIN QUERY PLAN {sql}", params)]
+    assert sorted(plan.partition(" INDEX ")[2] for plan in plans) == [
+        "edges_from (ns=? AND from_id=? AND etype=?)",
+        "edges_to (ns=? AND to_id=? AND etype=?)",
+    ]
+    run(store.close())
+
+
+def test_sqlite_keeps_every_edge_of_an_entity_when_the_delete_at_its_second_end_fails():
+    store = _store_with_edges(("sq",), _TOUCHING_A)
+    with _second_edge_delete_fails(store):
+        run(store.delete_edges_touching_by_type("sq", "Entity", "a", "LINKS"))
+    assert _stored_edges(store, "sq") == set(_TOUCHING_A)
+    run(store.close())
+
+
+def test_sqlite_deletes_the_edges_at_each_end_of_several_entities_through_that_ends_index():
+    edges = [*_TOUCHING_A, ("LINKS", "a", "c"), ("LINKS", "c", "b"), ("LIKES", "c", "a"), ("LINKS", "c", "c")]
+    store = _store_with_edges(("sq", "other"), edges)
+    with _recorded(store) as seen:
+        run(store.delete_nodes("sq", "Entity", ["a", "b"]))
+    assert _stored_edges(store, "sq") == {("LINKS", "c", "c")}
+    assert _stored_entities(store, "sq") == {"c"}
+    assert _stored_edges(store, "other") == set(edges)
+    assert _stored_entities(store, "other") == {"a", "b", "c"}
+    deletes = [(sql, params) for sql, params in seen if sql.startswith("DELETE FROM edges ")]
+    plans = [row[3] for sql, params in deletes for row in store._conn.execute(f"EXPLAIN QUERY PLAN {sql}", params)]
+    assert sorted(plan.partition(" INDEX ")[2] for plan in plans) == [
+        "edges_from (ns=? AND from_id=?)",
+        "edges_to (ns=? AND to_id=?)",
+    ]
+    run(store.close())
+
+
+def test_sqlite_keeps_several_entities_and_their_edges_when_the_delete_at_their_second_end_fails():
+    edges = [*_TOUCHING_A, ("LINKS", "a", "c"), ("LINKS", "c", "b")]
+    store = _store_with_edges(("sq",), edges)
+    with _second_edge_delete_fails(store):
+        run(store.delete_nodes("sq", "Entity", ["a", "b"]))
+    assert _stored_edges(store, "sq") == set(edges)
+    assert _stored_entities(store, "sq") == {"a", "b", "c"}
+    run(store.close())
+
+
 def test_catalog_skips_malformed_and_non_string_types(tmp_path):
     path = str(tmp_path / "graph.sqlite")
     g = SelfGraph(store=SQLiteStore(path), namespace="sq")
@@ -801,7 +892,7 @@ def test_sqlite_search_and_retrieve_read_each_new_evidence_record_of_a_named_ent
 
 def test_sqlite_retrieve_reads_each_chunk_behind_a_named_entity_once(tmp_path):
     g = SelfGraph(store=SQLiteStore(str(tmp_path / "chunks.sqlite")), namespace="chunks")
-    for i in range(40):
+    for i in range(60):
         run(g.insert.text(f"Person {i} Lee works at Acme. Person {i} Lee likes topic {i}.", source_id=f"note-{i}"))
     real, seen = g.store.match_nodes, []
 
@@ -814,7 +905,8 @@ def test_sqlite_retrieve_reads_each_chunk_behind_a_named_entity_once(tmp_path):
     g.store.match_nodes = counted
     result = run(g.retrieve("Who works at Acme?"))
     assert "works at Acme" in result.context
-    assert len(seen) == len(set(seen)) >= 40
+    quoted = [r.id for r in result.context_records if r.kind == "passage"]
+    assert 20 < len(quoted) <= len(seen) == len(set(seen)) <= 40
     run(g.close())
 
 
@@ -853,3 +945,48 @@ def test_read_only_store_on_a_missing_file_is_database_not_found(tmp_path):
         SQLiteStore(str(path), read_only=True)
     assert (raised.value.code, raised.value.field) == ("database_not_found", "uri")
     assert not path.exists()
+
+
+def test_many_entities_are_written_and_keyed_in_blocks(tmp_path):
+    store = SQLiteStore(str(tmp_path / "blocks.sqlite"))
+    g = SelfGraph(store=store, namespace="sq")
+    run(g.initialize())
+    statements = []
+    execute = store._execute
+    store._execute = lambda sql, *args: statements.append(sql) or execute(sql, *args)
+    facts = {"entities": [{"type": kind, "name": f"{kind} {i}"} for kind in ("Person", "Company") for i in range(300)]}
+    run(g.insert.facts(facts))
+    assert len([sql for sql in statements if sql.startswith(("INSERT", "DELETE"))]) < 60
+    rows = {
+        table: run(store._rows(f"SELECT count(DISTINCT id) AS n FROM {table}"))[0]["n"]
+        for table in ("entity_keys", "entity_terms_v5", "entity_terms_v5_dirty")
+    }
+    assert rows == {"entity_keys": 600, "entity_terms_v5": 600, "entity_terms_v5_dirty": 0}
+    assert [m.entity.id for m in run(g.entities.find("Company 299", limit=1))] == ["company:company-299"]
+    run(g.close())
+
+
+@pytest.mark.parametrize("page_size", [4096, 16384])
+def test_the_log_is_copied_at_the_same_size_whatever_the_page_size(tmp_path, page_size):
+    path = str(tmp_path / "pages.sqlite")
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute(f"PRAGMA page_size = {page_size}")
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("CREATE TABLE older(x)")
+    store = SQLiteStore(path)
+    g = SelfGraph(store=store, namespace="sq")
+
+    def log_mb():
+        pages = store._conn.execute("PRAGMA wal_autocheckpoint").fetchone()[0]
+        return pages * store._conn.execute("PRAGMA page_size").fetchone()[0] / 2**20
+
+    assert run(store._rows("PRAGMA page_size"))[0]["page_size"] == page_size
+    assert run(store._off(log_mb)) == 32
+    run(g.insert.text("Ann works at Acme.", source_id="a.md"))
+    during = []
+    write = store._write_words
+    store._write_words = lambda *args: during.append(log_mb()) or write(*args)
+    assert run(g.search("Acme")).hits
+    assert during == [64]
+    assert run(store._off(log_mb)) == 32
+    run(g.close())

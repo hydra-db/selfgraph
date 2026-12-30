@@ -73,7 +73,9 @@ JSON, since times are `datetime` objects. In TypeScript it is an `ExportFacts` o
   to restore them. A decision step whose relation is retired is left out.
 
 Inserting an export into an empty namespace, with the same settings, and
-exporting again gives the same JSON but for `exported_at`.
+exporting again gives the same JSON but for `exported_at`. This includes
+explicit null values stored by an attribute migration. In an ordinary
+property update, a null still removes the key.
 
 ## Snapshot backup and restore
 
@@ -93,6 +95,16 @@ for moving a namespace to another store.
   `from_id`, `to_label`, `to_id`, and `props`. The last row is
   `{"kind": "end", "nodes": N, "edges": M}`, with the number of node and edge
   rows.
+- A node row's `label` is one of `Entity`, `Profile`, `DecisionTrace`,
+  `DecisionStep`, `Source`, `SourceVersion`, `Chunk` (a passage), `Evidence`,
+  `EntityMerge`, `EntityMergeEntry`, `Tombstone` (a deletion record),
+  `EntityEmbedding`, `GraphSchema`, and `GraphSchedule`. Its `props` are the
+  properties the store holds for the node, `id` included and `ns` left out,
+  with lists and objects as the JSON text they are stored as.
+- This release writes and reads version 1 only. A snapshot with another version
+  fails with a message that names it. A release that changes the row format
+  raises the version and says in [upgrading](upgrading.md) whether it still
+  reads version 1.
 - Each row is a `SnapshotRow`: a `SnapshotHeader`, `SnapshotNode`,
   `SnapshotEdge`, or `SnapshotEnd`, in both SDKs (pydantic models in Python,
   `row.model_dump()` gives the JSON object). `import_snapshot` takes these rows
@@ -102,11 +114,10 @@ for moving a namespace to another store.
   the end row, or whose end row counts other than the node and edge rows it
   holds, fails with `invalid_argument` on field `snapshot` and writes nothing,
   so a file cut off by a full disk, a stopped export, or a partial copy never
-  restores as a partial graph. Each entity, relation, preference, decision,
-  evidence, source version, and deletion record row is also decoded the way a
-  read decodes it; a row a read would reject, such as a `created_at` that is not
-  a timestamp, fails the same way and names its row, so one bad row never
-  breaks listing and search for the whole namespace.
+  restores as a partial graph. A row holding a value a read would reject or
+  skip, such as a passage whose `text` is a number or a `created_at` that is not
+  a timestamp, fails the same way and names its row and field, so one bad row
+  never breaks listing and search for the whole namespace.
 - It keeps what `export_facts` leaves out: retired relation versions, sources,
   source versions and their passages, evidence, merge records, profiles, and
   decisions, with every stored timestamp and id.
@@ -130,6 +141,8 @@ for moving a namespace to another store.
   name on Kuzu, which the seed index checks) are not exported either; every write
   stores a new one, and `drop_namespace` deletes them. The same holds for `SourceCountWitness` nodes
   (see [evidence](resources.md)); a write that finds none counts again.
+  `CodeIndexState` nodes, the record of the last [code index](code.md#incremental-runs),
+  are left out too, so the first index after an import parses every file.
 - The stored schema travels as a `GraphSchema` node row. A namespace that
   stores only its schema counts as empty. When the importing graph has a schema,
   passed or stored, it keeps that one and skips the snapshot's; otherwise it
@@ -141,6 +154,9 @@ and `FILE` exists, it fails with `invalid_argument` on field `file` and leaves
 the file alone, so a mistyped `--namespace` does not replace a backup with an
 empty one; `--force` writes it anyway. `selfgraph import snapshot FILE` restores
 them into the active namespace; `-` reads stdin. `--replace` passes `replace`.
+It prints that `namespace`, and a note when the header names another one. An
+error about a row names the line of `FILE` it is on, counted from 1, while the
+SDK counts rows from 0.
 
 ## Dropping a namespace
 

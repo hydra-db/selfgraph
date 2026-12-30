@@ -22,6 +22,7 @@ import {
   WARNING_HINTS,
 } from "../src/errors.js";
 import {
+  type ErrorCode,
   Extraction,
   FalkorDBStore,
   HydraDBCloudStore,
@@ -34,7 +35,7 @@ import {
   setLogger,
   TransientError,
 } from "../src/index.js";
-import { planInstall } from "../src/install.js";
+import { entryStates, planInstall } from "../src/install.js";
 import { Lazy } from "../src/internal/lazy.js";
 import { buildLlmClient } from "../src/llm/index.js";
 import { callTool, configure, TOOLS, unknownTool } from "../src/mcp.js";
@@ -150,6 +151,27 @@ it("surfaces an unsupported HydraDB version through the API, CLI, and MCP", asyn
   }
 });
 
+it("prints a server's masked address and version on init", async () => {
+  const driver = stubHydraDB({ agent: "Neo4j/5.26.0 compatible - SlateDBGraph/0.6.1" });
+  const chunks: string[] = [];
+  const stdout = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown, ...rest: unknown[]) => {
+    chunks.push(String(chunk));
+    (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
+    return true;
+  });
+  try {
+    const uri = "bolt://neo4j:s3cret@127.0.0.1:1";
+    expect(await main(["--store", "hydradb", "--uri", uri, "--auth", HYDRA_SETTINGS.auth, "init"])).toBe(0);
+    expect(JSON.parse(chunks.join(""))).toMatchObject({
+      uri: "bolt://***@127.0.0.1:1",
+      server_version: "HydraDB/0.6.1",
+    });
+  } finally {
+    stdout.mockRestore();
+    driver.mockRestore();
+  }
+});
+
 it("runs the HydraDB quickstart TypeScript snippet", async () => {
   const quickstart = readFileSync(new URL("../../docs/quickstart.md", import.meta.url), "utf8");
   const snippet = quickstart.split("## Run HydraDB locally")[1]!.split("```javascript\n")[1]!.split("```")[0]!;
@@ -191,6 +213,222 @@ it.each(["list", "map"])("reports result depth as a coded error for %s", async (
       message: "run_cypher result exceeds the maximum nesting depth of 254",
     }),
   );
+});
+
+describe("error text", () => {
+  const open = freshGraphs(KUZU_SPEC, "text");
+  const failure = async (call: () => unknown): Promise<SelfGraphError> => {
+    try {
+      await call();
+    } catch (error) {
+      return error as SelfGraphError;
+    }
+    throw new Error("no error");
+  };
+
+  it("names retype and merge in the identity hints", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: [
+        { name: "Ann", type: "Person" },
+        { name: "Ann", type: "Tool" },
+      ],
+    });
+    const changed = await failure(() => g.entities.update("person:ann", { type: "Tool" }));
+    expect(changed.hint).toContain("Change an entity's type with `entities.retype`");
+    const taken = await failure(() => g.entities.retype("person:ann", "Tool"));
+    expect(taken.code).toBe("already_exists");
+    expect(taken.hint).toContain("merge the two entities, or pick another type or name");
+  });
+
+  it("names the fix each surface has", async () => {
+    const { EMBEDDER_HINT, RERANK_EMBEDDER_HINT, RETYPE_HINT, selfgraphCommand, surfaceHint } = await import(
+      "../src/errors.js"
+    );
+    expect(surfaceHint(`seeds 'embeddings' needs an embedder: ${EMBEDDER_HINT}`, true)).toMatch(
+      /the MCP server cannot take one; set seeds to bm25 or synonyms$/,
+    );
+    expect(surfaceHint(`rerank 'embeddings' needs an embedder: ${RERANK_EMBEDDER_HINT}`, true)).toMatch(
+      /the MCP server cannot take one; set rerank to lexical$/,
+    );
+    expect(surfaceHint(RETYPE_HINT)).toBe("run selfgraph entity retype ID TYPE to change its type");
+    const bad = await failure(() => open().entities.get("Acme"));
+    expect(bad.message).toMatch(/; to look one up by name, use entities\.find$/);
+    expect(surfaceHint(bad.message, true)).toMatch(/call find_entities$/);
+    const script = process.argv[1];
+    vi.stubEnv("npm_command", "exec");
+    try {
+      expect(selfgraphCommand()).toBe("selfgraph");
+      process.argv[1] = "/home/u/.npm/_npx/0a1b/node_modules/.bin/selfgraph";
+      expect(selfgraphCommand()).toBe("npx @hydradb/selfgraph");
+      const project = mkdtempSync(join(tmpdir(), "sg-npx-"));
+      writeFileSync(join(project, ".mcp.json"), "{selfgraph");
+      expect(entryStates(project, project)[0]![2]).toBe(
+        "correct .mcp.json, then run npx @hydradb/selfgraph doctor again",
+      );
+      const hint = new StoreError("", { code: "store_migration_required" }).hint;
+      expect(hint).toContain("run `npx @hydradb/selfgraph migrate`");
+      expect(hint).toContain("run `npx @hydradb/selfgraph install` again");
+      for (const code of Object.keys(HINTS) as ErrorCode[])
+        expect(new StoreError("", { code }).hint).not.toContain("`selfgraph ");
+      vi.resetModules();
+      const { SHARED_NAMESPACE } = await import("../src/install.js");
+      expect(SHARED_NAMESPACE).toMatch(/run npx @hydradb\/selfgraph --namespace code code hook install$/);
+      const { TOOLS } = await import("../src/mcp.js");
+      expect(TOOLS.find((t) => t.name === "sync_folder")!.description).toContain("npx @hydradb/selfgraph sync");
+      const { main } = await import("../src/cli.js");
+      const out: string[] = [];
+      const stdout = vi.spyOn(process.stdout, "write").mockImplementation((text) => out.push(String(text)) > 0);
+      try {
+        for (const command of ["install", "retrieve", "query"]) await main([command, "--help"]);
+      } finally {
+        stdout.mockRestore();
+      }
+      const help = out.join("").replace(/\s+/g, " ");
+      expect(help).toContain("runs npx @hydradb/selfgraph code index");
+      expect(help).toContain("examples: npx @hydradb/selfgraph retrieve who");
+      expect(help).toContain("npx @hydradb/selfgraph query");
+    } finally {
+      process.argv[1] = script!;
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("says what reads the LLM variables and that a store is needed", async () => {
+    const g = open();
+    expect((await failure(() => new SelfGraph(g.store, { level: "max" }))).message).toMatch(
+      /and use SelfGraph\.fromEnv\)$/,
+    );
+    const none = await failure(() => new SelfGraph(undefined as never));
+    expect([none.field, none.message]).toEqual([
+      "store",
+      "SelfGraph needs a store; use SelfGraph.fromEnv() to open the project's local graph",
+    ]);
+  });
+
+  it("suggests the meant key and lists every unknown one", async () => {
+    const g = open();
+    expect((await failure(() => g.retrieve("Ann", { limit: 5 } as never))).message).toMatch(
+      /did you mean 'max_nodes' or 'k'\?$/,
+    );
+    const relations = [{ source: "person:ann", type: "KNOWS", target: "tool:ann" }];
+    const facts = { relations, entities: [{ kind: "x", type: "P", name: "q" }] };
+    const error = await failure(() => g.insert.facts(facts as never));
+    expect(error.message).toMatch(/^unknown key 'kind' in facts\.entities\[0\]/);
+    expect(error.message).toMatch(/; also unknown: relations\[0\]\.source, relations\[0\]\.target$/);
+    expect(error.field).toBe("entities[0].kind");
+    const wide = Object.fromEntries(Array.from({ length: 200_000 }, (_, i) => [`x${i}`, 1]));
+    const many = await failure(() => g.insert.facts({ entities: [{ type: "P", name: "q", ...wide }] } as never));
+    expect([many.code, many.field]).toEqual(["unknown_key", "entities[0].x0"]);
+    expect(many.message).toMatch(/ and 199991 more$/);
+    expect((await failure(() => g.insert.facts({ relations } as never))).message).toContain(
+      "did you mean 'from_entity'",
+    );
+  });
+
+  it("gives the input path and the fix for bad facts", async () => {
+    const g = open();
+    const properties = { e: [1, { dict: new Date(0) }] };
+    const dated = await failure(() => g.insert.facts({ entities: [{ type: "P", name: "q", properties }] } as never));
+    expect([dated.message, dated.field]).toEqual([
+      "invalid facts: entities[0].properties.e[1].dict: cannot hold Date values; use an ISO 8601 string",
+      "entities[0].properties.e[1].dict",
+    ]);
+    const day = new Date(0);
+    for (const [given, paths] of [
+      [{ dict: { a: day }, a: 1 }, ["dict.a"]],
+      [{ dict: { dict: { list: day } } }, ["dict.dict.list"]],
+      [{ list: [day, [day]] }, ["list[0]", "list[1][0]"]],
+    ] as const) {
+      const entity = { type: "P", name: "q", properties: given };
+      const error = await failure(() => g.insert.facts({ entities: [entity] } as never));
+      const found = Array.from(error.message.matchAll(/entities\[0\]\.properties\.(\S+):/g), (match) => match[1]);
+      expect(found).toEqual(paths);
+      expect(error.field).toBe(`entities[0].properties.${paths[0]}`);
+    }
+    expect((await failure(() => g.insert.facts('{"entities": []}' as never))).message).toBe(
+      "invalid facts: expected object, got a string; parse the JSON first",
+    );
+  });
+
+  it("names every unknown entity of a preference", async () => {
+    const error = await failure(() =>
+      open().preferences.create("person:ann", "editor", "tool:vim", { about_entity: "project:x" }),
+    );
+    expect([error.message, error.code, error.field]).toEqual([
+      "preference references unknown entity 'tool:vim'; preference about_entity references unknown entity 'project:x'",
+      "unknown_reference",
+      "value_entity",
+    ]);
+    const preference = { subject_entity: "person:ann", key: "editor", value_entity: "tool:vim" };
+    const facts = await failure(() => open().insert.facts({ preferences: [preference] }));
+    expect([facts.code, facts.field]).toEqual(["unknown_reference", "preferences[0].subject_entity"]);
+    const g = open();
+    await g.entities.create("Vim", "Tool");
+    const unknown = await failure(() => g.preferences.create("person:ann", "editor", "tool:vim"));
+    expect(unknown.message).toContain("unknown subject entity 'person:ann'");
+    expect([unknown.code, unknown.field]).toEqual(["unknown_reference", "subject_entity"]);
+  });
+
+  it("names the argument at fault for a bad choice", async () => {
+    const { DefaultResolver } = await import("../src/index.js");
+    const g = open();
+    await g.entities.create("Ann", "Person");
+    const calls: [string, () => unknown][] = [
+      ["seeds", () => new SelfGraph(g.store, { seeds: "foo" as never })],
+      ["extraction", () => new SelfGraph(g.store, { extraction: "foo" as never })],
+      ["rerank", () => g.retrieve("Ann", { rerank: "foo" as never })],
+      ["strategy", () => g.retrieve("Ann", { strategy: "foo" as never })],
+      ["stance", () => g.preferences.create("person:ann", "k", "person:ann", { stance: "love" as never })],
+      ["threshold", () => new DefaultResolver({ threshold: 2 })],
+    ];
+    for (const [field, call] of calls) expect([field, (await failure(call)).field]).toEqual([field, field]);
+  });
+
+  it("names the argument at fault for an empty text", async () => {
+    const { entityId } = await import("../src/index.js");
+    const g = open();
+    await g.entities.create("Ann", "Person");
+    const ann = "person:ann";
+    const calls: [string, () => unknown][] = [
+      ["name", () => g.entities.create("", "Person")],
+      ["type", () => g.entities.create("x", " ")],
+      ["name", () => g.entities.update(ann, { name: "" })],
+      ["type", () => g.entities.retype(ann, " ")],
+      ["name", () => g.entities.find("")],
+      ["type", () => entityId("", "x")],
+      ["from_entity", () => g.relations.create("", "KNOWS", ann)],
+      ["type", () => g.relations.create(ann, "", ann)],
+      ["type", () => g.relations.create(ann, "--", ann)],
+      ["id", () => g.relations.get("")],
+      ["key", () => g.preferences.create(ann, "", ann)],
+      ["value_entity", () => g.preferences.create(ann, "editor", "")],
+      ["title", () => g.decisions.create("")],
+      ["actor_entity", () => g.decisions.create("Ship", { actor_entity: "" })],
+      ["merge_id", () => g.entities.unmerge("")],
+      ["old", () => g.maintenance.renameType("", "Tool")],
+    ];
+    for (const [field, call] of calls) {
+      const error = await failure(call);
+      expect([error.field, error.message]).toEqual([field, expect.stringContaining("cannot be empty")]);
+    }
+  });
+
+  it("raises invalid_setting for a bad level or schema mode variable", () => {
+    for (const name of ["SELFGRAPH_LEVEL", "SELFGRAPH_SCHEMA_MODE", "SELFGRAPH_EXTRACTION"]) {
+      expect(() => checkSettings(settingsFromEnv({}, { [name]: "foo" }))).toThrow(
+        expect.objectContaining({ code: "invalid_setting" }),
+      );
+    }
+  });
+
+  it("says when an entity's name and type look swapped", async () => {
+    const g = open({ schema: { entities: [{ name: "Person" }] } });
+    const created = await g.entities.create("Person", "Bob Smith");
+    expect(created.warnings.filter((w) => w.code === "unknown_entity_type").map((w) => w.message)).toEqual([
+      "entity bob-smith:person has unknown type 'Bob Smith'; its name 'Person' is a schema type, so name and type look swapped",
+    ]);
+  });
 });
 
 describe("error codes", () => {
@@ -721,7 +959,7 @@ it("warns once when it cannot read the FalkorDB RESULTSET_SIZE", async () => {
   }
 });
 
-it("logs a failed batch endpoint lookup at info", async () => {
+it("logs a failed batch endpoint lookup at debug", async () => {
   const store = new KuzuStore(":memory:", { max_db_size: 1 << 30, buffer_pool_size: 64 << 20 });
   const graph = new SelfGraph(store);
   await graph.insert.facts(PEOPLE);
@@ -738,8 +976,8 @@ it("logs a failed batch endpoint lookup at info", async () => {
     setLogger(previous);
     await graph.close();
   }
-  expect(logged).toEqual([
-    ["info", "batch endpoint lookup failed, so endpoints are checked one at a time: batch refused"],
+  expect(logged.filter(([, message]) => message.startsWith("batch"))).toEqual([
+    ["debug", "batch endpoint lookup failed, so endpoints are checked one at a time: batch refused"],
   ]);
 });
 
@@ -971,7 +1209,7 @@ it("gives actionable repair guidance for common coded errors", () => {
     ],
     [
       "store_locked",
-      "Another process has the embedded database open. Stop the process holding that database, or use a different database path, then open the store again. Do not delete database files to release the lock.",
+      "Another process has the embedded database open. On Linux and macOS, `lsof` with the file's path lists that process's id. Stop it, set `kuzu_busy_timeout` to wait for it, or use a different database path, then open the store again. Do not delete database files to release the lock.",
     ],
     [
       "store_auth_failed",

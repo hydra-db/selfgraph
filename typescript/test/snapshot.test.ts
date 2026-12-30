@@ -17,20 +17,28 @@ import { copyGraph } from "../src/copyGraph.js";
 import { migrate as copyStores, KuzuStore, relationId, SelfGraph, SQLiteStore, ValidationError } from "../src/index.js";
 import {
   L_CHUNK,
+  L_EMBEDDING,
   L_ENTITY,
   L_EVIDENCE,
   L_MERGE,
+  L_MERGE_ENTRY,
+  L_PROFILE,
+  L_SCHEDULE,
   L_SCHEMA,
   L_SOURCE,
   L_SOURCE_VERSION,
+  L_STEP,
   L_TOMBSTONE,
   L_TRACE,
   LABELS,
 } from "../src/labels.js";
+import { storeEmbeddings } from "../src/ops.js";
 import { toJsonable } from "../src/output.js";
 import type { GraphPrimitives } from "../src/protocols.js";
 import { defaultStorePath } from "../src/runtime.js";
 import {
+  ImportReceipt,
+  migrationReceipt,
   type SnapshotEdge,
   type SnapshotEnd,
   type SnapshotNode,
@@ -65,6 +73,22 @@ const stated = (person: string, value: string, ...titles: string[]) => {
     decisions: titles.map((title) => ({ title, actor_entity: subject_entity })),
   };
 };
+
+/**
+ * Rewrite stored values in place to other forms that reads accept.
+ *
+ * @param rows (SnapshotRow[]): the snapshot rows.
+ */
+function convertValues(rows: SnapshotRow[]): void {
+  for (const { props } of rows.slice(1, -1) as SnapshotNode[]) {
+    for (const key of ["index", "seq", "revision"]) if (key in props) props[key] = String(props[key]);
+    if ("survivor_id" in props) props.confidence = String(props.confidence);
+    if ("target_id" in props && "quote" in props) props.end_offset = 2 ** 53;
+    for (const key of ["properties_json", "matched_json"]) {
+      if (key in props) props[key] = JSON.parse(props[key] as string);
+    }
+  }
+}
 
 vi.mock("../src/stores/localHydradb.js", async (importOriginal) => {
   const { SQLiteStore } = await import("../src/stores/sqlite.js");
@@ -187,8 +211,9 @@ function suite(spec: StoreSpec) {
     );
     const bad: [unknown, string][] = [
       [{ rows }, "snapshot must be a list of rows, got object"],
-      [[], "snapshot row 0 must be a header with kind 'snapshot' and version 1"],
-      [[{ ...rows[0], version: 2 }], "snapshot row 0 must be a header with kind 'snapshot' and version 1"],
+      [[], "snapshot is empty; it starts with a header row with kind 'snapshot' and version 1"],
+      [[END], "snapshot row 0 is not a header; a snapshot starts with a row with kind 'snapshot' and version 1"],
+      [[{ ...rows[0], version: 2 }], "snapshot version 2 is not supported; this release reads version 1"],
       [
         [rows[0], { ...rows[1], label: "Nope" }, { ...END, nodes: 1 }],
         "snapshot row 1 is not a valid node or edge row",
@@ -466,23 +491,61 @@ function suite(spec: StoreSpec) {
     await fill(g);
     await g.preferences.create("person:ann", "employer", "company:acme");
     await g.decisions.create("Join Acme", { steps: [ANN_ACME], actor_entity: "person:ann" });
+    await g.entities.create("Anna", "Person");
+    await g.relations.create("person:anna", "KNOWS", "company:acme", { event_time: "2099-01-01" });
+    await g.entities.merge("person:ann", "person:anna");
+    await storeEmbeddings(g.store, g.namespace, new Map([["person:ann", ["k", [0.5, 2]]]]));
     const rows = await g.exportSnapshot();
     const back = employer();
-    const picks = [
-      rows.findIndex((r) => r.kind === "node" && r.label === L_ENTITY),
-      rows.findIndex((r) => r.kind === "node" && r.label === L_TRACE),
-      rows.findIndex((r) => r.kind === "edge" && r.type === "WORKS_AT"),
-      rows.findIndex((r) => r.kind === "edge" && r.type === "PREFERS"),
+    const cases: [string, string, unknown, string | null][] = [
+      [L_CHUNK, "text", 123, "a string"],
+      [L_CHUNK, "text", null, "a string"],
+      [L_CHUNK, "index", "first", "a whole number"],
+      [L_CHUNK, "end_offset", "9", "a whole number"],
+      [L_ENTITY, "created_at", "yesterday", "an ISO 8601 date or time"],
+      [L_ENTITY, "aliases", ["Ann", 5], "a list of strings"],
+      [L_ENTITY, "external_ids_json", '{"crm": 5}', "a JSON object of strings"],
+      [L_ENTITY, "history_json", [], "the text of a JSON array"],
+      [L_EVIDENCE, "values_json", "[]", "a JSON object"],
+      [L_EVIDENCE, "confidence", "high", "a number"],
+      [L_SOURCE, "source_id", 5, "a string"],
+      [L_SOURCE_VERSION, "replaced_at", "soon", "an ISO 8601 date or time"],
+      [L_SOURCE_VERSION, "applied_json", "{", "the text of a JSON object"],
+      [L_SOURCE_VERSION, "replacements_json", "{}", "a JSON array of objects"],
+      [L_MERGE, "note", 5, "a string"],
+      [L_MERGE, "matched_json", "[5]", "a JSON array of strings"],
+      [L_MERGE, "confidence", "high", "a number"],
+      [L_MERGE_ENTRY, "kind", "other", "'source' or 'rewrite'"],
+      [L_MERGE_ENTRY, "value_json", '{"kind": "relation"}', "a JSON object with a kind and an id"],
+      [L_SCHEDULE, "ids", null, "a JSON object of strings"],
+      [L_SOURCE_VERSION, "replacements_json", "[5]", "a JSON array of objects"],
+      [L_SOURCE_VERSION, "applied_json", '{"a": NaN}', "the text of a JSON object"],
+      [L_MERGE, "undo_json", '{"a": NaN}', "the text of a JSON object"],
+      [L_ENTITY, "history_json", "[NaN]", "the text of a JSON array"],
+      [L_STEP, "order", null, "a whole number"],
+      [L_PROFILE, "subject_entity", 5, "a string"],
+      [L_EMBEDDING, "vector", ["a"], "a list of numbers"],
+      [L_SCHEDULE, "m209901", "x", "a whole number up to 1000000"],
+      [L_SCHEDULE, "m209901", 2 ** 53, "a whole number up to 1000000"],
+      [L_MERGE, "rewrite_entries", 1_000_001, "a whole number up to 1000000"],
+      [L_MERGE, "source_entries", 2 ** 53, "a whole number up to 1000000"],
+      [L_ENTITY, "relevance", Number.NaN, "a finite number"],
+      ["WORKS_AT", "relevance", Number.POSITIVE_INFINITY, "a finite number"],
+      [L_TRACE, "title", 5, "a string"],
+      ["WORKS_AT", "certified_by", 5, "a string"],
+      ["PREFERS", "strength", "strong", "a finite number"],
+      [L_TRACE, "status", "paused", null],
     ];
-    for (const i of picks) {
+    for (const [kind, name, value, holds] of cases) {
+      const i = rows.findIndex((r) => ("label" in r && r.label === kind) || ("type" in r && r.type === kind));
       const row = rows[i] as SnapshotNode | SnapshotEdge;
-      const props = row.props as { id: string };
-      const what = row.kind === "node" ? `${row.label} node` : `${row.type} edge`;
-      const bad = rows.with(i, { ...row, props: { ...props, created_at: "yesterday" } });
+      const what = `${kind} ${row.kind} '${row.props.id}'`;
+      const bad = rows.with(i, { ...row, props: { ...row.props, [name]: value } });
       const thrown = await back.importSnapshot(bad).catch((e: unknown) => e);
       const { code, field } = thrown as ValidationError;
+      const problem = holds ? `${what} whose ${name} is not ${holds}` : `a malformed ${what} that reads would reject`;
       expect([(thrown as Error).message, code, field]).toEqual([
-        `snapshot row ${i} holds a malformed ${what} '${props.id}' that reads would reject; nothing was written`,
+        `snapshot row ${i} holds ${problem}; nothing was written`,
         "invalid_argument",
         "snapshot",
       ]);
@@ -490,6 +553,27 @@ function suite(spec: StoreSpec) {
     expect((await back.exportSnapshot()).slice(1)).toEqual([END]);
     expect((await back.importSnapshot(rows)).edges).toBe((rows.at(-1) as SnapshotEnd).edges);
     expect((await back.exportSnapshot()).slice(1)).toEqual(rows.slice(1));
+  });
+
+  it.skipIf(!["sqlite", "kuzu"].includes(spec.name))("takes values that reads convert", async () => {
+    const g = employer();
+    await fill(g);
+    await g.entities.create("Anna", "Person");
+    await g.entities.merge("person:ann", "person:anna");
+    await storeEmbeddings(g.store, g.namespace, new Map([["person:ann", ["k", [null, "1", 2] as number[]]]]));
+    const rows = await g.exportSnapshot();
+    const back = employer();
+    await back.importSnapshot(rows);
+    expect((await back.exportSnapshot()).slice(1)).toEqual(rows.slice(1));
+    convertValues(rows);
+    const converted = employer();
+    await converted.importSnapshot(rows);
+    const reads = async (graph: SelfGraph) => [
+      (await graph.search("Ann Acme")).hits.map((hit) => [hit.kind, hit.id]),
+      await graph.relations.versions(ANN_ACME),
+      (await graph.entities.merges("person:ann")).items,
+    ];
+    expect(await reads(converted)).toEqual(await reads(back));
   });
 }
 
@@ -609,7 +693,7 @@ it("exports snapshot JSONL that import snapshot restores", () => {
   const count = (kind: string) => rows.filter((row) => row.kind === kind).length;
   const counts = { nodes: count("node"), edges: count("edge") };
   expect(cli("source", ["export", "snapshot", file]).out).toEqual({ file, ...counts });
-  expect(cli("copy", ["import", "snapshot", file]).out).toEqual({ file, ...counts });
+  expect(cli("copy", ["import", "snapshot", file]).out).toEqual({ file, namespace: "copy", ...counts });
   const copied = (cli("copy", ["export", "snapshot"]).out as string).trim().split("\n");
   expect(copied.slice(1)).toEqual(lines.slice(1));
   const cut = join(dir, "cut.jsonl");
@@ -640,7 +724,10 @@ it("import snapshot --replace restores into a namespace that holds data", () => 
   const exported = cli("swap", ["export", "snapshot", file]).out;
   writeFileSync(input, JSON.stringify({ entities: [{ type: "Person", name: "Extra" }] }));
   expect(cli("swap", ["insert", "facts", input]).code).toBe(0);
-  expect(cli("swap", ["import", "snapshot", file, "--replace"]).out).toEqual(exported);
+  expect(cli("swap", ["import", "snapshot", file, "--replace"]).out).toEqual({
+    ...(exported as object),
+    namespace: "swap",
+  });
   const after = join(dir, "after.jsonl");
   expect(cli("swap", ["export", "snapshot", after]).out).toEqual({ ...(exported as object), file: after });
 });
@@ -653,8 +740,8 @@ it.skipIf(sqlite === undefined)("migrate copies every namespace of one store int
     await g.close();
   }
   expect(await copyStores(new SQLiteStore(source), new SQLiteStore(target))).toEqual([
-    { namespace: "one", nodes: 2, edges: 0 },
-    { namespace: "two", nodes: 2, edges: 0 },
+    { namespace: "one", nodes: 2, edges: 0, entities: 2, relations: 0 },
+    { namespace: "two", nodes: 2, edges: 0, entities: 2, relations: 0 },
   ]);
   await expect(copyStores(new SQLiteStore(source), new SQLiteStore(target))).rejects.toThrow(
     "cannot migrate into 'SQLiteStore': it already holds data in 'one', 'two'; drop each there first, or copy into " +
@@ -691,6 +778,102 @@ it.skipIf(process.getuid?.() === 0 || process.platform === "win32")(
     }
   },
 );
+
+it("names the file line of a bad snapshot row and another source namespace", () => {
+  const header = { kind: "snapshot", version: 1, namespace: "elsewhere" };
+  const bad = join(dir, "bad.jsonl");
+  writeFileSync(bad, `\n${[header, { kind: "x" }, END].map((row) => JSON.stringify(row)).join("\n")}`);
+  const failed = cli("lines", ["import", "snapshot", bad]);
+  expect(failed.err.split("\n")[0]).toBe(
+    `error[invalid_argument]: snapshot row 1 is not a valid node or edge row (line 3 of '${bad}')`,
+  );
+  const good = join(dir, "good.jsonl");
+  writeFileSync(good, `${JSON.stringify(header)}\n${JSON.stringify(END)}\n`);
+  const done = cli("lines", ["import", "snapshot", good]);
+  expect(done.out).toEqual({ file: good, namespace: "lines", nodes: 0, edges: 0 });
+  expect(done.err).toContain("the snapshot was exported from namespace 'elsewhere' and is now in 'lines'");
+});
+
+it.skipIf(sqlite === undefined)(
+  "copies a schema-only namespace, reports entities, and refuses a Kuzu target",
+  async () => {
+    const kuzu = join(dir, "schemaonly.kuzu");
+    const team = new SelfGraph(new KuzuStore(kuzu), { namespace: "team" });
+    await team.entities.create("Ann", "Person");
+    await team.close();
+    const typed = new SelfGraph(new KuzuStore(kuzu), {
+      namespace: "typed",
+      schema: { entities: [{ name: "Person" }] },
+    });
+    await typed.entities.create("Bo", "Person");
+    const rows = (await typed.exportSnapshot()).filter(
+      (r) => r.kind === "snapshot" || (r as { label?: string }).label === "GraphSchema",
+    );
+    await typed.dropNamespace({ confirm: "typed" });
+    await typed.importSnapshot([...rows, { kind: "end", nodes: 1, edges: 0 }] as Record<string, unknown>[]);
+    await typed.close();
+    const held = join(dir, "schemaheld.sqlite");
+    const other = new SelfGraph(new SQLiteStore(held), { namespace: "typed" });
+    await other.importSnapshot([...rows, { kind: "end", nodes: 1, edges: 0 }] as Record<string, unknown>[]);
+    await other.close();
+    for (const args of [
+      ["--store", "sqlite", "--uri", held, "migrate", "--from", kuzu],
+      ["migrate", "--from", kuzu, "--to", held],
+    ]) {
+      const refused = runCli(args, { env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined } });
+      expect([refused.code, refused.err.includes(`cannot migrate into '${held}': it already holds data`)]).toEqual([
+        2,
+        true,
+      ]);
+    }
+    for (const target of ["copy.kuzu", "copy.ladybug"]) {
+      const refused = migrate(["--from", kuzu, "--to", join(dir, target)]);
+      expect([refused.code, refused.err.includes("migrate writes a SQLite file, or a LadybugDB file")]).toEqual([
+        2,
+        true,
+      ]);
+      expect(existsSync(join(dir, target))).toBe(false);
+    }
+    const copied = migrate(["--from", kuzu, "--to", join(dir, "schemaonly.sqlite")]);
+    const out = copied.out as { namespaces: { namespace: string; entities: number; relations: number }[] };
+    expect(out.namespaces.map((n) => [n.namespace, n.entities, n.relations])).toEqual([
+      ["team", 1, 0],
+      ["typed", 0, 0],
+    ]);
+  },
+);
+
+it.skipIf(sqlite === undefined)("copies a namespace whose name a new one could not have", async () => {
+  const kuzu = join(dir, "hidden.kuzu");
+  const hidden = "te\u200bam";
+  const g = new SelfGraph(new KuzuStore(kuzu), { namespace: hidden });
+  await migrationReceipt.run(new ImportReceipt(), () => g.entities.create("Ann", "Person"));
+  await g.close();
+  const out = migrate(["--from", kuzu, "--to", join(dir, "hidden.sqlite")]).out as {
+    namespaces: { namespace: string; entities: number }[];
+  };
+  expect(out.namespaces.map((n) => [n.namespace, n.entities])).toEqual([[hidden, 1]]);
+});
+
+it("limits a new source id to 1024 bytes and keeps a stored longer one usable", async () => {
+  const facts = { entities: [ANN] };
+  const long = "s".repeat(1025);
+  const old = new SelfGraph(new KuzuStore(":memory:"));
+  await old.insert.facts(facts, { source_id: "short-source" });
+  const rows = JSON.parse(JSON.stringify(await old.exportSnapshot()).replaceAll("short-source", long));
+  await old.close();
+  const g = new SelfGraph(new KuzuStore(":memory:"));
+  await g.importSnapshot(rows);
+  const reason = "source id is too long (1025 bytes); keep ids under 1024 bytes";
+  await expect(g.insert.facts(facts, { source_id: long })).rejects.toThrow(reason);
+  await expect(g.insert.text("Ann.", { source_id: long })).rejects.toThrow(reason);
+  expect((await g.sources.list()).items.map((s) => s.source_id)).toEqual([long]);
+  expect((await g.sources.get(long))!.source_id).toBe(long);
+  await g.sources.retire(long);
+  await g.sources.erase(long);
+  expect((await g.sources.list()).items).toEqual([]);
+  await g.close();
+});
 
 it("exports snapshot and facts to stdout for a dash", () => {
   const input = join(dir, "dash.json");

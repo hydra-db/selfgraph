@@ -4,6 +4,8 @@ import { log } from "../internal/log.js";
 import { comparePy, pyRepr } from "../internal/py.js";
 import { countMethods } from "../internal/telemetry.js";
 import { toIso, now as utcNow } from "../internal/time.js";
+import { traceMethods } from "../internal/tracing.js";
+import { lower } from "../internal/unicode.js";
 import * as m from "../maintenance.js";
 import type {
   DateTimeInput,
@@ -627,8 +629,8 @@ export class Maintenance extends Resource {
    */
   async renameType(old: string, type: string, options: RenameTypeOptions = {}): Promise<RenameTypeResult> {
     checkOptions("maintenance.renameType", options, RENAME_TYPE_KEYS);
-    requireStr("old type", old);
-    requireStr("new type", type);
+    requireStr("old type", old, "old");
+    requireStr("new type", type, "new");
     const kind = options.kind ?? "entity";
     ops.requireChoice("kind", kind, ["entity", "relation"]);
     const dryRun = options.dry_run ?? true;
@@ -646,8 +648,16 @@ export class Maintenance extends Resource {
       ops.rejectReservedRelType(renamed, renamed);
       declared = schema === null || relationIndex(schema).has(renamed);
     }
+    const given = ops.cleanText(type);
+    const same = kind === "entity" ? canonicalEntityType(ops.cleanText(old), schema) : null;
+    if (same !== null && lower(given) !== lower(renamed) && lower(same) === lower(renamed)) {
+      throw new ValidationError(
+        `new type ${pyRepr(given)} is an alias of ${pyRepr(renamed)} in the schema, so renaming ${pyRepr(old)} to it changes nothing`,
+        { field: "new" },
+      );
+    }
     const rename = kind === "entity" ? m.renameEntityType : m.renameRelationType;
-    const warnings = this.typeWarnings(kind, renamed, declared, "new");
+    const warnings = this.typeWarnings(kind, renamed, declared, "new", old);
     const result = dryRun
       ? await this.graph.read((store, ns) => rename(store, ns, old, renamed, false))
       : await this.graph.write((tx, ns) => rename(tx, ns, old, renamed, true));
@@ -705,7 +715,7 @@ export class Maintenance extends Resource {
       if (!names.has(normalized)) {
         const close = suggestKey(normalized, [...names.keys()].sort(comparePy));
         throw new ValidationError(
-          `entity type ${pyRepr(normalized)} is not in the schema${didYouMean(close && (names.get(close) ?? null))}`,
+          `entity type ${pyRepr(type)} is not in the schema${didYouMean(close && (names.get(close) ?? null))}`,
           { code: "schema_violation", field: "type" },
         );
       }
@@ -742,4 +752,12 @@ export class Maintenance extends Resource {
   }
 }
 
+traceMethods(Maintenance, "maintenance", [
+  "decay",
+  "prune",
+  "dedupeRelations",
+  "duplicateEntities",
+  "renameType",
+  "migrateAttributes",
+]);
 countMethods(Maintenance, "maintenance");

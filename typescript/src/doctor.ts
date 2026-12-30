@@ -2,7 +2,15 @@ import { existsSync, type Stats, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { SelfGraph } from "./client.js";
-import { internalError, maskUri, SelfGraphError, StoreError, splitScheme, surfaceHint } from "./errors.js";
+import {
+  internalError,
+  maskUri,
+  SelfGraphError,
+  StoreError,
+  selfgraphCommand,
+  splitScheme,
+  surfaceHint,
+} from "./errors.js";
 import { entryStates, llmServerPackages, writable } from "./install.js";
 import { packageRequire } from "./internal/optional.js";
 import { pyRepr } from "./internal/py.js";
@@ -36,7 +44,7 @@ const EXTRAS: Record<string, string> = {
   mcp: "@modelcontextprotocol/sdk",
   postgres: "pg",
 };
-const INIT = "selfgraph init, with the same flags";
+const INIT = `${selfgraphCommand()} init, with the same flags`;
 
 /**
  * Name the store the settings open and where its data is.
@@ -108,8 +116,8 @@ async function nodeCheck(settings: GraphSettings, folder: string): Promise<Check
  * @return (Promise<Check>): the store row.
  */
 async function openCheck(settings: GraphSettings, where: string): Promise<Check> {
-  const { store, uri, auth, database, tenant, sub_tenant, namespace, sqlite_busy_timeout } = settings;
-  const kept = { store, uri, auth, database, tenant, sub_tenant, namespace, sqlite_busy_timeout };
+  const { store, uri, auth, auth_env, database, tenant, sub_tenant, namespace, sqlite_busy_timeout } = settings;
+  const kept = { store, uri, auth, auth_env, database, tenant, sub_tenant, namespace, sqlite_busy_timeout };
   try {
     const graph = SelfGraph.connect({
       ...DEFAULT_SETTINGS,
@@ -225,7 +233,7 @@ function packageCheck(settings: GraphSettings | null): Check {
 export async function doctorReport(given: GraphSettings): Promise<{ ok: boolean; checks: Check[] }> {
   const rows = [check("version", "ok", `selfgraph ${version} on Node ${process.versions.node}`)];
   const settings = { ...given, ...Object.fromEntries(ignoredSettings(given).map((key) => [key, null])) };
-  for (const [name, meant] of misspeltEnv(settings.llm_api_key_env))
+  for (const [name, meant] of misspeltEnv(settings.llm_api_key_env, process.env, settings.auth_env ?? null))
     rows.push(check("settings", "warn", misspeltEnvText(name, meant), `rename ${name} to ${meant}`));
   let valid: GraphSettings | null = null;
   try {
@@ -239,6 +247,8 @@ export async function doctorReport(given: GraphSettings): Promise<{ ok: boolean;
   const agents = entryStates(process.cwd(), homedir());
   rows.push(...agents.map((row) => check("agents", ...row)));
   if (!agents.length)
-    rows.push(check("agents", "ok", "no agent config here starts selfgraph; selfgraph install AGENT adds it"));
+    rows.push(
+      check("agents", "ok", `no agent config here starts selfgraph; ${selfgraphCommand()} install AGENT adds it`),
+    );
   return { ok: rows.every((row) => row.status !== "fail"), checks: rows };
 }
