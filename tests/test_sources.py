@@ -528,15 +528,16 @@ def test_2128_sources_erase_takes_back_a_null_from_an_export_that_also_resolved_
     g = fresh_graph("sources-null")
     for name in ("Ann", "Bob"):
         run(g.entities.create(name, "Person"))
-    people = [
-        *_person("Annie", aliases=["Ann"])["entities"],
-        *_person("Bob", properties={"nickname": None})["entities"],
-    ]
-    facts = {"entities": people, "exported_at": datetime.now(timezone.utc).isoformat()}
-    assert run(g.insert.facts(facts, source_id="crm")).merges
-    assert run(g.entities.get("person:bob")).properties == {"nickname": None}
+    run(g.insert.facts(_person("Ann", properties={"ssn": SSN}), source_id="crm"))
+    annie = _person("Annie", aliases=["Ann"], properties={"ssn": "none"})["entities"]
+    bob = _person("Bob", properties={"nickname": None})["entities"]
+    facts = {"entities": annie + bob, "exported_at": datetime.now(timezone.utc).isoformat()}
+    assert run(g.insert.facts(facts, source_id="wiki")).merges
     run(g.sources.erase("crm"))
-    assert run(g.entities.get("person:bob")).properties == {}
+    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
+    assert run(g.entities.get("person:bob")).properties == {"nickname": None}
+    run(g.sources.erase("wiki"))
+    assert [run(g.entities.get(f"person:{name}")).properties for name in ("ann", "bob")] == [{}, {}]
 
 
 def test_2128_sources_erase_takes_back_a_changed_value_from_a_deduped_relation():
