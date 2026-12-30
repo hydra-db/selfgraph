@@ -1291,7 +1291,12 @@ class Resolution:
         @param rel (RelationInput): a relation of facts.
         @return (list[str]): the statements.
         """
-        return list(self.via.get(_statement_key(rel), {_ops.DIRECT: None}))
+        return list(self.via.get(_statement_key(rel), {_ops.DIRECT: None})) if self.via else [_ops.DIRECT]
+
+    @property
+    def changed(self) -> bool:
+        """Report whether resolving merged or rewrote anything. @return (bool): False when the facts are the input's."""
+        return bool(self.merges or self.via or self.entity_via or self.held or self.bridges)
 
 
 def _statement_key(rel: RelationInput) -> str:
@@ -1635,6 +1640,8 @@ async def plan_resolution(
     @param created_at (datetime): the insert time.
     @return (Resolution): the rewritten facts, the merges it carries, and merge_self_loop warnings.
     """
+    if all(ent.id is not None and not ent.external_ids for ent in facts.entities):
+        return Resolution(facts)
     key = _type_key
     compatible_of = lru_cache(maxsize=None)(partial(compatible_types, schema=schema))
     keyed = []

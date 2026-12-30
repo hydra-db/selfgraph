@@ -1321,7 +1321,17 @@ const statementKey = (rel: ParsedRelationInput): string =>
  * @return (string[]): the statements.
  */
 export function statementsOf(resolution: Resolution, rel: ParsedRelationInput): string[] {
-  return [...(resolution.via?.get(statementKey(rel)) ?? [ops.DIRECT])];
+  return resolution.via?.size ? [...(resolution.via.get(statementKey(rel)) ?? [ops.DIRECT])] : [ops.DIRECT];
+}
+
+/**
+ * Report whether resolving merged or rewrote anything.
+ *
+ * @param resolution (Resolution): the resolution the insert planned.
+ * @return (boolean): false when its facts are the insert's own.
+ */
+export function changedFacts({ merges, via, entity_via, held, bridges }: Resolution): boolean {
+  return Boolean(merges.length || via?.size || entity_via?.size || held?.length || bridges?.length);
 }
 
 const ridOf = (rel: ParsedRelationInput): string => rel.id || ids.relationId(rel.from_entity, rel.type, rel.to_entity);
@@ -1784,6 +1794,9 @@ export async function planResolution(
   schema: ParsedSchema | null,
   createdAt: Date,
 ): Promise<Resolution> {
+  if (facts.entities.every((ent) => ent.id && !Object.keys(ent.external_ids).length)) {
+    return { facts, merges: [], warnings: [] };
+  }
   const typeKeys = new Map<string, string>();
   const key = (etype: string): string => {
     let tkey = typeKeys.get(etype);

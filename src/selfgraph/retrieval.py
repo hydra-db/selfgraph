@@ -313,6 +313,9 @@ _GREP_MIN_ASCII = 3
 STRATEGIES = ("bfs", "dfs", "ppr")
 _POOL_FACTOR = 4
 _WEAK_RESTART = 1e-6
+_RELATION_SEEDS = 10
+_WRITTEN_TYPE = re.compile(r"[A-Za-z0-9_]+")
+_RELATION_ASKING = frozenset({"where", "whom", "whose"})
 _PPR_DAMPING = 0.5
 _PPR_MAX_ITERATIONS = 50
 _PPR_TOLERANCE = 1e-6
@@ -1677,6 +1680,22 @@ async def _seed(
     return scored, tier, tokens
 
 
+def _named_seeds(scored: list[tuple[Entity, float]], tokens: set[str], short: set[str]) -> set[str]:
+    """Pick the seeds whose whole name or alias the query spells.
+
+    @param scored (list[tuple[Entity, float]]): the entities the query matched, with their scores.
+    @param tokens (set[str]): the content tokens from the query.
+    @param short (set[str]): the query's one-character tokens, which name an entity whose whole name equals one.
+    @return (set[str]): the ids of the named seeds.
+    """
+    stems = _stems(tokens)
+    return {
+        e.id
+        for e, _ in scored
+        if _plain(e.name) in short or any(spells(n, stems, _tokens) for n in (e.name, *e.aliases))
+    }
+
+
 def _seed_parts(
     entity: Entity, ranked: Mapping[str, Mapping[str, float]], tokens: set[str], exact: set[str]
 ) -> ScoreParts:
@@ -1721,9 +1740,7 @@ def _type_only_seeds(scored: list[tuple[Entity, float]], found: set[str]) -> set
     return typed if other else set()
 
 
-def _weak_seeds(
-    scored: list[tuple[Entity, float]], tier: str, tokens: set[str], short: set[str], found: set[str]
-) -> set[str]:
+def _weak_seeds(scored: list[tuple[Entity, float]], tier: str, named: set[str], found: set[str]) -> set[str]:
     """Pick the seeds the query does not name that score below the best, when it names another seed, else those
     matched only on their type, when another matches on its name or content (see _type_only_seeds).
 
@@ -1731,19 +1748,12 @@ def _weak_seeds(
 
     @param scored (list[tuple[Entity, float]]): the entities the query matched, with their scores, best first.
     @param tier (str): the seeding tier that ran.
-    @param tokens (set[str]): the content tokens from the query.
-    @param short (set[str]): the query's one-character tokens, which name an entity whose whole name equals one.
+    @param named (set[str]): the ids of the seeds the query names (see _named_seeds).
     @param found (set[str]): the query tokens the entities were matched on.
     @return (set[str]): the weak seed ids.
     """
     if tier == "embeddings":
         return set()
-    stems = _stems(tokens)
-    named = {
-        e.id
-        for e, _ in scored
-        if _plain(e.name) in short or any(spells(n, stems, _tokens) for n in (e.name, *e.aliases))
-    }
     if not named:
         return _type_only_seeds(scored, found)
     return {e.id for e, score in scored if score < scored[0][1] and e.id not in named}
@@ -2523,6 +2533,132 @@ async def _record_seeds(
         found = [e for e in found if e.id in visible]
     matched = [d for *_, d in records if d is not None]
     return [*scored, *((e, ranked[e.id]) for e in found[: k - len(scored)])], matched
+
+
+def _queried_types(
+    stored: Iterable[str], schema: Schema | None, query: str, stems: set[str], synonyms: bool, partial: bool
+) -> tuple[list[str], set[str]]:
+    """Pick the relation types a query names, by the type, a schema alias, or a schema synonym.
+
+    @param stored (Iterable[str]): the stored relation types.
+    @param schema (Schema | None): the active schema.
+    @param query (str): the query text; a synonym of several words must stand in it side by side.
+    @param stems (set[str]): the query's stems.
+    @param synonyms (bool): also match the schema's synonyms.
+    @param partial (bool): when the query spells no type, take those whose name holds every query stem.
+    @return (tuple[list[str], set[str]]): the matching types, sorted, and the stems of the names that matched. A name
+        of a type with no stored relation gives neither.
+    """
+    forms = {rtype: relation_type_forms(rtype, schema) for rtype in sorted(stored)}
+    held = {n for names in forms.values() for n in names}
+    named: set[str] = set()
+    words: set[str] = set()
+    if synonyms:
+        phrases, said = relation_phrases(schema, _phrase), [_phrase(query)]
+        for form, terms in schema_forms(schema)["relation"].items():
+            if spells(form, stems, _tokens) and _says(form, phrases, said):
+                names = held.intersection(n for term, _ in terms for n in relation_type_forms(term, schema))
+                if names:
+                    named |= names
+                    words |= _stems(_tokens(form))
+    spelled = {n for n in held if spells(n, stems, _tokens)}
+    found = [t for t, names in forms.items() if names & (named | spelled)]
+    if found or not partial:
+        return found, words.union(*(_stems(_tokens(n)) for n in spelled))
+    return [t for t, names in forms.items() if any(stems <= _stems(_tokens(n)) for n in names)], stems
+
+
+async def _stored_relation_types(graph: SelfGraph, ns: str, asked: AsOf | None) -> set[str] | None:
+    """List the relation types a read may find, kept on the graph until the namespace's write token changes.
+
+    @param graph (SelfGraph): the open graph.
+    @param ns (str): the namespace to read.
+    @param asked (AsOf | None): the time the caller asked for, or None for a default read.
+    @return (set[str] | None): the current types, or with asked the types of every relation version, or None for a
+        namespace with no index.
+    """
+    if asked is None:
+        index = await _answer_index(graph, ns)
+        return None if index is None else set((await index[1]())["relation_types"])
+    if await _seed_index(graph, ns) is None:
+        return None
+    token = graph._seed_index[ns][0]
+    held = graph._relation_types.get(ns)
+    if held is None or held[0] != token:
+        held = token, await _ops.relation_types_ever(graph.store, ns)
+        graph._relation_types[ns] = held
+    return held[1]
+
+
+async def _relation_seeds(
+    graph: SelfGraph,
+    ns: str,
+    query: str,
+    tokens: set[str],
+    scored: list[tuple[Entity, float]],
+    k: int,
+    synonyms: bool,
+    as_of: AsOf | None,
+    asked: AsOf | None,
+    valid: list[Preference] | None,
+    follow: frozenset[str] | None = None,
+) -> list[tuple[Entity, float]]:
+    """Seed the entities at both ends of the relations whose type the query names.
+
+    A store that reads seed candidates and a namespace with no seed index give no seeds, since listing their relation
+    types would read every relation. Nor does a query whose other words match a seed: `who owns payments` asks about
+    the payments entity, not about every OWNS relation. When its other words match nothing, the query gives seeds only
+    if it writes a type it names as stored, as `What WORKS_AT relationships are recorded?` does. A type with no
+    relation at the time of the read is ignored.
+
+    @param graph (SelfGraph): the open graph.
+    @param ns (str): the namespace to read.
+    @param query (str): the query text.
+    @param tokens (set[str]): the content tokens from the query.
+    @param scored (list[tuple[Entity, float]]): the other seeds; with none, a type matches on part of its name too.
+    @param k (int): the maximum number of seeds, the others included.
+    @param synonyms (bool): also match the schema's synonyms.
+    @param as_of (AsOf | None): the time of the read, a default read's scheduled time included, or None for now.
+    @param asked (AsOf | None): the time the caller asked for, or None for a default read.
+    @param valid (list[Preference] | None): the preference versions valid at asked, or None for a default read.
+    @param follow (frozenset[str] | None): the relation types the walk keeps, the only ones that seed, or None for all.
+    @return (list[tuple[Entity, float]]): up to _RELATION_SEEDS more seeds at score 1.0, taking one relation of each
+        type in turn, in id order.
+    """
+    stems, room = _stems(tokens), min(_RELATION_SEEDS, k - len(scored))
+    if not stems or room <= 0 or getattr(graph.store, "seed_candidates", None) is not None:
+        return []
+    stored = await _stored_relation_types(graph, ns, asked)
+    if stored is None:
+        return []
+    docs = [_entity_doc(entity) for entity, _ in scored]
+    written = set(_WRITTEN_TYPE.findall(query))
+    read: dict[str, list[Relation]] = {}
+    while True:
+        live = [t for t in stored if read.get(t) != []]
+        types, words = _queried_types(live, graph.schema, query, stems, synonyms, not scored)
+        others = {t for t in tokens if stem(t) not in words and t not in _RELATION_ASKING}
+        types = [t for t in types if follow is None or t in follow]
+        if others and (written.isdisjoint(types) or any(_matched(others, folded, _stems(doc)) for folded, doc in docs)):
+            return []
+        unread = [t for t in types[:_RELATION_SEEDS] if t not in read]
+        if not unread:
+            break
+        for rtype in unread:
+            read[rtype] = await _ops.list_relations(
+                graph.store, ns, from_entity=None, type=rtype, to_entity=None, skip=0, limit=_RELATION_SEEDS, at=as_of
+            )
+    listed = [read[t] for t in types[:_RELATION_SEEDS]]
+    have = {e.id for e, _ in scored}
+    turns = [rels[i] for i in range(_RELATION_SEEDS) for rels in listed if i < len(rels)]
+    ids = dict.fromkeys(eid for rel in turns for eid in (rel.from_entity, rel.to_entity) if eid not in have)
+    known: dict[str, Entity] = {}
+    await _load(graph, ns, known, ids)
+    found = [known[eid] for eid in ids if eid in known]
+    if asked is not None:
+        visible = await _visible_at(graph, ns, found, asked, valid or [])
+        found = [e for e in found if e.id in visible]
+    return [(e, 1.0) for e in found[:room]]
 
 
 async def _visible_decisions(
@@ -4240,7 +4376,9 @@ async def retrieve(
     summary, or rationale holds a query stem seed the entities they name, and those decisions are collected (see
     _record_seeds). When the query names a seed, the other matched entities that score below the best are weak; when
     it names none, those matched only on their type are, if another matches on its name or content. The walk and the
-    context take them last (see _weak_seeds).
+    context take them last (see _weak_seeds). When it names no entity, the ends of relations whose type it names, and
+    relation_types allows, fill free seed places, up to _RELATION_SEEDS (see _relation_seeds). Beside any other seed
+    they are weak and do not break ties between equally close relations.
     With entity_ids, those entities are the seeds at score 1.0, all of them whatever k is.
 
     Entities with at least HUB_DEGREE relations reached by the walk are listed in hubs, and a context line through
@@ -4298,6 +4436,7 @@ async def retrieve(
     valid = None if asked is None else await _ops.preferences_as_of(graph.store, ns, asked)
     matched: list[DecisionTrace] = []
     weak: set[str] = set()
+    first: list[str] = []
     ranked: dict[str, dict[str, float]] = {}
     seed_tokens: set[str] = set()
     held_words: set[str] = set()
@@ -4314,9 +4453,19 @@ async def retrieve(
             graph, ns, query, k, seeds, asked, valid, ranked=ranked, lead=True
         )
         held_words = {e.id for e, _ in seeds_scored}
-        weak = _weak_seeds(seeds_scored, seed_tier, query_tokens, _short_tokens(query), seed_tokens)
+        named = _named_seeds(seeds_scored, query_tokens, _short_tokens(query))
+        weak = _weak_seeds(seeds_scored, seed_tier, named, seed_tokens)
         seeds_scored, matched = await _record_seeds(graph, ns, query_tokens, seeds_scored, k, as_of, asked, valid)
+        if not named:
+            ends = await _relation_seeds(
+                graph, ns, query, query_tokens, seeds_scored, k, seeds != "bm25", as_of, asked, valid, relation_types
+            )
+            if seeds_scored:
+                weak = weak.union(e.id for e, _ in ends)
+                first = [e.id for e, _ in seeds_scored]
+            seeds_scored = [*seeds_scored, *ends]
     seed_ids = [e.id for e, _ in seeds_scored]
+    first = first or seed_ids
     known = {e.id: e for e, _ in seeds_scored}
 
     walk = "dfs" if strategy == "dfs" else "bfs"
@@ -4440,7 +4589,7 @@ async def retrieve(
         marked,
         numbered,
         order,
-        sorted(seed_ids, key=weak.__contains__) if seed_ids and seed_ids[0] in weak else seed_ids,
+        sorted(first, key=weak.__contains__) if first and first[0] in weak else first,
         {rid for c in conflicts for rid in c.relations},
         {x.id for group in (relations, preferences, decisions) for x in group if x.id not in sources},
         terms,

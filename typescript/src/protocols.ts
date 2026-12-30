@@ -211,6 +211,10 @@ export interface GraphPrimitives {
    * @param byType (ReadonlyMap<string, readonly NodeRow[]>): (node id, properties) pairs by second label.
    */
   upsertTypedNodes?(ns: string, label: string, byType: ReadonlyMap<string, readonly NodeRow[]>): Promise<void>;
+  /**
+   * Keep the running transaction's writes until it ends and commit them together, for a store that commits each statement on its own. Reads until then see the graph as it was, so only a write that reads nothing it wrote may ask for this.
+   */
+  holdWrites?(): void;
   removeNodeLabel(ns: string, label: string, id: string, dropLabel: string): Promise<void>;
   matchNodes(ns: string, label: string, options?: MatchNodesOptions): Promise<Props[]>;
   countNodesInNs(ns: string, label: string): Promise<number>;

@@ -19,7 +19,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, extname, join, normalize, resolve } from "node:path";
+import { dirname, extname, isAbsolute, join, normalize, parse, resolve, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import type { Command, OptionValues } from "@commander-js/extra-typings";
@@ -997,22 +997,27 @@ function exportedNotes(directory: string): Map<string, unknown> {
 }
 
 /**
- * Resolve a path through every link it and its folders follow, even when its tail does not exist yet.
+ * Resolve a path one part at a time, as the file system does: follow each link, take ".." from the real folder before it, and go on past a part that does not exist yet.
  *
- * @param path (string): the path to resolve.
- * @return (string): the real path a write to it would reach.
+ * @param path (string): the absolute path to resolve.
+ * @return (string): the real path a write to it would reach once its missing folders exist.
  */
 function realTarget(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch (exc) {
-    if ((exc as NodeJS.ErrnoException).code !== "ENOENT") throw exc;
+  let real = "";
+  let left: string[] = [];
+  const enter = (to: string) => {
+    if (isAbsolute(to)) real = parse(to).root;
+    left = [...(isAbsolute(to) ? to.slice(real.length) : to).split(sep === "/" ? "/" : /[\\/]/), ...left];
+  };
+  enter(path);
+  for (let links = 0; left.length; ) {
+    const part = left.shift()!;
+    const next = part === ".." ? dirname(real) : join(real, part);
+    if (part === ".." || !lstatSync(next, { throwIfNoEntry: false })?.isSymbolicLink()) real = next;
+    else if (++links > 40) return realpathSync.native(path);
+    else enter(readlinkSync(next));
   }
-  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
-    return realTarget(resolve(dirname(path), readlinkSync(path)));
-  }
-  const parent = dirname(path);
-  return parent === path ? path : join(realTarget(parent), basename(path));
+  return real;
 }
 
 const sha256 = (content: Buffer) => createHash("sha256").update(content).digest("hex");
@@ -1055,21 +1060,22 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
       );
     }
     mkdirSync(directory, { recursive: true });
-    const root = realpathSync(directory);
+    const root = realpathSync.native(directory);
     for (const path of [...notes.keys(), VAULT_MANIFEST]) {
-      if (!inside(realTarget(join(directory, path)), root)) {
+      if (!inside(realTarget(join(root, path)), root)) {
         throw new ValidationError(
           `cannot write the vault to ${pyRepr(directory)}: ${pyRepr(path)} resolves outside it`,
           { field: "directory" },
         );
       }
     }
-    const recorded = exportedNotes(directory);
+    const recorded = exportedNotes(root);
     const edited = new Map<string, string | null>();
     for (const path of [...recorded.keys()].filter((p) => !notes.has(p)).sort(comparePy)) {
-      const target = join(directory, path);
+      const target = join(root, path);
       try {
-        if (!inside(realpathSync(dirname(target)), root) || !lstatSync(target, { throwIfNoEntry: false })) continue;
+        if (!inside(realpathSync.native(dirname(target)), root) || !lstatSync(target, { throwIfNoEntry: false }))
+          continue;
         const digest = noteDigest(target);
         if (digest === null || digest !== recorded.get(path)) {
           edited.set(path, digest);
@@ -1082,15 +1088,15 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
       }
     }
     for (const [path, content] of notes) {
-      const target = join(directory, path);
+      const target = join(root, path);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, content);
     }
     const digests = Object.fromEntries(
       [...notes].sort(([a], [b]) => comparePy(a, b)).map(([path, content]) => [path, sha256(content)]),
     );
-    writeFileSync(join(directory, VAULT_MANIFEST), `${dumps({ notes: digests })}\n`, "utf8");
-    kept = [...edited].filter(([path, digest]) => noteDigest(join(directory, path)) === digest).map(([path]) => path);
+    writeFileSync(join(root, VAULT_MANIFEST), `${dumps({ notes: digests })}\n`, "utf8");
+    kept = [...edited].filter(([path, digest]) => noteDigest(join(root, path)) === digest).map(([path]) => path);
   } catch (exc) {
     if (exc instanceof SelfGraphError) throw exc;
     throw new ValidationError(`cannot write the vault to ${pyRepr(directory)}: ${writeError(exc)}`, {
@@ -1098,7 +1104,7 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
     });
   }
   return {
-    directory: normalize(directory).replace(/(.)\/+$/, "$1"),
+    directory: (directory.split(/[\\/]/).includes("..") ? directory : normalize(directory)).replace(/(.)\/+$/, "$1"),
     notes: notes.size,
     removed,
     kept,
