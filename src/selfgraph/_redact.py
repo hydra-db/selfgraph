@@ -89,6 +89,7 @@ PATTERNS: tuple[tuple[str, str, str], ...] = (
 )
 _FLAGS = re.ASCII | re.IGNORECASE
 _TAG = re.compile("</?private>", _FLAGS)
+_TICKS = re.compile(r"(?<!\\)(?:\\\\)*(\\?)(`+)|(?:\r\n|\n|\r)(?=([ \t]*[\r\n])?)")
 _FENCE = re.compile(r"[ \t>]*(?:(?:[-*+]|[0-9]+[.)])[ \t]+)*(`{3,}|~{3,})([^\r\n]*)")
 
 
@@ -150,6 +151,48 @@ def _in_fence(text: str, places: list[int]) -> set[int]:
     return found
 
 
+def _alone_in_span(text: str) -> set[int]:
+    """Find the places where an inline code span starts that no earlier span can overlap.
+
+    Backticks pair from the start of a Markdown block. A block starts after a blank line or, as a list item or a quote
+    does, on any line. A place counts only when its span is the same from every line of the paragraph before it.
+
+    @param text (str): the text.
+    @return (set[int]): the place after the opening backticks of each such span with nothing but one run after it.
+    """
+    found: set[int] = set()
+    runs: list[tuple[int, int, int]] = []
+    reached = {0}
+
+    def pair() -> None:
+        closers: list[int | None] = []
+        after: dict[int, int] = {}
+        for index in range(len(runs) - 1, -1, -1):
+            start, end, opens = runs[index]
+            closers.append(after.get(opens))
+            after[end - start] = index
+        far = -1
+        for index, closer in enumerate(reversed(closers)):
+            if index not in reached:
+                continue
+            if closer == index + 1 and far < index:
+                found.add(runs[index][1])
+            reached.add(index + 1 if closer is None else closer + 1)
+            far = max(far, -1 if closer is None else closer)
+        runs.clear()
+        reached.clear()
+
+    for match in _TICKS.finditer(text):
+        if match[2]:
+            runs.append((match.start(2), match.end(2), len(match[2]) - len(match[1])))
+            continue
+        if match[3] is not None:
+            pair()
+        reached.add(len(runs))
+    pair()
+    return found
+
+
 def _without_mentions(text: str) -> str:
     """Blank the private tags that a text only names, so that no block starts there.
 
@@ -160,23 +203,20 @@ def _without_mentions(text: str) -> str:
     @return (str): the text at the same length, with the first character of each such tag replaced.
     """
     tags = list(_TAG.finditer(text))
-    named = []
-    for tag, after in zip_longest(tags, tags[1:]):
-        if tag[0][1] == "/" or (after is not None and after[0][1] == "/"):
-            continue
-        before, end = tag.start(), tag.end()
-        while before and text[before - 1] == "`":
-            before -= 1
-        while end < len(text) and text[end] == "`":
-            end += 1
-        if tag.start() - before == end - tag.end() > 0:
-            named.append(tag.start())
-    fenced = _in_fence(text, named) if named else set()
+    named = [
+        tag.start()
+        for tag, after in zip_longest(tags, tags[1:])
+        if tag[0][1] != "/"
+        and (after is None or after[0][1] != "/")
+        and text[max(tag.start() - 1, 0)] == text[tag.end() : tag.end() + 1] == "`"
+    ]
+    if named:
+        spans, fenced = _alone_in_span(text), _in_fence(text, named)
+        named = [place for place in named if place in spans and place not in fenced]
     out, pos = [], 0
     for place in named:
-        if place not in fenced:
-            out += [text[pos:place], "\0"]
-            pos = place + 1
+        out += [text[pos:place], "\0"]
+        pos = place + 1
     return "".join([*out, text[pos:]])
 
 
@@ -219,7 +259,7 @@ class Redactor:
         out: list[str] = []
         pos = 0
         for index, match in self._matches(text):
-            out.append(text[pos : match.start()] + _replace(match, index, counts))
+            out.append(text[pos : match.start()] + _replace(text, match, index, counts))
             pos = match.end()
         out.append(text[pos:])
         return "".join(out), counts[0], counts[1]
@@ -266,9 +306,10 @@ class Redactor:
         return facts.model_copy(update={"relations": relations}), secrets, private
 
 
-def _replace(match: re.Match[str], index: int, counts: list[int]) -> str:
+def _replace(text: str, match: re.Match[str], index: int, counts: list[int]) -> str:
     """Build the mask for one match and count it as a secret or a private block.
 
+    @param text (str): the text the match is in.
     @param match (re.Match[str]): the match.
     @param index (int): 0 for the shared patterns, or the extra pattern's place after them.
     @param counts (list[int]): the secrets and private blocks masked so far, updated in place.
@@ -278,7 +319,7 @@ def _replace(match: re.Match[str], index: int, counts: list[int]) -> str:
         for group, (_, _, mask) in enumerate(_BRANCHES):
             if match.group(2 * group + 2) is not None:
                 counts[group == 0] += 1
-                return match.group(2 * group + 1) + mask
+                return text[slice(*match.span(2 * group + 1))] + mask
     counts[0] += 1
     return "[redacted]"
 

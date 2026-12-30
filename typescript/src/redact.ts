@@ -123,17 +123,18 @@ function nextMatch(pattern: RegExp, text: string, from: number): RegExpExecArray
 /**
  * Build the mask for one match and count it as a secret or a private block.
  *
+ * @param text (string): the text the match is in.
  * @param match (RegExpExecArray): the match.
  * @param index (number): 0 for the shared patterns, or the extra pattern's place after them.
  * @param counts (number[]): the secrets and private blocks masked so far, updated in place.
  * @return (string): the text that replaces the match.
  */
-function replacement(match: RegExpExecArray, index: number, counts: number[]): string {
+function replacement(text: string, match: RegExpExecArray, index: number, counts: number[]): string {
   if (index === 0) {
     for (const [group, [, , mask]] of BRANCHES.entries()) {
       if (match[2 * group + 2] !== undefined) {
         counts[group === 0 ? 1 : 0]! += 1;
-        return `${match[2 * group + 1]}${mask}`;
+        return text.slice(match.index, match.index + match[2 * group + 1]!.length) + mask;
       }
     }
   }
@@ -142,6 +143,7 @@ function replacement(match: RegExpExecArray, index: number, counts: number[]): s
 }
 
 const TAG = /<\/?private>/gi;
+const TICKS = /(?<!\\)(?:\\\\)*(\\?)(`+)|(?:\r\n|\n|\r)(?=([ \t]*[\r\n])?)/g;
 const FENCE = /[ \t>]*(?:(?:[-*+]|[0-9]+[.)])[ \t]+)*(`{3,}|~{3,})([^\r\n]*)/y;
 
 /**
@@ -170,6 +172,51 @@ function inFence(text: string, places: readonly number[]): Set<number> {
 }
 
 /**
+ * Find the places where an inline code span starts that no earlier span can overlap.
+ *
+ * Backticks pair from the start of a Markdown block. A block starts after a blank line or, as a list item or a quote
+ * does, on any line. A place counts only when its span is the same from every line of the paragraph before it.
+ *
+ * @param text (string): the text.
+ * @return (Set<number>): the place after the opening backticks of each such span with nothing but one run after it.
+ */
+function aloneInSpan(text: string): Set<number> {
+  const found = new Set<number>();
+  let runs: Array<[start: number, end: number, opens: number]> = [];
+  let reached = new Set([0]);
+  const pair = () => {
+    const closers: Array<number | undefined> = [];
+    const after = new Map<number, number>();
+    for (let i = runs.length - 1; i >= 0; i--) {
+      const [start, end, opens] = runs[i]!;
+      closers[i] = after.get(opens);
+      after.set(end - start, i);
+    }
+    let far = -1;
+    for (const [i, [, end]] of runs.entries()) {
+      if (!reached.has(i)) continue;
+      const closer = closers[i];
+      if (closer === i + 1 && far < i) found.add(end);
+      reached.add((closer ?? i) + 1);
+      far = Math.max(far, closer ?? -1);
+    }
+    runs = [];
+    reached = new Set();
+  };
+  for (const match of text.matchAll(TICKS)) {
+    if (match[2]) {
+      const end = match.index + match[0].length;
+      runs.push([end - match[2].length, end, match[2].length - match[1]!.length]);
+      continue;
+    }
+    if (match[3] !== undefined) pair();
+    reached.add(runs.length);
+  }
+  pair();
+  return found;
+}
+
+/**
  * Blank the private tags that a text only names, so that no block starts there.
  *
  * An opening tag is a mention when it is all there is in an inline code span and no closing tag follows it before the
@@ -180,21 +227,18 @@ function inFence(text: string, places: readonly number[]): Set<number> {
  */
 function withoutMentions(text: string): string {
   const tags = [...text.matchAll(TAG)];
-  const named: number[] = [];
-  for (const [i, tag] of tags.entries()) {
-    if (tag[0][1] === "/" || tags[i + 1]?.[0][1] === "/") continue;
-    let before = tag.index;
-    let end = tag.index + tag[0].length;
-    while (text[before - 1] === "`") before--;
-    while (text[end] === "`") end++;
-    const ticks = tag.index - before;
-    if (ticks > 0 && ticks === end - tag.index - tag[0].length) named.push(tag.index);
+  let named = tags
+    .filter((tag, i) => tag[0][1] !== "/" && tags[i + 1]?.[0][1] !== "/")
+    .filter((tag) => text[tag.index - 1] === "`" && text[tag.index + tag[0].length] === "`")
+    .map((tag) => tag.index);
+  if (named.length) {
+    const spans = aloneInSpan(text);
+    const fenced = inFence(text, named);
+    named = named.filter((place) => spans.has(place) && !fenced.has(place));
   }
-  const fenced = named.length ? inFence(text, named) : new Set<number>();
   const out: string[] = [];
   let pos = 0;
   for (const place of named) {
-    if (fenced.has(place)) continue;
     out.push(text.slice(pos, place), "\0");
     pos = place + 1;
   }
@@ -252,7 +296,7 @@ export class Redactor {
     const out: string[] = [];
     let pos = 0;
     for (const [index, match] of this.matches(text)) {
-      out.push(text.slice(pos, match.index), replacement(match, index, counts));
+      out.push(text.slice(pos, match.index), replacement(text, match, index, counts));
       pos = match.index + match[0].length;
     }
     out.push(text.slice(pos));
