@@ -1029,6 +1029,7 @@ export const CertificationInput = z
     return value as typeof value & { at: Date };
   });
 export type CertificationInput = DeepReadonly<z.input<typeof CertificationInput>>;
+export type ParsedCertificationInput = z.output<typeof CertificationInput>;
 
 const EntityRefInput = z.strictObject({ type: z.string(), name: z.string() });
 export type EntityRef = string | DeepReadonly<z.input<typeof EntityRefInput>>;

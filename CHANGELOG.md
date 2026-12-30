@@ -46,6 +46,7 @@ under Unreleased here.
 - With a schema that uses `parent`, the type filters of `entities.list`, `entities.iterate`, `entities.find`, and `search`, and `--type` on `export mermaid` and `export dot`, now also return the subtypes of the type you name (#1901).
 - With a schema that lists relation types, the relations prompt asks only for relationships the text states, in the direction it states them, and for a type of the model's own when no listed type fits. With an LLM and such a schema, the next insert or `sync` of a stored source extracts it again, and types outside your schema appear more often; `schema_mode="strict"` drops those (#1975).
 - `check_answerable` counts a term as covered when a string property value holds it, so its verdict can change (#1956).
+- The MCP `run_cypher` tool returns 50 rows by default and sets `truncated` when the query returned more; pass `limit` for up to 10,000. A refused query names what was refused. `merge_entities` and `retype_entity` send `destructiveHint: true`, so a client may ask before it runs them (#2019).
 - `export_facts` records `exported_at`, and inserting those facts keeps any record written or retired since, with a `stored_kept` warning. Remove `exported_at` to go back to the exported values; 0.4.0 and older reject the field (#1905).
 - On an MCP server with the default `core` tool profile, `insert_facts` and `insert_text` no longer change a value of a stored decision, such as its `status`. Start the server with `--tools write` to allow it (#1905).
 - The JSON of `selfgraph sync` and MCP `sync_folder` counts unchanged sources instead of listing them, and gives each source's diff once. `insert.sync` gives one `fact_retired_by_source` warning per source. `sync --watch` prints a start line (#2007).
@@ -54,6 +55,7 @@ under Unreleased here.
 - The MCP `maintenance_decay` tool returns at most the 50 lowest entity and relation scores, with `counts` and `truncated`; `full_result: true` returns every score. The MCP tools refuse `globs: []` on `sync_folder` and `tables: []` on `draft_schema_from_tables`. **Python**: the MCP server no longer answers `prompts/*`, `resources/*`, or `subscriptions/*`, which it never served anything for (#2020).
 - `search -`, `retrieve -`, and `query -` read the query from stdin instead of using `-` as the query (#2014).
 - `install claude` in a project fails with `invalid_argument` when a skill file is a symlink to another file, instead of writing through it and overwriting that file (#2146).
+- `CodeIndexState` is a reserved label, so it cannot be used as an entity type (#2137).
 
 ### Fixed
 

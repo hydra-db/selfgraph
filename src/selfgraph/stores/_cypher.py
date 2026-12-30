@@ -159,8 +159,10 @@ def bolt_driver(uri: str, auth: object, *, store: str = "the store", **kwargs: o
     @return (AsyncDriver): the driver.
     """
     credentials = cast("Auth", bolt_auth(auth))
-    from neo4j import AsyncGraphDatabase
-
+    try:
+        from neo4j import AsyncGraphDatabase
+    except ImportError as exc:  # pragma: no cover
+        raise StoreError("the 'neo4j' Bolt driver is required; pip install neo4j", code="missing_package") from exc
     require_encoded_userinfo(uri)
     scheme, rest = split_scheme(uri)
     if not scheme:
@@ -1282,6 +1284,19 @@ class CypherPrimitives(CypherRunner):
         if found is not None:
             pattern, params = found
             await self._run(f"MATCH {pattern} WHERE r.is_current = true SET r += $props", {**params, "props": props})
+
+    async def count_edges(self, ns: str, id: str) -> int:
+        """Count the versions of an edge by id.
+
+        @param ns (str): namespace.
+        @param id (str): edge id.
+        @return (int): the number of versions.
+        """
+        found = await self._by_id(ns, id)
+        if found is None:
+            return 0
+        pattern, params = found
+        return count_of((await self._run(f"MATCH {pattern} RETURN count(r) AS n", params)).rows)
 
     async def delete_edges(self, ns: str, id: str, revisions: list[int] | None = None) -> int:
         """Delete every version of an edge by id, or only some revisions, which keeps its key.

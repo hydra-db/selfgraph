@@ -108,6 +108,7 @@ from .models import (
     _NoOptions,
     as_input,
     check_options,
+    tool_signatures,
 )
 from .protocols import STORE_METHODS, Extractor, GraphPrimitives, GraphStore, Provider, Reranker
 from .provenance import insert_version, link_version, record_source, version_fields
@@ -480,6 +481,7 @@ def _report(progress: Callable[[int, int], object] | None, kinds: tuple[Sequence
         progress(sum(map(len, kinds[: kind + 1])), sum(map(len, kinds)))
 
 
+@tool_signatures
 class SelfGraph:
     """Build and query a knowledge graph in one namespace.
 
@@ -2314,6 +2316,7 @@ class SelfGraph:
                 else {eid: [list(s)] * len(stating) for eid, s in resolution.entity_via.items()},
                 marks=await candidate_marks(tx, ns, resolution) if resolution and source_id is not None else None,
                 sourced=source_id is not None,
+                exported_at=facts.exported_at,
             )
             report(0)
             if missing:

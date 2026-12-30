@@ -1325,7 +1325,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     await this.upsertNodes(ns, label, [[id, props]], options);
   }
 
-  async upsertNodes(
+  override async upsertNodes(
     ns: string,
     label: string,
     rows: readonly NodeRow[],
@@ -1819,7 +1819,12 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     return true;
   }
 
-  async createEdges(ns: string, fromLabel: string, toLabel: string, rows: readonly EdgeWrite[]): Promise<void> {
+  override async createEdges(
+    ns: string,
+    fromLabel: string,
+    toLabel: string,
+    rows: readonly EdgeWrite[],
+  ): Promise<void> {
     for (const [, , , props] of rows) requireKeys(props);
     const out = rows.map(([type, fromId, toId, props]) => {
       const row = edgeWriteRow(ns, type, fromLabel, fromId, toLabel, toId, props);

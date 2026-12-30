@@ -1145,7 +1145,8 @@ checks when this primitive is unavailable or fails.
 It must preserve ordinary upsert behavior, including key and label repair.
 
 Transaction writers may implement `lock_nodes` (`lockNodes`) to acquire locks in
-the supplied order. Stores whose lock is a no-op declare
+the supplied order, and `lock_and_get_node` (`lockAndGetNode`) to return properties
+after acquiring a lock. Stores whose lock is a no-op declare
 `lock_refreshes_reads = False` (`lockRefreshesReads = false`); other stores keep
 the read after locking.
 
@@ -1265,8 +1266,7 @@ You do the setup. Self Graph never changes anything in your database.
    ```python
    import asyncio
 
-   from selfgraph import SelfGraph
-   from selfgraph.stores.pg_hydradb import PgHydraDBStore
+   from selfgraph import PgHydraDBStore, SelfGraph
 
 
    async def main():

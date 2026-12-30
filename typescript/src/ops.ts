@@ -387,6 +387,17 @@ export function canonProps(props: Props | null | undefined): JsonObject {
 }
 
 /**
+ * Overlay stored property values, including explicit nulls from an export.
+ *
+ * @param base (JsonObject | null): the existing properties, or null for a new entity.
+ * @param values (Props | null | undefined): the supplied properties.
+ * @return (JsonObject): the combined properties in their stored form.
+ */
+function overlayProps(base: JsonObject | null, values: Props | null | undefined): JsonObject {
+  return { ...base, ...canonProps(values) };
+}
+
+/**
  * Apply property changes over stored properties, where a null value removes its key.
  *
  * @param base (JsonObject | null): the stored properties, or null for a new object.
@@ -399,7 +410,7 @@ export function mergeProps(
   changes: Props | null | undefined,
   removed: readonly string[] = [],
 ): JsonObject {
-  const merged: JsonObject = { ...base, ...canonProps(changes) };
+  const merged = overlayProps(base, changes);
   for (const [key, value] of Object.entries(changes ?? {})) if (value === null) delete merged[key];
   for (const key of removed) delete merged[key];
   return merged;
@@ -2218,6 +2229,7 @@ export async function dropWithdrawnAliases(
  * @param moving (boolean): the evidence moves from another entity (see planEvidence).
  * @param marks (ReadonlyMap<string, AliasMarks> | null): alias marks to add to each entity (see aliasMarks), by id.
  * @param sourced (boolean | null): true marks the aliases an entity did not have yet as added by a source, false is a write by hand, which takes the marks off the aliases it gives, and null leaves them.
+ * @param exportedAt (Date | null): when the facts were exported, or null for ordinary property updates.
  * @return (Entity[]): each input's stored entity, in input order.
  */
 export async function upsertEntities(
@@ -2232,14 +2244,17 @@ export async function upsertEntities(
   moving = false,
   marks: ReadonlyMap<string, AliasMarks> | null = null,
   sourced: boolean | null = null,
+  exportedAt: Date | null = null,
 ): Promise<Entity[]> {
+  const merge = exportedAt !== null ? overlayProps : mergeProps;
   const stated = new Map<string, StatedValues>();
   const keyed = ents.map((ent) => {
     const etype = cleanText(ent.type);
     const ename = cleanText(ent.name);
     const eid = ent.id || ids.entityId(etype, ename);
     validateEntityIdentity(eid, etype, ename);
-    stated.set(eid, addValues(stated.get(eid) ?? {}, statedValues(ent.properties, [...ent.aliases, ename])));
+    const statement = { properties: merge(null, ent.properties), aliases: [...ent.aliases, ename] };
+    stated.set(eid, addValues(stated.get(eid) ?? {}, statement));
     return { eid, etype, ename, ent };
   });
   const eids = dedupList(keyed.map((k) => k.eid));
@@ -2276,6 +2291,7 @@ export async function upsertEntities(
     const sources = takeCount(counts, eid, prev?.source_count ?? 0);
     let props: Props;
     if (prev === undefined || prev.placeholder) {
+      const properties = merge(null, ent.properties);
       props = encodeEntityProps({
         ns,
         id: eid,
@@ -2283,20 +2299,20 @@ export async function upsertEntities(
         name: ename,
         aliases: aliasList(ename, ent.aliases),
         external_ids: { ...ent.external_ids },
-        properties: mergeProps(null, ent.properties),
+        properties,
         source_count: sources,
         created_at: prev?.created_at ?? createdAt,
         updated_at: createdAt,
         relevance: prev?.relevance ?? null,
         relevance_at: prev?.relevance_at ?? null,
       });
-      Object.assign(props, propertyHistory(raw.get(eid), mergeProps(null, ent.properties), createdAt));
+      Object.assign(props, propertyHistory(raw.get(eid), properties, createdAt));
     } else {
       if (!schemaTypes.has(etype)) etype = prev.type;
       const name = cleanText(prev.name) || ename;
       const aliases = aliasList(name, [...prev.aliases, ...ent.aliases, ename]);
       const externalIds = { ...prev.external_ids, ...ent.external_ids };
-      const properties = mergeProps(prev.properties, ent.properties);
+      const properties = merge(prev.properties, ent.properties);
       if (
         etype === prev.type &&
         name === prev.name &&
@@ -2480,7 +2496,7 @@ export async function keepNewer(
     const merged = {
       aliases: aliasList(held.name, [...held.aliases, ...ent.aliases, ent.name]),
       external_ids: { ...held.external_ids, ...ent.external_ids },
-      properties: mergeProps(held.properties, ent.properties),
+      properties: overlayProps(held.properties, ent.properties),
     };
     const differ = (["aliases", "external_ids", "properties"] as const).filter((f) => !deepEqual(merged[f], held[f]));
     if (differ.length) found.push(storedKept("entity", eid, differ));
