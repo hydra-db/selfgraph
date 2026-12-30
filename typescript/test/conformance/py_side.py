@@ -4842,6 +4842,35 @@ async def symbol_entity_ids(graph):
     }
 
 
+async def _same_day_source(graph):
+    """Replace an undated source with versions dated the day it was saved, taken from its stored time.
+
+    @param graph (SelfGraph): the open graph whose store to use.
+    @return (list): per contradiction mode, the current employers and warning codes after each version.
+    """
+    out = []
+    for mode, options in (("warn", {}), ("supersede", {"schema": SUPERSEDE_SCHEMA, "contradiction": "supersede"})):
+        g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_same_day_{mode}", **options)
+        day = None
+        for company, time in (("Acme", None), ("Globex", ""), ("Globex", ""), ("Initech", "T00:00:00.000001Z")):
+            result = await g.insert.text(
+                f"Ann works at {company}.",
+                source_id="note",
+                event_time=None if time is None else f"{day}{time}",
+                replace_source=True,
+                facts={
+                    "entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": company}],
+                    "relations": [
+                        {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": f"company:{company.lower()}"}
+                    ],
+                },
+            )
+            day = day or json_iso(result.created_at)[:10]
+            current = [r.to_entity for r in (await g.relations.list()).items]
+            out.append([mode, current, [w.code for w in result.warnings]])
+    return out
+
+
 async def _source_restore_boundaries(graph):
     """Read repeated and backfilled source restores from the SDK.
 
@@ -5670,6 +5699,7 @@ async def write(graph):
     for date in ("2001-01-01T00:00:00Z", "2002-01-01T00:00:00Z", "2004-01-01T00:00:00Z", None):
         result = await backfill.retrieve("Ann lives", as_of=date)
         out["backfilled_relations"].append(sorted(r.to_entity for r in result.subgraph.relations))
+    out["same_day_source"] = await _same_day_source(graph)
     out["source_restore_boundaries"] = await _source_restore_boundaries(graph)
     synced = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_sync", extraction="regex")
     folder = {"a.md": "Alice works at Acme. Bob knows Carol.", "notes/b.md": "Dan met Erin."}

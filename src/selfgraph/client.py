@@ -2503,6 +2503,7 @@ class SelfGraph:
                 found[:] = [*await _ops.recheck_value_changes(tx, ns, preferences, found), *notes]
                 if conflicts == "supersede" and retired:
                     relations = await _ops.restore_stated(tx, ns, source_id, retired, relations, caps, created_at)
+                    found[:] = _ops.drop_day_order(found, relations, marks)
                 retried = completes and not withheld and not (incomplete and held is None)
                 loose = stale - kept - {e.id for e in entities} if retried else set()
                 await _ops.drop_stand_ins(tx, ns, source_id, loose, _FALLBACK_TYPE)

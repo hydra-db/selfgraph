@@ -8405,6 +8405,23 @@ async def revive_version(
     await runner.upsert_node(ns, L_SOURCE_VERSION, version, mark)
 
 
+def drop_day_order(
+    warnings: Iterable[InsertWarning], relations: Iterable[Relation], marks: Iterable[tuple[str, dict]]
+) -> list[InsertWarning]:
+    """Leave out that a relation is older than one that stays current, when its source version replaced one saved with
+    no event_time on the day it is dated and the relation is current after all.
+
+    @param warnings (Iterable[InsertWarning]): the insert's warnings.
+    @param relations (Iterable[Relation]): the relations the insert wrote, as restore_stated returned them.
+    @param marks (Iterable[tuple[str, dict]]): the version marks replace_source returned.
+    @return (list[InsertWarning]): the warnings that hold.
+    """
+    if not any(_never_held(row, _stored_json(row, "replacements_json", [], list)) for _, row in marks):
+        return list(warnings)
+    wrong = tuple(f"relation {r.id} is older than current " for r in relations if r.is_current)
+    return [w for w in warnings if w.code != "contradiction_out_of_order" or not w.message.startswith(wrong)]
+
+
 async def restated_by_held(runner: GraphPrimitives, ns: str, ids: Iterable[str], facts: Sequence[HeldFact]) -> set[str]:
     """List the relations, preferences, and decisions among some ids that link the same entities as a held fact.
 
@@ -9612,10 +9629,35 @@ def _source_version_start(row: dict, history: list[dict[str, Any]]) -> datetime:
     return _parse_iso(row.get("event_time") or row["created_at"])
 
 
+def _never_held(row: dict, history: list[dict[str, Any]]) -> bool:
+    """Tell whether a source version was replaced from before its own start, so it never took effect.
+
+    @param row (dict): the stored source version.
+    @param history (list[dict[str, Any]]): its decoded replacements_json.
+    @return (bool): True when it ended before it started.
+    """
+    end = from_iso(row.get("replaced_at"))
+    return end is not None and end < _source_version_start(row, history)
+
+
+def _names_day(at: datetime, start: datetime, row: dict, history: list[dict[str, Any]]) -> bool:
+    """Tell whether a time is a date alone, midnight UTC, naming the day a source version was saved with no event_time.
+
+    @param at (datetime): when another version takes effect.
+    @param start (datetime): when this version takes effect, from _source_version_start.
+    @param row (dict): the stored source version.
+    @param history (list[dict[str, Any]]): its decoded replacements_json.
+    @return (bool): True when it does, so the version saved later is the newer one.
+    """
+    saved = cast(str, to_iso(start))
+    return saved in {row["created_at"], *(r["until"] for r in history)} and to_iso(at) == f"{saved[:10]}T00:00:00+00:00"
+
+
 def _next_version(
     rows: list[dict], keep: str, at: datetime, histories: Mapping[str, list[dict[str, Any]]]
 ) -> tuple[datetime, str] | None:
-    """Find the version of a source that takes effect first after a time, other than the one being written.
+    """Find the version of a source that takes effect first after a time, other than the one being written. A version
+    that never held does not count, nor does one saved with no event_time on the day the time names.
 
     @param rows (list[dict]): every stored version of the source.
     @param keep (str): the version being added or restored.
@@ -9623,8 +9665,15 @@ def _next_version(
     @param histories (Mapping[str, list[dict[str, Any]]]): each version's decoded replacements_json, by id.
     @return (tuple[datetime, str] | None): the next version's start and id, or None when none starts later.
     """
-    starts = ((_source_version_start(row, histories[row["id"]]), row["id"]) for row in rows if row["id"] != keep)
-    return min(((start, sid) for start, sid in starts if start > at), default=None)
+    starts = [
+        (start, row["id"])
+        for row in rows
+        if row["id"] != keep
+        and (start := _source_version_start(row, histories[row["id"]])) > at
+        and not _never_held(row, histories[row["id"]])
+        and not _names_day(at, start, row, histories[row["id"]])
+    ]
+    return min(starts, default=None)
 
 
 async def _version_targets(runner: GraphPrimitives, ns: str, source_id: str, version: str) -> list[str]:

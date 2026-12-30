@@ -622,6 +622,7 @@ async function finishSourceReplacement(
     conflicts: string;
     completes: boolean;
     caps: Parameters<typeof ops.restoreStated>[5];
+    warnings: InsertWarning[];
   },
 ): Promise<[Entity[], Relation[], SourceDiff, InsertWarning[], boolean]> {
   const produced = new Set(args.relations.map((r) => r.id));
@@ -657,6 +658,9 @@ async function finishSourceReplacement(
     args.conflicts === "supersede" && retired.length
       ? await ops.restoreStated(tx, ns, args.source_id, retired, args.relations, args.caps, args.created_at)
       : args.relations;
+  if (args.conflicts === "supersede" && retired.length) {
+    args.warnings.splice(0, args.warnings.length, ...ops.dropDayOrder(args.warnings, relations, marks));
+  }
   if (args.completes && !withheld && !(args.incomplete && args.held === null)) {
     const inserted = new Set(args.entities.map((e) => e.id));
     const loose = stale.filter((id) => !kept.has(id) && !inserted.has(id));
@@ -1091,6 +1095,7 @@ export class Insert {
           conflicts,
           caps,
           completes,
+          warnings: found,
         });
         if (source.replace_source) diff = restatedDiff;
         found.splice(0, found.length, ...(await ops.recheckValueChanges(tx, ns, preferences, found)), ...notes);

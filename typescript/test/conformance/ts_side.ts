@@ -5975,6 +5975,46 @@ async function symbolEntityIds(graph: SelfGraph): Promise<Record<string, unknown
 }
 
 /**
+ * Replace an undated source with versions dated the day it was saved, taken from its stored time.
+ *
+ * @param graph (SelfGraph): the open graph whose store to use.
+ * @return (Promise<unknown[]>): per contradiction mode, the current employers and warning codes after each version.
+ */
+async function sameDaySource(graph: SelfGraph): Promise<unknown[]> {
+  const out = [];
+  for (const [mode, options] of [
+    ["warn", {}],
+    ["supersede", { schema: SUPERSEDE_SCHEMA, contradiction: "supersede" }],
+  ] as const) {
+    const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_same_day_${mode}`, ...options });
+    let day = "";
+    for (const [company, time] of [
+      ["Acme", null],
+      ["Globex", ""],
+      ["Globex", ""],
+      ["Initech", "T00:00:00.000001Z"],
+    ] as const) {
+      const result = await g.insert.text(`Ann works at ${company}.`, {
+        source_id: "note",
+        event_time: time === null ? null : `${day}${time}`,
+        replace_source: true,
+        facts: {
+          entities: [
+            { type: "Person", name: "Ann" },
+            { type: "Company", name: company },
+          ],
+          relations: [{ from_entity: "person:ann", type: "WORKS_AT", to_entity: `company:${company.toLowerCase()}` }],
+        },
+      });
+      day ||= result.created_at.toISOString().slice(0, 10);
+      const current = (await g.relations.list()).items.map((r) => r.to_entity);
+      out.push([mode, current, result.warnings.map((w) => w.code)]);
+    }
+  }
+  return out;
+}
+
+/**
  * Read repeated and backfilled source restores from the SDK.
  * @param graph (SelfGraph): the graph under test.
  * @return (Promise<unknown[]>): the quoted passages at and after each restore.
@@ -6907,6 +6947,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     backfilledRelations.push(result.subgraph.relations.map((r) => r.to_entity).sort(comparePy));
   }
   out.backfilled_relations = backfilledRelations;
+  out.same_day_source = await sameDaySource(graph);
   out.source_restore_boundaries = await sourceRestoreBoundaries(graph);
   const synced = new SelfGraph(graph.store, { namespace: `${graph.namespace}_sync`, extraction: "regex" });
   const folder = { "a.md": "Alice works at Acme. Bob knows Carol.", "notes/b.md": "Dan met Erin." };

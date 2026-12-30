@@ -9066,6 +9066,28 @@ export async function replaceSource(
 }
 
 /**
+ * Leave out that a relation is older than one that stays current, when its source version replaced one saved with no event_time on the day it is dated and the relation is current after all.
+ *
+ * @param warnings (readonly InsertWarning[]): the insert's warnings.
+ * @param relations (readonly Relation[]): the relations the insert wrote, as restoreStated returned them.
+ * @param marks (readonly NodeRow[]): the version marks replaceSource returned.
+ * @return (InsertWarning[]): the warnings that hold.
+ */
+export function dropDayOrder(
+  warnings: readonly InsertWarning[],
+  relations: readonly Relation[],
+  marks: readonly NodeRow[],
+): InsertWarning[] {
+  if (!marks.some(([, row]) => neverHeld(row, loadsStored(row, "replacements_json", [], "array")))) {
+    return [...warnings];
+  }
+  const wrong = relations.filter((r) => r.is_current).map((r) => `relation ${r.id} is older than current `);
+  return warnings.filter(
+    (w) => w.code !== "contradiction_out_of_order" || !wrong.some((text) => w.message.startsWith(text)),
+  );
+}
+
+/**
  * List the entities among some ids with one of some names, the relations, preferences, and decisions that touch one, and the decisions with one of some titles.
  *
  * @param runner (Runner): the graph runner.
@@ -10535,7 +10557,34 @@ function sourceVersionStart(row: Props, history: Array<Record<string, string | n
 }
 
 /**
- * Find the version of a source that takes effect first after a time, other than the one being written.
+ * Tell whether a source version was replaced from before its own start, so it never took effect.
+ *
+ * @param row (Props): the stored source version.
+ * @param history (Array<Record<string, string | null>>): its decoded replacements_json.
+ * @return (boolean): true when it ended before it started.
+ */
+function neverHeld(row: Props, history: Array<Record<string, string | null>>): boolean {
+  const end = fromIso(row.replaced_at);
+  return end !== null && epochMicros(end) < epochMicros(sourceVersionStart(row, history));
+}
+
+/**
+ * Tell whether a time is a date alone, midnight UTC, naming the day a source version was saved with no event_time.
+ *
+ * @param at (Date): when another version takes effect.
+ * @param start (Date): when this version takes effect, from sourceVersionStart.
+ * @param row (Props): the stored source version.
+ * @param history (Array<Record<string, string | null>>): its decoded replacements_json.
+ * @return (boolean): true when it does, so the version saved later is the newer one.
+ */
+function namesDay(at: Date, start: Date, row: Props, history: Array<Record<string, string | null>>): boolean {
+  const saved = toIso(start)!;
+  const undated = saved === row.created_at || history.some((r) => r.until === saved);
+  return undated && toIso(at) === `${saved.slice(0, 10)}T00:00:00+00:00`;
+}
+
+/**
+ * Find the version of a source that takes effect first after a time, other than the one being written. A version that never held does not count, nor does one saved with no event_time on the day the time names.
  *
  * @param rows (Props[]): every stored version of the source.
  * @param keep (string): the version being added or restored.
@@ -10551,8 +10600,14 @@ function nextVersion(
 ): { id: string; start: Date } | undefined {
   const atMicros = epochMicros(at);
   return rows
-    .map((row) => ({ id: idOf(row), start: sourceVersionStart(row, histories.get(idOf(row))!) }))
-    .filter(({ id, start }) => id !== keep && epochMicros(start) > atMicros)
+    .map((row) => ({ row, id: idOf(row), start: sourceVersionStart(row, histories.get(idOf(row))!) }))
+    .filter(
+      ({ row, id, start }) =>
+        id !== keep &&
+        epochMicros(start) > atMicros &&
+        !neverHeld(row, histories.get(id)!) &&
+        !namesDay(at, start, row, histories.get(id)!),
+    )
     .sort((a, b) => epochMicros(a.start) - epochMicros(b.start) || comparePy(a.id, b.id))[0];
 }
 
