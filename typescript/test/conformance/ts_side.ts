@@ -4942,6 +4942,28 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   await g.sources.erase("import");
   const plan = await g.sources.erase("crm", { dry_run: true });
   const done = await g.sources.erase("crm");
+  const past = new SelfGraph(graph.store, { namespace: `${graph.namespace}_erase_past` });
+  const plain = { entities: [{ type: "Person", name: "Ann" }, ...people.slice(1)], relations: [works] };
+  await past.insert.facts(plain, { source_id: "wiki" });
+  for (const pin of ["1", "2"]) {
+    const said = { ...people[0]!, properties: { pin, a: 1 } };
+    const relations = [{ ...works, properties: { pin } }];
+    await past.insert.facts({ entities: [said, ...people.slice(1)], relations }, { source_id: "crm" });
+  }
+  await past.relations.delete(ids.relationId(works.from_entity, works.type, works.to_entity));
+  const recorded = async () => {
+    const field = async (label: string, name: string) =>
+      (await past.store.matchNodes(past.namespace, label))
+        .map((row) => ((row[name] as string | undefined) ?? "").replace(/\d{4}-\d\d-\d\dT[\d:.+]+/g, ""))
+        .sort(comparePy);
+    return [
+      await field("Evidence", "values_json"),
+      await field("Tombstone", "stated_json"),
+      await field("Entity", "history_json"),
+    ];
+  };
+  const before = await recorded();
+  await past.sources.erase("crm");
   const errors: unknown[] = [];
   for (const call of [() => g.sources.erase("crm"), () => g.sources.erase("wiki", { dry_run: "yes" as never })]) {
     try {
@@ -4967,35 +4989,29 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   );
   const undone = await capped.sources.erase("bad");
   const history = await capped.relations.versions(ids.relationId(works.from_entity, works.type, works.to_entity));
-  const past = new SelfGraph(graph.store, { namespace: `${graph.namespace}_erase_past` });
-  const plain = { entities: [{ type: "Person", name: "Ann" }, ...people.slice(1)], relations: [works] };
-  await past.insert.facts(plain, { source_id: "wiki" });
-  for (const pin of ["1", "2"]) {
-    const said = { ...people[0]!, properties: { pin, a: 1 } };
-    const relations = [{ ...works, properties: { pin } }];
-    await past.insert.facts({ entities: [said, ...people.slice(1)], relations }, { source_id: "crm" });
+  const stance = { subject_entity: "person:ann", key: "job", value_entity: "company:acme" };
+  for (const [source_id, held, event_time] of [
+    ["old", "disinterest", "2010-01-01"],
+    ["new", "preference", "2015-01-01"],
+  ] as const) {
+    const stated = { ...stance, stance: held, event_time };
+    await capped.insert.facts({ entities: people.slice(0, 2), preferences: [stated] }, { source_id });
   }
-  await past.relations.delete(ids.relationId(works.from_entity, works.type, works.to_entity));
-  const recorded = async () => {
-    const field = async (label: string, name: string) =>
-      (await past.store.matchNodes(past.namespace, label))
-        .map((row) => ((row[name] as string | undefined) ?? "").replace(/\d{4}-\d\d-\d\dT[\d:.+]+/g, ""))
-        .sort(comparePy);
-    return [
-      await field("Evidence", "values_json"),
-      await field("Tombstone", "stated_json"),
-      await field("Entity", "history_json"),
-    ];
-  };
-  const before = await recorded();
-  await past.sources.erase("crm");
+  await capped.sources.erase("new");
+  const [back] = (await capped.preferences.list()).items;
   return {
-    past: [before, await recorded()],
+    stance: (await capped.preferences.versions(back!.id)).map((v) => [
+      v.stance,
+      v.revision,
+      v.is_current,
+      ...[v.event_time, v.invalidated_at].map((t) => (t ? jsonIso(t) : null)),
+    ]),
     plan: counts(plan),
     done: [...counts(done), done.deleted_relation_versions],
     left: (await g.sources.list()).items.map((s) => s.source_id),
     shared: (await g.relations.get(ids.relationId(works.from_entity, works.type, works.to_entity)))!.source_count,
     created: (await g.entities.get("company:bo"))!.source_count,
+    past: [before, await recorded()],
     values,
     by_hand: byHand,
     kept: (({ aliases, properties }) => ({ aliases, properties }))((await g.entities.get("person:ann"))!),
