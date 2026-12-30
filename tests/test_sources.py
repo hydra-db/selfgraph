@@ -602,6 +602,26 @@ def test_2128_sources_erase_takes_back_what_an_unmerge_left_for_each_source_in_t
         _erase_both(g)
 
 
+@pytest.mark.parametrize("sources", [("crm", "hr"), ("hr", "crm")])
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_2128_sources_erase_keeps_a_value_another_undone_merge_brought_too(newest_first, sources):
+    g = fresh_graph(f"sources-erase-shared-{newest_first}-{sources[0]}")
+    run(g.insert.facts(_stated(), source_id="wiki"))
+    for name, source in (("Annie", "crm"), ("Abe", "hr")):
+        rel = {"from_entity": f"person:{name.lower()}", "type": "KNOWS", "to_entity": "person:bob"}
+        facts = {**_person(name, properties={"pin": SSN}), "relations": [{**rel, "properties": {"pin": SSN}}]}
+        run(g.insert.facts(facts, source_id=source))
+    merges = [run(g.entities.merge("person:ann", f"person:{name}")).merges[0].id for name in ("annie", "abe")]
+    for merge in reversed(merges) if newest_first else merges:
+        run(g.entities.unmerge(merge))
+    for source, left in zip(sources, (True, False), strict=True):
+        run(g.sources.erase(source))
+        rows = [row.model_dump_json() for row in run(g.export_snapshot())]
+        ann = [row for row in rows if "history_json" in row and '"person:ann"' in row]
+        knows = [v.properties for v in run(g.relations.versions(KNOWS_ID))]
+        assert (SSN in "".join(ann), SSN in str(knows), SSN in "".join(rows)) == (left, left and not newest_first, left)
+
+
 CHANGED = {
     "hand": ([("crm", "1"), ("crm", "2"), (None, "1")], [None, None, None, "1"]),
     "between": ([("crm", "1"), ("crm", "2"), (None, "1"), ("crm", "2")], [None, None, None, "1", None]),

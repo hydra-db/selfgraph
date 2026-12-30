@@ -522,6 +522,33 @@ function suite(spec: StoreSpec): void {
     }
   });
 
+  it.each([
+    ["oldest", ["crm", "hr"]],
+    ["oldest", ["hr", "crm"]],
+    ["newest", ["crm", "hr"]],
+    ["newest", ["hr", "crm"]],
+  ])("keeps a value another undone merge brought too, undone %s first, erasing %s (#2128)", async (first, sources) => {
+    const g = open();
+    await g.insert.facts(stated(), { source_id: "wiki" });
+    for (const [name, source_id] of Object.entries({ Annie: "crm", Abe: "hr" })) {
+      const knows = { ...KNOWS, from_entity: `person:${name.toLowerCase()}`, properties: { pin: SSN } };
+      await g.insert.facts({ ...person(name, { properties: { pin: SSN } }), relations: [knows] }, { source_id });
+    }
+    const merges: string[] = [];
+    for (const id of ["person:annie", "person:abe"]) {
+      merges.push((await g.entities.merge("person:ann", id)).merges[0]!.id);
+    }
+    for (const id of first === "newest" ? merges.reverse() : merges) await g.entities.unmerge(id);
+    for (const [at, source] of sources.entries()) {
+      await g.sources.erase(source);
+      const rows = (await g.exportSnapshot()).map((row) => JSON.stringify(row));
+      const ann = rows.filter((row) => row.includes("history_json") && row.includes('"person:ann"'));
+      const versions = await g.relations.versions(knowsId);
+      const held = [ann, versions.map((v) => v.properties), rows].map((part) => JSON.stringify(part).includes(SSN));
+      expect(held).toEqual([at === 0, at === 0 && first === "oldest", at === 0]);
+    }
+  });
+
   const later = {
     "crm=1 crm=2 hand=1": [undefined, undefined, undefined, "1"],
     "crm=1 crm=2 hand=1 crm=2": [undefined, undefined, undefined, "1", undefined],

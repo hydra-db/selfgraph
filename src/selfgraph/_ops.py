@@ -9210,10 +9210,9 @@ async def _undone_merges(runner: GraphPrimitives, ns: str, source_id: str) -> li
     @param source_id (str): the source id.
     @return (list[dict]): the stored merge record nodes.
     """
-    pages = [page async for page in scan_nodes(runner, ns, L_MERGE)]
     return [
         row
-        for page in pages
+        async for page in scan_nodes(runner, ns, L_MERGE)
         for row in page
         if source_id in _stored_json(row, "moved_json", {}, dict).get("sources", [])
     ]
@@ -9226,6 +9225,31 @@ def _cut_off(record: dict) -> bool:
     @return (bool): True when it was cut off.
     """
     return record.get("reverted_at") is None or "cut_off" in _stored_json(record, "moved_json", {}, dict)
+
+
+def _moved_rows(record: dict) -> list[dict]:
+    """The statements a merge record moved, each with its merge id, a cut-off unmerge's also on what it restored.
+
+    @param record (dict): the stored merge record node.
+    @return (list[dict]): the evidence rows, empty for a merge no unmerge touched.
+    """
+    moved = _stored_json(record, "moved_json", {}, dict)
+    rows = [{**row, "merge_id": record["id"]} for row in moved.get("rows", [])]
+    if not rows or not _cut_off(record):
+        return rows
+    back = moved["back"]
+    return rows + [{**row, "target_id": to} for target, to in back for row in rows if row["target_id"] == target]
+
+
+def _added_keys(record: dict) -> list[str]:
+    """The property keys an undone merge answers for on its survivor: those it added, and those another merge added
+    first whose source was erased since.
+
+    @param record (dict): the stored merge record node.
+    @return (list[str]): the keys.
+    """
+    handed = _stored_json(record, "moved_json", {}, dict).get("added", [])
+    return _dedup_list([*_stored_json(record, "added_properties_json", [], list), *handed])
 
 
 def _moved_by_others(record: dict, source_id: str, at: str) -> dict | None:
@@ -9242,8 +9266,8 @@ def _moved_by_others(record: dict, source_id: str, at: str) -> dict | None:
     if not sources:
         return None
     said = {key for row in rows for key in _values_by_key(evidence_values(row))}
-    added = [key for key in _stored_json(record, "added_properties_json", [], list) if key in said]
-    moved = {**moved, "sources": sources, "rows": rows}
+    added = [key for key in _added_keys(record) if key in said]
+    moved = {"sources": sources, "rows": rows, "back": moved["back"]}
     return {
         **record,
         **dict.fromkeys(("added_aliases_json", "replaced_aliases_json"), "[]"),
@@ -9264,7 +9288,8 @@ async def _unstate_undone(runner: GraphPrimitives, ns: str, source_id: str, undo
 
     A relation another source kept on the survivor loses them in every version. The survivor loses them from the
     property sets it held while it was merged, for the keys the merge added, or from every set it holds when the
-    unmerge was cut off, which may also have restored an original without moving its evidence back.
+    unmerge was cut off, which may also have restored an original without moving its evidence back. A value another
+    undone merge brought too stays while its source does, and that merge's record answers for the key from then on.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -9272,46 +9297,69 @@ async def _unstate_undone(runner: GraphPrimitives, ns: str, source_id: str, undo
     @param undone (list[dict]): the merge records, from _undone_merges.
     @return (None): nothing.
     """
-    rows = []
-    for record in undone:
-        moved = _stored_json(record, "moved_json", {}, dict)
-        rows += [{**row, "merge_id": record["id"]} for row in moved["rows"]]
-        if _cut_off(record):
-            rows += [
-                {**row, "merge_id": record["id"], "target_id": original}
-                for target, original in moved["back"]
-                for row in moved["rows"]
-                if row["target_id"] == target
-            ]
-    cut_off = {record["id"] for record in undone if _cut_off(record)}
+    rows = [row for record in undone for row in _moved_rows(record)]
     survivors = {record["survivor_id"] for record in undone}
     targets = _dedup_list([*sorted(survivors), *(row["target_id"] for row in rows)])
+    records, touched = {record["id"]: record for record in undone}, set(targets)
+    if undone:
+        async for page in scan_nodes(runner, ns, L_MERGE):
+            for record in page:
+                near = [row for row in _moved_rows(record) if row["target_id"] in touched]
+                if near and record["id"] not in records:
+                    records[record["id"]] = record
+                    rows += near
+    held = {mid: record["survivor_id"] for mid, record in records.items() if not _cut_off(record)}
     stored = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", targets)
     others = [row for row in (*rows, *stored) if row["source_id"] != source_id]
     erased = [row for row in rows if row["source_id"] == source_id]
-    whole = [row for row in erased if row["target_id"] not in survivors or row["merge_id"] in cut_off]
-    await _unstate(runner, ns, whole, others, targets)
+    whole, lasting = ([r for r in part if held.get(r.get("merge_id")) != r["target_id"]] for part in (erased, others))
+    await _unstate(runner, ns, whole, lasting, targets)
+    span = {mid: (_when(records[mid]["created_at"]), _when(records[mid]["reverted_at"])) for mid in held}
     for record in undone:
-        if record["id"] in cut_off:
-            continue
         survivor = record["survivor_id"]
-        node = await runner.get_node(ns, L_ENTITY, survivor)
+        said = [row for row in erased if (row["merge_id"], row["target_id"]) == (record["id"], survivor)]
+        node = await runner.get_node(ns, L_ENTITY, survivor) if record["id"] in held else None
         history = _stored_json(node, "history_json", [], list) if node else []
         if not node or not history:
             continue
-        added = _stored_json(record, "added_properties_json", [], list)
-        said = [row for row in erased if (row["merge_id"], row["target_id"]) == (record["id"], survivor)]
+        added = _added_keys(record)
         sets = [*(h["properties"] for h in history), _stored_json(node, "properties_json", {}, dict)]
-        gone = {k: v for k, v in _stated_until(said, sets).items() if k in added}
-        kept = _stated_until((row for row in others if row["target_id"] == survivor), sets)
-        merged_at, reverted_at = _when(record["created_at"]), _when(record["reverted_at"])
         starts = [_when(node["created_at"]), *(_when(h["until"]) for h in history)]
-        left = [
-            {**h, "properties": _unstated(h["properties"], i, gone, kept, False)}
-            if start < reverted_at and _when(h["until"]) > merged_at
-            else h
-            for i, (start, h) in enumerate(zip(starts, history, strict=False))
-        ]
+        during = {
+            mid: [start < reverted and (i == len(history) or starts[i + 1] > merged) for i, start in enumerate(starts)]
+            for mid, (merged, reverted) in span.items()
+        }
+        within, always = during[record["id"]], [True] * len(sets)
+        gone = _stated_until(said, [old if at else {} for old, at in zip(sets, within, strict=True)])
+        gone = {key: until for key, until in gone.items() if key in added}
+        by_merge: dict[str | None, list[dict]] = {}
+        for row in others:
+            if row["target_id"] == survivor:
+                by_merge.setdefault(row.get("merge_id"), []).append(row)
+        stating = {
+            mid: _stated_until(rows, [old if at else {} for old, at in zip(sets, during.get(mid, always), strict=True)])
+            for mid, rows in by_merge.items()
+        }
+        kept: dict[tuple[str | None, ...], dict[str, Until]] = {}
+        left = []
+        for i, h in enumerate(history):
+            if not within[i]:
+                left.append(h)
+                continue
+            also = tuple(mid for mid in by_merge if mid not in during or during[mid][i])
+            if also not in kept:
+                known = kept[also] = {}
+                for key, (until, back) in ((key, held) for mid in also for key, held in stating[mid].items()):
+                    ends = known.setdefault(key, ({}, back))[0]
+                    ends.update({index: max(end, ends.get(index, 0)) for index, end in until.items()})
+            left.append({**h, "properties": _unstated(h["properties"], i, gone, kept[also], False)})
+        for mid in span.keys() - {record["id"]}:
+            other = records[mid]
+            handed = [key for key in gone if key in stating.get(mid, {}) and key not in _added_keys(other)]
+            if handed:
+                moved = _stored_json(other, "moved_json", {}, dict)
+                other["moved_json"] = _dumps({**moved, "added": [*moved.get("added", []), *handed]})
+                await runner.upsert_nodes(ns, L_MERGE, [(mid, other)])
         if not _json_equal(left, history):
             props = {**node, "history_json": _dumps(left)}
             await runner.upsert_nodes(ns, L_ENTITY, [(survivor, props)], extra_label=node["type"])
