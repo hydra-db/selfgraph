@@ -1246,8 +1246,8 @@ def _add_values(held: Mapping[str, Any], more: Mapping[str, Any], at: str | None
     preference are all kept, oldest first, a repeated one only when the preference was written since.
 
     A value that lost to a later one is kept under earlier, since the target's history still holds it, and ended has
-    the time each of those lost, or None. again has the time a source last stated a property's value over another
-    write's, and moved marks values from another target.
+    when each was stated, None for the record's first, and when it lost, or None. again has the time a source last
+    stated a property's value over another write's, and moved marks values from another target.
 
     @param held (Mapping[str, Any]): the values held.
     @param more (Mapping[str, Any]): the values added.
@@ -1264,7 +1264,8 @@ def _add_values(held: Mapping[str, Any], more: Mapping[str, Any], at: str | None
         if lost:
             earlier[key] = list(lost.values())
             ends = {**_ended(more, key), **_ended(held, key)}
-            ended[key] = [ends.get(index, at) for index in lost]
+            begun = _OPEN if None in ends.values() else held.get("again", {}).get(key)
+            ended[key] = [ends.get(index, [begun, at] if at else None) for index in lost]
     out = {**held, **more, "properties": properties, "aliases": aliases, "earlier": earlier, "ended": ended}
     out["again"] = {**held.get("again", {}), **more.get("again", {})}
     out["moved"] = held.get("moved") or more.get("moved")
@@ -1290,12 +1291,12 @@ def _json_key(value: Any) -> Hashable:
     return (bool, value) if isinstance(value, bool) else value
 
 
-def _ended(values: Mapping[str, Any], key: str) -> dict[Hashable, str | None]:
-    """When a source changed each earlier value of a property.
+def _ended(values: Mapping[str, Any], key: str) -> dict[Hashable, list[Any] | None]:
+    """When a source stated and changed each earlier value of a property.
 
     @param values (Mapping[str, Any]): the values, as _add_values returns them.
     @param key (str): the property key.
-    @return (dict[Hashable, str | None]): the times, or None where not known, each under its value's _json_key.
+    @return (dict[Hashable, list[Any] | None]): both times, or None where not known, each under its value's _json_key.
     """
     earlier = values.get("earlier", {}).get(key, [])
     return dict(zip(map(_json_key, earlier), values.get("ended", {}).get(key) or [None] * len(earlier), strict=True))
@@ -3821,15 +3822,16 @@ def _stated_in_turn(rows: Iterable[dict]) -> list[tuple[str, dict[Hashable, Any]
     @return (list[tuple[str, dict[Hashable, Any], dict[Hashable, str]]]): property keys with some values, as
         _values_by_key gives them, and when their source changed each, or _OPEN, those stated last at the end.
     """
-    said: dict[tuple[str, Any], list[tuple[str, str, dict[Hashable, Any], dict[Hashable, str | None]]]] = {}
+    said: dict[tuple[str, Any], list[tuple[str, str, dict[Hashable, Any], dict[Hashable, tuple[str, str]]]]] = {}
     apart = set()
     for row in sorted(rows, key=_evidence_order):
         values = evidence_values(row)
         for key, stated in _values_by_key(values).items():
             first = row.get("created_at") or ""
             at = values.get("again", {}).get(key) or first
-            record = (at, at if len(stated) > 1 else first, stated, _ended(values, key))
-            said.setdefault((key, row.get("source_id")), []).append(record)
+            spans = {i: (s[0] or first, s[1]) if s else (_OPEN, _OPEN) for i, s in _ended(values, key).items()}
+            spans[next(reversed(stated))] = at, _OPEN
+            said.setdefault((key, row.get("source_id")), []).append((at, first, stated, spans))
             if values.get("moved"):
                 apart.add((key, row.get("source_id")))
     out: list[tuple[str, str, dict[Hashable, Any], dict[Hashable, str]]] = []
@@ -3840,14 +3842,15 @@ def _stated_in_turn(rows: Iterable[dict]) -> list[tuple[str, dict[Hashable, Any]
         turns: dict[Hashable, Any] = {}
         ends: dict[Hashable, str] = {}
         records.sort(key=lambda record: record[0])
-        times = [(t, next(reversed(stated))) for at, first, stated, _ in records for t in (first, at)]
-        for at, _, stated, ended in records:
-            newest = next(reversed(stated))
-            ended = {**ended, newest: min((t for t, index in times if t > at and index != newest), default=None)}
+        times = [(begun, index) for *_, spans in records for index, (begun, _) in spans.items()]
+        times += [(first, index) for _, first, stated, _ in records if len(stated) == 1 for index in stated]
+        for *_, stated, spans in records:
             for index, value in stated.items():
                 turns.pop(index, None)
                 turns[index] = value
-                ends[index] = max(ends.get(index, ""), ended[index] or _OPEN)
+                begun, end = spans[index]
+                end = min([end, *(t for t, other in times if t > begun and other != index)])
+                ends[index] = max(ends.get(index, ""), end)
         out.append((records[-1][0], key, turns, ends))
     return [one[1:] for one in sorted(out, key=lambda one: one[0])]
 

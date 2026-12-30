@@ -490,6 +490,7 @@ CHANGED = {
     "hand": ([("crm", "1"), ("crm", "2"), (None, "1")], [None, None, None, "1"]),
     "between": ([("crm", "1"), ("crm", "2"), (None, "1"), ("crm", "2")], [None, None, None, "1", None]),
     "moved-on": ([("crm", "1"), ("crm", "2"), (None, "1"), ("crm", "3")], [None, None, None, "1", None]),
+    "two-records": ([("crm", "1"), ("text", "2"), (None, "1"), ("crm", "3")], [None, None, None, "1", None]),
     "restated": ([("wiki", "1"), ("wiki", "2"), ("crm", "1")], [None, "1", "2", "2"]),
     "boolean": ([("wiki", True), ("wiki", 1), ("crm", True)], [None, True, 1, 1]),
     "again": ([("wiki", "3"), ("crm", "1"), ("crm", "2"), ("crm", "1")], [None, "3", "3", "3", "3"]),
@@ -503,8 +504,8 @@ def test_2128_sources_erase_tells_an_earlier_value_from_the_same_one_written_lat
     g = fresh_graph(f"sources-erase-later-{case}")
     run(g.insert.facts(_stated(), source_id="base"))
     for source, desk in writes:
-        if source == "crm" and texts:
-            run(g.insert.text(f"Ann has desk {desk}.", source_id=source, facts=_stated(desk=desk)))
+        if source == "text" or (source == "crm" and texts):
+            run(g.insert.text(f"Ann has desk {desk}.", source_id="crm", facts=_stated(desk=desk)))
         elif source:
             run(g.insert.facts(_stated(desk=desk), source_id=source))
         else:

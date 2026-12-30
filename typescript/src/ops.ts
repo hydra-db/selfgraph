@@ -1098,8 +1098,8 @@ export interface StatedValues {
   aliases?: string[];
   /** The values that lost to a later one, by key, oldest first. */
   earlier?: Record<string, JsonObject[string][]>;
-  /** When each of those lost, or null where not known. */
-  ended?: Record<string, Array<string | null>>;
+  /** When each of those was stated, null for the record's first, and when it lost, or null where not known. */
+  ended?: Record<string, Span[]>;
   /** When a source last stated a value over another write's, by key. */
   again?: Record<string, string>;
   /** Whether a merge or a dedupe moved the values from another target. */
@@ -1107,6 +1107,8 @@ export interface StatedValues {
   /** What was stated for a preference by key, oldest first. */
   said?: Record<string, Statement[]>;
 }
+
+type Span = [begun: string | null, end: string] | null;
 
 /** One value stated for a preference, when it was, and the merges that rewrote the entity id it names. */
 type Statement = [value: unknown, at: string, via: string[]];
@@ -1151,17 +1153,17 @@ function addValues(held: StatedValues, more: StatedValues & { since?: string }, 
   const aliases = dedupList([...(held.aliases ?? []), ...(more.aliases ?? [])]);
   const [was, added] = [valuesByKey(held), valuesByKey(more)];
   const earlier = new Map<string, JsonObject[string][]>();
-  const ended = new Map<string, Array<string | null>>();
+  const ended = new Map<string, Span[]>();
   for (const [key, value] of Object.entries(properties)) {
     const lost = new Map([...(was.get(key) ?? []), ...(added.get(key) ?? [])]);
     lost.delete(jsonKey(value));
     if (!lost.size) continue;
     earlier.set(key, [...lost.values()]);
     const ends = new Map([...endedOf(more, key), ...endedOf(held, key)]);
-    ended.set(
-      key,
-      [...lost.keys()].map((index) => (ends.has(index) ? ends.get(index)! : (at ?? null))),
-    );
+    const last = new Map(Object.entries(held.again ?? {})).get(key) ?? null;
+    const span: Span = at ? [[...ends.values()].includes(null) ? OPEN : last, at] : null;
+    const spans = [...lost.keys()].map((index) => (ends.has(index) ? ends.get(index)! : span));
+    ended.set(key, spans);
   }
   const said = { ...held.said };
   for (const [key, given] of Object.entries(more.said ?? {})) {
@@ -1179,15 +1181,15 @@ function addValues(held: StatedValues, more: StatedValues & { since?: string }, 
 }
 
 /**
- * When a source changed each earlier value of a property.
+ * When a source stated and changed each earlier value of a property.
  *
  * @param values (StatedValues): the values, as addValues returns them.
  * @param key (string): the property key.
- * @return (Map<string, string | null>): the times, or null where not known, each under its value's jsonKey.
+ * @return (Map<string, Span>): both times, or null where not known, each under its value's jsonKey.
  */
-function endedOf(values: StatedValues, key: string): Map<string, string | null> {
+function endedOf(values: StatedValues, key: string): Map<string, Span> {
   const [earlier, ended] = [values.earlier, values.ended].map((held) => new Map(Object.entries(held ?? {})).get(key));
-  return new Map((earlier ?? []).map((value, i) => [jsonKey(value), (ended?.[i] as string | undefined) ?? null]));
+  return new Map((earlier ?? []).map((value, i) => [jsonKey(value), (ended?.[i] as Span | undefined) ?? null]));
 }
 
 /**
@@ -4086,13 +4088,14 @@ async function interrupted(
 /** By property key, the last set each value counts in, under its jsonKey, and the value to go back to. */
 type StatedUntil = Map<string, { until: Map<string, number>; back: JsonObject[string]; last: number }>;
 
-/** Some values stated of one property, each under its jsonKey, with when their source changed each, or null. */
+/** Some values stated of one property, each under its jsonKey, with when their source changed each, or OPEN. */
 type Stated = {
   at: string;
   key: string;
   stated: Map<string, JsonObject[string]>;
-  ended: Map<string, string | null>;
+  ended: Map<string, string>;
 };
+const OPEN = "~";
 
 /**
  * The values each source stated of one target, by property key, a source's records taken as one.
@@ -4103,7 +4106,8 @@ type Stated = {
  * @return (Stated[]): property keys with some values, the newest last, and those stated last at the end.
  */
 function statedInTurn(rows: Iterable<Props>): Stated[] {
-  const said = new Map<string, { apart: boolean; records: Array<Stated & { first: string }> }>();
+  type Said = Stated & { first: string; spans: Map<string, [begun: string, end: string]> };
+  const said = new Map<string, { apart: boolean; records: Said[] }>();
   for (const row of [...rows].sort(evidenceOrder)) {
     const values = evidenceValues(row);
     const again = new Map(Object.entries(values.again ?? {}));
@@ -4113,25 +4117,28 @@ function statedInTurn(rows: Iterable<Props>): Stated[] {
       said.set(id, source);
       const first = (row.created_at as string | null) ?? "";
       const at = again.get(key) ?? first;
-      source.records.push({ at, first: stated.size > 1 ? at : first, key, stated, ended: endedOf(values, key) });
+      const spans: Said["spans"] = new Map();
+      for (const [i, span] of endedOf(values, key)) spans.set(i, span ? [span[0] ?? first, span[1]] : [OPEN, OPEN]);
+      spans.set([...stated.keys()].at(-1)!, [at, OPEN]);
+      source.records.push({ at, first, key, stated, ended: new Map(), spans });
       source.apart ||= values.moved === true;
     }
   }
   const out = [...said.values()].flatMap(({ apart, records }) => {
-    if (apart) return records.map((record) => ({ ...record, ended: new Map() }));
-    const turns: Stated["stated"] = new Map();
-    const ends: Stated["ended"] = new Map();
+    if (apart) return records;
+    const [turns, ends]: [Stated["stated"], Stated["ended"]] = [new Map(), new Map()];
     records.sort((a, b) => comparePy(a.at, b.at));
-    const times = records.flatMap(({ at, first, stated }) => [first, at].map((t) => [t, [...stated.keys()].at(-1)!]));
-    for (const { at, stated, ended } of records) {
-      const newest = [...stated.keys()].at(-1)!;
-      const next = times.filter(([t, index]) => comparePy(t!, at) > 0 && index !== newest).map(([t]) => t!);
+    const times = records.flatMap(({ first, stated, spans }) => [
+      ...[...spans].map(([index, [begun]]) => [begun, index] as const),
+      ...(stated.size === 1 ? [[first, [...stated.keys()][0]!] as const] : []),
+    ]);
+    for (const { stated, spans } of records) {
       for (const [index, value] of stated) {
         turns.delete(index);
         turns.set(index, value);
-        const end = index === newest ? next.sort(comparePy)[0] : ended.get(index);
-        const other = ends.has(index) ? ends.get(index)! : "";
-        ends.set(index, end && other !== null ? [other, end].sort(comparePy)[1]! : null);
+        const [begun, end] = spans.get(index)!;
+        const next = times.filter(([t, other]) => comparePy(t, begun) > 0 && other !== index).map(([t]) => t);
+        ends.set(index, [ends.get(index) ?? "", [end, ...next].sort(comparePy)[0]!].sort(comparePy)[1]!);
       }
     }
     return [{ ...records.at(-1)!, stated: turns, ended: ends }];
@@ -4172,8 +4179,8 @@ function statedUntil(rows: Iterable<Props>, sets: readonly JsonObject[], starts:
     out.set(key, entry);
     for (const index of stated.keys()) {
       let until = last === undefined || index === newest ? Number.POSITIVE_INFINITY : last;
-      const left = ended.get(index);
-      if (index !== newest && left) {
+      const left = ended.get(index) ?? OPEN;
+      if (index !== newest && left !== OPEN) {
         const own = (runs.get(key)!.get(index) ?? []).filter(([first]) => comparePy(starts[first]!, left) <= 0);
         until = Math.min(until, own.at(-1)?.[1] ?? 0);
       }
@@ -4198,19 +4205,6 @@ function statementsOf(evidence: Iterable<Props>): Map<string, Props[]> {
     out.set(target_id as string, [...(out.get(target_id as string) ?? []), kept]);
   }
   return out;
-}
-
-/**
- * Add what some sources stated to the statements a stored tombstone keeps.
- *
- * @param tombstone (Props): the tombstone node.
- * @param stated (readonly Props[]): the statements, from statementsOf.
- * @return (Props): the tombstone, with stated_json when any source stated a value.
- */
-function addStated(tombstone: Props, stated: readonly Props[]): Props {
-  const said = [...loadsStored<Props[]>(tombstone, "stated_json", [], "array"), ...stated];
-  const byId = new Map(said.map((row) => [idOf(row), row]));
-  return said.length ? { ...tombstone, stated_json: dumps([...byId.values()]) } : tombstone;
 }
 
 /**
@@ -4290,7 +4284,9 @@ export async function bury(
           ...previous,
           versions_json: dumps([...merged].sort(([a], [b]) => a - b).map(([, v]) => v)),
         };
-        nodes.push([previous.id as string, addStated(updated, stated.get(target) ?? [])]);
+        const said = [...loadsStored<Props[]>(previous, "stated_json", [], "array"), ...(stated.get(target) ?? [])];
+        if (said.length) updated.stated_json = dumps([...new Map(said.map((one) => [idOf(one), one])).values()]);
+        nodes.push([previous.id as string, updated]);
       }
       continue;
     }

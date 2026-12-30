@@ -412,6 +412,7 @@ function suite(spec: StoreSpec): void {
     "crm=1 crm=2 hand=1": [undefined, undefined, undefined, "1"],
     "crm=1 crm=2 hand=1 crm=2": [undefined, undefined, undefined, "1", undefined],
     "crm=1 crm=2 hand=1 crm=3": [undefined, undefined, undefined, "1", undefined],
+    "crm=1 text=2 hand=1 crm=3": [undefined, undefined, undefined, "1", undefined],
     "wiki=1 wiki=2 crm=1": [undefined, "1", "2", "2"],
     "wiki=3 crm=1 crm=2 crm=1": [undefined, "3", "3", "3", "3"],
   };
@@ -430,8 +431,8 @@ function suite(spec: StoreSpec): void {
           if (source_id === "hand") {
             await g.entities.update("person:ann", { properties: { desk } });
             await g.relations.update(knowsId, { set_properties: { desk } });
-          } else if (how === "texts" && source_id === "crm")
-            await g.insert.text(`Ann has desk ${desk}.`, { source_id, facts });
+          } else if (source_id === "text" || (how === "texts" && source_id === "crm"))
+            await g.insert.text(`Ann has desk ${desk}.`, { source_id: "crm", facts });
           else await g.insert.facts(facts, { source_id });
         }
       }
