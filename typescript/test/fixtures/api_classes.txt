@@ -459,6 +459,7 @@ unexported PassageRows: class extends Map<number, PassageRow>
 unexported Redactor: class
   new(extra?: readonly string[]): Redactor
   .mask: (text: string) => [string, number, number]
+  .privatePercent: (text: string) => number
   .maskEvidence: <T extends { quote?: string | null; }>(evidence: readonly T[]) => [T[], number, number]
   .maskQuotes: (facts: ParsedExtraction) => [ParsedExtraction, number, number]
 unexported Resource: class
