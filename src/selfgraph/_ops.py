@@ -1571,7 +1571,7 @@ async def record_evidence(
 
 
 async def _write_hand(
-    runner: GraphPrimitives, ns: str, records: list[tuple[str, dict]], known: datetime
+    runner: GraphPrimitives, ns: str, records: list[tuple[str, dict]], known: datetime, every: bool = False
 ) -> list[tuple[str, dict]]:
     """Write the records of hand writes, before the source counts that would hide them from a retry.
 
@@ -1579,9 +1579,13 @@ async def _write_hand(
     @param ns (str): namespace.
     @param records (list[tuple[str, dict]]): the evidence ids and properties to write.
     @param known (datetime): the write's timestamp.
+    @param every (bool): write the other records too, right after.
     @return (list[tuple[str, dict]]): the other records, to write last.
     """
     await _write_evidence(runner, ns, [r for r in records if is_hand(r[1])], known)
+    if every:
+        await _write_evidence(runner, ns, [r for r in records if not is_hand(r[1])], known)
+        return []
     return [r for r in records if not is_hand(r[1])]
 
 
@@ -2457,6 +2461,7 @@ async def upsert_entities(
     marks: Mapping[str, Mapping[str, Any]] | None = None,
     sourced: bool | None = None,
     first: bool = False,
+    evidence_first: bool = False,
     exported_at: datetime | None = None,
 ) -> list[Entity]:
     """Insert-semantics upsert of many entities: keep stored names, record new surface forms as aliases, merge the rest.
@@ -2479,6 +2484,7 @@ async def upsert_entities(
         write by hand, which takes the marks off the aliases it gives, and None leaves them.
     @param first (bool): the evidence is from a source with none stored, so it is not looked for, and the caller reads
         no returned entity, so none is decoded.
+    @param evidence_first (bool): write the evidence before the entities (see upsert_relations).
     @param exported_at (datetime | None): when the facts were exported, or None for ordinary property updates.
     @return (list[Entity]): each input's stored entity, in input order, or none when first.
     """
@@ -2606,7 +2612,7 @@ async def upsert_entities(
     for eid, props in writes.items():
         if eid in stored and props["type"] != stored[eid].type:
             await runner.remove_node_label(ns, L_ENTITY, eid, stored[eid].type)
-    records = await _write_hand(runner, ns, records, created_at)
+    records = await _write_hand(runner, ns, records, created_at, evidence_first)
     by_type: dict[str, list[tuple[str, dict]]] = {}
     for eid, props in writes.items():
         by_type.setdefault(props["type"], []).append((eid, props))
@@ -5558,6 +5564,7 @@ async def upsert_relations(
     replaces: Mapping[str, str | None] | None = None,
     moving: bool = False,
     first: bool = False,
+    evidence_first: bool = False,
 ) -> list[Relation]:
     """Insert-semantics upsert of many relations: merge properties, versioning on change, recording evidence.
 
@@ -5597,6 +5604,8 @@ async def upsert_relations(
         id it moves to, or None when nothing replaces it. One counts toward max_count only when it joins a relation
         that was already current, so the endpoint keeps the place it held.
     @param moving (bool): the evidence moves from other relations (see _plan_evidence).
+    @param evidence_first (bool): write the evidence before the relations, for a caller that recounts what a stopped
+        write left (see SelfGraph._apply_facts).
     @param first (bool): the evidence is from a source with none stored, so it is not looked for, and the caller reads
         no returned relation, so none is decoded.
     @return (list[Relation]): each input's stored version, in input order, or none when first.
@@ -5763,7 +5772,7 @@ async def upsert_relations(
     await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
     if not dry_run:
         await schedule(runner, ns, [{"event_time": to_iso(default_event_time)}, *(props for *_, props in rows)])
-        records = await _write_hand(runner, ns, records, created_at)
+        records = await _write_hand(runner, ns, records, created_at, evidence_first)
         if rows:
             await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
         await _write_evidence(runner, ns, records, created_at)
@@ -7787,7 +7796,8 @@ async def _versions(runner: GraphPrimitives, ns: str, source_id: str) -> list[di
 
 
 async def source_targets(runner: GraphPrimitives, ns: str, source_id: str, only: str | None = None) -> set[str]:
-    """List the entities and relations that have evidence from any unreplaced version of a source.
+    """List the entities and relations that have evidence from any version of a source not replaced, or left
+    unfinished by a stopped code.index.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -7795,7 +7805,7 @@ async def source_targets(runner: GraphPrimitives, ns: str, source_id: str, only:
     @param only (str | None): a version of the source, to list only the targets no other unreplaced version supports.
     @return (set[str]): the evidence target ids.
     """
-    replaced = {row["id"] for row in await _versions(runner, ns, source_id) if row.get("replaced_by") is not None}
+    replaced = {row["id"] for row in await _versions(runner, ns, source_id) if not retirable(row)}
     fetch = partial(runner.match_nodes, ns, L_EVIDENCE, equals={"source_id": source_id})
     rows = [row for row in await _paged(fetch, page=_BATCH) if row.get("source_version") not in replaced]
     if only is None:
@@ -7867,6 +7877,21 @@ async def _version_nodes(runner: GraphPrimitives, ns: str, source_id: str) -> li
     """
     fetch = partial(runner.match_nodes, ns, L_SOURCE_VERSION, equals={"source_id": source_id})
     return await _paged(fetch, page=_BATCH)
+
+
+def retirable(row: Mapping[str, Any]) -> bool:
+    """Report whether a source version still has facts to retire: none replaced it, or a stopped code.index left it
+    unfinished.
+
+    @param row (Mapping[str, Any]): the version row.
+    @return (bool): True when it does.
+    """
+    return row.get("replaced_by") is None or bool(row.get("unfinished"))
+
+
+def finished(row: dict) -> dict:
+    """Take the mark of a stopped code.index off a version row. @return (dict): the row, unchanged without the mark."""
+    return {**row, "unfinished": None} if row.get("unfinished") else row
 
 
 def _unreplaced(rows: list[dict]) -> list[str]:
@@ -8392,6 +8417,7 @@ async def remove_source(
     caps: Mapping[str, RelationCap] | None = None,
     values: bool = True,
     erased: Collection[str] = (),
+    resumes: bool = False,
 ) -> tuple[list[str], list[InsertWarning]] | None:
     """Retire a source that is gone, as replace_source retires what a new version no longer states: every current
     version, linked or not, is marked replaced by the newest of them, which each retired relation stores as
@@ -8408,13 +8434,17 @@ async def remove_source(
     @param values (bool): take back the property values and aliases only the source stated (see withdraw_values).
     @param erased (Collection[str]): the ids of the preferences about to be deleted for good, which no longer count as
         having held until they were retired.
+    @param resumes (bool): mark the versions unfinished first, for code.index, whose next run finishes a stopped one.
     @return (tuple[list[str], list[InsertWarning]] | None): the retired relation ids and one warning per decision, or
         None when no version of the source is current.
     """
     await lock_keys(runner, ns, [_ids.source_node_id(source_id)])
-    current = _unreplaced(await _version_nodes(runner, ns, source_id))
-    if not current:
+    rows = [row for row in await _version_nodes(runner, ns, source_id) if retirable(row)]
+    if not rows:
         return None
+    current = _unreplaced(rows) or [row["id"] for row in rows]
+    if resumes:
+        await runner.upsert_nodes(ns, L_SOURCE_VERSION, [(row["id"], {**row, "unfinished": True}) for row in rows])
     stale = await source_targets(runner, ns, source_id)
     retired, warnings, marks = await _supersede_source(
         runner, ns, source_id, None, current[-1], stale, at, known, erased=erased
@@ -9395,7 +9425,9 @@ async def _supersede_source(
         elif row["id"] != keep and row.get("replaced_by") is None:
             history.append({"at": to_iso(at), "by": by, "known_at": known_at, "until": None})
             mark = {"replaced_at": to_iso(at), "replaced_by": by, "replacements_json": _dumps(history)}
-            marks.append((row["id"], {**row, **mark}))
+            marks.append((row["id"], {**finished(row), **mark}))
+        elif row["id"] != keep and row.get("unfinished"):
+            marks.append((row["id"], finished(row)))
     held = (await _source_support(runner, ns, source_id, head, candidates))[1] if restated else active
     counts = {
         rid: len({r["source_id"] for r in support.get(rid, []) if held(r) and not is_hand(r)}) for rid in candidates

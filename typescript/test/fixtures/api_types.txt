@@ -1397,6 +1397,7 @@ type unexported Provenance
   .held_facts?: HeldFact[] | undefined
   .sizes?: [number, number] | null | undefined
   .progress?: ((done: number, total: number) => unknown) | null | undefined
+  .stopped?: boolean | undefined
 type unexported RelationCap
   .canonical: string
   .types: readonly string[]
