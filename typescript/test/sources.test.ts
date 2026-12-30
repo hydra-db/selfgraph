@@ -404,27 +404,6 @@ function suite(spec: StoreSpec): void {
     }
   });
 
-  it("goes back to a value its source stated again last (#2128)", async () => {
-    const [live, deleted] = [open(), open()];
-    const said = [
-      ["a", "1"],
-      ["b", "2"],
-      ["a", "3"],
-      ["crm", SSN],
-    ] as const;
-    for (const g of [live, deleted]) {
-      for (const [source_id, desk] of said) await g.insert.facts(stated({ desk }), { source_id });
-    }
-    await live.sources.erase("crm");
-    expect((await live.relations.get(knowsId))!.properties.desk).toBe("3");
-    expect((await live.entities.get("person:ann"))!.properties.desk).toBe("3");
-    await deleted.relations.delete(knowsId);
-    await deleted.sources.erase("crm");
-    const [tombstone] = await deleted.store.matchNodes(deleted.namespace, "Tombstone");
-    const versions = JSON.parse(tombstone!.versions_json as string) as Array<{ properties_json: string }>;
-    expect(versions.map((v) => JSON.parse(v.properties_json).desk)).toEqual(["1", "2", "3", "3"]);
-  });
-
   const later = {
     "crm=1 crm=2 hand=1": [undefined, undefined, undefined, "1"],
     "crm=1 crm=2 hand=1 crm=2": [undefined, undefined, undefined, "1", undefined],
@@ -464,15 +443,40 @@ function suite(spec: StoreSpec): void {
     },
   );
 
-  it("keeps each distinct earlier value once (#2128)", async () => {
-    const g = open();
-    const pins = [1, true, { a: [1], b: 2 }, { b: 2, a: [true] }, { b: 2, a: [1] }, 1, "x", "x"];
-    for (const pin of pins) await g.insert.facts(stated({ pin }), { source_id: "crm" });
-    const rows = await g.store.matchNodes(g.namespace, "Evidence", { equals: { target_id: knowsId } });
-    const values = JSON.parse(rows[0]!.values_json as string);
-    expect(values.properties.pin).toBe("x");
-    expect(values.earlier.pin).toEqual([true, { a: [true], b: 2 }, { a: [1], b: 2 }, 1]);
-  });
+  it.each([
+    ["S9", false],
+    ["S9", true],
+    ["S8", false],
+    ["S8", true],
+  ])(
+    "leaves no value once every source that stated it is erased, last stated: %s, deleted: %s (#2128)",
+    async (last, deleted) => {
+      const g = open();
+      const said = [
+        ["wiki", "2"],
+        ["sap", "S8"],
+        ["sap", "S9"],
+        ["crm", "S8"],
+        ...(last === "S8" ? [["sap", "S8"]] : []),
+      ] as Array<[string, string]>;
+      for (const [source_id, desk] of said) {
+        await g.insert.text(`Ann has desk ${desk}.`, { source_id, facts: stated({ desk }) });
+      }
+      if (deleted) await g.relations.delete(knowsId);
+      for (const [source, left] of Object.entries({ crm: ["2", "S8", "S9", last], sap: ["2", "2", "2", "2"] })) {
+        await g.sources.erase(source);
+        let found: unknown[];
+        if (deleted) {
+          const [tombstone] = await g.store.matchNodes(g.namespace, "Tombstone");
+          const versions = JSON.parse(tombstone!.versions_json as string) as Array<{ properties_json: string }>;
+          found = versions.map((v) => JSON.parse(v.properties_json).desk);
+        } else found = (await g.relations.versions(knowsId)).map((v) => v.properties.desk).reverse();
+        expect(found).toEqual(left);
+        expect((await g.entities.get("person:ann"))!.properties.desk).toBe(left.at(-1));
+      }
+      expect(JSON.stringify(await g.exportSnapshot()).replaceAll("\\", "")).not.toContain('"S8');
+    },
+  );
 
   it.each(Object.keys(hidden))("takes back values whose evidence an earlier %s removed (#2128)", async (how) => {
     const g = open();

@@ -486,23 +486,6 @@ def test_2128_sources_erase_goes_back_to_the_newest_value_left_in_a_tombstone():
         assert kept == left
 
 
-def test_2128_sources_erase_goes_back_to_a_value_its_source_stated_again_last():
-    g = fresh_graph("sources-erase-restated")
-    for source, desk in (("a", "1"), ("b", "2"), ("a", "3"), ("crm", SSN)):
-        run(g.insert.facts(_stated(desk=desk), source_id=source))
-    last = run(g.export_snapshot())
-    run(g.sources.erase("crm"))
-    assert run(g.relations.get(KNOWS_ID)).properties["desk"] == "3"
-    assert run(g.entities.get("person:ann")).properties["desk"] == "3"
-    g = fresh_graph("sources-erase-restated-deleted")
-    run(g.import_snapshot(last))
-    run(g.relations.delete(KNOWS_ID))
-    run(g.sources.erase("crm"))
-    [tombstone] = [row.props for row in run(g.export_snapshot()) if "versions_json" in row.model_dump_json()]
-    kept = [json.loads(v["properties_json"])["desk"] for v in json.loads(tombstone["versions_json"])]
-    assert kept == ["1", "2", "3", "3"]
-
-
 CHANGED = {
     "hand": ([("crm", "1"), ("crm", "2"), (None, "1")], [None, None, None, "1"]),
     "between": ([("crm", "1"), ("crm", "2"), (None, "1"), ("crm", "2")], [None, None, None, "1", None]),
@@ -541,16 +524,25 @@ def test_2128_sources_erase_tells_an_earlier_value_from_the_same_one_written_lat
     assert kept[: len(left)] == left
 
 
-def test_2128_evidence_keeps_each_distinct_earlier_value_once():
-    g = fresh_graph("sources-erase-earlier")
-    for value in (1, True, {"a": [1], "b": 2}, {"b": 2, "a": [True]}, {"b": 2, "a": [1]}, 1, "x", "x"):
-        run(g.insert.facts(_stated(pin=value), source_id="crm"))
-    rows = run(g.store.match_nodes(g.namespace, "Evidence", equals={"target_id": KNOWS_ID}))
-    [values] = [json.loads(row["values_json"]) for row in rows]
-    assert values["properties"]["pin"] == "x"
-    assert json.dumps(values["earlier"]["pin"], sort_keys=True) == json.dumps(
-        [True, {"a": [True], "b": 2}, {"a": [1], "b": 2}, 1], sort_keys=True
-    )
+@pytest.mark.parametrize("deleted", [False, True])
+@pytest.mark.parametrize("last", ["S9", "S8"])
+def test_2128_sources_erase_leaves_no_value_once_every_source_that_stated_it_is_erased(last, deleted):
+    g = fresh_graph(f"sources-erase-in-turn-{last}-{deleted}")
+    repeated = [("sap", "S8")] if last == "S8" else []
+    for source, desk in (("wiki", "2"), ("sap", "S8"), ("sap", "S9"), ("crm", "S8"), *repeated):
+        run(g.insert.text(f"Ann has desk {desk}.", source_id=source, facts=_stated(desk=desk)))
+    if deleted:
+        run(g.relations.delete(KNOWS_ID))
+    for source, left in (("crm", ["2", "S8", "S9", last]), ("sap", ["2"] * 4)):
+        run(g.sources.erase(source))
+        if deleted:
+            [tombstone] = run(g.store.match_nodes(g.namespace, "Tombstone"))
+            found = [json.loads(v["properties_json"])["desk"] for v in json.loads(tombstone["versions_json"])]
+        else:
+            found = [v.properties["desk"] for v in run(g.relations.versions(KNOWS_ID))][::-1]
+        assert found == left
+        assert run(g.entities.get("person:ann")).properties["desk"] == left[-1]
+    assert not [row for row in run(g.export_snapshot()) if '"S8' in row.model_dump_json().replace("\\", "")]
 
 
 def test_sources_erase_keeps_an_alias_another_source_spells_with_an_invisible_character():
