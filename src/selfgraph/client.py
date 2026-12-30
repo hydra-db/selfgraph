@@ -2358,6 +2358,9 @@ class SelfGraph:
                 via=None
                 if resolution is None
                 else {eid: [list(s)] * len(stating) for eid, s in resolution.entity_via.items()},
+                values=None
+                if resolution is None
+                else {eid: [said] * len(stating) for eid, said in resolution.entity_stated.items()},
                 marks=await candidate_marks(tx, ns, resolution) if resolution and source_id is not None else None,
                 sourced=source_id is not None,
                 first=fresh and generated,

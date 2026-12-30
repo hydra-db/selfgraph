@@ -434,10 +434,14 @@ KNOWS = {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "person:bob"
 KNOWS_ID = relation_id(**KNOWS)
 
 
-def _stated(**properties):
+def _stated(relation=None, **properties):
     ann = {"type": "Person", "name": "Ann", "properties": properties}
-    knows = {**KNOWS, "properties": {**properties, "since": "2019"}}
+    knows = {**KNOWS, "properties": {**properties, "since": "2019"}, **(relation or {})}
     return {"entities": [ann, {"type": "Person", "name": "Bob"}], "relations": [knows]}
+
+
+def _person(name, **fields):
+    return {"entities": [{"type": "Person", "name": name, **fields}]}
 
 
 async def _end_and_prune(g):
@@ -452,12 +456,25 @@ async def _delete_twice(g):
     await g.entities.delete("person:ann")
 
 
+async def _rename_onto_removed(g):
+    await g.entities.update("person:ann", remove_properties=["ssn"])
+    await g.insert.facts(_person("Ann", properties={"title": "none"}), source_id="crm")
+    await g.maintenance.migrate_attributes("Person", "rename", from_key="title", to_key="ssn", dry_run=False)
+
+
 HIDDEN = {
     "delete": lambda g: g.relations.delete(KNOWS_ID),
     "prune": _end_and_prune,
     "delete-entity": lambda g: g.entities.delete("person:ann"),
     "delete-twice": _delete_twice,
+    "rename": _rename_onto_removed,
+    "replace": lambda g: g.insert.text(
+        "Ann knows Bob.", source_id="crm", facts=_stated(ssn=f"{SSN}-2"), replace_source=True
+    ),
     "restate": lambda g: g.insert.facts(_stated(ssn=f"{SSN}-2"), source_id="crm"),
+    "resolve": lambda g: g.insert.facts(
+        _person("Annie", aliases=["Ann"], properties={"ssn": "none"}), source_id="wiki"
+    ),
 }
 
 
@@ -472,6 +489,48 @@ def test_2128_sources_erase_takes_back_values_whose_evidence_an_earlier_write_re
     assert [row for row in rows if SSN in row] == []
     assert SSN not in run(g.diff("2000-01-01")).model_dump_json()
     assert any("2019" in row for row in rows)
+
+
+def test_2128_sources_erase_keeps_a_value_changed_by_hand_in_the_versions_that_held_it():
+    g = fresh_graph("sources-erase-hand-changed")
+    run(g.insert.facts(_stated(desk="1")))
+    run(g.insert.facts(_stated(desk="1"), source_id="crm"))
+    run(g.relations.update(KNOWS_ID, set_properties={"desk": "3"}))
+    run(g.sources.erase("crm"))
+    assert [v.properties["desk"] for v in run(g.relations.versions(KNOWS_ID))] == ["3", "1"]
+
+
+def test_2128_sources_erase_takes_back_a_null_from_an_export_that_also_resolved_an_entity():
+    g = fresh_graph("sources-null")
+    for name in ("Ann", "Bob"):
+        run(g.entities.create(name, "Person"))
+    run(g.insert.facts(_person("Ann", properties={"ssn": SSN}), source_id="crm"))
+    annie = _person("Annie", aliases=["Ann"], properties={"ssn": "none"})["entities"]
+    bob = _person("Bob", properties={"nickname": None})["entities"]
+    facts = {"entities": annie + bob, "exported_at": datetime.now(timezone.utc).isoformat()}
+    assert run(g.insert.facts(facts, source_id="wiki")).merges
+    run(g.sources.erase("crm"))
+    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
+    assert run(g.entities.get("person:bob")).properties == {"nickname": None}
+    run(g.sources.erase("wiki"))
+    assert [run(g.entities.get(f"person:{name}")).properties for name in ("ann", "bob")] == [{}, {}]
+
+
+def test_2128_sources_erase_takes_back_a_changed_value_a_dedupe_or_a_merge_moved():
+    g = fresh_graph("sources-erase-moved-changed")
+    for rid in ("relation:one", "relation:two"):
+        run(g.insert.facts(_stated({"id": rid}), source_id="wiki"))
+    for rid, desk in (("relation:one", "2"), ("relation:one", SSN), ("relation:two", "2")):
+        run(g.insert.facts(_stated({"id": rid}, desk=desk), source_id="crm"))
+    run(g.insert.facts(_person("Annie"), source_id="wiki"))
+    run(g.insert.facts(_person("Annie", properties={"desk": "2"}), source_id="crm"))
+    run(g.maintenance.dedupe_relations(dry_run=False))
+    run(g.entities.merge("person:ann", "person:annie"))
+    [kept] = run(g.relations.list()).items
+    run(g.sources.erase("crm"))
+    assert run(g.relations.get(kept.id)).properties == {"since": "2019"}
+    assert "desk" not in run(g.entities.get("person:ann")).properties
+    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
 
 
 def test_2128_sources_erase_goes_back_to_the_newest_value_left_in_a_tombstone():

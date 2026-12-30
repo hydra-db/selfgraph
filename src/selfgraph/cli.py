@@ -274,6 +274,12 @@ _TEXT_EXAMPLES = """examples:
 _FACTS_EXAMPLES = """examples:
   selfgraph upsert facts graph.json --source-id crm
   echo '{"entities": [{"name": "Ada", "type": "Person"}]}' | selfgraph upsert facts -"""
+_SYNC_EXAMPLES = """examples:
+  selfgraph sync notes --remove-missing
+  selfgraph sync notes --extraction off
+
+--extraction off, or SELFGRAPH_EXTRACTION=off, stores the text and extracts
+nothing"""
 _RETRIEVE_EXAMPLES = """examples:
   selfgraph retrieve who works at Acme
   selfgraph retrieve --entity person:ada --depth 2 --context-only
@@ -330,7 +336,7 @@ _EVIDENCE_HELP = (
 
 
 class _Text(str):
-    pass
+    sources: str = ""
 
 
 _FAILED_COMMAND: list[str | None] = [None]
@@ -716,7 +722,12 @@ async def _retrieve(graph, args):
     )
     if result.reason is not None:
         _note(args, f"retrieve found no context: {result.reason} ({_location(graph, args)})")
-    return _Text(result.context) if args.context_only else result
+    if not args.context_only:
+        return result
+    text = _Text(result.context)
+    passages = (r for r in result.context_records if r.kind == "passage")
+    text.sources = "\n".join(f"  #{r.n or i} {r.source_id!r}" for i, r in enumerate(passages, 1) if r.source_id)
+    return text
 
 
 async def _query(graph, args):
@@ -2499,7 +2510,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="prompt",
         help="how the context text is laid out (default prompt)",
     )
-    rt.add_argument("--context-only", action="store_true", help="print only the context text, not the JSON result")
+    rt.add_argument("--context-only", action="store_true", help="print context to stdout and passage sources to stderr")
     rt.add_argument("--numbered", action="store_true", help="number each context record and list them in evidence")
     rt.add_argument(
         "--number-passages-only", action="store_true", help="with --numbered, number only the source passages"
@@ -2827,6 +2838,8 @@ def build_parser() -> argparse.ArgumentParser:
         "sync",
         help="sync a folder of text files into the graph, extracting only the files that changed; exits 1 when a "
         "source failed",
+        epilog=_SYNC_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sy.add_argument("directory", help="the folder to sync")
     sy.add_argument(
@@ -3383,6 +3396,8 @@ async def dispatch(graph, args: argparse.Namespace) -> int:
     text = _shown(result, args, time.monotonic() - started)
     if text:
         print(text, flush=True)
+    if isinstance(result, _Text) and result.sources:
+        _note(args, f"Sources:\n{result.sources}")
     passed = getattr(args, "passed", None)
     return 1 if passed is not None and not passed(result) else 0
 

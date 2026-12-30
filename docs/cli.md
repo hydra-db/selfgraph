@@ -469,7 +469,7 @@ without credentials, such as
 | `--at-commit SHA` | | Read the code graph as indexed at this git commit, or its nearest indexed ancestor. See [Reading at a commit](code.md#reading-at-a-commit). |
 | `--skip-hubs` | | Do not walk through [hubs](trust.md#hubs). |
 | `--context-format` | `prompt` | `prompt`, `compact`, `markdown`, or `json`: how the context text is laid out. See [context formats](retrieval.md#context-format). |
-| `--context-only` | | Print just the context text instead of the JSON result. |
+| `--context-only` | | Print the context to stdout and passage sources to stderr. Use `--quiet` to hide the sources. |
 | `--numbered` | | Number each context record and list it in `evidence`. See [citing the context](retrieval.md#citing-the-context). |
 | `--number-passages-only` | | With `--numbered`, number and list only the source passages. |
 | `--explain` | | Give each seed the parts of its score. See [score parts](retrieval.md#score-parts). |
@@ -564,6 +564,9 @@ as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. T
 | `--chunking MODE` | `tokens` | `markdown` splits each changed file on [headings](inserting.md#markdown). |
 | `--chunk-size N`, `--chunk-overlap N` | 512, `min(64, N / 4)` | Tokens per chunk and tokens consecutive chunks share. Another size extracts every file again ([chunk size](inserting.md#chunk-size)). |
 | `--resolver`, `--contradiction` | the global flag | Override the global flag for this sync. |
+
+The global `--extraction off`, or `SELFGRAPH_EXTRACTION=off`, stores the text and
+extracts nothing ([without extraction](inserting.md#without-extraction)).
 
 - Hidden directories, whose names start with `.`, are skipped. Hidden files,
   such as `.draft.md`, are synced when a glob matches them. A link to a file

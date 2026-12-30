@@ -1129,16 +1129,13 @@ async def edit_hand(runner: GraphPrimitives, ns: str, edits: Mapping[str, Mappin
     for evid, row in rows.items():
         edit, had = edits[row["target_id"]], evidence_values(row)
         dropped = set(edit.get("remove_aliases") or ())
-        values = {
-            "properties": _merge_props(
-                had.get("properties", {}), edit.get("properties"), edit.get("remove_properties") or ()
-            ),
-            "aliases": [
-                a for a in _dedup_list([*had.get("aliases", []), *(edit.get("aliases") or [])]) if a not in dropped
-            ],
-        }
-        if not _json_equal(_add_values({}, values), had):
-            changed.append((evid, {**row, "values_json": _dumps(_add_values({}, values))}))
+        props, removed = edit.get("properties"), edit.get("remove_properties") or ()
+        values = _add_values(had, stated_values(props, edit.get("aliases") or ()))
+        values["properties"] = _merge_props(values.get("properties"), props, removed)
+        values["aliases"] = [a for a in values.get("aliases", []) if a not in dropped]
+        values = {k: v for k, v in values.items() if v}
+        if not _json_equal(values, had):
+            changed.append((evid, {**row, "values_json": _dumps(values)}))
     if changed:
         await runner.upsert_nodes(ns, L_EVIDENCE, changed)
 
@@ -1158,10 +1155,13 @@ async def rename_stated(runner: GraphPrimitives, ns: str, targets: list[str], ol
     changed = []
     for row in await _nodes_where(runner, ns, L_EVIDENCE, "target_id", targets):
         values = evidence_values(row)
-        props = dict(values.get("properties", {}))
-        if old in props:
-            props[new] = props.pop(old) if is_hand(row) else props[old]
-            changed.append((row["id"], {**row, "values_json": _dumps({**values, "properties": props})}))
+        if old in values.get("properties", {}):
+            again = values.get("again", {})
+            moved = {"properties": {new: values["properties"][old]}, "again": {new: again[old]} if old in again else {}}
+            values = _add_values(values, moved)
+            if is_hand(row):
+                del values["properties"][old]
+            changed.append((row["id"], {**row, "values_json": _dumps(values)}))
     for batch in _batches(changed):
         await runner.upsert_nodes(ns, L_EVIDENCE, batch)
 
@@ -6393,8 +6393,9 @@ async def update_relations(
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param updates (list[tuple[str, Mapping[str, Any]]]): (relation id, change) pairs, each id at most once; a change
-        holds set_properties, remove_properties, event_time, evidence, and valid_now, the properties and event time
-        the version valid now gets when the current one takes effect later, or None for the same change.
+        holds set_properties, remove_properties, event_time, evidence, values, what each evidence record states, and
+        valid_now, the properties and event time the version valid now gets when the current one takes effect later,
+        or None for the same change.
     @param schema_check (SchemaCheck | None): checks the resulting relations against the schema before the write,
         given the stored versions too so only violations the updates introduce count.
     @param contradiction (str): "supersede" settles the endpoints again when event_time moves or the new revision of
@@ -6433,7 +6434,10 @@ async def update_relations(
     async def plan() -> tuple[list[tuple[str, dict]], dict[str, int]]:
         cited = [(rid, ev) for rid, (*_, evidence) in zip(rids, changes, strict=True) for ev in evidence or []]
         values = [v for _, c in updates for v in c.get("values") or [{}] * len(c.get("evidence") or ())]
-        return await _plan_evidence(runner, ns, cited, new_targets=set(), stored_props=current_props, values=values)
+        moving = any(c.get("values") for _, c in updates)
+        return await _plan_evidence(
+            runner, ns, cited, new_targets=set(), stored_props=current_props, values=values, moving=moving
+        )
 
     stored, planned = await _lock_current_relations(runner, ns, rids, plan)
     currents = {rid: _relation_of(edge) for rid, edge in stored.items()}
