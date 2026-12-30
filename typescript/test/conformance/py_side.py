@@ -3649,8 +3649,9 @@ async def sources_erase(graph):
 
     @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
     @return (dict): the dry run and erase counts, the sources left, the shared relation's count, the created entity's
-        count, the values the evidence keeps, the hand write records, what the shared facts keep, the errors, and how
-        erasing a rival affects a capped relation with and without current support.
+        count, the values the evidence keeps, the hand write records, what the shared facts keep, the errors, how
+        erasing a rival affects a capped relation with and without current support, and the values that edits and a
+        delete record around an erase.
     """
     g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase")
     ann = {"type": "Person", "name": "Ann", "aliases": ["Annie"], "properties": {"ssn": "1", "team": "red"}}
@@ -3682,6 +3683,27 @@ async def sources_erase(graph):
     await g.sources.erase("import")
     plan = await g.sources.erase("crm", dry_run=True)
     done = await g.sources.erase("crm")
+    past = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_past")
+    plain = {"entities": [{"type": "Person", "name": "Ann"}, *people[1:]], "relations": [{**works}]}
+    await past.insert.facts(plain, source_id="wiki")
+    for pin in ("1", "2"):
+        said = {**people[0], "properties": {"pin": pin, "a": 1}}
+        rels = [{**works, "properties": {"pin": pin}}]
+        await past.insert.facts({"entities": [said, *people[1:]], "relations": rels}, source_id="crm")
+    await past.relations.delete(ids.relation_id(**works))
+
+    async def recorded():
+        fields = (("Evidence", "values_json"), ("Tombstone", "stated_json"))
+        rows = [
+            [row.get(field) or "" for row in await past.store.match_nodes(past.namespace, name)]
+            for name, field in fields
+        ]
+        nodes = await past.store.match_nodes(past.namespace, "Entity")
+        held = [row.get("history_json") or "" for row in nodes]
+        return [sorted(re.sub(r"\d{4}-\d\d-\d\dT[\d:.+]+", "", v) for v in values) for values in (*rows, held)]
+
+    before = await recorded()
+    await past.sources.erase("crm")
     errors = []
     for call in (lambda: g.sources.erase("crm"), lambda: g.sources.erase("wiki", dry_run="yes")):
         try:
@@ -3751,6 +3773,7 @@ async def sources_erase(graph):
         "left": [s.source_id for s in (await g.sources.list()).items],
         "shared": (await g.relations.get(ids.relation_id(**works))).source_count,
         "created": (await g.entities.get("company:bo")).source_count,
+        "past": [before, await recorded()],
         "values": values,
         "by_hand": by_hand,
         "kept": (await g.entities.get("person:ann")).model_dump(include={"aliases", "properties"}),

@@ -65,6 +65,7 @@ under Unreleased here.
 - A text that only names the `<private>` tag in inline code keeps what comes after it. Before, everything after the tag was masked. The `redacted` warning also says how much of the text the private blocks hide (#2237).
 - Opposite preference stances in one insert rank by effective time. When the times differ, `InsertResult.preferences` now includes the older stance too (#2151).
 - A relation, preference, or decision also written without a source stays when a source that states it is edited, retired, or erased, whichever of the two came first; `sources.erase` also keeps the entities and the values that write gave (#1843).
+- `sources.erase` also takes the source's values out of the versions kept by tombstones, and the earlier values of an entity or relation the source changed. Tombstones and changed values stored before this release do not name their source and stay as they are (#2128).
 - `check_citations` reads a number with a superscript, subscript, or fraction as one number: `10²` is held by `10²`, and not by `102` or by a `10` and a `2` apart, and `1½` not by `11/2` (#1864).
 - `code.index` finishes a file whose earlier run was stopped part way, instead of reporting it `unchanged` or skipping it as `source_taken`. On Kuzu a new file is committed in one transaction, so a stopped run leaves it complete or absent (#2136).
 - A `code.index` stopped part way no longer leaves facts current that the file does not state, or a restored file without its relations, when the file changes before the next run (#2257).
