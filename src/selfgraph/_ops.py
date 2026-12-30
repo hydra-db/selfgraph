@@ -566,6 +566,16 @@ def _json_equal(left: object, right: object) -> bool:
     return isinstance(left, bool) == isinstance(right, bool) and left == right
 
 
+def _overlay_props(base: Mapping[str, Any] | None, values: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Overlay stored property values, including explicit nulls from an export.
+
+    @param base (Mapping[str, Any] | None): the existing properties, or None for a new entity.
+    @param values (Mapping[str, Any] | None): the supplied properties.
+    @return (dict[str, Any]): the combined properties in their stored form.
+    """
+    return {**(base or {}), **_canon_props(values)}
+
+
 def _merge_props(
     base: Mapping[str, Any] | None, changes: Mapping[str, Any] | None, removed: Iterable[str] = ()
 ) -> dict[str, Any]:
@@ -576,7 +586,7 @@ def _merge_props(
     @param removed (Iterable[str]): further keys to drop.
     @return (dict[str, Any]): the merged properties, with no None-valued key from the changes.
     """
-    merged = {**(base or {}), **_canon_props(changes)}
+    merged = _overlay_props(base, changes)
     for key in [*(k for k, v in (changes or {}).items() if v is None), *removed]:
         merged.pop(key, None)
     return merged
@@ -2016,7 +2026,7 @@ async def keep_newer(
         merged = {
             "aliases": _alias_list(held.name, [*held.aliases, *ent.aliases, ent.name]),
             "external_ids": {**held.external_ids, **ent.external_ids},
-            "properties": _merge_props(held.properties, ent.properties),
+            "properties": _overlay_props(held.properties, ent.properties),
         }
         if differ := [name for name, value in merged.items() if not _json_equal(value, getattr(held, name))]:
             found.append(_stored_kept("entity", eid, differ))
@@ -2394,6 +2404,7 @@ async def upsert_entities(
     moving: bool = False,
     marks: Mapping[str, Mapping[str, Any]] | None = None,
     sourced: bool | None = None,
+    exported_at: datetime | None = None,
 ) -> list[Entity]:
     """Insert-semantics upsert of many entities: keep stored names, record new surface forms as aliases, merge the rest.
 
@@ -2413,8 +2424,10 @@ async def upsert_entities(
     @param marks (Mapping[str, Mapping[str, Any]] | None): alias marks to add to each entity (see alias_marks), by id.
     @param sourced (bool | None): True marks the aliases an entity did not have yet as added by a source, False is a
         write by hand, which takes the marks off the aliases it gives, and None leaves them.
+    @param exported_at (datetime | None): when the facts were exported, or None for ordinary property updates.
     @return (list[Entity]): each input's stored entity, in input order.
     """
+    merge = _overlay_props if exported_at is not None else _merge_props
     keyed = []
     stated: dict[str, dict[str, Any]] = {}
     for ent in ents:
@@ -2424,7 +2437,8 @@ async def upsert_entities(
         eid = ent.id or _ids.entity_id(etype, ename)
         _validate_entity_identity(eid, etype, ename)
         keyed.append((eid, etype, ename, ent))
-        stated[eid] = _add_values(stated.get(eid, {}), stated_values(ent.properties, [*ent.aliases, ename]))
+        statement = {"properties": merge(None, ent.properties), "aliases": [*ent.aliases, ename]}
+        stated[eid] = _add_values(stated.get(eid, {}), statement)
     eids = _dedup_list(eid for eid, *_ in keyed)
     await _lock_nodes(runner, ns, L_ENTITY, eids)
     raw = await _nodes_by_id(runner, ns, L_ENTITY, eids)
@@ -2461,6 +2475,7 @@ async def upsert_entities(
         prev = current.get(eid)
         sources = counts.pop(eid, prev.source_count if prev is not None else 0)
         if prev is None or prev.placeholder:
+            merged_properties = merge(None, ent.properties)
             props = encode_entity_props(
                 ns=ns,
                 id=eid,
@@ -2468,20 +2483,20 @@ async def upsert_entities(
                 name=ename,
                 aliases=_alias_list(ename, ent.aliases),
                 external_ids=dict(ent.external_ids),
-                properties=_merge_props(None, ent.properties),
+                properties=merged_properties,
                 source_count=sources,
                 created_at=created_at if prev is None else prev.created_at,
                 updated_at=created_at,
                 relevance=None if prev is None else prev.relevance,
                 relevance_at=None if prev is None else prev.relevance_at,
-            ) | property_history(raw.get(eid), _merge_props(None, ent.properties), created_at)
+            ) | property_history(raw.get(eid), merged_properties, created_at)
         else:
             if etype not in schema_types:
                 etype = prev.type
             name = _clean_text(prev.name) or ename
             merged_aliases = _alias_list(name, [*prev.aliases, *ent.aliases, ename])
             merged_external = {**prev.external_ids, **ent.external_ids}
-            merged_properties = _merge_props(prev.properties, ent.properties)
+            merged_properties = merge(prev.properties, ent.properties)
             if (
                 etype == prev.type
                 and name == prev.name
@@ -2538,7 +2553,11 @@ async def upsert_entities(
     by_type: dict[str, list[tuple[str, dict]]] = {}
     for eid, props in writes.items():
         by_type.setdefault(props["type"], []).append((eid, props))
+    typed = getattr(runner, "upsert_typed_nodes", None)
     fresh = getattr(runner, "upsert_new_nodes", None)
+    if typed is not None:
+        await typed(ns, L_ENTITY, by_type)
+        by_type = {}
     for etype, rows in by_type.items():
         new = fresh is not None and stored.keys().isdisjoint(eid for eid, _ in rows)
         await (fresh if new else runner.upsert_nodes)(ns, L_ENTITY, rows, extra_label=etype)
@@ -3803,6 +3822,7 @@ class _Claim(NamedTuple):
 
 _CLAIMS: dict[tuple[Any, str, str], list[int]] = {}
 _HELD: ContextVar[dict[tuple[Any, str, str], _Claim] | None] = ContextVar("selfgraph_claims", default=None)
+_GEN_TRACK: ContextVar[list[Any] | None] = ContextVar("selfgraph_gen_track", default=None)
 
 
 @asynccontextmanager
@@ -7796,15 +7816,27 @@ async def write_generation(runner: GraphPrimitives, ns: str) -> str | None:
     return " ".join(sorted(f"{row.get('id')}={row.get('token')}" for row in rows)) or None
 
 
-async def bump_write_generation(runner: GraphPrimitives, ns: str) -> None:
+def _apply_gen(gen: str | None, slot: str, token: str) -> str:
+    """Apply one bumped slot to a write-generation string.
+
+    @param gen (str | None): prior generation. @param slot (str): slot id. @param token (str): token.
+    @return (str): updated generation.
+    """
+    slots = dict(part.split("=", 1) for part in (gen or "").split() if "=" in part)
+    slots[slot] = token
+    return " ".join(sorted(f"{k}={v}" for k, v in slots.items()))
+
+
+async def bump_write_generation(runner: GraphPrimitives, ns: str) -> tuple[str, str]:
     """Store a new random token in a random one of a namespace's token nodes, as part of the write that changed it.
 
     @param runner (GraphPrimitives): graph runner, inside the write's transaction.
     @param ns (str): namespace.
-    @return (None): nothing.
+    @return (tuple[str, str]): the slot id and token written.
     """
-    slot = f"{L_WRITE_GENERATION}{secrets.randbelow(_WRITE_GENERATION_SLOTS)}"
-    await runner.upsert_node(ns, L_WRITE_GENERATION, slot, {"id": slot, "token": secrets.token_hex(16)})
+    slot, token = f"{L_WRITE_GENERATION}{secrets.randbelow(_WRITE_GENERATION_SLOTS)}", secrets.token_hex(16)
+    await runner.upsert_node(ns, L_WRITE_GENERATION, slot, {"id": slot, "token": token})
+    return slot, token
 
 
 async def replace_source(
@@ -8124,6 +8156,7 @@ async def remove_source(
     known: datetime,
     caps: Mapping[str, RelationCap] | None = None,
     values: bool = True,
+    erased: Collection[str] = (),
 ) -> tuple[list[str], list[InsertWarning]] | None:
     """Retire a source that is gone, as replace_source retires what a new version no longer states: every current
     version, linked or not, is marked replaced by the newest of them, which each retired relation stores as
@@ -8138,6 +8171,8 @@ async def remove_source(
     @param known (datetime): the timestamp of the write.
     @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
     @param values (bool): take back the property values and aliases only the source stated (see withdraw_values).
+    @param erased (Collection[str]): the ids of the preferences about to be deleted for good, which no longer count as
+        having held until they were retired.
     @return (tuple[list[str], list[InsertWarning]] | None): the retired relation ids and one warning per decision, or
         None when no version of the source is current.
     """
@@ -8146,7 +8181,9 @@ async def remove_source(
     if not current:
         return None
     stale = await source_targets(runner, ns, source_id)
-    retired, warnings, marks = await _supersede_source(runner, ns, source_id, None, current[-1], stale, at, known)
+    retired, warnings, marks = await _supersede_source(
+        runner, ns, source_id, None, current[-1], stale, at, known, erased=erased
+    )
     await _resettle_retired(runner, ns, retired, caps, known, partial(_stated_elsewhere, runner, ns, source_id))
     if values:
         await drop_withdrawn_aliases(runner, ns, stale, known, marks)
@@ -8404,7 +8441,7 @@ async def erase_source(
     for batch in _batches([(row["id"], row) for row in told]):
         await runner.upsert_nodes(ns, L_EVIDENCE, batch)
     known = now()
-    retired = await remove_source(runner, ns, source_id, known, known, values=False)
+    retired = await remove_source(runner, ns, source_id, known, known, values=False, erased=kinds["preference"])
     versions_of = await _relation_versions(runner, ns, kinds["relation"])
     newest = [max(edges, key=_revision) for edges in versions_of.values()]
     for eid in sorted({e["from_id"] for e in newest}):
@@ -8788,11 +8825,12 @@ async def _restore_stances(
     support: Callable[[list[str]], Awaitable[tuple[dict[str, list[dict]], Callable[[dict], bool]]]],
     at: datetime | None,
     known: datetime,
+    erased: Collection[str] = (),
 ) -> list[str]:
     """Bring back the opposite stances some retired or deleted preferences had superseded that are still stated.
 
     One comes back as a new current revision that starts when the preference that superseded it was retired, or at its
-    own start when that preference was deleted.
+    own start when that preference was deleted or is erased.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -8800,6 +8838,8 @@ async def _restore_stances(
     @param support (Callable): given ids, reads their evidence rows and whether a row still counts.
     @param at (datetime | None): when the preferences were retired, or None when they were deleted.
     @param known (datetime): the timestamp of the write.
+    @param erased (Collection[str]): the ids of the preferences about to be deleted for good, which no longer count as
+        having held until they were retired.
     @return (list[str]): the ids of the preferences that came back.
     """
     stale = await _stale_stances(runner, ns, retired)
@@ -8808,7 +8848,8 @@ async def _restore_stances(
     ids = [edge["props"]["id"] for edge in stale]
     rows, active = await support(ids)
     hand = await _written_by_hand(runner, ns, ids, rows)
-    ends = {e["props"]["id"]: from_iso(e["props"].get("invalidated_at")) or at for e in retired} if at else {}
+    held = [e["props"] for e in retired if e["props"]["id"] not in erased]
+    ends = {p["id"]: from_iso(p.get("invalidated_at")) or at for p in held} if at else {}
     restored = [
         (
             edge["type"],
@@ -8987,6 +9028,7 @@ async def _supersede_source(
     known: datetime,
     restated: bool = False,
     was_current: bool = False,
+    erased: Collection[str] = (),
 ) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]:
     """Retire the candidates no current evidence supports, mark every version of the source but one replaced, and
     recount the sources of each candidate, counting the kept version's evidence even when restated, and, when the kept
@@ -9006,6 +9048,8 @@ async def _supersede_source(
     @param known (datetime): the timestamp of the write.
     @param restated (bool): evidence from this source no longer supports a candidate, whatever its version.
     @param was_current (bool): the kept version was linked and current before recording it again.
+    @param erased (Collection[str]): the ids of the preferences about to be deleted for good, which no longer count as
+        having held until they were retired.
     @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]): the retired relation ids, one warning per
         decision, and the version marks still to write last.
     """
@@ -9102,7 +9146,7 @@ async def _supersede_source(
     if keep is not None and historical_marks is not None:
         await _end_backfill(runner, ns, source_id, keep, head, rows, histories, at, known)
     await _restore_stances(
-        runner, ns, stances, partial(_source_support, runner, ns, source_id, head, restated=restated), at, known
+        runner, ns, stances, partial(_source_support, runner, ns, source_id, head, restated=restated), at, known, erased
     )
     marks = historical_marks or []
     for row in rows if historical_marks is None else []:
@@ -9390,16 +9434,28 @@ async def recheck_value_changes(
     @return (list[InsertWarning]): the warnings, each such warning naming only the other values still current, and
         dropped when none is.
     """
-    out = []
-    for w in warnings:
-        mine = [p for p in preferences if w.message.startswith(f"preference {p.id} gives ")]
-        if w.code != "preference_value_changed" or not mine:
-            out.append(w)
-            continue
-        pref = mine[0]
-        changed = _value_changed(pref, (await _key_rivals(runner, ns, [pref]))[_slot(pref)].values())
-        out.extend([changed] if changed is not None else [])
-    return out
+    mine = {p.id: p for p in preferences}
+    named = [_value_changed_in(w, mine) for w in warnings]
+    rivals = await _key_rivals(runner, ns, [pref for pref in named if pref is not None])
+    checked = [
+        w if pref is None else _value_changed(pref, rivals[_slot(pref)].values())
+        for w, pref in zip(warnings, named, strict=True)
+    ]
+    return [w for w in checked if w is not None]
+
+
+def _value_changed_in(warning: InsertWarning, preferences: Mapping[str, Preference]) -> Preference | None:
+    """Find the preference a "preference_value_changed" warning is about.
+
+    @param warning (InsertWarning): any insert warning.
+    @param preferences (Mapping[str, Preference]): the preferences to look in, by id.
+    @return (Preference | None): the preference, or None for another warning or a preference not given.
+    """
+    if warning.code != "preference_value_changed":
+        return None
+    text = warning.message.removeprefix("preference ")
+    ids = (text[: match.start()] for match in re.finditer(" gives ", text))
+    return next((preferences[pid] for pid in ids if pid in preferences), None)
 
 
 def _preference_identity(pref: Preference | PreferenceInput) -> tuple[str, str, str, str]:
@@ -9573,9 +9629,10 @@ async def upsert_preferences(
 
     Later properties overwrite earlier ones and keep their None values so a stored key is still removed, and a
     later strength, about_entity, or event time replaces an earlier one only when it is given. A repeated id writes
-    at most one new revision, and replaying the same inputs writes none. With settle, an input whose stance differs
-    from the last one given for its subject, key, and value is not written and is left out of the result, and a
-    preference that becomes current settles with its opposite stance by effective time (see _settle_preference).
+    at most one new revision, and replaying the same inputs writes none. With settle, opposite stances for the
+    same subject, key, and value rank by effective time even in one insert (see _settle_preference). When the
+    folded times match or both are absent, only the last stance listed is written and returned. Otherwise they are
+    written in two batches, so one can settle against the other (see _stance_batches).
     They are read and written in batches, except that one with a current opposite stance is written on its own, so a
     write cut off between the two leaves at most one such pair.
 
@@ -9585,8 +9642,8 @@ async def upsert_preferences(
     @param default_event_time (datetime | None): fallback event time.
     @param created_at (datetime): timestamp.
     @param warnings (list[InsertWarning] | None): receives the stance and value warnings.
-    @param settle (bool): retire the opposite stance, warn on other values, and drop inputs a later opposite stance
-        overrides; merges and unmerges turn it off.
+    @param settle (bool): settle opposite stances, break time ties by input order, and warn on other values.
+        Merges and unmerges turn it off.
     @param returned (Collection[str]): the ids the source states again after its current text dropped them, which come
         back even when unchanged (see returned_targets).
     @param source_id (str | None): the source that states them, or None without one.
@@ -9599,7 +9656,7 @@ async def upsert_preferences(
     for pref in prefs:
         pid = pref.id or _ids.preference_id(pref.subject_entity, pref.stance, pref.key, pref.value_entity)
         order.append(pid)
-        last[(pref.subject_entity, _ids.preference_key(pref.key), pref.value_entity)] = pref.stance
+        last[(pref.subject_entity, _ids.preference_key(pref.key), pref.value_entity)] = pid
         first = folded.get(pid)
         if first is None:
             folded[pid] = pref
@@ -9613,11 +9670,107 @@ async def upsert_preferences(
                 "about_entity": first.about_entity if pref.about_entity is None else pref.about_entity,
             }
         )
-    kept = {
-        pid: pref
+    final = {
+        pid: last[(pref.subject_entity, _ids.preference_key(pref.key), pref.value_entity)]
         for pid, pref in folded.items()
-        if not settle or last[(pref.subject_entity, _ids.preference_key(pref.key), pref.value_entity)] == pref.stance
     }
+    leading: dict[str, PreferenceInput] = {}
+    rest = folded
+    if settle and any(pref.stance != folded[final[pid]].stance for pid, pref in folded.items()):
+        leading, rest = await _stance_batches(runner, ns, folded, final, default_event_time)
+
+    write = partial(
+        _write_preference_batch,
+        runner,
+        ns,
+        default_event_time=default_event_time,
+        created_at=created_at,
+        warnings=warnings,
+        settle=settle,
+        returned=returned,
+        source_id=source_id,
+    )
+    if leading:
+        await write(leading)
+    stored = await write(rest)
+    if leading:
+        versions = await _relation_versions(runner, ns, list(leading), "preference")
+        for pid, edges in versions.items():
+            stored[pid] = _preference_of(max(edges, key=_revision))
+        if warnings:
+            warnings[:] = await recheck_value_changes(runner, ns, stored.values(), warnings)
+    return [stored[pid] for pid in order if pid in stored]
+
+
+async def _stance_batches(
+    runner: GraphPrimitives,
+    ns: str,
+    folded: dict[str, PreferenceInput],
+    final: Mapping[str, str],
+    default_event_time: datetime | None,
+) -> tuple[dict[str, PreferenceInput], dict[str, PreferenceInput]]:
+    """Split the folded inputs of one insert into two batches, so opposite stances settle by the times it gives them.
+
+    The stance listed earlier goes first. A stored preference the insert moves to an earlier time goes before its
+    opposite stance instead, which then settles against that time, and one moved to a later time goes after it, so the
+    opposite stance settles against the time it still had. An earlier-listed stance with the same time as the last one
+    is left out, unless it moves a stored preference to an earlier time. Every profile is locked before the read.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param folded (dict[str, PreferenceInput]): folded inputs by id.
+    @param final (Mapping[str, str]): for each id, the id listed last for the same subject, key, and value.
+    @param default_event_time (datetime | None): fallback event time.
+    @return (tuple[dict[str, PreferenceInput], dict[str, PreferenceInput]]): the inputs to write first, and the rest.
+    """
+    against = {pid for pid, pref in folded.items() if pref.stance != folded[final[pid]].stance}
+    opposed = {final[pid] for pid in against}
+    named = {pid: pref.event_time or default_event_time for pid, pref in folded.items() if final[pid] in opposed}
+    await _lock_nodes(runner, ns, L_PROFILE, sorted({_ids.profile_id(p.subject_entity) for p in folded.values()}))
+    back, onward = set(), set()
+    for pid, edges in (await _relation_versions(runner, ns, list(named), "preference")).items():
+        versions = [_preference_of(edge) for edge in edges]
+        newest = max(versions, key=lambda version: version.revision)
+        when = named[pid]
+        if when is None or not newest.is_current or _corrected_away(when, versions):
+            continue
+        if aware(when) != effective_time(newest):
+            (back if aware(when) < effective_time(newest) else onward).add(pid)
+    rivals = {pid for pid in against if pid in back or to_iso(named[pid]) != to_iso(named[final[pid]])}
+    swapped = {final[pid] for pid in rivals} & {final[pid] for pid in (back - rivals) | (onward & rivals)}
+    leading: dict[str, PreferenceInput] = {}
+    rest: dict[str, PreferenceInput] = {}
+    for pid, pref in folded.items():
+        if pid in rivals or pid not in against:
+            (rest if (pid in rivals) == (final[pid] in swapped) else leading)[pid] = pref
+    return leading, rest
+
+
+async def _write_preference_batch(
+    runner: GraphPrimitives,
+    ns: str,
+    kept: dict[str, PreferenceInput],
+    *,
+    default_event_time: datetime | None,
+    created_at: datetime,
+    warnings: list[InsertWarning] | None,
+    settle: bool,
+    returned: Collection[str],
+    source_id: str | None,
+) -> dict[str, Preference]:
+    """Write one batch of folded preferences, settling against stances already in the graph.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param kept (dict[str, PreferenceInput]): folded inputs by id.
+    @param default_event_time (datetime | None): fallback event time.
+    @param created_at (datetime): timestamp.
+    @param warnings (list[InsertWarning] | None): receives the stance and value warnings.
+    @param settle (bool): whether to settle stances and warn on other values.
+    @param returned (Collection[str]): ids the source states again.
+    @param source_id (str | None): source stating the inputs.
+    @return (dict[str, Preference]): stored versions by id.
+    """
     refs = [eid for pref in kept.values() for eid in (pref.value_entity, pref.about_entity) if eid is not None]
     known = {None, *await _existing(runner, ns, L_ENTITY, refs)}
     for pref in kept.values():
@@ -9678,7 +9831,7 @@ async def upsert_preferences(
         await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, [*retired, *rows])
         await schedule(runner, ns, [props for *_, props in rows])
         await runner.create_edges(ns, L_PROFILE, L_ENTITY, [*retired, *rows])
-    return [stored[pid] for pid in order if pid in stored]
+    return stored
 
 
 async def create_preference(

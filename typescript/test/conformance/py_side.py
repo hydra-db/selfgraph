@@ -3664,6 +3664,10 @@ async def sources_erase(graph):
     wiki = {"entities": people[1:2], "relations": [{**works, "properties": {"since": "2019"}}]}
     await g.insert.facts(wiki, source_id="wiki")
     await g.insert.facts({"entities": people[1:2], "relations": [{**works, "properties": {"note": "x"}}]})
+    origin = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_origin")
+    await origin.entities.create("Ann", "Person")
+    await origin.maintenance.migrate_attributes("Person", "default", key="nickname", dry_run=False)
+    await g.insert.facts(await origin.export_facts(), source_id="import")
     stored = await g.store.match_nodes(g.namespace, "Evidence")
     values = sorted(row.get("values_json") or "" for row in stored)
     by_hand = sorted([row["id"], row["target_id"]] for row in stored if not row["source_id"])
@@ -3671,6 +3675,7 @@ async def sources_erase(graph):
     def counts(r):
         return [r.dry_run, r.erased, r.source_versions, r.passages, r.evidence, r.deleted_entities]
 
+    await g.sources.erase("import")
     plan = await g.sources.erase("crm", dry_run=True)
     done = await g.sources.erase("crm")
     errors = []
@@ -3689,7 +3694,17 @@ async def sources_erase(graph):
     )
     undone = await capped.sources.erase("bad")
     history = await capped.relations.versions(ids.relation_id(**works))
+    stance = {"subject_entity": "person:ann", "key": "job", "value_entity": "company:acme"}
+    for source, held, start in (("old", "disinterest", "2010-01-01"), ("new", "preference", "2015-01-01")):
+        stated = {**stance, "stance": held, "event_time": start}
+        await capped.insert.facts({"entities": people[:2], "preferences": [stated]}, source_id=source)
+    await capped.sources.erase("new")
+    [back] = (await capped.preferences.list()).items
     return {
+        "stance": [
+            [v.stance, v.revision, v.is_current, json_iso(v.event_time), json_iso(v.invalidated_at)]
+            for v in await capped.preferences.versions(back.id)
+        ],
         "plan": counts(plan),
         "done": [*counts(done), done.deleted_relation_versions],
         "left": [s.source_id for s in (await g.sources.list()).items],
@@ -4314,7 +4329,21 @@ async def choice_errors(graph):
     dec = ids.decision_id("person:jane-doe", "Pick HydraDB")
     return {
         "cypher_query_length": await error_of(graph.run_cypher("RETURN 1 // " + "é" * 32_768)),
-        "cypher_keyword_boundary": {"blocked": mcp_server._is_blocked_query("RETURN 42SET")},
+        "mcp_cypher_refusals": [
+            mcp_server._query_refusal(q, surface)
+            for q in (
+                "RETURN 42SET",
+                "MATCH (n) detach DELETE n",
+                "RETURN '\\u0027' AS x",
+                "RETURN \\x",
+                "RETURN 1; VACUUM graph",
+                "(n) RETURN n",
+                "RETURN 'a",
+                "été 1",
+                "RETURN 1",
+            )
+            for surface in ("run_cypher", "query")
+        ],
         "cypher_lexical_problems": [
             lexical_problem(q)
             for q in ("RETURN 1 /***/", "RETURN 1 //\u2028", "RETURN @'a'", "RETURN 'a", "RETURN 's'")
@@ -4779,6 +4808,33 @@ async def _source_restore_boundaries(graph):
             quoted.append([hit.passage.text for hit in hits])
         result.append(quoted)
     return result
+
+
+async def batched_stances(graph):
+    """Insert two dated stances on the same value in each order.
+
+    @param graph (SelfGraph): a graph that holds person:robert and tool:c.
+    @return (list): the returned versions, retirements, and warning codes.
+    """
+    out = []
+    for key, start in (
+        ("forward", None),
+        ("reverse", None),
+        ("moved_forward", "2025-01-01"),
+        ("moved_reverse", "2025-01-01"),
+    ):
+        pref = {"subject_entity": "person:robert", "key": key, "value_entity": "tool:c"}
+        if start is not None:
+            await graph.insert.facts({"preferences": [{**pref, "event_time": start}]})
+        liked = {**pref, "event_time": "2020-01-01"}
+        avoided = {**pref, "stance": "disinterest", "event_time": "2024-06-01"}
+        batch = [liked, avoided] if key.endswith("forward") else [avoided, liked]
+        result = await graph.insert.facts({"preferences": batch})
+        out.append(
+            [[p.id, p.revision, p.is_current, p.invalidated_by, json_iso(p.invalidated_at)] for p in result.preferences]
+        )
+        out.append([w.code for w in result.warnings])
+    return out
 
 
 async def restated_stance(graph):
@@ -5307,6 +5363,7 @@ async def write(graph):
     left = await joined.entities.merge("person:robert", "person:rob")
     out["merge_conflicts"] = [[w.code, w.message] for w in left.warnings]
     out["restated_stance"] = await restated_stance(joined)
+    out["batched_stances"] = await batched_stances(joined)
     keeps = SelfGraph(
         store=graph.store,
         namespace=f"{graph.namespace}_merge_retired",
@@ -7230,6 +7287,41 @@ async def cut_passages(graph):
     return out
 
 
+async def early_drop(graph):
+    """Rank more passages than a search scores in full, with repeated texts, equal scores, and phrases among them.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (dict): each query's best hits, whether they lead the full ranking, and its context.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_drop", extraction="off")
+    words = ["ledger", "quota", "budget audit", "refund", "Mara Acme", "note", "note", "plan"]
+    for i in range(70):
+        n = i - 5 if i % 5 == 0 and i else i
+        text = " ".join(words[(n * 3 + j * (1 + n % 7)) % len(words)] for j in range(3 + n % 11))
+        await g.insert.text(f"# {words[i % 3]}\n\n{text}.", source_id=f"d{i}", chunking="markdown")
+    for i in range(16):
+        text = f"# {words[i % 5]}\n\n{'x y z ' * 40}\n\n## Notes\n\nQuinn Vale wrote the {words[i % 2]} refund."
+        await g.insert.text(text, source_id=f"n{i}", chunking="markdown", chunk_size=130, chunk_overlap=0)
+        taxes = ["税", "消費税を払う。", "税金の申告 ", "東京都税", "会議 "]
+        text = "".join(taxes[(i + j * (1 + i % 3)) % 5] for j in range(1 + i % 6))
+        await g.insert.text(f"{text} refund {i}", source_id=f"t{i}")
+    out = {}
+    queries = (
+        "ledger quota",
+        "budget audit refund",
+        "audit budget",
+        "Mara Acme ledger plan",
+        "refund",
+        "税",
+        "税 refund",
+    )
+    for query in queries:
+        full = [[h.id, h.score, h.matched] for h in (await g.search(query, kinds=["passage"], k=200)).hits]
+        best = [[h.id, h.score, h.matched] for h in (await g.search(query, kinds=["passage"], k=6)).hits]
+        out[query] = [best, best == full[:6], (await g.retrieve(query, budget_tokens=900)).context]
+    return out
+
+
 async def rerank_tiers(graph):
     """Retrieve with each reranking tier and a custom reranker, in full and under a tight budget, and the tier errors.
 
@@ -7276,6 +7368,7 @@ async def rerank_tiers(graph):
     chosen = await pool.retrieve("Ann note", rerank="embeddings")
     out["chosen"] = [[r.text, r.score] for r in chosen.context_records]
     out["cut"] = await cut_passages(graph)
+    out["drop"] = await early_drop(graph)
     embedder = await error_of(custom.retrieve("Ann", rerank="embeddings"))
     out["errors"] = [
         {**embedder, "error": surface_hint(embedder["error"])},
@@ -8175,14 +8268,21 @@ async def retrieval_entity_ids(graph):
     entity_ids: list[str] = ["Thing:Auth", "thing:auth"]
 
     def shown(result):
-        return {"query": result.query, "seeds": result.seeds, "tiers": result.tiers, "context": result.context}
+        return {
+            "query": result.query,
+            "seeds": result.seeds,
+            "tiers": result.tiers,
+            "context": result.context,
+            "reason": result.reason,
+        }
 
     return to_jsonable(
         {
             "results": [
                 shown(await g.retrieve(entity_ids=entity_ids, depth=1)),
                 shown(await g.retrieve(entity_ids=["thing:h1", "thing:core"], k=1, strategy="ppr")),
-                shown(await g.retrieve(entity_ids=["thing:db"], as_of="2025-01-01")),
+                shown(await g.retrieve(entity_ids=["thing:h1", "thing:db"], as_of="2025-01-01")),
+                shown(await g.retrieve(entity_ids=["thing:db"], known_at="2025-01-01")),
             ],
             "errors": [
                 await error_of(g.retrieve()),
@@ -8386,6 +8486,7 @@ async def export_round_trip(graph):
     )
     await g.insert.facts(EXPORT_FACTS, source_id="hr", placeholders=True)
     await g.insert.facts(EXPORT_LATER)
+    await g.maintenance.migrate_attributes("Person", "default", key="nickname", dry_run=False)
     first = await g.export_facts()
     await back.insert.facts(first, placeholders=True)
     second = await back.export_facts()
@@ -8464,6 +8565,39 @@ async def snapshot_case(graph):
             {**entity, "props": {**entity["props"], "created_at": "yesterday"}},
             {"kind": "end", "nodes": 1, "edges": 0},
         ],
+    ]
+    merge = {"survivor_id": "a", "absorbed_id": "b", "created_at": "2024-01-01"}
+    fields = [
+        ("Chunk", {"index": 0, "text": 123}),
+        ("Chunk", {"index": "x", "text": "a"}),
+        ("Chunk", {"index": 0, "text": "a", "start_offset": "0"}),
+        ("EntityEmbedding", {"vector": ["a"]}),
+        ("DecisionStep", {"order": 0}),
+        ("Source", {"source_id": None}),
+        ("SourceVersion", {"replaced_at": "soon"}),
+        ("Entity", {"aliases": "Ann"}),
+        ("Entity", {"external_ids_json": '{"crm": 5}'}),
+        ("Entity", {"history_json": "[NaN]"}),
+        ("SourceVersion", {"applied_json": '{"a": NaN}', "replacements_json": "[5]"}),
+        ("SourceVersion", {"replacements_json": "[5]"}),
+        ("EntityMerge", {**merge, "confidence": "0.5", "note": 5}),
+        ("EntityMerge", {**merge, "confidence": "high"}),
+        ("EntityMerge", {**merge, "undo_json": '{"a": NaN}'}),
+        ("EntityMergeEntry", {"merge_id": "m", "kind": "source", "seq": 0, "value_json": "{}"}),
+        ("EntityMergeEntry", {"merge_id": "m", "kind": "rewrite", "seq": 0, "value_json": "{}"}),
+        ("EntityMergeEntry", {"merge_id": "m", "kind": "other", "seq": 0, "value_json": "{}"}),
+        ("GraphSchedule", {"m202701": 0}),
+        ("GraphSchedule", {"ids": "{}", "m202701": 2**53}),
+        ("EntityMerge", {**merge, "rewrite_entries": 2**53}),
+        ("Entity", {"relevance": float("nan")}),
+    ]
+    bad += [
+        [
+            rows[0],
+            {"kind": "node", "label": label, "props": {"id": "n", **props}},
+            {"kind": "end", "nodes": 1, "edges": 0},
+        ]
+        for label, props in fields
     ]
     return {
         "rows": [[r["kind"], r.get("label", r.get("type")), r.get("from_label"), r.get("to_label")] for r in rows[1:]],

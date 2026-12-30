@@ -16,6 +16,7 @@ import { comparePy, pyFloatRepr, pyJsonDumps, pyRepr, pyStr, pyStrip } from "../
 import { sleep } from "../internal/time.js";
 import { L_CHUNK, L_ENTITY, L_SOURCE_VERSION, R_HAS_CHUNK } from "../labels.js";
 import type { CypherResult, CypherRow } from "../models.js";
+import { batches } from "../ops.js";
 import {
   type AnswerVocabulary,
   type CountEdgesOptions,
@@ -28,11 +29,13 @@ import {
   type MatchNodesOptions,
   type NodeRow,
   type PassageIndex,
+  PassageRows,
+  type PassageStems,
   type Props,
   type StorePlan,
   type UpsertNodeOptions,
 } from "../protocols.js";
-import { answerKeys, holdsSpelling, passageWords } from "../retrieval.js";
+import { answerKeys, holdsSpelling, PASSAGE_CACHE, passageWords } from "../retrieval.js";
 import { checkOptions } from "../validate.js";
 import {
   AutoCommitStore,
@@ -50,7 +53,7 @@ import { type PlanOps, renderPlan } from "./plans.js";
 
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS nodes(ns TEXT NOT NULL, id TEXT NOT NULL, label TEXT NOT NULL, doc TEXT NOT NULL, " +
-    "PRIMARY KEY(ns, id)) WITHOUT ROWID",
+    "PRIMARY KEY(ns, id))",
   "CREATE INDEX IF NOT EXISTS nodes_label ON nodes(label, ns, id)",
   "CREATE TABLE IF NOT EXISTS edges(seq INTEGER PRIMARY KEY, ns TEXT NOT NULL, sid TEXT, etype TEXT NOT NULL, " +
     "from_id TEXT NOT NULL, to_id TEXT NOT NULL, is_current INTEGER, revision INTEGER, doc TEXT NOT NULL)",
@@ -106,6 +109,9 @@ const wordDrops = (listed: string): string[] => [
   `DELETE FROM passage_chunks_v2_dirty WHERE ${listed}`,
 ];
 const LIVE_VERSION = `label = '${L_SOURCE_VERSION}' AND json_extract(doc, '$.replaced_at') IS NULL`;
+const CURRENT =
+  "FROM passage_chunks_v2 WHERE ns = ? AND version IN " +
+  `(SELECT id FROM nodes INDEXED BY passage_versions_v2 WHERE ns = ? AND ${LIVE_VERSION})`;
 const WORDS = [
   `CREATE INDEX passage_versions_v2 ON nodes(ns, id) WHERE ${LIVE_VERSION}`,
   "CREATE TABLE passage_chunks_v2(no INTEGER PRIMARY KEY AUTOINCREMENT, ns TEXT NOT NULL, id TEXT NOT NULL, " +
@@ -156,6 +162,7 @@ const SCHEMA_NAMES = Array.from(
 );
 const READONLY = "attempt to write a readonly database";
 const BATCH = 500;
+const ROWS = 200;
 const BUSY_MS = 5000;
 const MAX_BACKOFF_MS = 100;
 const NO_CYPHER = "the sqlite store cannot run Cypher; it has no Cypher engine, so read through the typed calls";
@@ -174,6 +181,7 @@ const PLAN_OPS: PlanOps = {
   in: (column, param) => `${column} IN (SELECT value FROM json_each(${param}))`,
   starts_with: (column, param) => `instr(${column}, ${param}) = 1`,
 };
+const byKey = (a: unknown[], b: unknown[]): number => ((a[1] as string) < (b[1] as string) ? -1 : 1);
 const marks = (values: readonly unknown[]): string => values.map(() => "?").join(", ");
 const flag = (value: unknown): number | null => (value == null ? null : value ? 1 : 0);
 const bind = (value: unknown): SQLInputValue =>
@@ -355,7 +363,8 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   private keyed = false;
   private termed = false;
   private worded = false;
-  private vocabulary?: { namespace: string; revision: CypherRow; rows: [CypherRow[], CypherRow[]] };
+  private vocabulary?: { state: string; rows: [CypherRow[], CypherRow[]] };
+  private passages?: { state: string; rows: PassageRows };
 
   /**
    * Open a SQLite store on a file path, or ":memory:" for a database that lives only in this store.
@@ -384,8 +393,11 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       this.db = new sqlite.DatabaseSync(this.path, { readOnly });
       this.db.exec(`PRAGMA busy_timeout = ${this.busyMs}`);
       if (this.path !== ":memory:" && !readOnly) {
+        this.db.exec("PRAGMA page_size = 16384");
         whileLocked(() => this.db.exec("PRAGMA journal_mode = WAL"), this.busyMs);
         this.db.exec("PRAGMA synchronous = NORMAL");
+        this.checkpointEvery(32);
+        this.db.exec("PRAGMA cache_size = -16384");
         this.db.exec("PRAGMA secure_delete = ON");
       }
       this.db.exec("PRAGMA busy_timeout = 0");
@@ -489,6 +501,16 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     return this.execute(sql, params) as CypherRow[];
   }
 
+  /**
+   * Set how large the log grows before SQLite copies it into the file, whatever page size the file has.
+   *
+   * @param megabytes (number): the log size.
+   */
+  private checkpointEvery(megabytes: number): void {
+    const { page_size } = this.db.prepare("PRAGMA page_size").get() as { page_size: number };
+    this.db.exec(`PRAGMA wal_autocheckpoint = ${Math.floor((megabytes * 2 ** 20) / page_size)}`);
+  }
+
   private read(sql: string, params: readonly unknown[] | Props = []): Promise<CypherRow[]> {
     return this.retry(() => this.rows(sql, params));
   }
@@ -582,7 +604,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
           } catch {
             continue;
           }
-          this.writeKeys(row.ns as string, row.id as string, props);
+          this.writeKeys(row.ns as string, new Map([[row.id as string, props]]));
         }
       }
       if (!TERM_NAMES.every((name) => this.schemaNames().has(name))) {
@@ -607,17 +629,43 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Replace the key rows of one entity, one per lookup key, so entitiesMatching reads it without a scan.
+   * Insert rows a block per statement, since a statement per row costs more than the row.
+   *
+   * @param into (string): the table and its columns.
+   * @param rows (readonly unknown[][]): one value per column.
+   * @param conflict (string): the ON CONFLICT clause, or "" for none.
+   */
+  private insert(into: string, rows: readonly unknown[][], conflict = ""): void {
+    for (const block of batches(rows, ROWS)) {
+      const values = Array(block.length)
+        .fill(`(${marks(block[0]!)})`)
+        .join(", ");
+      this.write(`INSERT INTO ${into} VALUES ${values}${conflict}`, block.flat());
+    }
+  }
+
+  /**
+   * Replace the lookup-key and answer-key rows of some entities, so neither table needs a scan to be read.
    *
    * @param ns (string): namespace.
-   * @param id (string): the entity id.
-   * @param props (Props): the encoded entity properties.
+   * @param entities (ReadonlyMap<string, Props>): the encoded entity properties by id, at most one batch.
    */
-  private writeKeys(ns: string, id: string, props: Props): void {
-    this.write("DELETE FROM entity_keys WHERE ns = ? AND id = ?", [ns, id]);
-    for (const key of [...entityKeys(props)].sort()) {
-      this.write("INSERT INTO entity_keys(ns, key, id) VALUES (?, ?, ?)", [ns, key, id]);
-    }
+  private indexEntities(ns: string, entities: ReadonlyMap<string, Props>): void {
+    if (this.keyed) this.writeKeys(ns, entities);
+    if (this.termed) this.writeTerms(ns, entities);
+  }
+
+  /**
+   * Replace the key rows of some entities, one per lookup key, so entitiesMatching reads them without a scan.
+   *
+   * @param ns (string): namespace.
+   * @param entities (ReadonlyMap<string, Props>): the encoded entity properties by id, at most one batch.
+   */
+  private writeKeys(ns: string, entities: ReadonlyMap<string, Props>): void {
+    const ids = [...entities.keys()];
+    this.write(`DELETE FROM entity_keys WHERE ns = ? AND id IN (${marks(ids)})`, [ns, ...ids]);
+    const rows = [...entities].flatMap(([id, props]) => [...entityKeys(props)].map((key) => [ns, key, id]));
+    this.insert("entity_keys(ns, key, id)", rows.sort(byKey));
   }
 
   /**
@@ -637,23 +685,23 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   private createTerms(): void {
     for (const stmt of TERMS) this.write(stmt);
     for (const row of this.rows("SELECT ns, id, doc FROM nodes WHERE label = ?", [L_ENTITY])) {
-      this.writeTerms(row.ns as string, row.id as string, JSON.parse(row.doc as string) as Props);
+      this.writeTerms(row.ns as string, new Map([[row.id as string, JSON.parse(row.doc as string) as Props]]));
     }
   }
 
   /**
-   * Replace an entity's rows in the answer-key table with the keys of its names.
+   * Replace some entities' rows in the answer-key table with the keys of their names.
    *
    * @param ns (string): namespace.
-   * @param id (string): entity id.
-   * @param props (Props): the entity's encoded properties.
+   * @param entities (ReadonlyMap<string, Props>): the encoded entity properties by id, at most one batch.
    */
-  private writeTerms(ns: string, id: string, props: Props): void {
-    this.dropTerms(ns, [id]);
-    const names = [props.name, ...((props.aliases as unknown[] | undefined) ?? [])];
-    for (const key of [...answerKeys(names.filter((n) => typeof n === "string"))].sort(comparePy)) {
-      this.write("INSERT INTO entity_terms_v5(ns, key, id) VALUES (?, ?, ?)", [ns, key, id]);
-    }
+  private writeTerms(ns: string, entities: ReadonlyMap<string, Props>): void {
+    this.dropTerms(ns, [...entities.keys()]);
+    const rows = [...entities].flatMap(([id, props]) => {
+      const names = [props.name, ...((props.aliases as unknown[] | undefined) ?? [])];
+      return [...answerKeys(names.filter((n) => typeof n === "string"))].map((key) => [ns, key, id]);
+    });
+    this.insert("entity_terms_v5(ns, key, id)", rows.sort(byKey));
   }
 
   /**
@@ -694,9 +742,9 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
             }
             if (typeof props !== "object" || props === null) throw storedDataError({ id, ns });
           }
-          if (this.keyed) this.writeKeys(ns, id, props);
+          if (this.keyed) this.writeKeys(ns, new Map([[id, props]]));
           if (row.doc == null) this.dropTerms(ns, [id]);
-          else this.writeTerms(ns, id, props);
+          else this.writeTerms(ns, new Map([[id, props]]));
         }
       });
     } catch (exc) {
@@ -795,7 +843,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       for (let i = 0; i < count; i++) {
         await super.transaction(async () => {
           await this.atomic(() => {
-            this.rows("PRAGMA wal_autocheckpoint = 16000");
+            this.checkpointEvery(64);
             const rows = this.rows(sql, [R_HAS_CHUNK, ns, BATCH, L_CHUNK]);
             this.dropWords(
               ns,
@@ -806,7 +854,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
               rows.filter((r) => r.doc != null),
             );
           });
-          this.rows("PRAGMA wal_autocheckpoint = 1000");
+          this.checkpointEvery(32);
           await new Promise((resolve) => setImmediate(resolve));
         });
       }
@@ -821,7 +869,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       if (exc instanceof TransientError || (exc instanceof StoreError && exc.code === "read_only_store")) return null;
       throw exc;
     } finally {
-      if (!this.closed) this.rows("PRAGMA wal_autocheckpoint = 1000");
+      if (!this.closed) this.checkpointEvery(32);
     }
   }
 
@@ -863,6 +911,63 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Let the reads inside see the file as it is at the first one, whatever another process commits meanwhile.
+   *
+   * @param read ((settled: boolean) => T): the reads, told whether no transaction was open, so nothing they read can be rolled back.
+   * @return (T): their result.
+   */
+  private snapshot<T>(read: (settled: boolean) => T): T {
+    if (this.inTransaction) return read(false);
+    this.db.exec("BEGIN");
+    try {
+      return read(true);
+    } finally {
+      this.db.exec("COMMIT");
+    }
+  }
+
+  /**
+   * Name the state of the file for a namespace's cached reads.
+   *
+   * @param ns (string): namespace.
+   * @return (string): the namespace and two counters; this connection's writes move one of them and the commits of every other connection, in this process or another, move the other.
+   */
+  private state(ns: string): string {
+    const [now] = this.rows("SELECT data_version, total_changes() AS changes FROM pragma_data_version");
+    return JSON.stringify([ns, now!.data_version, now!.changes]);
+  }
+
+  /**
+   * Read the chunks of the source versions no newer one replaced, or reuse the last read until a write.
+   *
+   * @param ns (string): namespace.
+   * @param settled (boolean): from snapshot; rows read inside an open transaction are not kept, as it may roll back.
+   * @return (PassageRows): the chunks by number; at most PASSAGE_CACHE of one namespace are kept.
+   */
+  private currentPassages(ns: string, settled: boolean): PassageRows {
+    const state = this.state(ns);
+    if (this.passages?.state === state) return this.passages.rows;
+    this.passages = undefined;
+    const hex = (value: unknown): string => Buffer.from(value as Uint8Array).toString("hex");
+    const rows = new PassageRows();
+    for (const r of this.rows(`SELECT no, id, version, identity, quoted, body, length ${CURRENT}`, [ns, ns])) {
+      const no = r.no as number;
+      rows.set(no, {
+        no,
+        id: r.id as string,
+        version: r.version as string,
+        identity: hex(r.identity),
+        quoted: hex(r.quoted),
+        body: hex(r.body),
+        length: r.length as number,
+      });
+    }
+    rows.others = this.rows("SELECT 1 FROM passage_chunks_v2 LIMIT 1 OFFSET ?", [2 * rows.size]).length > 0;
+    if (settled && rows.size <= PASSAGE_CACHE) this.passages = { state, rows };
+    return rows;
+  }
+
+  /**
    * Read the word index, or give null for good once a newer release removed it to build its own.
    *
    * @param ns (string): namespace.
@@ -887,42 +992,35 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @return (Promise<PassageIndex | null>): the chunks and the counts, or null when the word index is missing or stale.
    */
   private async readIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null> {
-    const hex = (value: unknown): string => Buffer.from(value as Uint8Array).toString("hex");
-    const live = `SELECT id FROM nodes INDEXED BY passage_versions_v2 WHERE ns = ? AND ${LIVE_VERSION}`;
-    const here = `FROM passage_chunks_v2 WHERE ns = ? AND version IN (${live})`;
-    const read = (): PassageIndex | null => {
-      if (this.wordsWaiting(ns)) return null;
-      const index: PassageIndex = [new Map(), new Map()];
-      for (const r of this.rows(`SELECT * FROM passage_chunks_v2 WHERE ns = ? AND version IN (${live})`, [ns, ns])) {
-        const no = r.no as number;
-        index[0].set(no, {
-          no,
-          id: r.id as string,
-          version: r.version as string,
-          identity: hex(r.identity),
-          quoted: hex(r.quoted),
-          body: hex(r.body),
-          length: r.length as number,
-        });
-      }
-      const named = new Map([...this.wordNumbers(words)].map(([word, no]) => [no, word]));
-      const numbers = [...named.keys()];
-      for (let i = 0; i < numbers.length; i += BATCH) {
-        const batch = numbers.slice(i, i + BATCH);
-        const sql =
-          `SELECT word, chunk, n, first FROM passage_words_v2 WHERE word IN (${marks(batch)}) ` +
-          `AND +chunk IN (SELECT no ${here})`;
-        for (const r of this.rows(sql, [...batch, ns, ns])) {
-          const no = r.chunk as number;
-          if (!index[0].has(no)) continue;
-          const held = index[1].get(no) ?? [];
-          held.push([r.first as number, named.get(r.word as number)!, r.n as number]);
-          index[1].set(no, held);
-        }
-      }
-      return index;
-    };
+    const read = (): PassageIndex | null =>
+      this.snapshot((settled) => {
+        if (this.wordsWaiting(ns)) return null;
+        const chunks = this.currentPassages(ns, settled);
+        return [chunks, this.heldWords(ns, words, chunks)];
+      });
     return (await this.retry(read)) ?? (await this.refreshWords(ns, read));
+  }
+
+  /**
+   * Read where some word stems stand in the current chunks.
+   *
+   * @param ns (string): namespace.
+   * @param words (readonly string[]): the word stems.
+   * @param chunks (PassageRows): the current chunks; SQLite filters by them too when most indexed chunks are others.
+   * @return (PassageStems): each stem's chunks, places, and counts.
+   */
+  private heldWords(ns: string, words: readonly string[], chunks: PassageRows): PassageStems {
+    const own = chunks.others ? ` AND +chunk IN (SELECT no ${CURRENT})` : "";
+    const held: PassageStems = new Map();
+    for (const [word, number] of this.wordNumbers(words)) {
+      const found = new Map<number, [number, number]>();
+      const sql = `SELECT chunk, first, n FROM passage_words_v2 WHERE word = ?${own}`;
+      for (const r of this.rows(sql, chunks.others ? [number, ns, ns] : [number])) {
+        if (chunks.has(r.chunk as number)) found.set(r.chunk as number, [r.first as number, r.n as number]);
+      }
+      if (found.size) held.set(word, found);
+    }
+    return held;
   }
 
   /**
@@ -935,28 +1033,43 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    */
   async passageHolders(ns: string, names: readonly string[][], most: number): Promise<Array<Set<number>>> {
     const counted = "SELECT count(*) AS n FROM (SELECT 1 FROM passage_words_v2 WHERE word = ? LIMIT 1000)";
-    const current =
-      "SELECT w.chunk AS chunk FROM passage_words_v2 w CROSS JOIN passage_chunks_v2 c ON c.no = w.chunk " +
-      "WHERE w.word = ? AND c.ns = ? AND EXISTS (SELECT 1 FROM nodes INDEXED BY passage_versions_v2 " +
-      `WHERE ns = c.ns AND id = c.version AND ${LIVE_VERSION})`;
+    const read = (): Array<Set<number>> => {
+      const kept = this.passages?.state === this.state(ns) ? this.passages.rows : null;
+      const numbers = this.wordNumbers(names.flat());
+      const held = new Map(Array.from(numbers, ([word, no]) => [word, this.rows(counted, [no])[0]!.n as number]));
+      return names.map((name) => {
+        if (!name.every((word) => numbers.has(word))) return new Set();
+        const words = [...name].sort((a, b) => held.get(a)! - held.get(b)! || comparePy(a, b));
+        const wanted = words.map((word) => numbers.get(word)!);
+        return this.holding(ns, wanted, most, kept);
+      });
+    };
+    return this.retry(() => this.snapshot(read));
+  }
+
+  /**
+   * Read the current chunks that hold every one of some words.
+   *
+   * @param ns (string): namespace.
+   * @param words (readonly number[]): the words' numbers, the rarest first.
+   * @param most (number): stop after one more chunk than this.
+   * @param kept (PassageRows | null): the namespace's current chunks, or null to look each one up.
+   * @return (Set<number>): the chunk numbers.
+   */
+  private holding(ns: string, words: readonly number[], most: number, kept: PassageRows | null): Set<number> {
     const also = " AND EXISTS (SELECT 1 FROM passage_words_v2 o WHERE o.word = ? AND o.chunk = w.chunk)";
-    const held = new Map<string, number>();
-    const numbers = await this.retry(() => this.wordNumbers(names.flat()));
-    for (const [word, no] of numbers) held.set(word, (await this.read(counted, [no]))[0]!.n as number);
-    const found: Array<Set<number>> = [];
-    for (const name of names) {
-      if (!name.every((word) => numbers.has(word))) {
-        found.push(new Set());
-        continue;
-      }
-      const words = [...name]
-        .sort((a, b) => held.get(a)! - held.get(b)! || comparePy(a, b))
-        .map((word) => numbers.get(word)!);
-      const sql = `${current}${also.repeat(words.length - 1)} LIMIT ?`;
-      const rows = await this.read(sql, [words[0], ns, ...words.slice(1), most + 1]);
-      found.push(new Set(rows.map((r) => r.chunk as number)));
+    const current =
+      " AND EXISTS (SELECT 1 FROM passage_chunks_v2 c JOIN nodes n INDEXED BY passage_versions_v2 " +
+      `ON n.ns = c.ns AND n.id = c.version AND ${LIVE_VERSION} WHERE c.no = w.chunk AND c.ns = ?)`;
+    const sql = `SELECT w.chunk AS chunk FROM passage_words_v2 w WHERE w.word = ?${also.repeat(words.length - 1)}`;
+    const rows = kept ? this.db.prepare(sql).iterate(...words) : this.db.prepare(sql + current).iterate(...words, ns);
+    const chunks = new Set<number>();
+    for (const { chunk } of rows) {
+      if (kept && !kept.has(chunk as number)) continue;
+      chunks.add(chunk as number);
+      if (chunks.size > most) break;
     }
-    return found;
+    return chunks;
   }
 
   /**
@@ -1012,6 +1125,18 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     await this.upsertNodes(ns, label, [[id, props]], options);
   }
 
+  /**
+   * Merge the nodes of several types in one call, since the node table has no second label to group them by.
+   *
+   * @param ns (string): namespace.
+   * @param label (string): node label.
+   * @param byType (ReadonlyMap<string, readonly NodeRow[]>): [node id, properties] pairs by type.
+   */
+  async upsertTypedNodes(ns: string, label: string, byType: ReadonlyMap<string, readonly NodeRow[]>): Promise<void> {
+    for (const type of byType.keys()) quoteLabel(type);
+    await this.upsertNodes(ns, label, [...byType.values()].flat());
+  }
+
   override async upsertNodes(
     ns: string,
     label: string,
@@ -1021,14 +1146,13 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     if (options.extra_label != null) quoteLabel(options.extra_label);
     for (const [, props] of rows) requireKeys(props);
     await this.atomic(() => {
-      for (const [id, props] of rows) {
-        this.write(
-          "INSERT INTO nodes(ns, id, label, doc) VALUES (?, ?, ?, ?) " +
-            "ON CONFLICT(ns, id) DO UPDATE SET label = excluded.label, doc = excluded.doc",
-          [ns, id, label, jv(props)],
+      for (const batch of batches(rows, ROWS)) {
+        this.insert(
+          "nodes(ns, id, label, doc)",
+          batch.map(([id, props]) => [ns, id, label, jv(props)]),
+          " ON CONFLICT(ns, id) DO UPDATE SET label = excluded.label, doc = excluded.doc",
         );
-        if (this.keyed && label === L_ENTITY) this.writeKeys(ns, id, props);
-        if (label === L_ENTITY && this.termed) this.writeTerms(ns, id, props);
+        if (label === L_ENTITY) this.indexEntities(ns, new Map(batch));
       }
     });
   }
@@ -1225,18 +1349,8 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @return ([CypherRow[], CypherRow[]]): the entity and relation vocabulary rows.
    */
   private vocabularyRows(ns: string): [CypherRow[], CypherRow[]] {
-    const revision = this.inTransaction
-      ? undefined
-      : this.rows("SELECT data_version, total_changes() AS changes FROM pragma_data_version")[0];
-    const cached = this.vocabulary;
-    if (
-      revision &&
-      cached?.namespace === ns &&
-      cached.revision.data_version === revision.data_version &&
-      cached.revision.changes === revision.changes
-    ) {
-      return cached.rows;
-    }
+    const state = this.inTransaction ? null : this.state(ns);
+    if (state !== null && this.vocabulary?.state === state) return this.vocabulary.rows;
     const nodes = this.rows(
       keysOf(
         "s.type AS type, s.placeholder AS placeholder,",
@@ -1254,7 +1368,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       [ns, L_ENTITY, L_ENTITY],
     );
     const rows: [CypherRow[], CypherRow[]] = [nodes, edges];
-    if (revision) this.vocabulary = { namespace: ns, revision, rows };
+    if (state !== null) this.vocabulary = { state, rows };
     return rows;
   }
 
