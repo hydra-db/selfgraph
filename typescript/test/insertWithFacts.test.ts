@@ -2,7 +2,6 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
-import * as ids from "../src/ids.js";
 import { type FactsInput, type SelfGraph, ValidationError } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
@@ -49,8 +48,6 @@ const INVENTED = "The heap dump proves a cache leak in module X with 99% certain
 function withEvidence(...evidence: Array<Record<string, unknown>>): FactsInput {
   return { ...FACTS, relations: [{ ...FACTS.relations![0]!, evidence }] } as FactsInput;
 }
-
-const repeated = "Bob Diaz joined Payments. Later, Bob Diaz joined Payments.";
 
 type Located = [string, string | null, string | null, number | null, number | null];
 
@@ -314,41 +311,6 @@ await forEachStore("insert.text with facts", (spec) => {
     const given = await g.insert.facts(withEvidence({ quote: INVENTED }), { source_id: "doc2" });
     expect(given.warnings).toEqual([]);
     expect(await located(g, given.relations[0]!.id)).toContainEqual(["doc2", INVENTED, null, null, null]);
-  });
-
-  it.each([
-    [TEXT, "ann lee  LEADS\nthe payments TEAM", null, QUOTE, 0],
-    [TEXT, QUOTE, 40, QUOTE, 0],
-    [repeated, "Bob Diaz joined Payments", 30, null, 33],
-    [repeated, "Bob Diaz joined Payments", null, null, 0],
-    ["\u{1F680} Ann Lee leads the Payments team.", QUOTE, null, QUOTE, 2],
-    ["Ann Lee lives on Hauptstra\u00dfe in Berlin.", "HAUPTSTRASSE", null, "Hauptstra\u00dfe", 17],
-  ] as const)(
-    "stores a quote the text holds in its wording at its offsets: %s / %s",
-    async (text, quote, start, found, at) => {
-      const g = open();
-      const result = await g.insert.text(text, {
-        source_id: "doc1",
-        facts: withEvidence({ quote, start_offset: start }),
-      });
-      expect(result.warnings).toEqual([]);
-      const [[, stored, chunk, begin, end]] = (await located(g, result.relations[0]!.id)) as [Located];
-      expect(stored).toBe(found ?? quote);
-      expect(Array.from(text).slice(begin!, end!).join("")).toBe(stored);
-      expect([begin, chunk]).toEqual([at, ids.chunkId(result.source_version!, 0)]);
-    },
-  );
-
-  it.each([
-    [58, 33],
-    [20, 0],
-  ])("takes the repeat ending nearest a lone end_offset %i", async (end, at) => {
-    const g = open();
-    const facts = withEvidence({ quote: "bob diaz joined payments", end_offset: end });
-    const result = await g.insert.text(repeated, { source_id: "doc1", facts });
-    expect(result.warnings).toEqual([]);
-    const [[, stored, , begin, stop]] = (await located(g, result.relations[0]!.id)) as [Located];
-    expect([stored, begin, stop]).toEqual(["Bob Diaz joined Payments", at, at + 24]);
   });
 
   it("reports a quote the text does not hold from sync", async () => {

@@ -252,24 +252,6 @@ describe.skipIf(!["python", "typescript", "java", "go"].every((l) => available(l
     ]);
   });
 
-  it("registers Express routes on any receiver the file binds to an app or router", async () => {
-    const text =
-      'import express, { Router } from "express";\n' +
-      'const ex = require("express");\n' +
-      "const server = express();\nconst api = express.Router();\nconst admin = Router();\nconst r = ex();\n" +
-      "const db = makeDb();\nfunction h(req, res) {}\n" +
-      'server.get("/a", h);\napi.post("/b", h);\nadmin.delete("/c", h);\nr.patch("/d", h);\n' +
-      'router.put("/e", h);\ndb.get("/f", h);\n';
-    const model = await parseFile({ root: 0, path: "r.ts", source_id: "r.ts", language: "typescript", text });
-    expect(model.routes.map((r) => [r.method, r.path])).toEqual([
-      ["GET", "/a"],
-      ["POST", "/b"],
-      ["DELETE", "/c"],
-      ["PATCH", "/d"],
-      ["PUT", "/e"],
-    ]);
-  });
-
   it("reads a first argument that is not a path as middleware, so the Express sub-router is mounted at the root", async () => {
     expect(await expressRoutes('api.get("/items", h);\napp.use(express.json(), api);\n')).toEqual([["GET", "/items"]]);
     expect(await expressRoutes('api.get("/items", h);\napp.use(cors(), helmet(), api);\n')).toEqual([

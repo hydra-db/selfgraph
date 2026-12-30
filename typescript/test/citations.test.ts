@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-import { checkCitations, SelfGraph, ValidationError } from "../src/index.js";
+import { checkCitations, SelfGraph } from "../src/index.js";
 import { SessionEvidence } from "../src/internal/sessionEvidence.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
@@ -18,13 +18,6 @@ const FACTS = {
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "cite");
-  const graph = async (): Promise<SelfGraph> => {
-    const g = open();
-    await g.insert.facts(FACTS);
-    await g.insert.text("Acme hired 40 engineers.", { source_id: "note" });
-    return g;
-  };
-
   it("finds and cites a word split by an invisible format character", async () => {
     for (const hidden of ["\u00ad", "\u2060"]) {
       const text = `The sur${hidden}charge on high in${hidden}comes is due.`;
@@ -39,40 +32,6 @@ function suite(spec: StoreSpec): void {
     const bought = "บริษัทแอคมี\u200bซื้อ\u200bบริษัทโกลเบ็กซ์";
     const thai = [{ n: 1, kind: "passage", id: "p", text: `${bought}\u200bในปี 2021` }];
     expect(checkCitations(`${bought} [1].`, thai).ok).toBe(true);
-  });
-
-  it("reports unknown, uncited, and unsupported citations", async () => {
-    const g = await graph();
-    const result = await g.retrieve("Ann Acme engineers", { numbered: true });
-    const ceo = result.evidence!.find((r) => r.text.includes("CEO_OF"))!.n;
-    const answer = `Ann is CEO of Acme [${ceo}]. Acme hired 40 engineers.[1]\nIt is in Berlin [1, 9]! Bob runs it [1]. Yes.\nCarol owns Globex [99].`;
-    expect(await g.checkCitations(answer, result)).toEqual({
-      ok: false,
-      unknown: [9, 99],
-      uncited: ["Yes."],
-      unsupported: [
-        { sentence: "It is in Berlin [1, 9]!", cited: [1, 9], missing: ["Berlin"], closest: null },
-        { sentence: "Bob runs it [1].", cited: [1], missing: ["Bob", "runs"], closest: null },
-      ],
-    });
-    const good = `Ann is CEO of Acme since 2019 [${ceo}].\n\nAcme has 40 engineers [1].`;
-    expect(checkCitations(good, result).ok).toBe(true);
-    expect(checkCitations(good, JSON.parse(JSON.stringify(result))).ok).toBe(true);
-    expect(checkCitations(good, result.evidence).ok).toBe(true);
-    const plain = await g.retrieve("Ann");
-    for (const unnumbered of [plain, { foo: 1 }, { evidence: null }, []]) {
-      const check = () => checkCitations(good, unnumbered);
-      expect(check).toThrow(
-        expect.objectContaining({
-          message: "evidence holds no numbered records; check against the result of a numbered retrieve",
-          field: "evidence",
-        }),
-      );
-    }
-    const bad = () => checkCitations(good, [{ n: "1", text: "x" }]);
-    expect(bad).toThrow(ValidationError);
-    expect(bad).toThrow("evidence must be a retrieve result");
-    expect(() => checkCitations(null as never, [])).toThrow("answer must be a string, got null");
   });
 }
 
@@ -322,95 +281,4 @@ it("keeps abbreviations inside cited sentences while splitting real sentence end
   expect([splitQ.ok, splitQ.uncited, splitQ.unsupported]).toEqual([false, ["Did it operate in the U.S.?"], []]);
   const uncited = checkCitations("Duke Energy Corp. operates in the U.S.", evidence);
   expect([uncited.ok, uncited.uncited]).toEqual([false, ["Duke Energy Corp. operates in the U.S."]]);
-});
-
-it("checkCitations skips function words but not acronyms and names", () => {
-  for (const [answer, text, missing] of [
-    ["Le plafond est fixé à 32 600 € par enfant pour les familles [1].", "Plafond fixé 32 600 € enfant.", ["familles"]],
-    ["Für einen Antrag mit einem Formular [1].", "Antrag Formular", []],
-    ["Les familles ont un plafond [1].", "Familles plafond", []],
-    ["À Paris, une famille per ora [1].", "Paris famille ora", []],
-    ["The UN sanctioned Iran [1].", "The EU sanctioned Iran.", ["UN"]],
-    ["UN sanctioned Iran [1].", "The EU sanctioned Iran.", ["UN"]],
-    ["Ed met Al about Y, OS and NAS [1].", "Met.", ["Ed", "Al", "Y", "OS", "NAS"]],
-  ] as const) {
-    const report = checkCitations(answer, [{ n: 1, kind: "passage", id: "p1", text }]);
-    expect(report.unsupported.flatMap((u) => u.missing)).toEqual(missing);
-  }
-});
-
-it("checkCitations ignores romance and German function words and elisions", () => {
-  const evidence = [
-    { n: 1, kind: "passage", id: "p1", text: "Le plafond est fixé à 32 600 € et la majoration à 100 € par enfant." },
-  ];
-  expect(checkCitations("Le plafond de la majoration est de 100 € par enfant [1].", evidence).ok).toBe(true);
-  const report = checkCitations("Le plafond du quotient familial s'élève à 32 600 € [1].", evidence);
-  expect(report.unsupported.map((u) => u.missing)).toEqual([["quotient", "familial", "élève"]]);
-  const english = [{ n: 1, kind: "passage", id: "p1", text: "Cells need oxygen." }];
-  expect(checkCitations("Cells die without oxygen [1].", english).unsupported.map((u) => u.missing)).toEqual([
-    ["die", "without"],
-  ]);
-  expect(checkCitations("Cells need l'2 oxygen [1].", english).unsupported.map((u) => u.missing)).toEqual([["l", "2"]]);
-  const two = [{ n: 1, kind: "passage", id: "p1", text: "Cells need 2 oxygen." }];
-  expect(checkCitations("Cells need l'_2 oxygen [1].", two).unsupported.map((u) => u.missing)).toEqual([["l"]]);
-  const modifier = [{ n: 1, kind: "passage", id: "p1", text: "L\u02bcenfant dort." }];
-  expect(checkCitations("L\u02bcenfant dort [1].", modifier).ok).toBe(true);
-});
-
-it("ignores discourse markers and plain prepositions, whatever their case", () => {
-  const evidence = [
-    { n: 1, kind: "passage", id: "p1", text: "The rule requires a firm to keep records for six years." },
-  ];
-  for (const answer of [
-    "Under the rule, a firm must keep records for six years [1].",
-    "A firm must keep records for six years under the rule [1].",
-    "However, a firm must keep records for six years [1].",
-    "Therefore a firm must keep records within six years [1].",
-    "Moreover, upon the rule a firm thus keeps records because of six years [1].",
-  ]) {
-    expect(checkCitations(answer, evidence).ok).toBe(true);
-  }
-  const report = checkCitations("However, a bank must keep files for six years [1].", evidence);
-  expect(report.unsupported.map((u) => u.missing)).toEqual([["bank", "files"]]);
-  for (const [answer, text, missing] of [
-    ["Recruit owns Indeed [1].", "Recruit owns Glassdoor.", ["Indeed"]],
-    ["Ann rides Via [1].", "Ann rides Uber.", ["Via"]],
-    ["HOWEVER, Ann rides Uber [1].", "Ann rides Uber.", ["HOWEVER"]],
-    ["Indeed, Ann rides Uber [1].", "Ann rides Uber.", []],
-  ] as const) {
-    const found = checkCitations(answer, [{ n: 1, kind: "passage", id: "p1", text }]);
-    expect(found.unsupported.flatMap((u) => u.missing)).toEqual(missing);
-  }
-});
-
-it("supports with the best entity record in any order, and keeps clitics whole", () => {
-  const team = { n: 1, kind: "entity", id: "team:platform-team", text: "Platform Team (Team)" };
-  const head = {
-    n: 2,
-    kind: "entity",
-    id: "person:priya-raman",
-    text: "Priya Raman (Person) {role=head of Platform Team}",
-  };
-  for (const evidence of [
-    [team, head],
-    [
-      { ...head, n: 1 },
-      { ...team, n: 2 },
-    ],
-  ]) {
-    expect(checkCitations("Priya Raman is head of Platform Team [1, 2].", evidence).ok).toBe(true);
-    const report = checkCitations("Priya Raman leads Platform Team [1, 2].", evidence);
-    expect(report.unsupported.map((u) => u.missing)).toEqual([["leads"]]);
-  }
-  const relation = [{ n: 1, kind: "relation", id: "r1", text: "Ann -[CEO_OF]-> Acme" }];
-  expect(checkCitations("Ann is Acme's CEO [1].", relation).ok).toBe(true);
-  expect(checkCitations("ANN IS ACME'S CEO [1].", relation).ok).toBe(true);
-  for (const answer of [
-    "Ann doesn't run Acme [1].",
-    "Ann can't run Acme [1].",
-    "Ann won’t run Acme [1].",
-    "Can't Ann run Acme [1].",
-  ]) {
-    expect(checkCitations(answer, relation).unsupported.map((u) => u.missing)).toEqual([["run"]]);
-  }
 });

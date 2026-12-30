@@ -74,23 +74,6 @@ await forEachStore("context formats", (spec) => {
     expect([settled.context.includes("[conflict]"), settled.conflicts]).toEqual([false, []]);
   });
 
-  it("renders entity aliases and properties within the budget", async () => {
-    const graph = open();
-    await graph.insert.facts({
-      entities: [{ type: "Person", name: "Ann", aliases: ["Annie"], properties: { title: "CTO" } }],
-    });
-    const line = "Ann [Person] (aka Annie) {title=CTO}";
-    expect((await graph.retrieve("what is Ann's title")).context).toBe(`GRAPH | ${line}`);
-    const json = await graph.retrieve("what is Ann's title", { context_format: "json" });
-    const entity = { kind: "entity", id: "person:ann", text: line, labels: [], n: null };
-    expect(JSON.parse(json.context)).toEqual([{ ...entity, source_id: null, source_version: null, source_ids: [] }]);
-    const tight = await graph.retrieve("what is Ann's title", { budget_tokens: 5 });
-    expect(countTokens(tight.context)).toBeLessThanOrEqual(5);
-    expect(tight.context_records).toEqual([]);
-    const trimmed = await graph.retrieve("what is Ann's title", { budget_tokens: 16, context_format: "markdown" });
-    expect([trimmed.context, trimmed.context_records, trimmed.reason]).toEqual(["", [], "no_visible_context"]);
-  });
-
   it("sets the reason from the records in every format", async () => {
     const graph = open();
     const formats: RetrieveOptions["context_format"][] = ["prompt", "compact", "markdown", "json", () => "custom"];

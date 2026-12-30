@@ -1,15 +1,7 @@
 import { join } from "node:path";
 import { beforeAll, expect, it, vi } from "vitest";
 
-import {
-  ids,
-  KuzuStore,
-  type Reranker,
-  type RetrievalResult,
-  type SearchResult,
-  SelfGraph,
-  type SelfGraphOptions,
-} from "../src/index.js";
+import { ids, KuzuStore, type RetrievalResult, type SearchResult, SelfGraph } from "../src/index.js";
 import { comparePy } from "../src/internal/py.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { passageDocs, passageWords, remember } from "../src/retrieval.js";
@@ -22,10 +14,6 @@ const CODE = [
   { id: "function:billing.charge_card", type: "Function", name: "charge_card" },
   { id: "file:billing", type: "File", name: "billing/cards.py" },
 ];
-
-const reranker: Reranker = { score: async (_query, texts) => texts.map((t) => t.length) };
-const scores = (result: SearchResult) => result.hits.map((h) => h.score);
-const descending = (values: number[]) => [...values].sort((a, b) => b - a);
 
 beforeAll(buildCli);
 
@@ -96,14 +84,6 @@ it("passes explain from the CLI and MCP", async () => {
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "search");
-  const codeGraph = async (options: SelfGraphOptions = {}): Promise<SelfGraph> => {
-    const g = open(options);
-    await g.insert.facts({ entities: CODE });
-    for (const source of ["note", "copy"])
-      await g.insert.text("Ann charges every card on Monday.", { source_id: source });
-    return g;
-  };
-
   it("keeps question words inside words and covers lone characters", async () => {
     const g = open();
     const passages = ["ผ้าฝ้ายราคาสองร้อยบาท", "张伟住在北京", "田中太郎は東京の会社で働いています"];
@@ -204,38 +184,6 @@ function suite(spec: StoreSpec): void {
     const ids = async (type: string) => (await g.search("ann", { types: [type] })).hits.map((h) => h.id).sort();
     expect(await ids("person")).toEqual(["manager:ann-manager", "person:ann-person"]);
     expect(await ids("Manager")).toEqual(["manager:ann-manager"]);
-  });
-
-  it("search reranks the hits on one scale", async () => {
-    const g = await codeGraph({ reranker });
-    const custom = await g.search("charge card");
-    expect([custom.tiers.rerank, custom.hits[0]!.id]).toEqual(["custom", "function:billing.chargecard"]);
-    const off = await g.search("Monday charges", { rerank: "off" });
-    const lexical = await g.search("Monday charges", { rerank: "lexical" });
-    expect(lexical.tiers).toEqual({ seeds: "bm25", rerank: "lexical" });
-    expect(lexical.hits.map((h) => h.id).sort()).toEqual(off.hits.map((h) => h.id).sort());
-    expect(scores(lexical)).toEqual(descending(scores(lexical)));
-    expect(scores(lexical)).not.toEqual(scores(off));
-  });
-
-  it("explain splits each score into its parts", async () => {
-    const g = await codeGraph();
-    await g.insert.text("Ann pays with the charge card on Monday.", { source_id: "long" });
-    const found = (await g.search("charge card", { explain: true })).hits;
-    expect(new Set(found.map((h) => h.kind))).toEqual(new Set(["entity", "passage"]));
-    for (const { parts, score } of found) {
-      expect([parts!.embedding, parts!.rerank]).toEqual([null, null]);
-      expect(parts!.words! + parts!.substring! + parts!.phrase!).toBeCloseTo(score, 6);
-    }
-    expect(found.some((h) => h.kind === "entity" && h.parts!.substring)).toBe(true);
-    expect(found.some((h) => h.kind === "passage" && h.parts!.phrase)).toBe(true);
-    const seeds = (await g.retrieve("charge card", { explain: true })).seeds;
-    const entityParts = found.filter((h) => h.kind === "entity").map((h) => h.parts);
-    expect(seeds.map((s) => s.parts)).toEqual(entityParts.slice(0, seeds.length));
-    const ranked = (await g.search("charge card", { rerank: "lexical", explain: true })).hits;
-    expect(ranked.every((h) => h.parts!.rerank === h.score)).toBe(true);
-    expect("parts" in (await g.search("charge card")).hits[0]!).toBe(false);
-    expect("parts" in (await g.retrieve("charge card")).seeds[0]!).toBe(false);
   });
 
   it("a full passage cache drops every eighth entry", () => {

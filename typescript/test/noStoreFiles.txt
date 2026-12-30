@@ -8,7 +8,6 @@ test/cli.test.ts
 test/cliOutput.test.ts
 test/closeWrites.test.ts
 test/codeBindings.test.ts
-test/codeCalls.test.ts
 test/codeEndpoints.test.ts
 test/codeFacts.test.ts
 test/codeFiles.test.ts

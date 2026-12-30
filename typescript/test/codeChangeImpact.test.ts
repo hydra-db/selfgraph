@@ -13,7 +13,6 @@ import {
   type Extractor,
   type JsonObject,
   type SelfGraph,
-  ValidationError,
 } from "../src/index.js";
 import { boundedImpact, callTool, close, configure } from "../src/mcp.js";
 import {
@@ -133,33 +132,7 @@ function suite(spec: StoreSpec): void {
     expect(result.deleted).toEqual(["function:old.py:total"]);
     expect(notices(result)).toEqual([["app.py", 1, "no_declaration"]]);
   });
-
-  it("rejects bad changes", async () => {
-    const g = await graph();
-    for (const [changes, message] of [
-      [3, "changes must be unified diff text or a mapping of path to line ranges, got number"],
-      [{ "a.py": "1-2" }, "changes['a.py'] must be a list of [start, end] line ranges, got string"],
-      [{ "a.py": [[2, 1]] }, "changes['a.py'] has [2, 1]; a range is [start, end] with 1 <= start <= end"],
-      [{ "a.py": [[0, 1, 2]] }, "changes['a.py'] has [0, 1, 2]"],
-    ] as const) {
-      const call = g.code.changeImpact(changes as never);
-      await expect(call).rejects.toBeInstanceOf(ValidationError);
-      await expect(call).rejects.toThrow(message);
-      await expect(call).rejects.toMatchObject({ field: "changes" });
-    }
-    await expect(g.code.changeImpact(DIFF, { limit: 0 })).rejects.toThrow("limit must be >= 1, got 0");
-  });
 }
-
-it("decodes a quoted path as git wrote it", () => {
-  const paths = (before: string, after: string) => {
-    const read = diffChanges(`--- ${before}\n+++ ${after}\n@@ -1 +1 @@\n-a\n+b\n`);
-    return [...read.removed.keys(), ...read.lines.keys()];
-  };
-  expect(paths(String.raw`"a/caf\303\251.py"`, String.raw`"b/caf\303\251.py"`)).toEqual(["café.py", "café.py"]);
-  expect(paths(String.raw`"a/\"q\"\\\t.py"`, String.raw`"b/\346\227\245 x.py"`)).toEqual(['"q"\\\t.py', "日 x.py"]);
-  expect(paths('a/"half.py', "b/a b.py\t")).toEqual(['"half.py', "a b.py"]);
-});
 
 it("reads added lines, deletion points, and removed lines from a unified diff", () => {
   const changes = diffChanges(

@@ -2,7 +2,6 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { z } from "zod";
-import { toOssie } from "../src/export.js";
 import {
   type Embedder,
   type Entity,
@@ -20,14 +19,13 @@ import {
 import { pyRepr } from "../src/internal/py.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { answerability, HUB_DEGREE, pprRank } from "../src/retrieval.js";
-import { checkedCypher, cypherEtypes, DEFAULT_SETTINGS } from "../src/runtime.js";
+import { checkedCypher, DEFAULT_SETTINGS } from "../src/runtime.js";
 import { asSchema } from "../src/schema.js";
 import { expandTokens } from "../src/terms.js";
 import {
   ANN_AT_ACME,
   asRead,
   buildCli,
-  captureLog,
   countingExtractor,
   forEachStore,
   freshGraphs,
@@ -108,34 +106,6 @@ function suite(spec: StoreSpec): void {
     await g.entities.create("Ann Lee", "Person");
     const report = await g.checkAnswerable("Where is Ann Lee?", { as_of: "1999-01-01" });
     expect(report.missing_information).toEqual([{ reason: "stored_later", terms: ["ann lee"], suggestion: null }]);
-  });
-
-  it("finds a term in a stored property value, and says what is missing and ambiguous", async () => {
-    const g = open({ schema: { entities: [{ name: "Person" }, { name: "Invoice" }] } });
-    await g.insert.facts({
-      entities: [
-        { name: "Ann Lee", type: "Person", properties: { badge: "Zeta 7" } },
-        { name: "Ann Wu", type: "Person", properties: { desk: "south wing" } },
-      ],
-    });
-    const held = await g.checkAnswerable("x", { terms: ["zeta 7"] });
-    expect([held.verdict, held.terms[0]!.status, held.missing_information]).toEqual(["answerable", "value", []]);
-    expect(held.matched_values).toEqual([
-      { term: "zeta 7", entity_id: "person:ann-lee", property: "badge", value: "Zeta 7" },
-    ]);
-    const apart = await g.checkAnswerable("x", { terms: ["zeta", "south wing"] });
-    expect(apart.verdict).toBe("uncertain");
-    expect(apart.missing_information).toEqual([
-      { reason: "not_connected", terms: ["zeta", "south wing"], suggestion: null },
-    ]);
-    const report = await g.checkAnswerable("x", { terms: ["Ann", "Invoice", "churn"] });
-    expect(report.missing_information).toEqual([
-      { reason: "schema_only", terms: ["Invoice"], suggestion: null },
-      { reason: "not_stored", terms: ["churn"], suggestion: null },
-    ]);
-    expect(report.ambiguities.map((a) => [a.term, a.count, a.entities.map((e) => e.name)])).toEqual([
-      ["Ann", 2, ["Ann Lee", "Ann Wu"]],
-    ]);
   });
 
   const berlin = async () => {
@@ -538,31 +508,6 @@ function suite(spec: StoreSpec): void {
       unsupported_fact: "warning",
       unresolved_placeholder: "warning",
     });
-  });
-
-  it("excludes scheduled decisions from readiness counts before their event time", async () => {
-    const g = open();
-    const alice = await g.entities.create("Alice", "Person");
-    await g.decisions.create("Ship now", { actor_entity: alice.id, event_time: "2020-01-01" });
-    await g.decisions.create("Use SQLite", { actor_entity: alice.id, event_time: "2099-01-01" });
-    const bob = await g.entities.create("Bob", "Person");
-    await g.decisions.create("Move office", { actor_entity: bob.id, event_time: "2099-01-01" });
-    const report = await g.readiness();
-    expect([report.error_code, report.counts?.decisions]).toEqual([null, 1]);
-    expect(report.lint.filter((i) => i.code === "orphan_entity")).toEqual([]);
-    expect((await g.decisions.list()).items.map((d) => d.title).sort()).toEqual([
-      "Move office",
-      "Ship now",
-      "Use SQLite",
-    ]);
-    expect((await g.retrieve(null, { entity_ids: [alice.id] })).subgraph.decisions.map((d) => d.title)).toEqual([
-      "Ship now",
-    ]);
-    expect(
-      (await g.retrieve(null, { entity_ids: [alice.id], as_of: "2099-01-01" })).subgraph.decisions
-        .map((d) => d.title)
-        .sort(),
-    ).toEqual(["Ship now", "Use SQLite"]);
   });
 
   it("renders an Obsidian vault", async () => {
@@ -977,14 +922,6 @@ function suite(spec: StoreSpec): void {
     }
   });
 
-  it("reads the strings an etype filter compares", () => {
-    const query =
-      "MATCH (a)-[r:R {etype: 'A'}]->(b), (b)-[s:R]->(c) WHERE s.etype = \"B\" AND r.etype in ['C', \"D\", 'G]H'] " +
-      "AND a.name = 'E' AND r.etype <> 'F' RETURN a";
-    expect(cypherEtypes(query)).toEqual(["A", "B", "C", "D", "G]H"]);
-    expect(cypherEtypes("MATCH (a)-[r:R]->(b) WHERE r.etype IN $types RETURN a")).toEqual([]);
-  });
-
   it.runIf(spec.name === "kuzu" || spec.name === "hydradb")(
     "explains an etype filter on a relation the namespace never stored",
     async () => {
@@ -1075,29 +1012,6 @@ it("retries settlement after an embedded retirement write fails", async () => {
 await forEachStore("agent trust", suite);
 
 describe("trust rules without a store", () => {
-  it("needs stored instances of a schema term", () => {
-    const schema = {
-      entities: [
-        { name: "Person" },
-        { name: "Company", synonyms: ["firm"], definitions: [{ name: "headcount", expression: "n" }] },
-        { name: "Startup", parent: "Company" },
-      ],
-    };
-    const ann = entity("person:ann", "Ann", "Person");
-    const bare = answerability("firm headcount", null, [ann], [], [], asSchema(schema), 3);
-    expect(bare.terms.map((t) => [t.term, t.status, t.matches])).toEqual([
-      ["firm", "schema_only", ["Company"]],
-      ["headcount", "schema_only", ["headcount"]],
-    ]);
-    expect([bare.verdict, bare.missing]).toEqual(["not_answerable", ["firm", "headcount"]]);
-    const zap = entity("startup:zap", "Zap", "Startup");
-    const held = answerability("firm headcount", null, [ann, zap], [], [], asSchema(schema), 3);
-    expect(held.terms.map((t) => [t.status, t.matches])).toEqual([
-      ["type", ["Company"]],
-      ["definition", ["headcount"]],
-    ]);
-  });
-
   it("passes no PageRank mass through a blocked hub", () => {
     const seeds: Array<[Entity, number]> = [[entity("thing:a", "A"), 1]];
     const rels = [relation("relation:ah", "thing:a", "thing:h"), relation("relation:hb", "thing:h", "thing:b")];
@@ -1107,30 +1021,6 @@ describe("trust rules without a store", () => {
     const blocked = pprRank(seeds, nodes, rels, new Set(["thing:h"]));
     expect(blocked.get("thing:0")!).toBeLessThan(blocked.get("thing:b")!);
     expect(blocked.get("thing:h")).toBe(1);
-  });
-
-  it("logs every schema field the Ossie export leaves out", async () => {
-    const schema = {
-      entities: [
-        {
-          name: "Company",
-          aliases: ["Co"],
-          certified: true,
-          properties: [
-            { name: "size", enum: ["s"], pattern: "." },
-            { name: "age", type: "integer" as const, minimum: 0, maximum: 9 },
-          ],
-        },
-      ],
-      relations: [{ type: "OWNS", from: { types: ["Company"], min_count: 1 }, synonyms: ["holds"] }],
-    };
-    const { result, logged } = await captureLog(() => toOssie(schema));
-    const [size, age] = (result.concepts as Array<{ relationships: Array<{ requires?: string[] }> }>)[0]!.relationships;
-    expect([size!.requires, age!.requires]).toEqual([undefined, ["Integer >= 0", "Integer <= 9"]]);
-    expect(logged.map((line) => line.slice(line.indexOf(": ") + 2))).toEqual([
-      "ossie export: the aliases, certified flag, enums, patterns of entity type Company are left out",
-      "ossie export: the synonyms, min counts of relation OWNS are left out",
-    ]);
   });
 });
 

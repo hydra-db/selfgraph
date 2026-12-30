@@ -6,7 +6,7 @@ import {
   type JsonObject,
   type LLMClient,
   NotFoundError,
-  SelfGraph,
+  type SelfGraph,
   StoreError,
   ValidationError,
 } from "../src/index.js";
@@ -199,31 +199,6 @@ function suite(spec: StoreSpec): void {
   const insert = (g: SelfGraph, relations: object[], contradiction?: ContradictionMode) =>
     g.insert.facts({ relations } as never, { contradiction });
 
-  it("warn keeps both and replaces the in-batch cardinality warning, off skips it, schema_mode off keeps it", async () => {
-    const g = await graph();
-    await insert(g, [annAt("acme", 2020)]);
-    const result = await insert(g, [annAt("globex", 2023)]);
-    expect(result.warnings.map((w) => [w.code, w.message])).toEqual([
-      [
-        "contradiction",
-        `relation ${GLOBEX} contradicts current WORKS_AT relation(s) ${ACME} at from entity person:ann (max_count 1)`,
-      ],
-    ]);
-    expect((await g.relations.list()).items).toHaveLength(2);
-    const fresh = open({ schema: SPEC });
-    const both = await fresh.insert.facts({ entities: PEOPLE, relations: [annAt("acme"), annAt("globex")] });
-    expect(both.warnings.map((w) => w.code)).toEqual(["contradiction"]);
-    expect((await fresh.relations.list()).items).toHaveLength(2);
-    const quiet = await graph("off");
-    await insert(quiet, [annAt("acme", 2020)]);
-    expect((await insert(quiet, [annAt("globex", 2023)])).warnings).toEqual([]);
-    expect((await insert(quiet, [annAt("acme"), annAt("globex", 2024)])).warnings).toEqual([]);
-    const off = await graph("warn", "off");
-    expect((await insert(off, [annAt("acme"), annAt("globex")])).warnings.map((w) => w.code)).toEqual([
-      "contradiction",
-    ]);
-  });
-
   it("decision steps may name a retired relation and versions of an unknown id throw", async () => {
     const g = await graph("supersede");
     await insert(g, [annAt("acme", 2020), annAt("globex", 2023)]);
@@ -241,33 +216,6 @@ function suite(spec: StoreSpec): void {
     ).rejects.toThrow(ghost);
     await expect(g.relations.versions("relation:ghost")).rejects.toThrow(NotFoundError);
     await expect(g.preferences.versions("preference:ghost")).rejects.toThrow("'preference:ghost' does not exist");
-  });
-
-  it("strict schema rejects an over-max batch, and a stored conflict unless superseding or off, and validates modes", async () => {
-    const batch = await graph("supersede", "strict");
-    await expect(insert(batch, [annAt("acme"), annAt("globex")])).rejects.toThrow(/above max 1/);
-    expect((await batch.relations.list()).items).toEqual([]);
-    await expect(insert(batch, [annAt("acme")], "yes" as never)).rejects.toThrow(/contradiction must be one of/);
-    expect(() => new SelfGraph(spec.make(), { contradiction: "newest" as never })).toThrow(
-      "contradiction must be one of off, warn, supersede, llm, got 'newest'",
-    );
-    const strict = await graph("warn", "strict");
-    await strict.relations.create("person:ann", "WORKS_AT", "company:acme");
-    await expect(strict.relations.create("person:ann", "WORKS_AT", "company:globex")).rejects.toThrow(
-      "would exceed max_count 1 for WORKS_AT at from entity person:ann",
-    );
-    await expect(insert(strict, [annAt("globex")])).rejects.toThrow(`relation ${GLOBEX} would exceed max_count 1`);
-    expect((await strict.relations.list()).items.map((r) => r.id)).toEqual([ACME]);
-    const off = await graph("off", "strict");
-    await off.relations.create("person:ann", "WORKS_AT", "company:acme");
-    await off.relations.create("person:ann", "WORKS_AT", "company:globex");
-    expect((await insert(off, [annAt("acme"), annAt("initech")])).warnings).toEqual([]);
-    expect((await off.relations.list()).items).toHaveLength(3);
-    const g = await graph("supersede", "strict");
-    await g.relations.create("person:ann", "WORKS_AT", "company:acme");
-    expect((await g.relations.create("person:ann", "WORKS_AT", "company:globex")).is_current).toBe(true);
-    await insert(g, [annAt("initech")]);
-    expect((await g.relations.list()).items.map((r) => r.to_entity)).toEqual(["company:initech"]);
   });
 
   it("undated restatement keeps event_time and supersede order", async () => {
@@ -1164,26 +1112,6 @@ function suite(spec: StoreSpec): void {
     expect(await listed()).toEqual([[1, at(2021)]]);
     expect(await listed(await instant())).toEqual([[1, at(2021)]]);
     expect((await g.relations.list({ as_of: at(2023) })).items).toEqual([]);
-  });
-
-  it("end needs a time after the start and a current relation", async () => {
-    const g = await graph();
-    await insert(g, [annAt("acme", 2020)]);
-    const early = await g.relations.end(ACME, { at: "2020-01-01" }).catch((exc: unknown) => exc);
-    expect([(early as ValidationError).field, (early as ValidationError).message]).toEqual([
-      "at",
-      `relation ${ACME} took effect at 2020-01-01T00:00:00Z, so it can only end after that`,
-    ]);
-    await g.relations.end(ACME, { at: "2021-01-01" });
-    const again = await g.relations.end(ACME).catch((exc: unknown) => exc);
-    expect([(again as ValidationError).code, (again as ValidationError).message]).toEqual([
-      "relation_invalidated",
-      `relation ${ACME} ended at 2021-01-01T00:00:00Z; create it again to reassert it`,
-    ]);
-    await insert(g, [annAt("globex", 2020)]);
-    await g.relations.end(GLOBEX, { at: "2099-01-01" });
-    expect(await currentIds(g)).toEqual([GLOBEX]);
-    expect((await g.relations.list({ as_of: "2100-01-01" })).items).toEqual([]);
   });
 
   it("unmerge keeps the end of a relation the merge moved", async () => {

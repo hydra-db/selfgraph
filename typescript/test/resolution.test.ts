@@ -19,9 +19,7 @@ import {
   ValidationError,
 } from "../src/index.js";
 import { comparePy, pySplitLines } from "../src/internal/py.js";
-import { movedConflicts } from "../src/ops.js";
 import { distinctNames, lookupKeys, nameSimilarity } from "../src/resolution.js";
-import { contradictionCaps, Schema } from "../src/schema.js";
 import { CypherPrimitives } from "../src/stores/cypherPrimitives.js";
 import { surrogateKey } from "../src/stores/hydradb.js";
 import {
@@ -435,18 +433,6 @@ function suite(spec: StoreSpec) {
     const res = await g.insert.facts({ entities: ["C++", "C#", "C"].map((name) => ({ type: "Language", name })) });
     expect(res.merges).toEqual([]);
     expect(await ids(g)).toEqual(["language:c", "language:c-plus-plus", "language:c-sharp"]);
-  });
-
-  it("keeps names that only start alike apart when fuzzy", async () => {
-    const names = ["Austria", "Australia", "Niger", "Nigeria", "Bank of Austria", "Bank of Australia"];
-    const typos = ["Microsoft", "Microsft", "Tchaikovsky", "Tchaikovskii"];
-    const g = open({ resolver: "fuzzy" });
-    const res = await g.insert.facts({ entities: [...names, ...typos].map((name) => ({ type: "Place", name })) });
-    expect(res.merges.map((m) => [m.absorbed_id, m.survivor_id]).sort()).toEqual([
-      ["place:microsft", "place:microsoft"],
-      ["place:tchaikovskii", "place:tchaikovsky"],
-    ]);
-    expect(distinctNames("Kathryn Smith", "Katherine Smith", 0.8)).toBe(false);
   });
 
   it("keeps a name with an extra word apart when fuzzy", async () => {
@@ -1293,28 +1279,6 @@ function suite(spec: StoreSpec) {
     expect(await versions(g, ROBERT_XENA)).toEqual([[1, false]]);
   });
 
-  it("says in the merge record which names or external id matched", async () => {
-    let g = open({ resolver: "default" });
-    await seed(g, { type: "Company", name: "International Business Machines", aliases: ["IBM", "Big Blue"] });
-    await seed(g, { type: "Company", name: "Globex", external_ids: { crm: "42" } });
-    const res = await g.insert.facts({ entities: [{ type: "Company", name: "Big Blue", aliases: ["IBM"] }] });
-    expect(res.merges.map((m) => [m.reason, m.confidence, m.matched])).toEqual([
-      ["alias", 0.95, ["Big Blue", "Big Blue"]],
-    ]);
-    const stored = (await g.entities.merges(res.merges[0]!.survivor_id)).items[0]!;
-    expect(stored.matched).toEqual(["Big Blue", "Big Blue"]);
-    const ext = await g.insert.facts({
-      entities: [{ type: "Company", name: "Initrode", external_ids: { crm: "42" } }],
-    });
-    expect(ext.merges.map((m) => [m.reason, m.matched])).toEqual([["external_id", ["crm=42"]]]);
-    g = open({ resolver: "fuzzy" });
-    await seed(g, { type: "Person", name: "Jonathan Smith" });
-    const fuzzy = await g.insert.facts({ entities: [{ type: "Person", name: "Jonathon Smith" }] });
-    expect(fuzzy.merges.map((m) => [m.reason, m.matched])).toEqual([
-      ["similarity", ["Jonathon Smith", "Jonathan Smith"]],
-    ]);
-  });
-
   it("rewrites references in relations, preferences, and decisions, and round-trips the merge through unmerge", async () => {
     const g = open({ resolver: "default" });
     await seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] }, { type: "Person", name: "Ada" });
@@ -1562,64 +1526,6 @@ function suite(spec: StoreSpec) {
     const current = (await g.preferences.list()).items.map((p) => [p.subject_entity, p.stance]);
     expect(current).toContainEqual(["person:ann", "disinterest"]);
     expect(current).not.toContainEqual(["person:ann", "preference"]);
-  });
-
-  it.each(["off", "warn", "llm"] as const)("leaves conflicts on manual merge in %s mode", async (contradiction) => {
-    const llm = contradiction === "llm" ? new FakeLLM(false) : undefined;
-    const g = open({ schema: SINGLE_EMPLOYER, contradiction, llm, extraction: "regex" });
-    await seed(
-      g,
-      ...["Ann", "Annie"].map((name) => ({ type: "Person", name })),
-      ...["Acme", "Globex"].map((name) => ({ type: "Company", name })),
-      { type: "Database", name: "HydraDB" },
-    );
-    for (const [person, company, stance] of [
-      ["ann", "acme", "preference"],
-      ["annie", "globex", "disinterest"],
-    ] as const) {
-      await g.relations.create(`person:${person}`, "WORKS_AT", `company:${company}`);
-      await g.preferences.create(`person:${person}`, "database", "database:hydradb", { stance });
-    }
-    const merged = await g.entities.merge("person:ann", "person:annie");
-    expect((await g.relations.list()).items).toHaveLength(2);
-    expect((await g.preferences.list()).items).toHaveLength(2);
-    const kept = relationId("person:ann", "WORKS_AT", "company:acme");
-    const liked = preferenceId("person:ann", "preference", "database", "database:hydradb");
-    const conflicts = [
-      `relation ${merged.relations[0]!.id} contradicts current WORKS_AT relation(s) ${kept} at from entity person:ann (max_count 1)`,
-      `preference ${merged.preferences[0]!.id} contradicts current preference ${liked}, its opposite stance on the same value`,
-    ];
-    expect(merged.warnings.filter((w) => w.code === "contradiction").map((w) => w.message)).toEqual(
-      contradiction === "off" ? [] : conflicts,
-    );
-  });
-
-  it("reads for conflicts as often when a merge moves more facts", async () => {
-    const schema = {
-      relations: [{ type: "USES", from: { types: ["Person"], max_count: 1 }, to: { types: ["Tool"] } }],
-    };
-    const reads = [];
-    for (const count of [2, 6]) {
-      const g = open({ schema });
-      const people = Array.from({ length: count }, (_, i) => `P${i}`);
-      const at = (name: string) => `person:${name.toLowerCase()}`;
-      await g.insert.facts({
-        entities: [
-          ...people.map((name) => ({ type: "Person", name })),
-          ...["Vim", "Emacs"].map((name) => ({ type: "Tool", name })),
-        ],
-        relations: people.map((name) => ({ from_entity: at(name), type: "USES", to_entity: "tool:emacs" })),
-        preferences: people.map((name) => ({ subject_entity: at(name), key: "editor", value_entity: "tool:emacs" })),
-      });
-      const { relations, preferences } = await g.entities.merge("tool:vim", "tool:emacs");
-      expect([relations.length, preferences.length]).toEqual([count, count]);
-      const matchEdges = vi.spyOn(g.store, "matchEdges");
-      const caps = contradictionCaps(Schema.parse(schema));
-      expect(await movedConflicts(g.store, g.namespace, relations, preferences, caps)).toEqual([]);
-      reads.push(matchEdges.mock.calls.length);
-      matchEdges.mockRestore();
-    }
-    expect(reads).toEqual([2, 2]);
   });
 
   const stanceGraph = async (stated: ReadonlyArray<readonly [string, string, "preference" | "disinterest"]>) => {

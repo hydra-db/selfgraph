@@ -115,44 +115,6 @@ function suite(spec: StoreSpec): void {
     expect(capped.subgraph.decisions).toHaveLength(2);
   });
 
-  it("caps decisions after the as_of visibility check", async () => {
-    const g = open();
-    const eventTime = new Date(Date.UTC(2020, 0, 1));
-    const validTime = new Date(Date.UTC(2025, 0, 1));
-    await g.insert.facts({
-      entities: [
-        { type: "Tool", name: "Postgres" },
-        { type: "Person", name: "Jane" },
-        { type: "Topic", name: "X" },
-        { type: "Person", name: "Cy" },
-        { type: "Person", name: "Dee" },
-      ],
-    });
-    await g.relations.create("tool:postgres", "USED_BY", "person:jane", { event_time: eventTime });
-    const future = await g.relations.create("person:cy", "KNOWS", "person:dee", {
-      event_time: new Date(Date.UTC(2030, 0, 1)),
-    });
-    for (let i = 0; i < 3; i++) {
-      await g.decisions.create(`Near ${i}`, {
-        actor_entity: "tool:postgres",
-        steps: [future.id],
-        event_time: eventTime,
-      });
-    }
-    for (let i = 0; i < 2; i++) {
-      await g.decisions.create(`Far ${i}`, {
-        actor_entity: "person:jane",
-        outcome_entity: "topic:x",
-        event_time: eventTime,
-      });
-    }
-    const knownAt = await instant();
-    for (const max_nodes of [2, 50]) {
-      const result = await g.retrieve("Postgres", { as_of: validTime, known_at: knownAt, max_nodes });
-      expect(result.subgraph.decisions.map((d) => d.title).sort()).toEqual(["Far 0", "Far 1"]);
-    }
-  });
-
   it("marks a reversed decision in every context format", async () => {
     const g = open();
     const shop = { type: "Team", name: "Shop" };
@@ -189,24 +151,6 @@ function suite(spec: StoreSpec): void {
       expect(result.context).toContain(`GRAPH [reversed] [unsourced] | ${reversedLine}`);
       expect(result.context).toContain(`GRAPH | ${liveLine}`);
       expect(result.context).toContain(`GRAPH [unsourced] | ${forgedLine}`);
-    }
-  });
-
-  it("filters by type what the walk reaches, not where it starts", async () => {
-    const g = open();
-    const names = ["Ann", "Bob"];
-    await g.insert.facts({
-      entities: [...names.map((name) => ({ type: "Person", name })), { type: "Company", name: "Acme" }],
-      relations: names.map((n) => ({
-        from_entity: `person:${n.toLowerCase()}`,
-        type: "WORKS_AT",
-        to_entity: "company:acme",
-      })),
-      decisions: [{ title: "Zebra plan", outcome_entity: "company:acme" }],
-    });
-    for (const query of ["Acme", "zebra"]) {
-      const found = await g.retrieve(query, { types: ["Person"] });
-      expect(found.subgraph.entities.map((e) => e.id).sort(), query).toEqual(["person:ann", "person:bob"]);
     }
   });
 

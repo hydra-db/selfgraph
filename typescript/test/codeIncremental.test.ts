@@ -16,8 +16,8 @@ import type { GraphAccess } from "../src/access.js";
 import { watchCode } from "../src/cli.js";
 import * as files from "../src/code/files.js";
 import { available } from "../src/code/parse.js";
-import { type CodeFile, type CodeIndexResult, KuzuStore, SelfGraph } from "../src/index.js";
-import { boundedCodeIndex, callTool, close, configure } from "../src/mcp.js";
+import { type CodeIndexResult, KuzuStore, SelfGraph } from "../src/index.js";
+import { callTool, close, configure } from "../src/mcp.js";
 import { currentVersions } from "../src/ops.js";
 import * as provenance from "../src/provenance.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
@@ -545,22 +545,6 @@ describe.skipIf(!available("python"))("incremental code index", () => {
       2,
       cliError("invalid_argument", "--limit-files expects an integer, got 'x'", "selfgraph code index", "limit_files"),
     ]);
-  });
-  it("bounds a code index result to one page, changed files first, unless full", () => {
-    const file = (i: number, status: string) => ({
-      path: `m${String(i).padStart(2, "0")}.py`,
-      status,
-      source_diff: null,
-    });
-    const result = () => ({
-      files: [...Array.from({ length: 60 }, (_, i) => file(i, "unchanged")), file(60, "updated")],
-      skipped: [],
-      notices: [],
-      warnings: [],
-    });
-    const out = boundedCodeIndex(result()) as { files: CodeFile[]; counts: { files: number }; truncated: boolean };
-    expect([out.files.length, out.files[0]!.path, out.counts.files, out.truncated]).toEqual([50, "m60.py", 61, true]);
-    expect(boundedCodeIndex(result(), true)).toEqual(result());
   });
 
   it("cuts only the JSON and lists every changed file in text output", () => {

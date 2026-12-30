@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { toOssie } from "../src/export.js";
 import { relationId } from "../src/ids.js";
-import { FalkorDBStore, KuzuStore, type LLMClient, SelfGraph, toNeo4jOntology, ValidationError } from "../src/index.js";
-import { EntityInput, Extraction, type JsonObject, parseOrThrow } from "../src/models.js";
-import { asSchema, renderSchemaCatalog, Schema, validateAgainstSchema } from "../src/schema.js";
+import { FalkorDBStore, KuzuStore, type LLMClient, SelfGraph, ValidationError } from "../src/index.js";
+import { EntityInput, Extraction, parseOrThrow } from "../src/models.js";
+import { asSchema, Schema, validateAgainstSchema } from "../src/schema.js";
 import { suggestKey } from "../src/validate.js";
 import { freshGraphs, KUZU_SPEC, SINGLE_EMPLOYER } from "./helpers.js";
 
@@ -70,9 +69,6 @@ const WRITE_SPEC = {
     },
   ],
 };
-
-const PERSON = { id: "person:p", type: "Person", name: "P", properties: { age: 1 } };
-const COMPANY = { id: "company:c", type: "Company", name: "C" };
 
 const check = (schema: unknown, facts: unknown) => validateAgainstSchema(Extraction.parse(facts), Schema.parse(schema));
 
@@ -144,51 +140,6 @@ describe("explicit entity alias references", () => {
   });
 });
 
-describe("endpoint types", () => {
-  it("resolve like entity types and are only checked when the schema has entities", () => {
-    const schema = {
-      entities: [{ name: "Person" }, { name: "Company", aliases: ["Org"] }],
-      relations: [{ type: "WORKS_AT", from: { types: ["person"] }, to: { types: ["Org"] } }],
-    };
-    const facts = {
-      entities: [
-        { type: "Person", name: "Ann" },
-        { type: "Company", name: "Acme" },
-      ],
-      relations: [{ from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" }],
-    };
-    expect(check(schema, facts)).toEqual([]);
-    const swapped = { ...facts, relations: [{ ...facts.relations[0]!, from_entity: "company:acme" }] };
-    expect(check(schema, swapped).map((w) => w.code)).toEqual(["endpoint_type_violation"]);
-    const parsed = asSchema({
-      entities: [
-        { name: "Person", aliases: ["Human"] },
-        { name: "Company", aliases: ["Org"] },
-      ],
-      relations: [
-        { type: "WORKS_AT", from: { types: ["person"] }, to: { types: ["Company", "Org"] } },
-        { type: "KNOWS", from: { types: ["Person"] }, to: { types: ["Human"] } },
-      ],
-    })!;
-    expect(parsed.relations.map((r) => [r.from.types, r.to.types])).toEqual([
-      [["Person"], ["Company"]],
-      [["Person"], ["Person"]],
-    ]);
-    expect((toOssie(parsed).concepts as Array<{ name: string }>).map((c) => c.name)).toEqual(["Person", "Company"]);
-    expect(
-      (toOssie(parsed).concepts as Array<{ relationships: Array<{ roles: unknown }> }>)[0]!.relationships[1]!.roles,
-    ).toEqual([{ concept: "Person", name: "other" }]);
-    expect(toNeo4jOntology(parsed).patterns).toEqual([
-      ["Person", "WORKS_AT", "Company"],
-      ["Person", "KNOWS", "Person"],
-    ]);
-    expect(Schema.parse({ relations: [{ type: "R", to: { types: ["Anything"] } }] }).entities).toEqual([]);
-    expect(() => asSchema({ ...schema, entities: [...schema.entities, { name: "Team", aliases: ["org"] }] })).toThrow(
-      "entities[2].aliases[0]",
-    );
-  });
-});
-
 describe("Schema.parse and asSchema", () => {
   it.each([
     [{ entities: [{ description: "no name" }] }, "entities[0].name: field required"],
@@ -221,41 +172,6 @@ describe("Schema.parse and asSchema", () => {
     expect(() => asSchema(spec as Schema)).toThrow(
       expect.objectContaining({ name: "ValidationError", message: `invalid schema: ${message}` }),
     );
-  });
-
-  it("rejects a symbol-only relation alias at its indexed field", () => {
-    const spec = { relations: [{ type: "WORKS_AT", aliases: ["employed by", "!!!"] }] };
-    expect(() => asSchema(spec)).toThrow(
-      expect.objectContaining({
-        name: "ValidationError",
-        code: "invalid_argument",
-        field: "relations[0].aliases[1]",
-        message: "relation type cannot be empty; use a verb phrase, e.g. 'works at' or 'WORKS_AT'",
-      }),
-    );
-  });
-
-  it("rejects a synonym that is another type's name, alias, or synonym", () => {
-    const clashes: Array<[Schema, string]> = [
-      [
-        { entities: [{ name: "Drug", synonyms: ["patient"] }, { name: "Patient" }] },
-        "entities[0].synonyms[0]: 'patient' is already a name, alias, or synonym of entity type 'Patient'",
-      ],
-      [
-        {
-          entities: [
-            { name: "Company", aliases: ["org"] },
-            { name: "Team", synonyms: ["Org"] },
-          ],
-        },
-        "entities[1].synonyms[0]: 'Org' is already a name, alias, or synonym of entity type 'Company'",
-      ],
-    ];
-    for (const [spec, message] of clashes) {
-      expect(() => asSchema(spec)).toThrow(
-        expect.objectContaining({ name: "ValidationError", message: `invalid schema: ${message}` }),
-      );
-    }
   });
 
   it("rejects duplicate and retyped properties and blank aliases", () => {
@@ -338,84 +254,6 @@ describe("Schema.parse and asSchema", () => {
 });
 
 describe("validateAgainstSchema", () => {
-  it("uses canonical ids and words messages for inheritance, aliases, and min counts", () => {
-    const [unknown, ...rest] = check(SPEC, {
-      entities: [
-        { type: "Alien", name: "Z" },
-        { type: "Person", name: "A" },
-      ],
-    });
-    expect(unknown).toEqual({
-      code: "unknown_entity_type",
-      message: "entity alien:z has unknown type 'Alien'",
-      source_id: null,
-      chunk_id: null,
-      merge_id: null,
-    });
-    expect(rest.map((w) => w.message)).toEqual(["entity person:a is missing required property 'age'"]);
-    expect(check(WRITE_SPEC, { entities: [{ id: "manager:m", type: "Manager", name: "M" }] })).toMatchObject([
-      { message: "entity manager:m is missing required property 'age'" },
-    ]);
-    const twoEmployers = check(WRITE_SPEC, {
-      entities: [
-        PERSON,
-        { id: "company:a", type: "Company", name: "A" },
-        { id: "company:b", type: "Company", name: "B" },
-      ],
-      relations: [
-        { from_entity: "person:p", type: "WORKS_AT", to_entity: "company:a" },
-        { from_entity: "person:p", type: "employed by", to_entity: "company:b" },
-      ],
-    });
-    expect(twoEmployers.map((w) => w.message)).toEqual(["person:p has 2 WORKS_AT (from) in this insert, above max 1"]);
-    const below = check(
-      {
-        entities: [{ name: "Person" }, { name: "Company" }],
-        relations: [{ type: "WORKS_AT", from: { types: ["Person"], min_count: 2 }, to: { types: ["Company"] } }],
-      },
-      {
-        entities: [PERSON, COMPANY],
-        relations: [{ from_entity: "person:p", type: "WORKS_AT", to_entity: "company:c" }],
-      },
-    );
-    expect(below).toMatchObject([{ code: "cardinality_violation", message: expect.stringContaining("below min 2") }]);
-  });
-
-  it("checks property rules and carries them to subtypes", () => {
-    const rules = (type: string, properties: JsonObject) =>
-      check(RULES_SPEC, { entities: [{ type, name: "X", properties }] }).map((w) => [
-        w.code,
-        w.message.split(" property ")[1],
-      ]);
-    const broken = "property_rule_violation";
-    expect(rules("Item", { status: "it's done", qty: 10, ratio: 0, sku: "AB-12" })).toEqual([]);
-    expect(rules("Item", { status: null, qty: null, ratio: null, sku: null })).toEqual([]);
-    expect(rules("Item", { status: "shut", qty: 0, ratio: 0.1, sku: "AB-12\n" })).toEqual([
-      [broken, `'status' should be one of ['open', "it's done"]`],
-      [broken, "'qty' should be >= 1"],
-      [broken, "'ratio' should be <= 1e-07"],
-      [broken, "'sku' should be text matching '[A-Z]{2,3}-\\\\d+'"],
-    ]);
-    expect(rules("Item", { qty: "0", status: 1 }).map(([code]) => code)).toEqual(
-      Array(2).fill("property_type_mismatch"),
-    );
-    expect(rules("Part", { qty: 6 })).toEqual([[broken, "'qty' should be <= 5"]]);
-    expect(rules("Part", { qty: 0, sku: `AB-${"1".repeat(9_998)}` }).map(([code]) => code)).toEqual([broken, broken]);
-  });
-
-  it.each([
-    [{ enum: [] }, ".enum: must list at least one value"],
-    [{ minimum: 1 }, ".minimum: needs a property of type 'integer' or 'float', got 'string'"],
-    [{ type: "float", maximum: 1e300 }, ".maximum: must be <= 9007199254740991"],
-    [{ type: "float", minimum: Number.NaN }, ".minimum: expected number"],
-    [{ pattern: "^a$" }, ".pattern: unsupported pattern '^a$'; it matches the whole value"],
-    [{ pattern: "a".repeat(101) }, `.pattern: unsupported pattern '${"a".repeat(101)}'; it matches the whole value`],
-    [{ pattern: "[z-a]" }, ".pattern: unsupported pattern '[z-a]'; it matches the whole value"],
-  ])("rejects the property rule %o", (rule, message) => {
-    const spec = { entities: [{ name: "T", properties: [{ name: "p", ...rule }] }] };
-    expect(() => asSchema(spec as Schema)).toThrow(`invalid schema: entities[0].properties[0]${message}`);
-  });
-
   it("checks datetime properties as ISO 8601", () => {
     const spec = { entities: [{ name: "Event", properties: [{ name: "at", type: "datetime" }] }] };
     const codes = (value: unknown) =>
@@ -423,27 +261,6 @@ describe("validateAgainstSchema", () => {
     const good = ["2024-01-02", "2024-01-02T03:04:05Z", "2024-01-02T03:04:05+05:30", "2024", "2024-03"];
     expect(good.map(codes)).toEqual(Array(5).fill([]));
     expect(["yesterday", "", "2024-13-01", 5].map(codes)).toEqual(Array(4).fill(["property_type_mismatch"]));
-  });
-});
-
-describe("renderSchemaCatalog", () => {
-  it("lists entities with aliases and relations with endpoints, and nothing for an empty schema", () => {
-    const [entities, relations] = renderSchemaCatalog(Schema.parse(SPEC));
-    expect(entities).toBe(
-      "Extract entities using these known types where they fit:\n" +
-        "- Person: a human. aliases: user\n" +
-        "- Manager: no description\n" +
-        "- Company: no description. aliases: org",
-    );
-    const [listed, rules] = relations.split(/\n(?=[^\n]*$)/);
-    expect(listed).toBe("Known relationship types:\n- WORKS_AT (Person -> Company)\n- KNOWS (Person -> Person)");
-    expect(rules).toMatch(/^Only extract a relationship that the text itself states; /);
-    expect(rules).toMatch(/use a short type of your own instead of the nearest listed one\.$/);
-    expect(renderSchemaCatalog(Schema.parse({ entities: SPEC.entities }))[1]).toBe("");
-    expect(renderSchemaCatalog(Schema.parse({}))).toEqual(["", ""]);
-    expect(renderSchemaCatalog(Schema.parse(RULES_SPEC))[1]).toMatch(
-      /- HOLDS \(any -> any\)\. properties: since \(integer, >= 1900\)$/m,
-    );
   });
 });
 

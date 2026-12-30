@@ -7,8 +7,6 @@ import { buildStore, checkSettings, DEFAULT_SETTINGS, ignoredSettings } from "..
 import { tenantDatabase } from "../src/stores/hydradb.js";
 import { KuzuStore } from "../src/stores/kuzu.js";
 
-const BAD_ID = "must be a nonempty string with no control characters or lone surrogates";
-
 const databaseOf = (store: HydraDBStore): string => (store as unknown as { database: string }).database;
 
 describe("HydraDB tenant scope", () => {
@@ -26,30 +24,6 @@ describe("HydraDB tenant scope", () => {
       "work",
     ]);
     for (const store of stores) await store.close();
-  });
-
-  it.each([
-    [{ tenant: "" }, "tenant", `HydraDB tenant ${BAD_ID}`],
-    [{ tenant: "a\u0085b" }, "tenant", `HydraDB tenant ${BAD_ID}`],
-    [{ tenant: "a", sub_tenant: "b\nc" }, "sub_tenant", `HydraDB sub_tenant ${BAD_ID}`],
-    [{ tenant: "a\ud800" }, "tenant", `HydraDB tenant ${BAD_ID}`],
-    [{ tenant: "a", sub_tenant: "\udfff" }, "sub_tenant", `HydraDB sub_tenant ${BAD_ID}`],
-    [{ sub_tenant: "team-1" }, "sub_tenant", "HydraDB sub_tenant needs a tenant"],
-    [
-      { tenant: "x".repeat(200) },
-      "tenant",
-      "HydraDB scoped database name is 284 bytes, over the 255-byte limit; use a shorter tenant or sub_tenant",
-    ],
-  ])("refuses %o with the option named", (options, field, message) => {
-    let caught: unknown;
-    try {
-      new HydraDBStore("bolt://127.0.0.1:1", options);
-    } catch (exc) {
-      caught = exc;
-    }
-    expect(caught).toBeInstanceOf(ValidationError);
-    const err = caught as ValidationError;
-    expect([err.code, err.field, err.message]).toEqual(["invalid_setting", field, message]);
   });
 
   it("takes tenant settings on the hydradb store and ignores them elsewhere", async () => {

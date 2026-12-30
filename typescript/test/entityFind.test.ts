@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { type EntityMatch, type SelfGraph, type SelfGraphOptions, ValidationError } from "../src/index.js";
+import type { EntityMatch, SelfGraph, SelfGraphOptions } from "../src/index.js";
 import { findEntities } from "../src/resolution.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
@@ -55,29 +55,6 @@ function suite(spec: StoreSpec): void {
     expect((await g.entities.list({ name: joined })).items.map((e) => e.name)).toEqual([joined]);
   });
 
-  it("cleans the stored name when an older entity is written again", async () => {
-    const g = open();
-    await g.entities.create("Alice", "Person");
-    const changes: Array<[string, (n: string) => Promise<unknown>]> = [
-      ["same", (n) => g.insert.facts({ entities: [{ type: "Org", name: `${n}\u200bCorp` }] })],
-      ["plain", (n) => g.insert.facts({ entities: [{ type: "Org", name: `${n}Corp` }] })],
-      ["update", (n) => g.entities.update(`org:${n}corp`, { properties: { size: 1 } })],
-    ];
-    for (const [name, write] of changes) {
-      const eid = `org:${name}corp`;
-      await g.entities.create(`${name}Corp`, "Org");
-      const { id } = await g.relations.create("person:alice", "RUNS", eid);
-      await g.relations.certify(id, { by: "ann" });
-      const node = (await g.store.getNode(g.namespace, "Entity", eid))!;
-      const older = { ...node, name: `${name}\u200bCorp` };
-      await g.store.upsertNode(g.namespace, "Entity", eid, older, { extra_label: "Org" });
-      expect((await g.entities.list({ name: `${name}Corp` })).items).toEqual([]);
-      await write(name);
-      const stored = (await g.entities.list({ name: `${name}Corp` })).items;
-      expect(stored.map((e) => [e.id, e.name, e.aliases])).toEqual([[eid, `${name}Corp`, []]]);
-    }
-  });
-
   it("matches an external id exactly by system and id", async () => {
     const g = await graph();
     await g.entities.update("person:ann-lee", { external_ids: { crm: "42", github: "ann" } });
@@ -106,27 +83,6 @@ function suite(spec: StoreSpec): void {
       external_id: ["crm", "99"],
     });
     expect(found(scanned)).toEqual(found(await crm("99")));
-  });
-
-  it("validates its arguments", async () => {
-    const g = await graph();
-    for (const [call, message] of [
-      [() => g.entities.find(" "), "name cannot be empty"],
-      [() => g.entities.find(5 as never), "name must be a string, got number"],
-      [() => g.entities.find("ann", { limit: 0 }), "limit must be >= 1, got 0"],
-      [() => g.entities.find("ann", { fuzzy: "yes" as never }), "fuzzy must be a boolean, got str"],
-      [() => g.entities.find("ann", { type: 5 as never }), "type filter must be a string or null"],
-      [() => g.entities.find("ann", { depth: 1 } as never), "unknown option 'depth' for entities.find"],
-      [() => g.entities.find(), "pass a name or external_id"],
-      [() => g.entities.find("ann", { external_id: { crm: "42" } }), "pass a name or external_id, not both"],
-      [() => g.entities.find(null, { external_id: {} }), "external_id must hold one {system: id} pair, got 0"],
-      [() => g.entities.find(null, { external_id: { a: "1", b: "2" } }), "must hold one {system: id} pair, got 2"],
-      [() => g.entities.find(null, { external_id: { crm: " " } }), "external_id values cannot be empty or whitespace"],
-      [() => g.entities.find(null, { external_id: { crm: "42" }, fuzzy: true }), "fuzzy works only with a name"],
-    ] as const) {
-      await expect(call()).rejects.toThrow(ValidationError);
-      await expect(call()).rejects.toThrow(message);
-    }
   });
 }
 

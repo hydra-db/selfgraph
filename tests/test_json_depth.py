@@ -46,6 +46,24 @@ def test_a_property_deeper_than_the_validator_can_recurse_is_a_coded_error(kind)
         assert str(raised.value) == f"{label} is nested too deeply; keep it under 64 levels"
 
 
+@pytest.mark.parametrize("depth", [253, 254, 255])
+@pytest.mark.parametrize("kind", ["list", "dict", "tuple", "mixed"])
+def test_result_nesting_boundary(depth, kind):
+    value = 1
+    for index in range(depth):
+        shape = index % 3 if kind == "mixed" else {"list": 0, "dict": 1, "tuple": 2}[kind]
+        value = [value] if shape == 0 else {"x": value} if shape == 1 else (value,)
+    rows = [{"x": value}]
+    if depth <= 254:
+        assert CypherResult._result_depth(rows) is rows
+        assert CypherResult(rows=rows).rows == rows
+    else:
+        with pytest.raises(ValidationError, match="maximum nesting depth of 254") as caught:
+            CypherResult(rows=rows)
+        assert caught.value.code == "invalid_argument"
+        assert caught.value.field == "rows"
+
+
 @pytest.mark.parametrize("kind", [list, dict])
 def test_cyclic_result_is_rejected(kind):
     value = kind()

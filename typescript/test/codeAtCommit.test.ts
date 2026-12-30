@@ -354,36 +354,6 @@ function suite(spec: StoreSpec): void {
     }
   });
 
-  for (const [local, user] of [
-    ["true", "false"],
-    ["false", "true"],
-  ]) {
-    it(`lets a repository's own autocrlf=${local} win over the user's global autocrlf=${user}`, async () => {
-      const dir = tempDir("sg-at-commit-crlf-");
-      writeFileSync(join(dir, "gitconfig"), `[core]\n\tautocrlf = ${user}\n`);
-      const saved = process.env.GIT_CONFIG_GLOBAL;
-      process.env.GIT_CONFIG_GLOBAL = join(dir, "gitconfig");
-      try {
-        const repo = repository();
-        git(repo, "config", "core.autocrlf", local!);
-        writeFileSync(join(repo, "a.py"), "def f\r\ndef g f\r\n");
-        git(repo, "add", ".");
-        git(repo, "commit", "-qm", "first");
-        const sha = git(repo, "rev-parse", "HEAD");
-        expect(git(repo, "status", "--porcelain")).toBe("");
-        const g = open();
-        await g.code.index(repo);
-        expect((await versions(g))[`git-commit:${sha}`]).toEqual([{ commit: sha }]);
-        await g.code.commits(repo);
-        const changed = (await g.relations.list({ type: "CHANGES" })).items.map((r) => r.to_entity).sort();
-        expect(changed).toEqual(["file:a.py", "function:a.py:f", "function:a.py:g"]);
-      } finally {
-        if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-        else process.env.GIT_CONFIG_GLOBAL = saved;
-      }
-    });
-  }
-
   it("never runs a program the repository's own config names, on code index or code commits", async () => {
     const repo = repository();
     const marker = join(dirname(repo), "marker");

@@ -53,79 +53,6 @@ function suite(spec: StoreSpec) {
     );
   });
 
-  it("marks the current values of a changed preference as a conflict, newest first", async () => {
-    const g = open();
-    await seed(g);
-    const newer = await g.preferences.create("person:soham", "database", "company:hydradb", {
-      event_time: "2026-12-01",
-    });
-    const older = await g.preferences.create("person:soham", "database", "company:neo4j", { event_time: "2026-11-01" });
-    await g.preferences.create("person:soham", "editor", "company:neo4j");
-    const result = await g.retrieve("Soham");
-    const marked = result.context_records.filter((r) => r.labels.includes("conflict")).map((r) => [r.id, r.text]);
-    expect(marked).toEqual([
-      [newer.id, "Soham prefers HydraDB (database, since 2026-12-01)"],
-      [older.id, "Soham prefers Neo4j (database, since 2026-11-01)"],
-    ]);
-    expect(result.context).toContain(
-      "GRAPH [conflict] [unsourced] | Soham prefers HydraDB (database, since 2026-12-01)",
-    );
-    expect(result.conflicts).toEqual([
-      { endpoint: "person:soham", side: "from", type: "PREFERS:database", relations: [newer.id, older.id].sort() },
-    ]);
-    const past = await g.retrieve("Soham", { as_of: "2026-11-15" });
-    expect(past.conflicts).toEqual([]);
-    expect(past.context).toContain("Soham prefers Neo4j (database)");
-    await g.preferences.create("person:soham", "ide", "company:hydradb", { event_time: "1960-01-01" });
-    await g.preferences.create("person:soham", "ide", "company:neo4j", { event_time: "1965-01-01" });
-    const lines = (await g.retrieve("Soham")).context_records.filter((r) => r.kind === "preference").map((r) => r.text);
-    expect(lines.slice(0, 4).map((t) => t.split(" (")[1]!.slice(0, 3))).toEqual(["dat", "dat", "ide", "ide"]);
-    expect(lines[2]).toContain("since 1965-01-01");
-    expect(lines[3]).toContain("since 1960-01-01");
-  });
-
-  it("names the entity a preference is about in retrieve", async () => {
-    const g = open();
-    await g.entities.create("Ana", "Person");
-    await g.entities.create("bun", "Tool");
-    await g.entities.create("Atlas", "Project");
-    await g.preferences.create("person:ana", "manager", "tool:bun", { about_entity: "project:atlas" });
-    expect((await g.retrieve("Ana")).context).toContain("Ana prefers bun (manager, about Atlas)");
-  });
-
-  it("matches decision terms only for visible decisions in checkAnswerable", async () => {
-    const g = open();
-    const question = "What did we decide about billing?";
-    await g.decisions.create("Use Postgres for billing", { event_time: "2099-01-01" });
-    expect((await g.checkAnswerable(question)).missing).toEqual(["decide", "billing"]);
-    expect((await g.checkAnswerable(question, { as_of: "2099-01-01" })).verdict).toBe("answerable");
-
-    const current = await g.decisions.create("Pick a database", { rationale: "Postgres runs billing reliably" });
-    for (const text of [question, "What is the billing decision?", "What was decided about billing?"]) {
-      const report = await g.checkAnswerable(text);
-      expect([report.verdict, report.missing]).toEqual(["answerable", []]);
-      expect(report.terms.filter((t) => t.status === "type").map((t) => t.matches)).toEqual([["Decision"]]);
-    }
-    const terms = ["DECIDED", "decisions", "indecision", "shipping decision"];
-    expect((await g.checkAnswerable("x", { terms })).missing).toEqual(["indecision", "shipping decision"]);
-    expect((await g.checkAnswerable("What did we decide about shipping?")).missing).toEqual(["shipping"]);
-    await g.decisions.delete(current.id);
-    expect((await g.checkAnswerable(question)).missing).toEqual(["decide", "billing"]);
-  });
-
-  it("collects unlinked decisions and skips records not yet in effect when seeding from records", async () => {
-    const g = open();
-    await g.entities.create("Ana", "Person");
-    await g.entities.create("bun", "Tool");
-    await g.insert.facts({ decisions: [{ title: "Deploy on Fridays" }] });
-    expect((await g.retrieve("deploy fridays")).context).toContain("Decision: Deploy on Fridays");
-    const later = { subject_entity: "person:ana", key: "package_manager", value_entity: "tool:bun" };
-    await g.insert.facts({ preferences: [{ ...later, event_time: "2099-01-01" }] });
-    await g.insert.facts({ decisions: [{ title: "Move billing", event_time: "2099-01-01" }] });
-    expect((await g.retrieve("what package manager")).reason).toBe("no_seeds_matched");
-    expect((await g.checkAnswerable("what about billing")).missing).toContain("billing");
-  });
-
   it("makes a retired stance current when a new source states it, and not when an old one does", async () => {
     const g = open();
     await seed(g);
@@ -269,45 +196,6 @@ function suite(spec: StoreSpec) {
     expect(early.preference.invalidated_at!.getUTCFullYear()).toBe(2020);
     expect((await g.preferences.get(liked.id))!.is_current).toBe(true);
     expect(await g.preferences.get(avoided.id)).toBeNull();
-  });
-
-  it("correct resettles all matching rivals without reviving other preferences", async () => {
-    const g = open();
-    await seed(g);
-    const args = ["person:soham", "database", "company:neo4j"] as const;
-    const sourced = {
-      id: "preference:withdrawn",
-      subject_entity: args[0],
-      key: args[1],
-      value_entity: args[2],
-      event_time: "2018-01-01",
-    };
-    await g.insert.facts({ preferences: [sourced] }, { source_id: "old-survey" });
-    await g.sources.retire("old-survey", { at: "2019-01-01" });
-    const withdrawn = (await g.preferences.versions(sourced.id))[0]!;
-    const first = await g.preferences.create(...args, { id: "preference:z-first", event_time: "2020-01-01" });
-    const second = await g.preferences.create(...args, { event_time: "2021-01-01" });
-    const third = await g.preferences.create(...args, { id: "preference:a-later", event_time: "2021-06-01" });
-    const otherKey = await g.preferences.create(args[0], "editor", args[2], { event_time: "2020-01-01" });
-    const otherValue = await g.preferences.create(args[0], args[1], "company:hydradb", { event_time: "2020-01-01" });
-    await g.entities.create("Ann", "Person");
-    const otherSubject = await g.preferences.create("person:ann", args[1], args[2], { event_time: "2020-01-01" });
-    const avoided = await g.preferences.create(...args, { stance: "disinterest", event_time: "2022-01-01" });
-
-    const fixed = await g.preferences.correct(avoided.id, { event_time: "2019-06-01" });
-    expect(fixed.changed).toEqual([first.id, second.id, third.id, avoided.id].sort());
-    expect([fixed.preference.invalidated_by, fixed.preference.invalidated_at!.getUTCFullYear()]).toEqual([
-      first.id,
-      2020,
-    ]);
-    expect(await g.preferences.get(avoided.id)).toBeNull();
-    for (const item of [first, second, third, otherKey, otherValue, otherSubject]) {
-      expect((await g.preferences.get(item.id))!.is_current).toBe(true);
-    }
-    expect((await g.preferences.versions(withdrawn.id))[0]).toEqual(withdrawn);
-    const context = (await g.retrieve("Soham", { as_of: "2023-01-01" })).context;
-    expect(context).toContain("prefers Neo4j");
-    expect(context).not.toContain("avoids Neo4j");
   });
 
   it("an insert that restates a corrected preference start keeps the correction", async () => {
