@@ -272,8 +272,11 @@ class Insert:
         if not text.strip():
             raise ValidationError("text cannot be empty or whitespace")
         secrets = private = 0
+        percent = None
         if rules is not None:
-            text, secrets, private = rules.mask(text)
+            whole = text
+            text, secrets, private = rules.mask(whole)
+            percent = rules.private_percent(whole) if private else None
         if source_id is None:
             source_id = f"text:{content_hash(text.encode('utf-8'))}"
         await self._c._ensure_ready()
@@ -314,7 +317,7 @@ class Insert:
                 media_type="text/plain",
                 metadata=metadata,
                 default_event_time=event_time,
-                warnings=redacted_warning(secrets + found, private + hidden) + missed,
+                warnings=redacted_warning(secrets + found, private + hidden, percent) + missed,
                 schema=active_schema,
                 schema_mode=schema_mode,
                 resolver=resolver,
@@ -356,7 +359,7 @@ class Insert:
         drain = getattr(extractor, "pop_warnings", None)
         warnings = [
             *(drain() if callable(drain) else []),
-            *redacted_warning(secrets + found, private + hidden),
+            *redacted_warning(secrets + found, private + hidden, percent),
             *missed,
         ]
         customized = instructions or prompts or self._c._instructions or self._c._prompts
@@ -468,12 +471,11 @@ class Insert:
     async def _prepare_links(self, sources: Mapping[str, str | None], links: bool) -> None:
         """Check for unread notes before loading the stored schema.
         @param sources (Mapping): files to index. @param links (bool): whether to index notes."""
-        if not links:
-            return
-        for source, text in sources.items():
-            if text is None and source.lower().endswith(".md"):
-                raise ValidationError(f"incomplete wiki link index: no text for {mask_uri(source)}", field="links")
-        await self._c._ensure_ready()
+        if links:
+            for source, text in sources.items():
+                if text is None and source.lower().endswith(".md"):
+                    raise ValidationError(f"incomplete wiki link index: no text for {mask_uri(source)}", field="links")
+            await self._c._ensure_ready()
 
     @traced_method("selfgraph.insert.sync", sync_attributes)
     async def sync(

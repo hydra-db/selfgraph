@@ -280,6 +280,9 @@ const GREP_WEIGHT = 1.0;
 const GREP_MIN_ASCII = 3;
 const POOL_FACTOR = 4;
 const WEAK_RESTART = 1e-6;
+const RELATION_SEEDS = 10;
+const WRITTEN_TYPE = /[A-Za-z0-9_]+/g;
+const RELATION_ASKING = new Set(["where", "whom", "whose"]);
 const PPR_DAMPING = 0.5;
 const PPR_MAX_ITERATIONS = 50;
 const PPR_TOLERANCE = 1e-6;
@@ -1975,6 +1978,23 @@ const distanceIn = (dist: Map<string, number>): ((id: string) => number) => {
 };
 
 /**
+ * Pick the seeds whose whole name or alias the query spells.
+ *
+ * @param scored ([Entity, number][]): the entities the query matched, with their scores.
+ * @param queryTokens (Set<string>): the content tokens from the query.
+ * @param short (Set<string>): the query's one-character tokens, which name an entity whose whole name equals one.
+ * @return (Set<string>): the ids of the named seeds.
+ */
+function namedSeeds(scored: [Entity, number][], queryTokens: Set<string>, short: Set<string>): Set<string> {
+  const stems = stemSet(queryTokens);
+  return new Set(
+    scored
+      .filter(([e]) => short.has(plain(e.name)) || [e.name, ...e.aliases].some((n) => spells(n, stems, tokens)))
+      .map(([e]) => e.id),
+  );
+}
+
+/**
  * Pick the seeds matched only on their own type, when another seed holds a query word in its name or content.
  *
  * Both are judged by whole words: every query token such a seed holds is a word of its type, and none is a word of its name, aliases, or string properties, camelCase split.
@@ -2004,25 +2024,12 @@ function typeOnlySeeds(scored: [Entity, number][], found: Set<string>): Set<stri
  *
  * @param scored ([Entity, number][]): the entities the query matched, with their scores, best first.
  * @param tier (string): the seeding tier that ran.
- * @param queryTokens (Set<string>): the content tokens from the query.
- * @param short (Set<string>): the query's one-character tokens, which name an entity whose whole name equals one.
+ * @param named (Set<string>): the ids of the seeds the query names (see namedSeeds).
  * @param found (Set<string>): the query tokens the entities were matched on.
  * @return (Set<string>): the weak seed ids.
  */
-function weakSeeds(
-  scored: [Entity, number][],
-  tier: string,
-  queryTokens: Set<string>,
-  short: Set<string>,
-  found: Set<string>,
-): Set<string> {
+function weakSeeds(scored: [Entity, number][], tier: string, named: Set<string>, found: Set<string>): Set<string> {
   if (tier === "embeddings") return new Set();
-  const stems = stemSet(queryTokens);
-  const named = new Set(
-    scored
-      .filter(([e]) => short.has(plain(e.name)) || [e.name, ...e.aliases].some((n) => spells(n, stems, tokens)))
-      .map(([e]) => e.id),
-  );
   if (!named.size) return typeOnlySeeds(scored, found);
   return new Set(scored.filter(([e, score]) => score < scored[0]![1] && !named.has(e.id)).map(([e]) => e.id));
 }
@@ -2655,6 +2662,161 @@ async function recordSeeds(
     [...scored, ...found.slice(0, k - scored.length).map((e): [Entity, number] => [e, ranked.get(e.id)!])],
     matched,
   ];
+}
+
+/**
+ * Pick the relation types a query names, by the type, a schema alias, or a schema synonym.
+ *
+ * @param stored (Iterable<string>): the stored relation types.
+ * @param schema (ParsedSchema | null): the active schema.
+ * @param query (string): the query text; a synonym of several words must stand in it side by side.
+ * @param stems (Set<string>): the query's stems.
+ * @param synonyms (boolean): also match the schema's synonyms.
+ * @param partial (boolean): when the query spells no type, take those whose name holds every query stem.
+ * @return ([string[], Set<string>]): the matching types, sorted, and the stems of the names that matched. A name of a type with no stored relation gives neither.
+ */
+function queriedTypes(
+  stored: Iterable<string>,
+  schema: ParsedSchema | null,
+  query: string,
+  stems: Set<string>,
+  synonyms: boolean,
+  partial: boolean,
+): [string[], Set<string>] {
+  const forms = [...new Set(stored)]
+    .sort(comparePy)
+    .map((type): [string, string[]] => [type, [...relationTypeForms(type, schema)]]);
+  const held = new Set(forms.flatMap(([, names]) => names));
+  const named = new Set<string>();
+  const words = new Set<string>();
+  if (synonyms) {
+    const phrases = relationPhrases(schema, phrase);
+    const said = [phrase(query)];
+    for (const [form, terms] of schemaForms(schema).relation) {
+      if (!spells(form, stems, tokens) || !says(form, phrases, said)) continue;
+      const names = terms.flatMap(([term]) => [...relationTypeForms(term, schema)]).filter((n) => held.has(n));
+      if (!names.length) continue;
+      for (const name of names) named.add(name);
+      for (const word of stemSet(tokens(form))) words.add(word);
+    }
+  }
+  const spelled = new Set([...held].filter((n) => spells(n, stems, tokens)));
+  const found = forms.filter(([, names]) => names.some((n) => named.has(n) || spelled.has(n)));
+  if (found.length || !partial) {
+    for (const name of spelled) for (const word of stemSet(tokens(name))) words.add(word);
+    return [found.map(([type]) => type), words];
+  }
+  const holds = (name: string): boolean => {
+    const words = stemSet(tokens(name));
+    return [...stems].every((s) => words.has(s));
+  };
+  return [forms.filter(([, names]) => names.some(holds)).map(([type]) => type), stems];
+}
+
+/**
+ * List the relation types a read may find, kept on the graph until the namespace's write token changes.
+ *
+ * @param graph (GraphAccess): the open graph.
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace to read.
+ * @param asked (AsOf | null): the time the caller asked for, or null for a default read.
+ * @return (Iterable<string> | null): the current types, or with asked the types of every relation version, or null for a namespace with no index.
+ */
+async function storedRelationTypes(
+  graph: GraphAccess,
+  store: GraphPrimitives,
+  ns: string,
+  asked: ops.AsOf | null,
+): Promise<Iterable<string> | null> {
+  if (asked === null) {
+    const index = await answerIndex(graph, store, ns);
+    return index === null ? null : (await index[1]()).relation_types;
+  }
+  if ((await seedIndex(store, ns, graph.seedIndex)) === null) return null;
+  const token = graph.seedIndex.get(ns)![0];
+  let held = graph.relationTypes.get(ns);
+  if (held === undefined || held[0] !== token) {
+    held = [token, await ops.relationTypesEver(store, ns)];
+    graph.relationTypes.set(ns, held);
+  }
+  return held[1];
+}
+
+/**
+ * Seed the entities at both ends of the relations whose type the query names.
+ *
+ * A store that reads seed candidates and a namespace with no seed index give no seeds, since listing their relation types would read every relation. Nor does a query whose other words match a seed: `who owns payments` asks about the payments entity, not about every OWNS relation. When its other words match nothing, the query gives seeds only if it writes a type it names as stored, as `What WORKS_AT relationships are recorded?` does. A type with no relation at the time of the read is ignored.
+ *
+ * @param graph (GraphAccess): the open graph.
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace to read.
+ * @param query (string): the query text.
+ * @param queryTokens (Set<string>): the content tokens from the query.
+ * @param scored ([Entity, number][]): the other seeds; with none, a type matches on part of its name too.
+ * @param k (number): the maximum number of seeds, the others included.
+ * @param synonyms (boolean): also match the schema's synonyms.
+ * @param asOf (AsOf | null): the time of the read, a default read's scheduled time included, or null for now.
+ * @param asked (AsOf | null): the time the caller asked for, or null for a default read.
+ * @param valid (Preference[] | null): the preference versions valid at asked, or null for a default read.
+ * @param follow (ReadonlySet<string> | null): the relation types the walk keeps, the only ones that seed, or null for all.
+ * @return ([Entity, number][]): up to RELATION_SEEDS more seeds at score 1, taking one relation of each type in turn, in id order.
+ */
+async function relationSeeds(
+  graph: GraphAccess,
+  store: GraphPrimitives,
+  ns: string,
+  query: string,
+  queryTokens: Set<string>,
+  scored: [Entity, number][],
+  k: number,
+  synonyms: boolean,
+  asOf: ops.AsOf | null,
+  asked: ops.AsOf | null,
+  valid: Preference[] | null,
+  follow: ReadonlySet<string> | null = null,
+): Promise<[Entity, number][]> {
+  const stems = stemSet(queryTokens);
+  const room = Math.min(RELATION_SEEDS, k - scored.length);
+  if (!stems.size || room <= 0 || store.seedCandidates !== undefined) return [];
+  const stored = await storedRelationTypes(graph, store, ns, asked);
+  if (stored === null) return [];
+  const docs = scored.map(([entity]) => entityDoc(entity));
+  const written = new Set(query.match(WRITTEN_TYPE) ?? []);
+  const read = new Map<string, Relation[]>();
+  let types: string[];
+  while (true) {
+    const live = [...stored].filter((t) => read.get(t)?.length !== 0);
+    const [found, words] = queriedTypes(live, graph.schema, query, stems, synonyms, !scored.length);
+    const named = found.filter((t) => follow === null || follow.has(t));
+    const others = new Set([...queryTokens].filter((t) => !words.has(stem(t)) && !RELATION_ASKING.has(t)));
+    if (
+      others.size &&
+      (!named.some((t) => written.has(t)) || docs.some(([folded, doc]) => matched(others, folded, stemSet(doc)).length))
+    )
+      return [];
+    types = named.slice(0, RELATION_SEEDS);
+    const unread = types.filter((t) => !read.has(t));
+    if (!unread.length) break;
+    for (const type of unread) {
+      read.set(type, await ops.listRelations(store, ns, { type, skip: 0, limit: RELATION_SEEDS, at: asOf }));
+    }
+  }
+  const listed = types.map((t) => read.get(t)!);
+  const have = new Set(scored.map(([e]) => e.id));
+  const ids = new Set<string>();
+  for (let i = 0; i < RELATION_SEEDS; i++) {
+    for (const rel of listed.flatMap((rels) => rels[i] ?? [])) {
+      for (const eid of [rel.from_entity, rel.to_entity]) if (!have.has(eid)) ids.add(eid);
+    }
+  }
+  const known = new Map<string, Entity>();
+  await load(store, ns, known, ids);
+  let found = [...ids].flatMap((eid) => known.get(eid) ?? []);
+  if (asked !== null) {
+    const visible = await visibleAt(store, ns, found, asked, valid ?? []);
+    found = found.filter((e) => visible.has(e.id));
+  }
+  return found.slice(0, room).map((e): [Entity, number] => [e, 1.0]);
 }
 
 /**
@@ -4709,7 +4871,7 @@ const RETRIEVE_KEYS = keysOf<RetrieveOptions>({
 });
 
 /**
- * Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal, optionally ranked by PageRank. Seeding climbs a ladder: "bm25" scores entities lexically, and every chunk in the namespace by BM25, so a fact held only in passage text is quoted; "synonyms" first adds the name of each schema entity type the query names by alias or synonym; "embeddings" also ranks entities by the graph embedder and fuses the two rankings. While fewer than k entities seed, the preferences whose key and the decisions whose title, summary, or rationale holds a query stem seed the entities they name, and those decisions are collected (see recordSeeds). When the query names a seed, the other matched entities that score below the best are weak; when it names none, those matched only on their type are, if another matches on its name or content. The walk and the context take them last (see weakSeeds). With entity_ids, those entities are the seeds at score 1, all of them whatever k is, and their names and aliases rank the passages. With as_of, the graph is read on the valid-time axis: each relation and preference at its version valid then, and an entity when it was stored by then or is named by one of those versions or a decision effective then. Decisions effective by then are kept unless they name an entity not visible then, and passages come from source versions stored by then. With known_at, only what was written by that time counts: later versions, invalidations, certifications, entities, decisions, and source versions are left out, so the read shows what the graph held then.
+ * Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal, optionally ranked by PageRank. Seeding climbs a ladder: "bm25" scores entities lexically, and every chunk in the namespace by BM25, so a fact held only in passage text is quoted; "synonyms" first adds the name of each schema entity type the query names by alias or synonym; "embeddings" also ranks entities by the graph embedder and fuses the two rankings. While fewer than k entities seed, the preferences whose key and the decisions whose title, summary, or rationale holds a query stem seed the entities they name, and those decisions are collected (see recordSeeds). When the query names a seed, the other matched entities that score below the best are weak; when it names none, those matched only on their type are, if another matches on its name or content. The walk and the context take them last (see weakSeeds). When it names no entity, the ends of relations whose type it names, and options.relation_types allows, fill free seed places, up to RELATION_SEEDS (see relationSeeds). Beside any other seed they are weak and do not break ties between equally close relations. With entity_ids, those entities are the seeds at score 1, all of them whatever k is, and their names and aliases rank the passages. With as_of, the graph is read on the valid-time axis: each relation and preference at its version valid then, and an entity when it was stored by then or is named by one of those versions or a decision effective then. Decisions effective by then are kept unless they name an entity not visible then, and passages come from source versions stored by then. With known_at, only what was written by that time counts: later versions, invalidations, certifications, entities, decisions, and source versions are left out, so the read shows what the graph held then.
  *
  * @param graph (GraphAccess): the graph to read.
  * @param query (string | null): the natural-language query to seed from, or null to seed from options.entity_ids.
@@ -4925,6 +5087,7 @@ async function run(
   let seedsScored: [Entity, number][];
   let matched: DecisionTrace[] = [];
   let weak = new Set<string>();
+  let first: string[] = [];
   let heldWords = new Set<string>();
   let queryTokens: Set<string>;
   let seeded: string;
@@ -4953,10 +5116,33 @@ async function run(
       true,
     );
     heldWords = new Set(seedsScored.map(([e]) => e.id));
-    weak = weakSeeds(seedsScored, seeded, queryTokens, shortTokens(query), seedTokens);
+    const named = namedSeeds(seedsScored, queryTokens, shortTokens(query));
+    weak = weakSeeds(seedsScored, seeded, named, seedTokens);
     [seedsScored, matched] = await recordSeeds(store, ns, queryTokens, seedsScored, k, asOf, asked, valid);
+    if (!named.size) {
+      const ends = await relationSeeds(
+        graph,
+        store,
+        ns,
+        query,
+        queryTokens,
+        seedsScored,
+        k,
+        seeds !== "bm25",
+        asOf,
+        asked,
+        valid,
+        follow,
+      );
+      if (seedsScored.length) {
+        weak = new Set([...weak, ...ends.map(([e]) => e.id)]);
+        first = seedsScored.map(([e]) => e.id);
+      }
+      seedsScored = [...seedsScored, ...ends];
+    }
   }
   const seedIds = seedsScored.map(([e]) => e.id);
+  if (!first.length) first = seedIds;
   const known = new Map(seedsScored.map(([e]) => [e.id, e]));
 
   const walk = strategy === "dfs" ? "dfs" : "bfs";
@@ -5090,7 +5276,7 @@ async function run(
     marked,
     numbered,
     order,
-    weak.has(seedIds[0] ?? "") ? [...seedIds].sort((a, b) => Number(weak.has(a)) - Number(weak.has(b))) : seedIds,
+    weak.has(first[0] ?? "") ? [...first].sort((a, b) => Number(weak.has(a)) - Number(weak.has(b))) : first,
     new Set(conflicts.flatMap((c) => c.relations)),
     new Set([...relations, ...preferences, ...decisions].map((x) => x.id).filter((id) => !sources.has(id))),
     terms,
