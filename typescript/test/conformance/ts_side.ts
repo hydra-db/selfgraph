@@ -7530,12 +7530,14 @@ async function retrievalEntityIds(graph: SelfGraph): Promise<unknown> {
     seeds: result.seeds,
     tiers: result.tiers,
     context: result.context,
+    reason: result.reason,
   });
   return toJsonable({
     results: [
       shown(await g.retrieve(null, { entity_ids: entityIds, depth: 1 })),
       shown(await g.retrieve(null, { entity_ids: ["thing:h1", "thing:core"], k: 1, strategy: "ppr" })),
-      shown(await g.retrieve(null, { entity_ids: ["thing:db"], as_of: "2025-01-01" })),
+      shown(await g.retrieve(null, { entity_ids: ["thing:h1", "thing:db"], as_of: "2025-01-01" })),
+      shown(await g.retrieve(null, { entity_ids: ["thing:db"], known_at: "2025-01-01" })),
     ],
     errors: [
       await errorOf(() => g.retrieve()),

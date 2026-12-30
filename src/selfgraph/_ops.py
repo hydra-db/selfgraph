@@ -3804,6 +3804,7 @@ class _Claim(NamedTuple):
 
 _CLAIMS: dict[tuple[Any, str, str], list[int]] = {}
 _HELD: ContextVar[dict[tuple[Any, str, str], _Claim] | None] = ContextVar("selfgraph_claims", default=None)
+_GEN_TRACK: ContextVar[list[Any] | None] = ContextVar("selfgraph_gen_track", default=None)
 
 
 @asynccontextmanager
@@ -7797,15 +7798,27 @@ async def write_generation(runner: GraphPrimitives, ns: str) -> str | None:
     return " ".join(sorted(f"{row.get('id')}={row.get('token')}" for row in rows)) or None
 
 
-async def bump_write_generation(runner: GraphPrimitives, ns: str) -> None:
+def _apply_gen(gen: str | None, slot: str, token: str) -> str:
+    """Apply one bumped slot to a write-generation string.
+
+    @param gen (str | None): prior generation. @param slot (str): slot id. @param token (str): token.
+    @return (str): updated generation.
+    """
+    slots = dict(part.split("=", 1) for part in (gen or "").split() if "=" in part)
+    slots[slot] = token
+    return " ".join(sorted(f"{k}={v}" for k, v in slots.items()))
+
+
+async def bump_write_generation(runner: GraphPrimitives, ns: str) -> tuple[str, str]:
     """Store a new random token in a random one of a namespace's token nodes, as part of the write that changed it.
 
     @param runner (GraphPrimitives): graph runner, inside the write's transaction.
     @param ns (str): namespace.
-    @return (None): nothing.
+    @return (tuple[str, str]): the slot id and token written.
     """
-    slot = f"{L_WRITE_GENERATION}{secrets.randbelow(_WRITE_GENERATION_SLOTS)}"
-    await runner.upsert_node(ns, L_WRITE_GENERATION, slot, {"id": slot, "token": secrets.token_hex(16)})
+    slot, token = f"{L_WRITE_GENERATION}{secrets.randbelow(_WRITE_GENERATION_SLOTS)}", secrets.token_hex(16)
+    await runner.upsert_node(ns, L_WRITE_GENERATION, slot, {"id": slot, "token": token})
+    return slot, token
 
 
 async def replace_source(

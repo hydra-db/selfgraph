@@ -1893,6 +1893,8 @@ class SelfGraph:
         @return (_T): the write's result.
         """
         bump = bump and getattr(self.store, "seed_candidates", None) is None
+        held = _ops._GEN_TRACK.get() if bump else None
+        track = held if held is not None and held[3] is self else None
         attempt = 0
         while True:
             try:
@@ -1900,12 +1902,20 @@ class SelfGraph:
                     with span("selfgraph.write.lock"):
                         tx = await stack.enter_async_context(self.store.transaction())
                     await stack.enter_async_context(_ops.claim_scope())
+                    expected = track[0] if track else None
+                    ok = bool(track and track[1] and await _ops.write_generation(tx, self.namespace) == expected)
                     if bump and getattr(self.store, "lock_refreshes_reads", True) is False:
-                        await _ops.bump_write_generation(tx, self.namespace)
+                        slot, tok = await _ops.bump_write_generation(tx, self.namespace)
+                        expected = _ops._apply_gen(expected, slot, tok) if track else expected
                     await self._save_schema(tx)
                     result = await fn(tx)
                     if bump:
-                        await _ops.bump_write_generation(tx, self.namespace)
+                        if track and ok:
+                            ok = await _ops.write_generation(tx, self.namespace) == expected
+                        slot, tok = await _ops.bump_write_generation(tx, self.namespace)
+                        expected = _ops._apply_gen(expected, slot, tok) if track else expected
+                if track is not None:
+                    track[0], track[1], track[2] = expected, ok, True
                 self._schema_unsaved = False
                 return result
             except TransientError as exc:

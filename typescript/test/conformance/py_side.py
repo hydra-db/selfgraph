@@ -7598,14 +7598,21 @@ async def retrieval_entity_ids(graph):
     entity_ids: list[str] = ["Thing:Auth", "thing:auth"]
 
     def shown(result):
-        return {"query": result.query, "seeds": result.seeds, "tiers": result.tiers, "context": result.context}
+        return {
+            "query": result.query,
+            "seeds": result.seeds,
+            "tiers": result.tiers,
+            "context": result.context,
+            "reason": result.reason,
+        }
 
     return to_jsonable(
         {
             "results": [
                 shown(await g.retrieve(entity_ids=entity_ids, depth=1)),
                 shown(await g.retrieve(entity_ids=["thing:h1", "thing:core"], k=1, strategy="ppr")),
-                shown(await g.retrieve(entity_ids=["thing:db"], as_of="2025-01-01")),
+                shown(await g.retrieve(entity_ids=["thing:h1", "thing:db"], as_of="2025-01-01")),
+                shown(await g.retrieve(entity_ids=["thing:db"], known_at="2025-01-01")),
             ],
             "errors": [
                 await error_of(g.retrieve()),

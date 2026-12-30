@@ -8428,15 +8428,32 @@ export async function writeGeneration(runner: Runner, ns: string): Promise<strin
   );
 }
 
+/** Apply one bumped slot to a write-generation string. @param gen (string | null): prior generation. @param slot (string): slot id. @param token (string): token. @return (string): updated generation. */
+export function applyGen(gen: string | null, slot: string, token: string): string {
+  const slots = new Map<string, string>();
+  for (const part of gen ? gen.split(" ") : []) {
+    const eq = part.indexOf("=");
+    if (eq > 0) slots.set(part.slice(0, eq), part.slice(eq + 1));
+  }
+  slots.set(slot, token);
+  return [...slots]
+    .map(([k, v]) => `${k}=${v}`)
+    .sort()
+    .join(" ");
+}
+
 /**
  * Store a new random token in a random one of a namespace's token nodes, as part of the write that changed it.
  *
  * @param runner (Runner): graph runner, inside the write's transaction.
  * @param ns (string): namespace.
+ * @return (Promise<[string, string]>): the slot id and token written.
  */
-export async function bumpWriteGeneration(runner: Runner, ns: string): Promise<void> {
+export async function bumpWriteGeneration(runner: Runner, ns: string): Promise<[string, string]> {
   const slot = `${L_WRITE_GENERATION}${randomInt(WRITE_GENERATION_SLOTS)}`;
-  await runner.upsertNode(ns, L_WRITE_GENERATION, slot, { id: slot, token: randomBytes(16).toString("hex") });
+  const token = randomBytes(16).toString("hex");
+  await runner.upsertNode(ns, L_WRITE_GENERATION, slot, { id: slot, token });
+  return [slot, token];
 }
 
 /**

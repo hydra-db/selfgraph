@@ -1,5 +1,5 @@
 {
-  "runtime": {"npm": "web-tree-sitter"},
+  "runtime": {"pypi": "tree-sitter", "npm": "web-tree-sitter"},
   "types": {
     "function": "Function",
     "method": "Method",

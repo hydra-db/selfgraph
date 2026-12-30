@@ -58,6 +58,42 @@ function suite(spec: StoreSpec): void {
     expect(both.subgraph.entities.map((e) => e.id).sort()).toEqual(["host:h1", "team:core"]);
   });
 
+  it("skips explicit entity ids stored after the historical cutoff", async () => {
+    const g = open();
+    const ann = await g.entities.create("Ann", "Person");
+    const cutoff = await instant();
+    const bob = await g.entities.create("Bob", "Person", { properties: { city: "Delhi" } });
+    for (const when of [{ known_at: cutoff }, { as_of: cutoff }]) {
+      const result = await g.retrieve(null, { entity_ids: [bob.id], ...when });
+      expect(result.seeds).toEqual([]);
+      expect(result.subgraph.entities).toEqual([]);
+      expect(result.context_records).toEqual([]);
+      expect([result.context, result.reason]).toEqual(["", "stored_later"]);
+      const mixed = await g.retrieve(null, { entity_ids: [bob.id, ann.id], ...when });
+      expect(mixed.seeds.map((s) => [s.id, s.score])).toEqual([[ann.id, 1]]);
+      expect(mixed.subgraph.entities.map((e) => e.id)).toEqual([ann.id]);
+      expect(mixed.context).not.toContain("Bob");
+      expect(mixed.context).not.toContain("Delhi");
+    }
+
+    await g.relations.create(ann.id, "KNOWS", bob.id, { event_time: cutoff });
+    const valid = await g.retrieve(null, { entity_ids: [bob.id], as_of: cutoff });
+    expect(valid.seeds.map((s) => s.id)).toEqual([bob.id]);
+    expect((await g.retrieve(null, { entity_ids: [bob.id], as_of: cutoff, known_at: cutoff })).seeds).toEqual([]);
+  });
+
+  it("still seeds explicit entity ids after their only source retires", async () => {
+    const g = open();
+    const before = await instant();
+    await g.insert.facts({ entities: [{ type: "Person", name: "Ann" }] }, { source_id: "note" });
+    await g.sources.retire("note");
+    expect((await g.retrieve(null, { entity_ids: ["person:ann"], known_at: before })).seeds).toEqual([]);
+    for (const known_at of [null, await instant()]) {
+      const result = await g.retrieve(null, { entity_ids: ["person:ann"], known_at });
+      expect(result.seeds.map((s) => [s.id, s.score])).toEqual([["person:ann", 1]]);
+    }
+  });
+
   it("orders decisions by their nearest entity and caps those reached through entities", async () => {
     const g = open();
     const topics = Array.from({ length: 20 }, (_, i) => ({ type: "Topic", name: `T${i}` }));
