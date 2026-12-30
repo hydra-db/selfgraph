@@ -582,6 +582,330 @@ def test_2128_sources_erase_takes_back_a_null_from_an_export_that_also_resolved_
     assert [run(g.entities.get(f"person:{name}")).properties for name in ("ann", "bob")] == [{}, {}]
 
 
+REFUSED = {
+    "later": [[("Ann", SSN)], [("Annie", "1")]],
+    "together": [[("Ann", SSN), ("Annie", "1")]],
+    "between": [[("Ann", SSN)], [("Annie", "3")], [("Ann", "2")], [("Annie", "1")]],
+}
+
+
+@pytest.mark.parametrize("texts", [False, True])
+@pytest.mark.parametrize("first", ["wiki", None])
+@pytest.mark.parametrize("case", REFUSED)
+def test_sources_erase_takes_back_a_value_when_the_entity_refused_another_of_the_source(case, first, texts):
+    g = fresh_graph(f"sources-erase-refused-{case}-{first}-{texts}")
+    run(g.insert.facts(_person("Ann", properties={"ssn": "1"}), source_id=first))
+    for ssn in ("3", "4"):
+        run(g.insert.facts(_person("Annie", aliases=["Ann"], properties={"ssn": ssn}), source_id="hr"))
+    for said in REFUSED[case]:
+        facts = {"entities": []}
+        for name, ssn in said:
+            aliases = ["Ann"] if name == "Annie" else []
+            facts["entities"] += _person(name, aliases=aliases, properties={"ssn": ssn})["entities"]
+        if texts:
+            run(g.insert.text(f"The numbers: {said[-1][1]}.", source_id="crm", facts=facts))
+        else:
+            run(g.insert.facts(facts, source_id="crm"))
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:ann")).properties == {"ssn": "1"}
+    assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
+    if first:
+        run(g.sources.erase(first))
+        assert run(g.entities.get("person:ann")).properties == {"ssn": "4"}
+
+
+def test_sources_erase_takes_back_a_value_from_before_an_imported_null_the_source_could_not_change():
+    g = fresh_graph("sources-erase-refused-null")
+    for source, ssn in (("wiki", "1"), ("crm", SSN)):
+        run(g.insert.facts(_person("Ann", properties={"ssn": ssn}), source_id=source))
+    cleared = {**_person("Ann", properties={"ssn": None}), "exported_at": datetime.now(timezone.utc).isoformat()}
+    run(g.insert.facts(cleared, source_id="export"))
+    run(g.insert.facts(_person("Annie", aliases=["Ann"], properties={"ssn": "1"}), source_id="crm"))
+    run(g.sources.erase("crm"))
+    assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
+
+
+def test_sources_erase_goes_back_to_the_value_an_entity_took_after_a_rename():
+    g = fresh_graph("sources-erase-refused-renamed")
+    for source, name, ssn in (("wiki", "Ann", "1"), ("hr", "Annie", "4"), ("crm", "Ann", SSN)):
+        aliases = ["Ann"] if name == "Annie" else []
+        run(g.insert.facts(_person(name, aliases=aliases, properties={"ssn": ssn}), source_id=source))
+    run(g.maintenance.migrate_attributes("Person", "rename", from_key="ssn", to_key="number", dry_run=False))
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:ann")).properties == {"number": "1"}
+
+
+@pytest.mark.parametrize("first", ["wiki", None])
+@pytest.mark.parametrize("alias", [False, True])
+def test_replacing_a_source_takes_back_every_value_it_stated_in_turn(first, alias):
+    g = fresh_graph(f"sources-replace-in-turn-{first}-{alias}")
+    run(g.insert.facts(_stated(ssn="1"), source_id=first))
+    for ssn in (f"{SSN}-1", f"{SSN}-2", f"{SSN}-3"):
+        run(g.insert.facts(_stated(ssn=ssn), source_id="crm"))
+    both = [_stated(ssn=f"{SSN}-{i}") for i in (3, 4)]
+    run(g.insert.facts({k: [x for one in both for x in one[k]] for k in both[0]}, source_id="crm"))
+    if alias:
+        run(g.insert.facts(_person("Annie", aliases=["Ann"], properties={"ssn": "2"}), source_id="crm"))
+    bob = _person("Bob", properties={"team": "red"})
+    run(g.insert.text("Bob is in the red team.", source_id="crm", facts=bob, replace_source=True))
+    assert run(g.entities.get("person:ann")).properties == {"ssn": "1"}
+    assert run(g.relations.get(KNOWS_ID)).properties == {"since": "2019", "ssn": "1"}
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:ann")).properties == {"ssn": "1"}
+    assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
+
+
+@pytest.mark.parametrize("last", [None, "2"])
+def test_sources_erase_takes_back_a_refused_value_that_a_replacement_gave_the_entity(last):
+    g = fresh_graph(f"sources-erase-refused-taken-{last}")
+    run(g.insert.facts(_person("Ann"), source_id="wiki"))
+    for name, ssn in (("Ann", f"{SSN}-1"), ("Annie", f"{SSN}-2")):
+        facts = _person(name, aliases=["Ann"] if name == "Annie" else [], properties={"ssn": ssn})
+        run(g.insert.text(f"{name}: {ssn}.", source_id="crm", facts=facts, replace_source=True))
+    if last:
+        run(g.insert.facts(_person("Annie", aliases=["Ann"], properties={"ssn": last}), source_id="hr"))
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:ann")).properties == ({"ssn": last} if last else {})
+    assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
+
+
+@pytest.mark.parametrize(
+    ("before", "hand", "after"),
+    [
+        (["1", "2"], ["1"], ["3"]),
+        (["2"], ["1"], ["1", "3"]),
+        (["1"], ["5", "1"], ["3"]),
+        ([["1", "2"]], ["1"], ["2"]),
+        ([["4", "2"]], ["1"], ["1", "2"]),
+        (["1"], ["5", "1"], [["2", "3"]]),
+        (["1"], ["5", "1"], [["1", "2", "3"]]),
+    ],
+)
+def test_replacing_a_source_keeps_a_value_set_by_hand_that_the_source_stated_at_another_time(before, hand, after):
+    g = fresh_graph("sources-replace-hand-again")
+    run(g.insert.facts(_stated(desk="0"), source_id="wiki"))
+
+    def state(desks):
+        said = [_stated(desk=desk) for desk in desks]
+        run(g.insert.facts({k: [x for one in said for x in one[k]] for k in said[0]}, source_id="crm"))
+
+    for desks in before:
+        state(desks)
+    for desk in hand:
+        run(g.entities.update("person:ann", properties={"desk": desk}))
+        run(g.relations.update(KNOWS_ID, set_properties={"desk": desk}))
+    for desks in after:
+        state(desks)
+    bob = _person("Bob", properties={"team": "red"})
+    run(g.insert.text("Bob is in the red team.", source_id="crm", facts=bob, replace_source=True))
+    assert run(g.entities.get("person:ann")).properties == {"desk": "1"}
+    assert run(g.relations.get(KNOWS_ID)).properties == {"since": "2019", "desk": "1"}
+
+
+HAND_OVER = {
+    "by hand": (["hand"], "1"),
+    "by hand, then the other source erased": (["hand", "erase"], "1"),
+    "by hand, then the other source replaced": (["hand", "replace"], "1"),
+    "without a source": (["insert"], "1"),
+    "given back by a replacement": (["replace"], "0"),
+    "given back by an erase": (["erase"], "0"),
+    "given back by both": (["replace", "erase"], "0"),
+}
+
+
+@pytest.mark.parametrize("end", ["erase", "replace"])
+@pytest.mark.parametrize("refused", [False, True])
+@pytest.mark.parametrize("case", HAND_OVER)
+def test_an_ended_source_takes_back_its_value_unless_a_hand_write_set_it_over_another_source(case, refused, end):
+    g = fresh_graph(f"sources-hand-over-{case}-{refused}-{end}")
+    steps, left = HAND_OVER[case]
+    bob = _person("Bob", properties={"team": "red"})
+
+    def finish(source, how):
+        if how == "erase":
+            run(g.sources.erase(source))
+        else:
+            run(
+                g.insert.text(
+                    f"Bob is in the red team, says {source}.", source_id=source, facts=bob, replace_source=True
+                )
+            )
+
+    for source, desk in (("wiki", "0"), ("crm", "1"), ("hr", "2")):
+        facts = _person("Ann", properties={"desk": desk})
+        if source == "crm" and refused:
+            facts["entities"] += _person("Annie", aliases=["Ann"], properties={"desk": "3"})["entities"]
+        run(g.insert.facts(facts, source_id=source))
+    for step in steps:
+        if step == "hand":
+            run(g.entities.update("person:ann", properties={"desk": "1"}))
+        elif step == "insert":
+            run(g.insert.facts(_person("Ann", properties={"desk": "1"})))
+        else:
+            finish("hr", step)
+    assert run(g.entities.get("person:ann")).properties == {"desk": "1"}
+    finish("crm", end)
+    assert run(g.entities.get("person:ann")).properties == {"desk": left}
+
+
+def test_sources_erase_takes_back_a_value_that_came_back_beside_one_written_by_hand():
+    g = fresh_graph("sources-erase-beside-hand")
+    run(g.insert.facts(_person("Ann"), source_id="wiki"))
+    for source, ssn in (("crm", SSN), ("hr", "2")):
+        run(g.insert.facts(_person("Ann", properties={"ssn": ssn}), source_id=source))
+    run(g.entities.update("person:ann", properties={"team": "red"}))
+    run(g.sources.erase("hr"))
+    assert run(g.entities.get("person:ann")).properties == {"ssn": SSN, "team": "red"}
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:ann")).properties == {"team": "red"}
+    assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_a_replaced_version_does_not_keep_the_value_of_an_erased_source(before):
+    g = fresh_graph(f"sources-erase-replaced-same-{before}")
+    run(g.insert.facts(_stated(desk="0"), source_id="wiki"))
+    run(g.insert.facts(_stated(desk="1"), source_id="hr"))
+    bob = _person("Bob", properties={"team": "red"})
+    if not before:
+        run(g.insert.facts(_stated(desk="1"), source_id="crm"))
+    run(g.insert.text("Bob is in the red team.", source_id="hr", facts=bob, replace_source=True))
+    if before:
+        run(g.insert.facts(_stated(desk="1"), source_id="crm"))
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:ann")).properties == {"desk": "0"}
+    assert run(g.relations.get(KNOWS_ID)).properties["desk"] == "0"
+
+
+@pytest.mark.parametrize("how", ["certified", "by hand"])
+def test_sources_erase_keeps_a_relation_value_that_a_replacement_kept(how):
+    g = fresh_graph(f"sources-erase-kept-{how}")
+    run(g.insert.facts(_stated(), source_id="wiki"))
+    if how == "by hand":
+        run(g.relations.update(KNOWS_ID, set_properties={"desk": "1"}))
+    run(g.insert.facts(_stated(desk="1"), source_id="hr"))
+    if how == "certified":
+        run(g.relations.certify(KNOWS_ID, by="ann"))
+    run(g.insert.facts(_stated(desk="1"), source_id="crm"))
+    bob = _person("Bob", properties={"team": "red"})
+    run(g.insert.text("Bob is in the red team.", source_id="hr", facts=bob, replace_source=True))
+    run(g.sources.erase("crm"))
+    assert run(g.relations.get(KNOWS_ID)).properties["desk"] == "1"
+
+
+@pytest.mark.parametrize("then", ["certified again", "uncertified", "edited"])
+def test_sources_erase_keeps_a_value_that_a_replacement_kept_on_a_certified_relation(then):
+    g = fresh_graph(f"sources-erase-kept-{then}")
+    run(g.insert.facts(_stated(), source_id="wiki"))
+    for source in ("hr", "crm"):
+        run(g.insert.facts(_stated(desk="1"), source_id=source))
+    run(g.relations.certify(KNOWS_ID, by="ann"))
+    bob = _person("Bob", properties={"team": "red"})
+    run(g.insert.text("Bob is in the red team.", source_id="hr", facts=bob, replace_source=True))
+    if then == "uncertified":
+        run(g.relations.uncertify(KNOWS_ID))
+    elif then == "edited":
+        run(g.relations.update(KNOWS_ID, set_properties={"note": "met"}))
+    else:
+        run(g.relations.certify(KNOWS_ID, by="bob"))
+    run(g.sources.erase("crm"))
+    assert run(g.relations.get(KNOWS_ID)).properties["desk"] == "1"
+
+
+def test_sources_erase_keeps_the_hand_value_that_replacing_another_source_goes_back_to():
+    g = fresh_graph("sources-erase-back-to-hand")
+    run(g.insert.facts(_stated(), source_id="wiki"))
+    run(g.entities.update("person:ann", properties={"desk": "1"}))
+    run(g.relations.update(KNOWS_ID, set_properties={"desk": "1"}))
+    for source, desk in (("hr", "2"), ("hr", "1"), ("crm", "1")):
+        run(g.insert.text(f"Desk {desk}, says {source}.", source_id=source, facts=_stated(desk=desk)))
+    bob = _person("Bob", properties={"team": "red"})
+    run(g.insert.text("Bob is in the red team.", source_id="hr", facts=bob, replace_source=True))
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:ann")).properties == {"desk": "1"}
+    assert run(g.relations.get(KNOWS_ID)).properties["desk"] == "1"
+
+
+@pytest.mark.parametrize("end", ["replace", "retire"])
+def test_an_ended_source_that_changed_its_value_does_not_keep_the_first_one_for_an_erased_source(end):
+    g = fresh_graph(f"sources-erase-changed-{end}")
+    run(g.insert.facts(_stated(), source_id="wiki"))
+    for source, desk in (("hr", "1"), ("hr", "2"), ("crm", "1")):
+        run(g.insert.text(f"Desk {desk}, says {source}.", source_id=source, facts=_stated(desk=desk)))
+    if end == "retire":
+        run(g.sources.retire("hr"))
+    else:
+        bob = _person("Bob", properties={"team": "red"})
+        run(g.insert.text("Bob is in the red team.", source_id="hr", facts=bob, replace_source=True))
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:ann")).properties == {}
+    assert run(g.relations.get(KNOWS_ID)).properties == {"since": "2019"}
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="the store rolls a cut-off erase back")
+def test_sources_erase_cut_off_at_its_last_delete_finishes_on_retry(monkeypatch):
+    g = fresh_graph("sources-erase-cut-last")
+    run(g.insert.facts(_stated(desk="0"), source_id="wiki"))
+    run(g.insert.facts(_stated(desk="1"), source_id="crm"))
+    delete = g.store.delete_node
+
+    async def cut(ns, label, id):
+        if label == _ops.L_SOURCE:
+            raise RuntimeError("connection lost")
+        return await delete(ns, label, id)
+
+    with monkeypatch.context() as m:
+        m.setattr(g.store, "delete_node", cut)
+        with pytest.raises(RuntimeError, match="connection lost"):
+            run(g.sources.erase("crm"))
+    run(g.sources.erase("crm"))
+    assert [source.source_id for source in run(g.sources.list()).items] == ["wiki"]
+    assert run(g.entities.get("person:ann")).properties == {"desk": "0"}
+
+
+def test_replacing_a_source_does_not_bring_back_a_value_removed_by_hand():
+    g = fresh_graph("sources-replace-hand-removed")
+    run(g.insert.facts(_person("Ann"), source_id="wiki"))
+    run(g.entities.update("person:ann", properties={"desk": "1"}))
+    run(g.entities.update("person:ann", remove_properties=["desk"]))
+    run(g.insert.facts(_person("Ann", properties={"desk": "2"}), source_id="crm"))
+    bob = _person("Bob", properties={"team": "red"})
+    run(g.insert.text("Bob is in the red team.", source_id="crm", facts=bob, replace_source=True))
+    assert run(g.entities.get("person:ann")).properties == {}
+
+
+def test_erasing_a_source_does_not_give_a_relation_the_value_of_a_replaced_version():
+    g = fresh_graph("sources-erase-relation-replaced")
+    for source, desk in (("wiki", "0"), ("crm", "1"), ("hr", "2")):
+        run(g.insert.facts(_stated(desk=desk), source_id=source))
+    bob = _person("Bob", properties={"team": "red"})
+    run(g.insert.text("Bob is in the red team.", source_id="hr", facts=bob, replace_source=True))
+    assert run(g.relations.get(KNOWS_ID)).properties["desk"] == "1"
+    run(g.sources.erase("crm"))
+    assert run(g.relations.get(KNOWS_ID)).properties["desk"] == "0"
+
+
+def test_sources_erase_keeps_a_value_set_by_hand_that_the_entity_once_refused_from_the_source():
+    g = fresh_graph("sources-erase-refused-hand")
+    run(g.insert.facts(_person("Ann", properties={"desk": "0"}), source_id="wiki"))
+    for name, desk in (("Annie", "1"), ("Ann", "2")):
+        facts = _person(name, aliases=["Ann"] if name == "Annie" else [], properties={"desk": desk})
+        run(g.insert.text(f"{name} has desk {desk}.", source_id="crm", facts=facts))
+    run(g.entities.update("person:ann", properties={"desk": "1"}))
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:ann")).properties == {"desk": "1"}
+
+
+def test_sources_erase_gives_an_entity_what_the_current_version_of_another_source_states():
+    g = fresh_graph("sources-erase-refused-current")
+    for source, desk in (("crm", "1"), ("wiki", "2")):
+        run(g.insert.facts(_person("Annie", properties={"desk": desk}), source_id=source))
+    facts = _person("Ann", aliases=["Annie"], properties={"desk": "3"})
+    run(g.insert.text("Ann has desk 3.", source_id="wiki", facts=facts, replace_source=True))
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:annie")).properties == {"desk": "3"}
+
+
 def test_2128_sources_erase_takes_back_a_changed_value_a_dedupe_or_a_merge_moved():
     g = fresh_graph("sources-erase-moved-changed")
     for rid in ("relation:one", "relation:two"):
