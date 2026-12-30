@@ -373,6 +373,21 @@ await forEachStore("insert.text with facts", (spec) => {
   });
 });
 
+it("reports a quote the text does not hold from the MCP insert_text tool", async () => {
+  const uri = tempKuzu("sg-withfacts-quote-");
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: "withfacts-quote" });
+  try {
+    const facts = withEvidence({ quote: INVENTED });
+    const { result, isError } = await callTool("insert_text", { text: TEXT, source_id: "doc1", facts });
+    expect(isError).toBe(false);
+    expect((result as { warnings: Array<{ code: string }> }).warnings.map((w) => w.code)).toEqual([
+      "quote_not_in_source",
+    ]);
+  } finally {
+    await close();
+  }
+});
+
 it("takes facts with the text through the CLI and MCP", async () => {
   const uri = tempKuzu("sg-withfacts-cli-");
   const path = join(tempDir("sg-withfacts-"), "facts.json");

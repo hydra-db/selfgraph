@@ -91,6 +91,20 @@ await forEachStore("context formats", (spec) => {
     expect([trimmed.context, trimmed.context_records, trimmed.reason]).toEqual(["", [], "no_visible_context"]);
   });
 
+  it("sets the reason from the records in every format", async () => {
+    const graph = open();
+    const formats: RetrieveOptions["context_format"][] = ["prompt", "compact", "markdown", "json", () => "custom"];
+    const reasons = (query: string, options: RetrieveOptions = {}) =>
+      Promise.all(formats.map(async (f) => (await graph.retrieve(query, { ...options, context_format: f })).reason));
+    expect(await reasons("who is ann")).toEqual(Array(5).fill("empty_graph"));
+    await graph.entities.create("Ann", "Person");
+    expect(await reasons("zzz")).toEqual(Array(5).fill("no_seeds_matched"));
+    expect((await reasons("who is ann", { budget_tokens: 1 })).slice(0, 4)).toEqual(
+      Array(4).fill("no_visible_context"),
+    );
+    expect(await reasons("who is ann")).toEqual(Array(5).fill(null));
+  });
+
   it("keeps every built-in format within the budget", async () => {
     const graph = open();
     const people = Array.from({ length: 60 }, (_, i) => ({
@@ -337,4 +351,13 @@ it("gives numbered evidence its metadata, offsets, and labels through MCP", asyn
   const first = evidence.find((e) => e.kind === "passage")!;
   expect([first.metadata, first.start_offset, first.end_offset]).toEqual([url, 0, 14]);
   expect(evidence.every((e) => Array.isArray(e.labels))).toBe(true);
+});
+
+it("lists the sources of numbered evidence through MCP", async () => {
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-sources-mcp-"), namespace: "sources_mcp" });
+  await callTool("insert_text", { text: "Ann Lee joined Globex in March.", source_id: "notes/a.md" });
+  const found = await callTool("retrieve", { query: "Ann Lee Globex", numbered: true });
+  const evidence = (found.result as { evidence: ContextEvidence[] }).evidence;
+  expect(new Set(evidence.map((e) => e.source_id))).toEqual(new Set(["notes/a.md"]));
+  expect(evidence[0]!.source_version).toBe(evidence[0]!.id.slice(0, evidence[0]!.id.lastIndexOf(":chunk:")));
 });

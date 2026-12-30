@@ -24,6 +24,13 @@ def tmp_path(tmp_path):
     return tmp_path / "vault"
 
 
+def test_globs_span_directories_only_with_double_star():
+    deep, top = _glob("**/*.md"), _glob("*.md")
+    assert [bool(deep.fullmatch(p)) for p in ("a.md", "x/y/a.md", "a.mdx", "a.txt")] == [True, True, False, False]
+    assert [bool(top.fullmatch(p)) for p in ("a.md", "x/a.md")] == [True, False]
+    assert _glob("notes/?.txt").fullmatch("notes/a.txt") and not _glob("notes/?.txt").fullmatch("notes/ab.txt")
+
+
 def test_a_leading_dot_slash_and_backslashes_name_the_same_files_as_plain_slashes(capsys, tmp_path):
     (tmp_path / "docs" / "deep").mkdir(parents=True)
     (tmp_path / "docs" / "a.md").write_text("Alice works at Acme.", encoding="utf-8")

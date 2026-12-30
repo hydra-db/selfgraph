@@ -392,6 +392,31 @@ def test_diff_for_one_entity_lists_its_retirements_and_merges():
     assert run(g.diff(start, end, entity="person:ann")).entities_merged == []
 
 
+def test_diff_for_one_entity_on_the_cli_and_mcp(capsys):
+    from helpers import cli, mcp_session
+
+    from selfgraph.cli import build_parser, dispatch
+    from selfgraph.mcp import server
+    from selfgraph.runtime import to_jsonable
+
+    with mcp_session():
+        g = run(server._graph_handle())
+        start = instant()
+        create_entities(g, "Person:Ann", "Tool:Anvil", "Tool:Hammer")
+        rel = run(g.relations.create("person:ann", "USES", "tool:anvil"))
+        end = instant()
+        expected = to_jsonable(run(g.diff(start, end, entity="tool:anvil")))
+        flags = ["diff", "--since", start.isoformat(), "--until", end.isoformat(), "--entity", "Tool:Anvil"]
+        assert cli(g, [*flags, "--json"], capsys) == expected
+        run(dispatch(g, build_parser().parse_args(flags)))
+        summary = capsys.readouterr().out
+        assert "+ entity tool:anvil" in summary and f"+ relation {rel.id}" in summary
+        assert "tool:hammer" not in summary and "+ entity person:ann" not in summary
+        assert run(server.graph_diff(start.isoformat(), end.isoformat(), entity="tool:anvil")) == expected
+        with pytest.raises(ValidationError, match="entity id must be 'type:name'"):
+            run(server.graph_diff(start.isoformat(), entity="anvil"))
+
+
 def test_timeline_lists_every_change_once_in_time_order():
     g = employment_graph("diff-timeline", contradiction="supersede")
     run(g.insert.facts({"entities": [{"type": "Person", "name": "Mergia Robert", "aliases": ["Mergia Bob"]}]}))

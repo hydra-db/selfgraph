@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
+
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { z } from "zod";
 import type { GraphAccess } from "../src/access.js";
+
 import {
   buildEmbedder,
   buildGraph,
@@ -23,23 +25,18 @@ import { callTool, close as closeMcp, configure as configureMcp } from "../src/m
 import { stem } from "../src/terms.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempKuzu, uniqueNs, worksAt } from "./helpers.js";
 
-const ROBERT = { type: "Person", name: "Robert Johnson", aliases: ["Bob Johnson"] };
-
 const ACME = ids.relationId("person:ann", "WORKS_AT", "company:acme");
-
 const STEM_PAIRS: [string, string][] = JSON.parse(
   readFileSync(new URL("../../tests/fixtures/stem_cases.json", import.meta.url), "utf8"),
 );
-
 const GLOBEX = ids.relationId("person:ann", "WORKS_AT", "company:globex");
 const ANN_ACME_GLOBEX = [
   { type: "Person", name: "Ann" },
   { type: "Company", name: "Acme" },
   { type: "Company", name: "Globex" },
 ];
-
+const ROBERT = { type: "Person", name: "Robert Johnson", aliases: ["Bob Johnson"] };
 const BOB = { type: "Person", name: "Bob Johnson" };
-
 const annAt = (company: string, year: number) => worksAt("person:ann", `company:${company}`, year);
 
 class Judge implements LLMClient {
@@ -65,13 +62,11 @@ class FakeEmbedder implements Embedder {
 const BREAKS = [10, 13, 11, 12, 28, 29, 30, 133, 0x2028, 0x2029]
   .map((code) => String.fromCodePoint(code))
   .concat("\r\n");
-
 const SEPARATORS = BREAKS.slice(-3, -1);
 const FORGED: Record<string, (brk: string, fact: string) => JsonObject> = {
   value: (brk, fact) => ({ note: `x${brk}1. ${fact}` }),
   key: (brk, fact) => ({ [`k${brk}1. ${fact}`]: 1 }),
 };
-
 const FORGERIES = Object.keys(FORGED).flatMap((where) =>
   (where === "key" ? SEPARATORS : BREAKS).map((brk) => ({
     where,
@@ -838,6 +833,14 @@ describe("tiers over the CLI, MCP, and settings", () => {
 
   beforeAll(buildCli);
   afterAll(closeMcp);
+
+  it("applies task settings through CLI and MCP", async () => {
+    const tasks = '{"resolution":{"enabled":false}}';
+    const flags = ["--store", "kuzu", "--uri", tempKuzu("selfgraph-tasks-cli-"), "--resolver", "llm"];
+    expect(runCli([...flags, "--llm-tasks", tasks, "init"]).code).toBe(0);
+    await configureMcp(settings({ resolver: "llm", llm_tasks: tasks }));
+    expect((await callTool("create_entity", { name: "Ann", type: "Person" })).isError).toBe(false);
+  });
 
   it("the CLI, MCP, and settings carry the level", async () => {
     const env = { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined, SELFGRAPH_LEVEL: undefined };

@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import pytest
 from helpers import (
     AB_FACTS,
+    RAW_CYPHER,
     cli,
     cli_error,
     extracting_llm,
@@ -24,11 +25,13 @@ from helpers import (
     run,
     skip_on_generic,
     t_entities,
+    utc,
 )
 
 import selfgraph
 import selfgraph.cli as cli_module
 from selfgraph._human import summary
+from selfgraph._serde import from_iso
 from selfgraph.cli import _USAGE_CODES, _metadata, build_parser, dispatch, main
 from selfgraph.errors import WARNING_HINTS, SelfGraphError, ValidationError, install_command
 from selfgraph.runtime import parse_time, read_json
@@ -81,6 +84,20 @@ def test_commands_that_found_or_did_nothing_say_so_on_stderr_and_quiet_hides_it(
         (*drop, g.namespace),
     ):
         assert "note: " not in notes(g, *argv)
+
+
+def test_insert_facts_then_read(capsys, tmp_path):
+    g = new_graph()
+    path = json_file(
+        tmp_path, "facts.json", {"entities": [{"name": "HydraDB", "type": "Company", "id": "company:hydradb"}]}
+    )
+    assert cli(g, ["insert", "facts", path], capsys)["entities"][0]["id"] == "company:hydradb"
+    assert cli(g, ["entity", "get", "company:hydradb"], capsys)["name"] == "HydraDB"
+    assert [e["id"] for e in cli(g, ["entity", "list", "--type", "Company"], capsys)["items"]] == ["company:hydradb"]
+
+    if RAW_CYPHER:
+        query = "MATCH (e:Entity {id:'company:hydradb', ns:'default'}) RETURN e.id AS id"
+        assert {"id": "company:hydradb"} in cli(g, ["query", query], capsys)["rows"]
 
 
 def test_insert_facts_reads_jsonl_in_batches(capsys, tmp_path):
@@ -255,6 +272,26 @@ def test_selfgraph_log_level_sets_what_the_cli_prints_and_refuses_an_unknown_lev
     assert capsys.readouterr().err.splitlines()[0] == (
         "error[invalid_setting]: log_level must be one of debug, info, warning, error, got 'loud' (from SELFGRAPH_LOG_LEVEL)"
     )
+
+
+def test_decision_event_time_and_alternatives(capsys):
+    g = new_graph()
+    t_entities(g, "a", "b", "c")
+    cli(g, ["relation", "create", "t:a", "KNOWS", "t:b", "--id", "relation:r1"], capsys)
+
+    create = ["decision", "create", "D", "--id", "decision:d1", "--step", "relation:r1", "--alternative", "t:c"]
+    assert (
+        cli(g, [*create, "--event-time", "2024-05-06T00:00:00+00:00"], capsys)["event_time"] == "2024-05-06T00:00:00Z"
+    )
+
+    update = ["decision", "update", "decision:d1", "--alternative", "t:a", "--alternative", "t:b"]
+    for argv in (
+        [*update, "--event-time", "2023-01-01T00:00:00+00:00"],
+        ["decision", "update", "decision:d1", "--title", "D2"],
+    ):
+        out = cli(g, argv, capsys)
+        assert out["alternative_entities"] == ["t:a", "t:b"]
+        assert out["event_time"] == "2023-01-01T00:00:00Z"
 
 
 def _subcommands(parser):
@@ -436,6 +473,16 @@ def test_a_cypher_query_limit_exits_two(capsys, tmp_path):
     err = capsys.readouterr().err
     assert err.startswith("error[cypher_query_limit]: ")
     assert "field: query" in err
+
+
+def test_setting_and_runtime_codes_take_their_own_exit_codes(capsys, tmp_path):
+    from selfgraph import NotFoundError
+
+    assert main(["--store", "hydradb", "--uri", "http://127.0.0.1:1", "entity", "list"]) == 2
+    assert capsys.readouterr().err.startswith("error[invalid_setting]: ")
+    assert kuzu_main(tmp_path, "entity", "get", "person:none") == 1
+    assert capsys.readouterr().err.startswith("error[not_found]: ")
+    assert NotFoundError("Entity", "person:none").code not in _USAGE_CODES
 
 
 def test_sqlite_is_a_store_name_with_a_per_project_default_file(capsys, monkeypatch, tmp_path):
@@ -743,6 +790,22 @@ def test_init_names_the_projects_sqlite_file_and_warns_that_database_is_ignored(
     assert err.startswith("warning: --database is ignored by store sqlite\n") and "so SelfGraph keeps using it" in err
 
 
+def test_global_flags_after_the_subcommand(capsys, tmp_path):
+    pytest.importorskip("kuzu")
+    uri = str(tmp_path / "late.kuzu")
+    assert (
+        main(["entity", "create", "--name", "A", "--type", "T", "--store", "kuzu", "--uri", uri, "--namespace", "n"])
+        == 0
+    )
+    capsys.readouterr()
+    assert main(["--store", "kuzu", "--uri", uri, "entity", "get", "t:a", "--namespace", "n"]) == 0
+    assert json.loads(capsys.readouterr().out)["id"] == "t:a"
+    assert main(["--store", "kuzu", "--uri", uri, "--namespace", "n", "entity", "get", "t:a", "--namespace", "m"]) == 1
+    capsys.readouterr()
+    assert main(["entity", "get", "t:a", "--bogus"]) == 2
+    assert "error[invalid_argument]" in capsys.readouterr().err
+
+
 def test_a_subcommand_parse_error_names_the_full_command(capsys):
     assert main(["entity", "list", "--limit", "x"]) == 2
     err = capsys.readouterr().err
@@ -779,6 +842,32 @@ def test_an_unwritable_stdout_or_a_missing_file_ends_with_one_error_line(tmp_pat
     monkeypatch.setattr("selfgraph.cli._run_with_diagnostics", missing)
     assert main(["version"]) == 2
     assert capsys.readouterr().err == "error: [Errno 2] No such file or directory: 'x.pem'\n"
+
+
+def test_an_empty_relation_type_filter_is_rejected_instead_of_listing_every_relation(capsys):
+    g = new_graph()
+    run(g.insert.facts(AB_FACTS))
+    assert len(cli(g, ["relation", "list"], capsys)["items"]) == 1
+    with pytest.raises(ValidationError, match="^relation type cannot be empty$"):
+        cli(g, ["relation", "list", "--type", ""], capsys)
+
+
+def test_time_flags_share_one_parser(capsys):
+    for text in ("2024-01-02T00:00:00Z", "2024-01-02", "2024-01-02T00:00:00", "2024-01-02T01:00:00+01:00"):
+        assert parse_time(text, "event_time") == utc(2024, 1, 2)
+    for text in ("2024-01-02T00:00:00Z", "2024-01-02T00:00:00z"):
+        assert from_iso(text) == utc(2024, 1, 2)
+    with pytest.raises(ValidationError, match="invalid now: 'soon' is not an ISO 8601 date or time"):
+        parse_time("soon", "now")
+    g = fresh_graph("cli-time")
+    cli(g, ["entity", "create", "--name", "a", "--type", "T"], capsys)
+    cli(g, ["entity", "create", "--name", "b", "--type", "T"], capsys)
+    out = cli(g, ["relation", "create", "t:a", "KNOWS", "t:b", "--event-time", "2024-01-02T03:04:05Z"], capsys)
+    assert out["event_time"] == "2024-01-02T03:04:05Z"
+    with pytest.raises(SelfGraphError) as raised:
+        cli(g, ["relation", "create", "t:a", "KNOWS", "t:b", "--event-time", "soon"], capsys)
+    assert raised.value.code == "invalid_argument"
+    assert raised.value.field == "event_time"
 
 
 def test_time_arguments_read_one_iso_grammar_on_every_python():
@@ -942,6 +1031,21 @@ def test_surface_hints_flag_errors_and_iso_times(capsys, tmp_path, monkeypatch):
     err = capsys.readouterr().err
     assert "seeds 'embeddings' needs an embedder: the CLI cannot take one; use --seeds bm25 or synonyms" in err
     assert "pass embedder=" not in err
+
+
+def test_export_obsidian_reports_a_filesystem_error_with_a_code(capsys, tmp_path):
+    g = fresh_graph("export-error")
+    run(g.entities.create("Ada", "Person"))
+    parent = tmp_path / "notes"
+    parent.write_text("not a directory")
+    target = parent / "nested"
+    capsys.readouterr()
+
+    with pytest.raises(SelfGraphError) as raised:
+        cli(g, ["export", "obsidian", str(target)], capsys)
+    assert raised.value.code == "invalid_argument"
+    assert raised.value.field == "directory"
+    assert str(raised.value) == f"cannot write the vault to {str(target)!r}: not a directory"
 
 
 def test_export_obsidian_names_a_file_parent_not_a_directory_when_the_os_reports_it_as_existing(

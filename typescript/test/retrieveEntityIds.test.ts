@@ -1,10 +1,10 @@
 import { join } from "node:path";
+
 import { afterAll, beforeAll, expect, it } from "vitest";
+
 import { DEFAULT_SETTINGS, type SelfGraph } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
-import { buildCli, forEachStore, freshGraphs, instant, runCli, type StoreSpec, tempDir, tempKuzu } from "./helpers.js";
-
-const dir = tempDir("sg-by-ids-cli-");
+import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu } from "./helpers.js";
 
 const FACTS = {
   entities: [
@@ -19,6 +19,13 @@ const FACTS = {
     { id: "relation:owns", from_entity: "team:core", type: "OWNS", to_entity: "service:auth" },
   ],
 };
+
+async function instant(): Promise<Date> {
+  await new Promise((r) => setTimeout(r, 10));
+  const stamp = new Date();
+  await new Promise((r) => setTimeout(r, 10));
+  return stamp;
+}
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "by_ids");
@@ -197,6 +204,11 @@ function suite(spec: StoreSpec): void {
 
 await forEachStore("retrieve from entity ids", suite);
 
+const dir = tempDir("sg-by-ids-cli-");
+const kuzu = ["--store", "kuzu", "--uri", join(dir, "cli.kuzu"), "--namespace", "cli_by_ids"];
+const cli = (args: string[], input?: string) =>
+  runCli([...kuzu, ...args], { input, env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined } });
+
 beforeAll(buildCli);
 afterAll(close);
 
@@ -237,4 +249,37 @@ it("takes the passage and filter options on the CLI and MCP", async () => {
   expect((sourced.result as { context: string }).context).not.toContain("WORKS_AT");
   const hits = await callTool("search", { query: "Ann", source_ids: ["note"] });
   expect((hits.result as { hits: { kind: string }[] }).hits.map((h) => h.kind)).toEqual(["passage"]);
+});
+
+it("retrieves from --entity on the CLI and entity_ids on MCP", async () => {
+  expect(cli(["insert", "facts", "-"], JSON.stringify(FACTS)).code).toBe(0);
+  const out = cli(["retrieve", "--entity", "Service:Auth", "--entity", "team:core", "--depth", "0"]);
+  expect(
+    (out.out as { seeds: Array<{ id: string; score: number; entity: { id: string } }> }).seeds.map((s) => [
+      s.id,
+      s.score,
+      s.entity.id,
+    ]),
+  ).toEqual([
+    ["service:auth", 1, "service:auth"],
+    ["team:core", 1, "team:core"],
+  ]);
+  const neither = cli(["retrieve"]);
+  expect([neither.code, neither.err]).toEqual([2, expect.stringContaining("pass a query or entity_ids")]);
+  const missing = cli(["retrieve", "--entity", "service:zed"]);
+  expect([missing.code, missing.err]).toEqual([
+    1,
+    expect.stringContaining("error[not_found]: Entity 'service:zed' does not exist"),
+  ]);
+
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri: tempKuzu("sg-by-ids-mcp-"), namespace: "mcp_by_ids" });
+  expect((await callTool("insert_facts", { facts: FACTS })).isError).toBe(false);
+  const found = await callTool("retrieve", { entity_ids: ["service:db"], depth: 1 });
+  expect(found.isError).toBe(false);
+  expect(found.result).toMatchObject({ seeds: [{ id: "service:db", score: 1 }] });
+  expect((found.result as { context: string }).context).toContain("DB -[RUNS_ON]-> H1");
+  expect((await callTool("retrieve", {})).result).toMatchObject({ error: expect.stringContaining("pass a query") });
+  expect((await callTool("retrieve", { entity_ids: ["service:zed"] })).result).toMatchObject({
+    error_type: "NotFoundError",
+  });
 });

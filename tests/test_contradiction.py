@@ -8,6 +8,7 @@ from helpers import (
     cli,
     employment_graph,
     fresh_graph,
+    json_file,
     mcp_session,
     new_graph,
     run,
@@ -16,6 +17,7 @@ from helpers import (
 )
 
 from selfgraph import ConflictError, Extraction, NotFoundError, ValidationError, ids
+from selfgraph.runtime import settings_from_env
 
 SPEC = {
     "entities": [{"name": "Person"}, {"name": "Company"}],
@@ -175,6 +177,23 @@ def test_modes_are_validated():
         insert(g, works_at("acme"), contradiction="yes")
     with pytest.raises(ValidationError, match="contradiction must be one of"):
         run(g.relations.create("person:ann", "WORKS_AT", "company:acme", contradiction="yes"))
+
+
+def test_settings_cli_and_mcp_carry_the_mode(capsys, monkeypatch, tmp_path):
+    monkeypatch.setenv("SELFGRAPH_CONTRADICTION", "supersede")
+    assert settings_from_env().contradiction == "supersede"
+    g = graph()
+    cli(g, ["--contradiction", "off", "relation", "list"], capsys)
+    path = json_file(tmp_path, "o.json", {"relations": [works_at("acme", 2020), works_at("globex", 2023)]})
+    printed = cli(g, ["insert", "facts", path, "--contradiction", "supersede"], capsys)
+    assert [w["code"] for w in printed["warnings"]] == ["relation_superseded"]
+    assert len(cli(g, ["relation", "list", "--include-invalidated"], capsys)["items"]) == 2
+
+    with mcp_session("contra-mcp", schema=SPEC) as srv:
+        run(srv.insert_facts({"entities": PEOPLE, "relations": [works_at("acme", 2020)]}))
+        run(srv.create_relation("person:ann", "WORKS_AT", "company:globex", contradiction="supersede"))
+        assert len(run(srv.list_relations())["items"]) == 1
+        assert len(run(srv.list_relations(include_invalidated=True))["items"]) == 2
 
 
 def test_decision_steps_may_name_a_retired_relation():

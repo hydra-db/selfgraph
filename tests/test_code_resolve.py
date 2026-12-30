@@ -637,6 +637,19 @@ def test_cpp_headers_macros_and_out_of_line_members_resolve_through_their_namesp
     assert "IMPORTS file:src/main.cc file:store/api.h path" in resolved(g)
 
 
+def test_a_header_reads_as_cpp_only_beside_cpp_sources(tmp_path):
+    pytest.importorskip("tree_sitter_cpp")
+    pytest.importorskip("tree_sitter_c")
+    for name in ("c", "cpp"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "api.h").write_text("namespace api {\nclass Box {};\n}\n", "utf-8")
+    (tmp_path / "c" / "main.c").write_text("int main(void) { return 0; }\n", "utf-8")
+    (tmp_path / "cpp" / "main.cc").write_text("int main() { return 0; }\n", "utf-8")
+    g = fresh_graph("code-cpp-headers")
+    result = run(g.code.index([str(tmp_path / "c"), str(tmp_path / "cpp")]))
+    assert {f.path: f.language for f in result.files if f.path.endswith(".h")} == {"c/api.h": "c", "cpp/api.h": "cpp"}
+
+
 def test_a_declaration_name_with_a_control_character_is_skipped_with_a_notice():
     pytest.importorskip("tree_sitter_cpp")
     from selfgraph.code._model import SourceFile

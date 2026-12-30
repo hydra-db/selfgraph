@@ -239,6 +239,15 @@ def test_removing_a_source_whose_only_sync_failed_retires_its_version(monkeypatc
     assert run(g.search("quux", kinds=["passage"])).hits == []
 
 
+def test_a_none_text_leaves_its_source_as_it_is():
+    counter = CountingExtractor()
+    g = fresh_graph("sync-none", extractor=counter)
+    run(g.insert.sync({"a.md": "ann KNOWS bob"}))
+    result = run(g.insert.sync({"a.md": None, "b.md": "bob LIKES tea"}, remove_missing=True))
+    assert statuses(result) == {"b.md": "added"}
+    assert counter.calls == 2
+
+
 def test_a_source_with_a_failed_chunk_is_extracted_again_on_the_next_sync():
     from selfgraph.extraction.extractor import _EntitiesOut, _EntityOut
 
@@ -592,6 +601,20 @@ def test_a_dropped_extracted_relation_keeps_only_the_facts_of_its_entities(entit
     gone = run(g.insert.sync({"notes.md": "Ann."}))
     assert gone.sources[0].source_diff.retired == [works]
     assert run(g.relations.list()).items == []
+
+
+def test_a_dropped_extracted_relation_matches_a_spelling_variant_of_a_stored_entity():
+    llm = extracting_llm(
+        [("Person", "Dr. Lee"), ("Organization", "MD Anderson"), ("Person", "Bob"), ("Person", "Cy")],
+        [("Dr. Lee", "WORKS_AT", "MD Anderson"), ("Bob", "KNOWS", "Cy")],
+    )
+    g = fresh_graph("sync-dropped-variant", llm=llm)
+    first = run(g.insert.sync({"notes.md": "Dr. Lee works at MD Anderson. Bob knows Cy."}))
+    works = next(r.id for r in first.sources[0].result.relations if r.type == "WORKS_AT")
+    llm.responses = extracting_llm([("Organization", LONG_NAME)], [("Dr Lee", "WORKS_AT", LONG_NAME)]).responses
+    edited = run(g.insert.sync({"notes.md": f"Dr Lee works at {LONG_NAME}."}))
+    assert edited.sources[0].status == "updated"
+    assert [r.id for r in run(g.relations.list()).items] == [works]
 
 
 def test_a_dropped_extracted_decision_keeps_the_facts_of_its_steps():

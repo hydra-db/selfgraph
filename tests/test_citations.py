@@ -228,6 +228,19 @@ def test_check_citations_reads_a_whole_float_number_as_that_integer():
         assert str(caught.value).startswith("evidence must be a retrieve result")
 
 
+def test_check_citations_exits_1_when_not_ok_and_an_empty_answer_is_not_ok(capsys, tmp_path):
+    from selfgraph.cli import main
+
+    evidence = {"evidence": [{"n": 1, "text": "Ann Lee is the CEO of Acme."}]}
+    assert [check_citations(text, evidence).ok for text in ("", " \n ", "[1]")] == [False, False, False]
+    path, answer = tmp_path / "evidence.json", tmp_path / "answer.txt"
+    path.write_text(json.dumps(evidence))
+    for text, code in (("Ann Lee is the CEO of Acme [1].", 0), ("Ann Lee is the CEO of Globex [1].", 1), ("", 1)):
+        answer.write_text(text)
+        assert main(["check-citations", str(answer), "--evidence", str(path)]) == code
+        assert json.loads(capsys.readouterr().out)["ok"] is (code == 0)
+
+
 def test_check_citations_checks_lowercase_words_and_one_entity_record_per_claim():
     evidence = [
         {"n": 1, "kind": "entity", "id": "person:priya-raman", "text": "Priya Raman (Person)"},

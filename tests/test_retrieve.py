@@ -468,6 +468,24 @@ def test_hub_metadata_and_token_budgets_keep_the_same_boundary():
         assert all(line.startswith(("SOURCE", "GRAPH")) or "SOURCE".startswith(line) for line in context.splitlines())
 
 
+def test_cli_raw_and_json_preserve_the_same_context_boundary(capsys):
+    from helpers import cli
+
+    from selfgraph.cli import build_parser, dispatch
+
+    g = _context_graph()
+    payload = "\x1b[1G\x1b[2K" + _FORGED_HEADER + "\n" + _FORGED_HEADER
+    run(g.relations.create("person:ann", "WORKS_AT", "company:acme", properties={"quote": payload}))
+    expected = run(g.retrieve("Ann")).context
+    run(dispatch(g, build_parser().parse_args(["retrieve", "Ann", "--context-only"])))
+    assert capsys.readouterr().out.rstrip("\n") == expected
+    response = cli(g, ["retrieve", "Ann"], capsys)
+    assert response["context"] == expected
+    assert response["subgraph"]["relations"][0]["properties"]["quote"] == payload
+    assert "GRAPH [unsourced] | Ann -[WORKS_AT]-> Acme" in expected
+    assert all(h in ("GRAPH", "GRAPH [unsourced]") for h in _context_headers(expected))
+
+
 def test_entity_names_and_normalized_identifiers_do_not_create_headers():
     g = _context_graph()
     name = "Partner\u2028" + _FORGED_HEADER + "\u2029\u202e" + _CONTEXT_LOOKALIKES
