@@ -42,10 +42,12 @@ from ..models import (
     check_options,
     did_you_mean,
     suggest_key,
+    tool_signatures,
 )
 from ..protocols import GraphPrimitives
 from ..retrieval import _neighbors, followed
 from ..retrieval import impact as _impact
+from ._cache import check_cache, save_cache
 from ._changes import change_impact as _change_impact
 from ._changes import read_changes
 from ._commits import (
@@ -309,6 +311,7 @@ def _taken_skip(path: str) -> CodeSkip:
     return CodeSkip(path=path, reason="source_taken", message=message)
 
 
+@tool_signatures
 class Code:
     def __init__(self, client: SelfGraph) -> None:
         self._c = client
@@ -414,7 +417,7 @@ class Code:
         prefixes = [
             remote[path] + "/" if path in remote else prefix for path, prefix in zip(real, prefixes, strict=True)
         ]
-        indexed = await self._indexed()
+        indexed = await self._indexed() if selected is not None else None
         found = await asyncio.to_thread(
             walk,
             real,
@@ -423,8 +426,16 @@ class Code:
             patterns=patterns,
             limits=bounds,
             available=available,
-            indexed=frozenset(indexed.values()),
+            indexed=frozenset(indexed.values()) if indexed is not None else (),
         )
+        commits = await asyncio.to_thread(_work_tree_commits, real)
+        out_roots = [remote.get(path, path) for path in real]
+        meta: dict[str, object] = {"roots": out_roots, "prefixes": prefixes, "languages": selected}
+        meta.update(patterns=patterns, remove_missing=remove_missing, scip=[[i.path, i.digest] for i in indexes])
+        digest, gen_before, hit = await check_cache(self._c, meta, found, commits, bounds, available)
+        if hit is not None:
+            return hit
+        indexed = await self._indexed()
         parsed = await asyncio.to_thread(_parse_all, found.files)
         skipped = list(found.skipped)
         notices = list(found.notices)
@@ -473,7 +484,6 @@ class Code:
                 raise ValidationError(
                     f"code index exceeds {bound} {kind}; index a narrower folder or raise the {kind} limit"
                 )
-        commits = await asyncio.to_thread(_work_tree_commits, real)
         files: list[CodeFile] = []
         warnings: list[InsertWarning] = []
         out = (files, warnings, skipped)
@@ -483,10 +493,15 @@ class Code:
                 "subfolder or a file:// URL of the same code is indexed; index the earlier root to keep them"
             )
             warnings.append(InsertWarning(code="code_root_changed", message=message))
-        await self._write(facts, gone, out)
-        if remove_missing:
-            await self._remove(list(dict.fromkeys(gone.values())), out)
-        await self._mark(selected_models, commits, patterns)
+        track: list[Any] = [gen_before, True, False, self._c]
+        tok = _ops._GEN_TRACK.set(track)
+        try:
+            await self._write(facts, gone, out)
+            if remove_missing:
+                await self._remove(list(dict.fromkeys(gone.values())), out)
+            await self._mark(selected_models, commits, patterns)
+        finally:
+            _ops._GEN_TRACK.reset(tok)
         langs = [
             lang
             for s in skipped
@@ -503,8 +518,8 @@ class Code:
                     f"{install_command('code')} in Python, or npm install web-tree-sitter {grammars} in TypeScript",
                 )
             )
-        return CodeIndexResult(
-            roots=[remote.get(path, path) for path in real],
+        result = CodeIndexResult(
+            roots=out_roots,
             files=sorted(files, key=lambda f: f.path),
             skipped=sorted(skipped, key=lambda s: s.path),
             notices=sorted(notices, key=lambda n: (n.path, n.line or 0)),
@@ -512,6 +527,8 @@ class Code:
             warnings=warnings,
             totals=_totals(files, skipped, calls),
         )
+        await save_cache(self._c, (digest, track[0], track[1], track[2]), (len(found.files), len(facts)), result)
+        return result
 
     @counted("code.commits")
     async def commits(
@@ -994,6 +1011,8 @@ class Code:
         ns = self._c.namespace
         reader = await self._c._reader()
         held = await _held_sources(reader, ns, paths)
+        ids = sorted(held)
+        taken = set(await _taken(reader, ns, ids, "source_id", ids)) if ids else set()
         mode, caps = self._c._contradiction_for(None, self._c._schema)
         settle = caps if mode in ("supersede", "llm") else None
 
@@ -1010,6 +1029,9 @@ class Code:
 
         for path in paths:
             if path not in held:
+                continue
+            if path in taken:
+                skipped.append(_taken_skip(path))
                 continue
             try:
                 removed = await self._c._in_tx(partial(retire, path=path, at=now()))

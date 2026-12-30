@@ -912,6 +912,7 @@ export class Insert {
         false,
         await candidateMarks(tx, ns, source.source_id, resolution),
         source.source_id !== null,
+        facts.exported_at,
       );
       report(0);
       if (missing?.length) {

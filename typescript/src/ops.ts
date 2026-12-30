@@ -144,7 +144,7 @@ export const NO_DELETES: Readonly<DeleteResult> = Object.freeze({
 });
 
 const RESERVED_LABELS = new Set(LABELS.map(lower));
-const SCHEDULE_MONTH = /^m[0-9]{6}$/;
+export const SCHEDULE_MONTH = /^m[0-9]{6}$/;
 const SCHEDULE_BUCKET = 32;
 const TYPE_CHAR = new RegExp(`[${ALNUM_CLASS} _.-]`, "u");
 export const ENTITY_UPDATE_FIELDS = keysOf<UpdateEntityFields>({
@@ -387,6 +387,17 @@ export function canonProps(props: Props | null | undefined): JsonObject {
 }
 
 /**
+ * Overlay stored property values, including explicit nulls from an export.
+ *
+ * @param base (JsonObject | null): the existing properties, or null for a new entity.
+ * @param values (Props | null | undefined): the supplied properties.
+ * @return (JsonObject): the combined properties in their stored form.
+ */
+function overlayProps(base: JsonObject | null, values: Props | null | undefined): JsonObject {
+  return { ...base, ...canonProps(values) };
+}
+
+/**
  * Apply property changes over stored properties, where a null value removes its key.
  *
  * @param base (JsonObject | null): the stored properties, or null for a new object.
@@ -399,7 +410,7 @@ export function mergeProps(
   changes: Props | null | undefined,
   removed: readonly string[] = [],
 ): JsonObject {
-  const merged: JsonObject = { ...base, ...canonProps(changes) };
+  const merged = overlayProps(base, changes);
   for (const [key, value] of Object.entries(changes ?? {})) if (value === null) delete merged[key];
   for (const key of removed) delete merged[key];
   return merged;
@@ -2217,6 +2228,7 @@ export async function dropWithdrawnAliases(
  * @param moving (boolean): the evidence moves from another entity (see planEvidence).
  * @param marks (ReadonlyMap<string, AliasMarks> | null): alias marks to add to each entity (see aliasMarks), by id.
  * @param sourced (boolean | null): true marks the aliases an entity did not have yet as added by a source, false is a write by hand, which takes the marks off the aliases it gives, and null leaves them.
+ * @param exportedAt (Date | null): when the facts were exported, or null for ordinary property updates.
  * @return (Entity[]): each input's stored entity, in input order.
  */
 export async function upsertEntities(
@@ -2231,14 +2243,17 @@ export async function upsertEntities(
   moving = false,
   marks: ReadonlyMap<string, AliasMarks> | null = null,
   sourced: boolean | null = null,
+  exportedAt: Date | null = null,
 ): Promise<Entity[]> {
+  const merge = exportedAt !== null ? overlayProps : mergeProps;
   const stated = new Map<string, StatedValues>();
   const keyed = ents.map((ent) => {
     const etype = cleanText(ent.type);
     const ename = cleanText(ent.name);
     const eid = ent.id || ids.entityId(etype, ename);
     validateEntityIdentity(eid, etype, ename);
-    stated.set(eid, addValues(stated.get(eid) ?? {}, statedValues(ent.properties, [...ent.aliases, ename])));
+    const statement = { properties: merge(null, ent.properties), aliases: [...ent.aliases, ename] };
+    stated.set(eid, addValues(stated.get(eid) ?? {}, statement));
     return { eid, etype, ename, ent };
   });
   const eids = dedupList(keyed.map((k) => k.eid));
@@ -2275,6 +2290,7 @@ export async function upsertEntities(
     const sources = takeCount(counts, eid, prev?.source_count ?? 0);
     let props: Props;
     if (prev === undefined || prev.placeholder) {
+      const properties = merge(null, ent.properties);
       props = encodeEntityProps({
         ns,
         id: eid,
@@ -2282,20 +2298,20 @@ export async function upsertEntities(
         name: ename,
         aliases: aliasList(ename, ent.aliases),
         external_ids: { ...ent.external_ids },
-        properties: mergeProps(null, ent.properties),
+        properties,
         source_count: sources,
         created_at: prev?.created_at ?? createdAt,
         updated_at: createdAt,
         relevance: prev?.relevance ?? null,
         relevance_at: prev?.relevance_at ?? null,
       });
-      Object.assign(props, propertyHistory(raw.get(eid), mergeProps(null, ent.properties), createdAt));
+      Object.assign(props, propertyHistory(raw.get(eid), properties, createdAt));
     } else {
       if (!schemaTypes.has(etype)) etype = prev.type;
       const name = cleanText(prev.name) || ename;
       const aliases = aliasList(name, [...prev.aliases, ...ent.aliases, ename]);
       const externalIds = { ...prev.external_ids, ...ent.external_ids };
-      const properties = mergeProps(prev.properties, ent.properties);
+      const properties = merge(prev.properties, ent.properties);
       if (
         etype === prev.type &&
         name === prev.name &&
@@ -2360,6 +2376,10 @@ export async function upsertEntities(
     const rows = byType.get(props.type as string) ?? [];
     rows.push([eid, props]);
     byType.set(props.type as string, rows);
+  }
+  if (runner.upsertTypedNodes) {
+    await runner.upsertTypedNodes(ns, L_ENTITY, byType);
+    byType.clear();
   }
   for (const [etype, rows] of byType) {
     if (runner.upsertNewNodes && rows.every(([eid]) => !stored.has(eid)))
@@ -2479,7 +2499,7 @@ export async function keepNewer(
     const merged = {
       aliases: aliasList(held.name, [...held.aliases, ...ent.aliases, ent.name]),
       external_ids: { ...held.external_ids, ...ent.external_ids },
-      properties: mergeProps(held.properties, ent.properties),
+      properties: overlayProps(held.properties, ent.properties),
     };
     const differ = (["aliases", "external_ids", "properties"] as const).filter((f) => !deepEqual(merged[f], held[f]));
     if (differ.length) found.push(storedKept("entity", eid, differ));
@@ -8438,15 +8458,32 @@ export async function writeGeneration(runner: Runner, ns: string): Promise<strin
   );
 }
 
+/** Apply one bumped slot to a write-generation string. @param gen (string | null): prior generation. @param slot (string): slot id. @param token (string): token. @return (string): updated generation. */
+export function applyGen(gen: string | null, slot: string, token: string): string {
+  const slots = new Map<string, string>();
+  for (const part of gen ? gen.split(" ") : []) {
+    const eq = part.indexOf("=");
+    if (eq > 0) slots.set(part.slice(0, eq), part.slice(eq + 1));
+  }
+  slots.set(slot, token);
+  return [...slots]
+    .map(([k, v]) => `${k}=${v}`)
+    .sort()
+    .join(" ");
+}
+
 /**
  * Store a new random token in a random one of a namespace's token nodes, as part of the write that changed it.
  *
  * @param runner (Runner): graph runner, inside the write's transaction.
  * @param ns (string): namespace.
+ * @return (Promise<[string, string]>): the slot id and token written.
  */
-export async function bumpWriteGeneration(runner: Runner, ns: string): Promise<void> {
+export async function bumpWriteGeneration(runner: Runner, ns: string): Promise<[string, string]> {
   const slot = `${L_WRITE_GENERATION}${randomInt(WRITE_GENERATION_SLOTS)}`;
-  await runner.upsertNode(ns, L_WRITE_GENERATION, slot, { id: slot, token: randomBytes(16).toString("hex") });
+  const token = randomBytes(16).toString("hex");
+  await runner.upsertNode(ns, L_WRITE_GENERATION, slot, { id: slot, token });
+  return [slot, token];
 }
 
 /**
@@ -8839,6 +8876,8 @@ export async function withdrawValues(
  * @param known (Date): the timestamp of the write.
  * @param caps (ReadonlyMap<string, RelationCap> | null | undefined): the schema's max_count limits, or null without a schema.
  * @param values (boolean): take back the property values and aliases only the source stated (see withdrawValues).
+ * @param erased (ReadonlySet<string>): the ids of the preferences about to be deleted for good, which no longer count
+ *   as having held until they were retired.
  * @return ([string[], InsertWarning[]] | null): the retired relation ids and one warning per decision, or null when no version of the source is current.
  */
 export async function removeSource(
@@ -8849,6 +8888,7 @@ export async function removeSource(
   known: Date,
   caps: ReadonlyMap<string, RelationCap> | null = null,
   values = true,
+  erased: ReadonlySet<string> = new Set(),
 ): Promise<[string[], InsertWarning[]] | null> {
   await lockKeys(runner, ns, [ids.sourceNodeId(sourceId)]);
   const current = unreplaced(await versionNodes(runner, ns, sourceId));
@@ -8863,6 +8903,9 @@ export async function removeSource(
     stale,
     at,
     known,
+    false,
+    false,
+    erased,
   );
   await resettleRetired(runner, ns, retired, caps, known, (ids) => statedElsewhere(runner, ns, sourceId, ids));
   if (values) {
@@ -9182,7 +9225,8 @@ export async function eraseSource(
   }
   for (const batch of batches(told)) await runner.upsertNodes(ns, L_EVIDENCE, batch);
   const known = now();
-  const retired = await removeSource(runner, ns, sourceId, known, known, null, false);
+  const erased = new Set(kinds.get("preference")!);
+  const retired = await removeSource(runner, ns, sourceId, known, known, null, false, erased);
   const versionsOf = await relationVersions(runner, ns, kinds.get("relation")!);
   const newest = [...versionsOf.values()].map((edges) => newestEdge(edges)!);
   for (const eid of [...new Set(newest.map((e) => e.from_id))].sort(comparePy)) {
@@ -9658,7 +9702,7 @@ export async function reinstateStances(
  * Bring back the opposite stances some retired or deleted preferences had superseded that are still stated.
  *
  * One comes back as a new current revision that starts when the preference that superseded it was retired, or at its
- * own start when that preference was deleted.
+ * own start when that preference was deleted or is erased.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -9666,6 +9710,8 @@ export async function reinstateStances(
  * @param support ((ids: string[]) => Promise<[Map<string, Props[]>, (r: Props) => boolean]>): given ids, reads their evidence rows and whether a row still counts.
  * @param at (Date | null): when the preferences were retired, or null when they were deleted.
  * @param known (Date): the timestamp of the write.
+ * @param erased (ReadonlySet<string>): the ids of the preferences about to be deleted for good, which no longer count
+ *   as having held until they were retired.
  * @return (string[]): the ids of the preferences that came back.
  */
 async function restoreStances(
@@ -9675,13 +9721,15 @@ async function restoreStances(
   support: (ids: string[]) => Promise<[Map<string, Props[]>, (r: Props) => boolean]>,
   at: Date | null,
   known: Date,
+  erased: ReadonlySet<string> = new Set(),
 ): Promise<string[]> {
   const stale = await staleStances(runner, ns, retired);
   if (!stale.length) return [];
   const ids = stale.map((edge) => idOf(edge.props));
   const [rows, active] = await support(ids);
   const hand = await writtenByHand(runner, ns, ids, rows);
-  const ends = new Map(at === null ? [] : retired.map((e) => [idOf(e.props), fromIso(e.props.invalidated_at) ?? at]));
+  const held = retired.filter((e) => !erased.has(idOf(e.props)));
+  const ends = new Map(at === null ? [] : held.map((e) => [idOf(e.props), fromIso(e.props.invalidated_at) ?? at]));
   const restored: EdgeWrite[] = [];
   for (const edge of stale) {
     const pid = idOf(edge.props);
@@ -9885,6 +9933,8 @@ function sourceBackfillMarks(
  * @param known (Date): the timestamp of the write.
  * @param restated (boolean): evidence from this source no longer supports a candidate, whatever its version.
  * @param wasCurrent (boolean): the kept version was linked and current before recording it again.
+ * @param erased (ReadonlySet<string>): the ids of the preferences about to be deleted for good, which no longer count
+ *   as having held until they were retired.
  * @return ([string[], InsertWarning[], NodeRow[]]): the retired relation ids, one warning per decision, and the version marks still to write last.
  */
 async function supersedeSource(
@@ -9898,6 +9948,7 @@ async function supersedeSource(
   known: Date,
   restated = false,
   wasCurrent = false,
+  erased: ReadonlySet<string> = new Set(),
 ): Promise<[string[], InsertWarning[], NodeRow[]]> {
   const rows = await versionNodes(runner, ns, sourceId);
   const histories = new Map(
@@ -10003,6 +10054,7 @@ async function supersedeSource(
     (ids) => sourceSupport(runner, ns, sourceId, head, ids, restated),
     at,
     known,
+    erased,
   );
   const marks = historicalMarks ?? [];
   for (const row of historicalMarks === null ? rows : []) {
@@ -10390,18 +10442,34 @@ export async function recheckValueChanges(
   preferences: readonly Preference[],
   warnings: readonly InsertWarning[],
 ): Promise<InsertWarning[]> {
-  const out: InsertWarning[] = [];
-  for (const w of warnings) {
-    const pref = preferences.find((p) => w.message.startsWith(`preference ${p.id} gives `));
-    if (w.code !== "preference_value_changed" || pref === undefined) {
-      out.push(w);
-      continue;
-    }
-    const rivals = (await keyRivals(runner, ns, [pref])).get(slotOf(pref))!;
-    const changed = valueChanged(pref, [...rivals.values()]);
-    if (changed !== null) out.push(changed);
+  const mine = new Map(preferences.map((p) => [p.id, p]));
+  const named = warnings.map((w) => valueChangedIn(w, mine));
+  const rivals = await keyRivals(
+    runner,
+    ns,
+    named.filter((pref) => pref !== null),
+  );
+  return warnings.flatMap((w, at) => {
+    const pref = named[at]!;
+    return pref === null ? [w] : (valueChanged(pref, [...rivals.get(slotOf(pref))!.values()]) ?? []);
+  });
+}
+
+/**
+ * Find the preference a "preference_value_changed" warning is about.
+ *
+ * @param warning (InsertWarning): any insert warning.
+ * @param preferences (ReadonlyMap<string, Preference>): the preferences to look in, by id.
+ * @return (Preference | null): the preference, or null for another warning or a preference not given.
+ */
+function valueChangedIn(warning: InsertWarning, preferences: ReadonlyMap<string, Preference>): Preference | null {
+  if (warning.code !== "preference_value_changed") return null;
+  const text = warning.message.slice("preference ".length);
+  for (let end = text.indexOf(" gives "); end !== -1; end = text.indexOf(" gives ", end + 1)) {
+    const pref = preferences.get(text.slice(0, end));
+    if (pref !== undefined) return pref;
   }
-  return out;
+  return null;
 }
 
 /**
@@ -10562,11 +10630,11 @@ async function nextPreference(
  *
  * Later properties overwrite earlier ones and keep their null values so a stored key is still removed, and a later
  * strength, about_entity, or event time replaces an earlier one only when it is given. A repeated id writes at most
- * one new revision, and replaying the same inputs writes none. With settle, an input whose stance differs from the
- * last one given for its subject, key, and value is not written and is left out of the result, and a preference that
- * becomes current settles with its opposite stance by effective time (see settlePreference). They are read and written
- * in batches, except that one with a current opposite stance is written on its own, so a write cut off between the two
- * leaves at most one such pair.
+ * one new revision, and replaying the same inputs writes none. With settle, opposite stances for the same subject,
+ * key, and value rank by effective time even in one insert (see settlePreference). When the folded times match or
+ * both are absent, only the last stance listed is written and returned. Otherwise they are written in two batches, so
+ * one can settle against the other (see stanceBatches). They are read and written in batches, except that one with a
+ * current opposite stance is written on its own, so a write cut off between the two leaves at most one such pair.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -10574,7 +10642,7 @@ async function nextPreference(
  * @param defaultEventTime (Date | null): the fallback event time.
  * @param createdAt (Date): the timestamp.
  * @param warnings (InsertWarning[] | null): receives the stance and value warnings.
- * @param settle (boolean): retire the opposite stance, warn on other values, and drop inputs a later opposite stance overrides; merges and unmerges turn it off.
+ * @param settle (boolean): settle opposite stances, break time ties by input order, and warn on other values. Merges and unmerges turn it off.
  * @param returned (ReadonlySet<string>): the ids the source states again after its current text dropped them, which come back even when unchanged (see returnedTargets).
  * @param sourceId (string | null): the source that states them, or null without one.
  * @return (Preference[]): each written input's stored version, in input order, still retired when the write left a retired one unchanged.
@@ -10598,7 +10666,7 @@ export async function upsertPreferences(
   for (const pref of prefs) {
     const pid = pref.id || ids.preferenceId(pref.subject_entity, pref.stance, pref.key, pref.value_entity);
     order.push(pid);
-    last.set(valueKey(pref), pref.stance);
+    last.set(valueKey(pref), pid);
     const first = folded.get(pid);
     if (first === undefined) {
       folded.set(pid, pref);
@@ -10612,7 +10680,112 @@ export async function upsertPreferences(
       about_entity: pref.about_entity ?? first.about_entity,
     });
   }
-  const kept = new Map([...folded].filter(([, pref]) => !settle || last.get(valueKey(pref)) === pref.stance));
+  const final = new Map([...folded].map(([pid, pref]) => [pid, last.get(valueKey(pref))!]));
+  const opposed = settle && [...folded].some(([pid, pref]) => pref.stance !== folded.get(final.get(pid)!)!.stance);
+  const [leading, rest] = opposed
+    ? await stanceBatches(runner, ns, folded, final, defaultEventTime)
+    : [new Map<string, ParsedPreferenceInput>(), folded];
+
+  const write = (batch: ReadonlyMap<string, ParsedPreferenceInput>) =>
+    writePreferenceBatch(runner, ns, batch, defaultEventTime, createdAt, warnings, settle, returned, sourceId);
+  if (leading.size) await write(leading);
+  const stored = await write(rest);
+  if (leading.size) {
+    const versions = await relationVersions(runner, ns, [...leading.keys()], "preference");
+    for (const [pid, edges] of versions) stored.set(pid, preferenceOf(newestEdge(edges)!));
+    if (warnings?.length) {
+      const checked = await recheckValueChanges(runner, ns, [...stored.values()], warnings);
+      warnings.splice(0, warnings.length, ...checked);
+    }
+  }
+  return order.filter((pid) => stored.has(pid)).map((pid) => stored.get(pid)!);
+}
+
+/**
+ * Split the folded inputs of one insert into two batches, so opposite stances settle by the times it gives them.
+ *
+ * The stance listed earlier goes first. A stored preference the insert moves to an earlier time goes before its
+ * opposite stance instead, which then settles against that time, and one moved to a later time goes after it, so the
+ * opposite stance settles against the time it still had. An earlier-listed stance with the same time as the last one is
+ * left out, unless it moves a stored preference to an earlier time. Every profile is locked before the read.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param folded (ReadonlyMap<string, ParsedPreferenceInput>): folded inputs by id.
+ * @param final (ReadonlyMap<string, string>): for each id, the id listed last for the same subject, key, and value.
+ * @param defaultEventTime (Date | null): the fallback event time.
+ * @return ([Map<string, ParsedPreferenceInput>, Map<string, ParsedPreferenceInput>]): the inputs to write first, and
+ *     the rest.
+ */
+async function stanceBatches(
+  runner: Runner,
+  ns: string,
+  folded: ReadonlyMap<string, ParsedPreferenceInput>,
+  final: ReadonlyMap<string, string>,
+  defaultEventTime: Date | null,
+): Promise<[Map<string, ParsedPreferenceInput>, Map<string, ParsedPreferenceInput>]> {
+  const lastOf = (pid: string) => final.get(pid)!;
+  const against = new Set(
+    [...folded].filter(([pid, pref]) => pref.stance !== folded.get(lastOf(pid))!.stance).map(([pid]) => pid),
+  );
+  const opposed = new Set([...against].map(lastOf));
+  const named = new Map<string, Date | null>();
+  for (const [pid, pref] of folded)
+    if (opposed.has(lastOf(pid))) named.set(pid, pref.event_time ?? defaultEventTime ?? null);
+  const profiles = new Set([...folded.values()].map((pref) => ids.profileId(pref.subject_entity)));
+  await lockNodes(runner, ns, L_PROFILE, [...profiles].sort(comparePy));
+  const back = new Set<string>();
+  const onward = new Set<string>();
+  for (const [pid, edges] of await relationVersions(runner, ns, [...named.keys()], "preference")) {
+    const newest = preferenceOf(newestEdge(edges)!);
+    const when = named.get(pid) ?? null;
+    if (when === null || !newest.is_current || correctedAway(when, edges.map(preferenceOf))) continue;
+    const moved = when.getTime() - effectiveTime(newest).getTime();
+    if (moved !== 0) (moved < 0 ? back : onward).add(pid);
+  }
+  const rivals = new Set(
+    [...against].filter((pid) => back.has(pid) || toIso(named.get(pid)) !== toIso(named.get(lastOf(pid)))),
+  );
+  const paired = new Set([...rivals].map(lastOf));
+  const swapped = new Set(
+    [...[...back].filter((pid) => !rivals.has(pid)), ...[...onward].filter((pid) => rivals.has(pid))]
+      .map(lastOf)
+      .filter((pid) => paired.has(pid)),
+  );
+  const leading = new Map<string, ParsedPreferenceInput>();
+  const rest = new Map<string, ParsedPreferenceInput>();
+  for (const [pid, pref] of folded) {
+    if (against.has(pid) && !rivals.has(pid)) continue;
+    (rivals.has(pid) === swapped.has(lastOf(pid)) ? rest : leading).set(pid, pref);
+  }
+  return [leading, rest];
+}
+
+/**
+ * Write one batch of folded preferences, settling against stances already in the graph.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param kept (ReadonlyMap<string, ParsedPreferenceInput>): folded inputs by id.
+ * @param defaultEventTime (Date | null): the fallback event time.
+ * @param createdAt (Date): the timestamp.
+ * @param warnings (InsertWarning[] | null): receives the stance and value warnings.
+ * @param settle (boolean): whether to settle stances and warn on other values.
+ * @param returned (ReadonlySet<string>): ids the source states again.
+ * @param sourceId (string | null): source stating the inputs.
+ * @return (Map<string, Preference>): stored versions by id.
+ */
+async function writePreferenceBatch(
+  runner: Runner,
+  ns: string,
+  kept: ReadonlyMap<string, ParsedPreferenceInput>,
+  defaultEventTime: Date | null,
+  createdAt: Date,
+  warnings: InsertWarning[] | null,
+  settle: boolean,
+  returned: ReadonlySet<string>,
+  sourceId: string | null,
+): Promise<Map<string, Preference>> {
   const given = [...kept.values()];
   const refs = given.flatMap((p) => [p.value_entity, p.about_entity]).filter((eid) => eid != null);
   const known = await existing(runner, ns, L_ENTITY, refs);
@@ -10690,7 +10863,7 @@ export async function upsertPreferences(
     );
     await runner.createEdges(ns, L_PROFILE, L_ENTITY, [...retired, ...rows]);
   }
-  return order.filter((pid) => stored.has(pid)).map((pid) => stored.get(pid)!);
+  return stored;
 }
 
 export interface CreatePreferenceArgs {

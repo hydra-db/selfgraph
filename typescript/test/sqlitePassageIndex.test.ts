@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SelfGraph, SQLiteStore } from "../src/index.js";
-import type { PassageSource } from "../src/protocols.js";
+import type { PassageCorpus, PassageRows, PassageSource, PassageStems } from "../src/protocols.js";
 import { PassageScan, passageDocs, passageWords } from "../src/retrieval.js";
 import { narrow, WORD_INDEX, widen } from "../src/stores/sqlite.js";
 import { runCli } from "./helpers.js";
@@ -21,6 +21,15 @@ const QUERIES = [
 ];
 const WORDS = ["invoice", "retry", "policy", "acme", "zurich", "owner", "日本", "検索", "zzz"];
 
+/** List the stems a chunk holds. @param held (PassageStems): the index. @param no (number): the chunk. @return (unknown[]): each stem's place, the stem, and its count, in order. */
+const places = (held: PassageStems, no: number): Array<[number, string, number]> =>
+  [...held]
+    .flatMap(
+      ([word, found]): Array<[number, string, number]> =>
+        found.has(no) ? [[found.get(no)![0], word, found.get(no)![1]]] : [],
+    )
+    .sort((a, b) => a[0] - b[0]);
+
 describe.skipIf(!sqlite)("the SQLite passage index", () => {
   let dir: string;
   beforeEach(() => {
@@ -36,12 +45,7 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     await store.initialize();
     const [rows, held] = (await store.passageIndex("words", WORDS))!;
     const orders = await store.passageOrders([...rows.keys()]);
-    return new Map(
-      [...rows.values()].map(({ no, id, ...row }) => [
-        id,
-        [row, (held.get(no) ?? []).sort((a, b) => a[0] - b[0]), orders.get(no)],
-      ]),
-    );
+    return new Map([...rows.values()].map(({ no, id, ...row }) => [id, [row, places(held, no), orders.get(no)]]));
   };
   const answers = async (g: SelfGraph): Promise<unknown[]> => {
     const found: unknown[] = [];
@@ -73,6 +77,18 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     }
     for (let i = 0; i < 3; i++) await g.insert.text("The invoice retry policy is shared.", { source_id: `same${i}` });
   };
+  const reads = (store: SQLiteStore): string[] => {
+    const inner = store as unknown as { rows(sql: string, params?: unknown): unknown };
+    const rows = inner.rows.bind(store);
+    const seen: string[] = [];
+    inner.rows = (sql, params) => {
+      if (sql.startsWith("SELECT no, id, version")) seen.push(sql);
+      return rows(sql, params);
+    };
+    return seen;
+  };
+  const kept = (store: SQLiteStore): PassageRows | undefined =>
+    (store as unknown as { passages?: { rows: PassageRows } }).passages?.rows;
   const indexed = (name: string): unknown[] => {
     const db = new sqlite!.DatabaseSync(join(dir, name));
     const rows = db
@@ -187,12 +203,9 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     await store.initialize();
     const read = async (source: PassageSource): Promise<unknown[]> => {
       const [rows, held] = (await source.passageIndex("words", WORDS))!;
-      const orders = await source.passageOrders([...held.keys()]);
+      const orders = await source.passageOrders([...new Set([...held.values()].flatMap((found) => [...found.keys()]))]);
       const names = await source.passageHolders("words", [["acme"], ["acme", "mara"], ["zzz"]], 1000);
-      const found = [...rows.values()].map(({ no, id, ...row }) => [
-        id,
-        [row, (held.get(no) ?? []).sort((a, b) => a[0] - b[0]), orders.get(no)],
-      ]);
+      const found = [...rows.values()].map(({ no, id, ...row }) => [id, [row, places(held, no), orders.get(no)]]);
       return [
         new Map(found as Array<[string, unknown]>),
         names.map((nos) => new Set([...nos].map((no) => rows.get(no)!.id))),
@@ -215,7 +228,7 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     const db = new sqlite!.DatabaseSync(join(dir, "numbered.sqlite"));
     db.prepare("UPDATE passage_salt_v2 SET salt = ?").run(Uint8Array.from({ length: 16 }, (_, i) => i));
     await g.insert.text("invoice 日本", { source_id: "s" });
-    expect((await store.passageIndex("words", ["invoice", "日本"]))![1].size).toBe(1);
+    expect((await store.passageIndex("words", ["invoice", "日本"]))![1].size).toBe(2);
     const held = db.prepare(
       "SELECT v.word FROM passage_words_v2 w JOIN passage_vocabulary_v2 v ON v.no = w.word ORDER BY w.first",
     );
@@ -380,11 +393,173 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     ).toEqual([rules.index, rules.digest]);
   });
 
+  it.each([0, 60])("looks at a text repeated under many sections once, beside %i other passages", async (others) => {
+    let looked = 0;
+    const counted = (group: number[]): number[] =>
+      new Proxy(group, {
+        get: (target, key, self) => {
+          if (typeof key === "string" && /^\d+$/.test(key)) looked += 1;
+          return Reflect.get(target, key, self);
+        },
+      });
+    const line =
+      "The heater in the office on the second floor of the building is broken again, and it will stay cold until " +
+      "the landlord sends a person who can repair the old boiler in the cellar before winter.";
+    const seen: number[] = [];
+    for (const sections of [100, 400]) {
+      const [g, store] = open(`repeated-${sections}.sqlite`);
+      const text = Array.from({ length: sections }, (_, i) => `# Page${i}\n\n${line}`).join("\n\n");
+      await g.insert.text(text, { source_id: "big", chunking: "markdown", chunk_size: 40, chunk_overlap: 0 });
+      for (let i = 0; i < others; i++) {
+        await g.insert.text(`Person ${i} repairs an old boiler in cellar ${i}.`, { source_id: `o${i}` });
+      }
+      const read = store.passageIndex.bind(store);
+      store.passageIndex = async (ns, words) => {
+        const index = await read(ns, words);
+        let corpus: PassageCorpus | undefined;
+        Object.defineProperty(index![0], "corpus", {
+          configurable: true,
+          get: () => corpus,
+          set: (value: PassageCorpus) => {
+            const groups = new Map([...new Set(value.twins.values())].map((group) => [group, counted(group)]));
+            corpus = { ...value, twins: new Map([...value.twins].map(([no, group]) => [no, groups.get(group)!])) };
+          },
+        });
+        return index;
+      };
+      looked = 0;
+      expect((await g.retrieve("who repairs the old boiler in the cellar")).context_records).not.toEqual([]);
+      expect((await g.search("who repairs the old boiler", { kinds: ["passage"] })).hits).not.toEqual([]);
+      seen.push(looked);
+      await g.close();
+    }
+    expect(seen[1]).toBeGreaterThanOrEqual(400);
+    expect(seen[1]).toBeLessThanOrEqual(12 * 400);
+    expect(seen[1]).toBeLessThanOrEqual(6 * seen[0]!);
+  });
+
   it.each([3, 65_534, 65_535, 70_000])("packs and unpacks the stem order of %i different words", (words) => {
     const order = Uint32Array.from([0, 0xffffffff, ...Array(words).keys()]);
     const packed = narrow(order, words);
     expect(packed.length).toBe(words < 0xffff ? order.length * 2 : order.length * 4 + 1);
     expect(widen(packed)).toEqual(order);
+  });
+
+  it.each(["its own", "another store's"])("reads the passages again only after a write, %s too", async (whose) => {
+    const file = `kept-${whose.length}-${Date.now()}.sqlite`;
+    const [g, store] = open(file);
+    await load(g);
+    const seen = reads(store);
+    const texts = async (query: string): Promise<string[]> =>
+      (await g.search(query, { kinds: ["passage"], k: 50 })).hits.map((h) => h.passage!.text);
+    expect(await texts("quokka")).toEqual([]);
+    const other = whose === "its own" ? g : open(file)[0];
+    for (const [step, text] of ["quokka one", "quokka two", "wombat"].entries()) {
+      await other.insert.text(text, { source_id: "changing", replace_source: true });
+      if (other !== g) await other.search("quokka", { kinds: ["passage"] });
+      expect(await texts("quokka")).toEqual(text.includes("quokka") ? [text] : []);
+      expect(await texts("wombat")).toEqual(text.includes("wombat") ? [text] : []);
+      await g.retrieve("quokka");
+      expect(seen).toHaveLength(step + 2);
+    }
+    for (const change of ["retire", "erase"] as const) {
+      await other.insert.text("quokka", { source_id: change, replace_source: true });
+      expect(await texts("quokka")).toEqual(["quokka"]);
+      expect(kept(store)?.size).toBeGreaterThan(0);
+      await other.sources[change](change);
+      expect(await texts("quokka")).toEqual([]);
+    }
+    await sameAsScan(g, store);
+    if (other !== g) await other.close();
+    await g.close();
+  });
+
+  it("reads only the words of a question after many edits, which leave high chunk numbers", async () => {
+    const [g, store] = open("edited.sqlite");
+    const inner = store as unknown as { rows(sql: string, params?: unknown): unknown };
+    const rows = inner.rows.bind(store);
+    const asked: string[] = [];
+    inner.rows = (sql, params) => {
+      expect(sql.replace("_v2_dirty", "")).not.toMatch(/count\(\*\).* FROM passage_chunks_v2/);
+      if (sql.includes("FROM passage_words_v2 WHERE word = ?")) asked.push(sql);
+      return rows(sql, params);
+    };
+    for (let i = 0; i < 12; i++) {
+      await g.insert.text(`the invoice, edition ${i}`, { source_id: "edited" });
+      const [found] = (await store.passageIndex("words", ["invoice"]))!;
+      if (i < 11) await g.sources.erase("edited");
+      else expect(Math.min(...found.keys())).toBeGreaterThan(2 * found.size);
+    }
+    expect(asked).toHaveLength(12);
+    expect(asked.filter((sql) => sql.includes("AND +chunk IN"))).toEqual([]);
+    const other = new SelfGraph(store, { namespace: "other" });
+    for (let i = 0; i < 3; i++) await other.insert.text(`an invoice ${i}`, { source_id: `other${i}` });
+    expect((await store.passageIndex("other", ["invoice"]))![0].size).toBe(3);
+    expect((await store.passageIndex("words", ["invoice"]))![0].size).toBe(1);
+    expect(asked.at(-1)).toContain("AND +chunk IN");
+    await g.close();
+  });
+
+  it("does not keep passages read in a transaction that is undone", async () => {
+    const [g, store] = open("undone.sqlite");
+    await load(g);
+    const before = await snapshot(store);
+    expect(kept(store)?.size).toBe(before.size);
+    const undone = store.transaction(async () => {
+      await g.insert.text("quokka", { source_id: "undone" });
+      expect((await g.search("quokka", { kinds: ["passage"] })).hits).toHaveLength(1);
+      throw new Error("undo");
+    });
+    await expect(undone).rejects.toThrow("undo");
+    expect((await g.search("quokka", { kinds: ["passage"] })).hits).toEqual([]);
+    expect(await snapshot(store)).toEqual(before);
+    await g.close();
+  });
+
+  it("reads the rows and the words from one state of the file", async () => {
+    const [g, store] = open("state.sqlite");
+    await g.insert.text("quokka", { source_id: "s1" });
+    await snapshot(store);
+    const inner = store as unknown as { wordNumbers(words: Iterable<string>): Map<string, number> };
+    const numbers = inner.wordNumbers.bind(store);
+    inner.wordNumbers = (words) => {
+      const other = new sqlite!.DatabaseSync(join(dir, "state.sqlite"));
+      other.exec("DELETE FROM nodes WHERE label = 'Chunk'");
+      other.close();
+      return numbers(words);
+    };
+    const [rows, held] = (await store.passageIndex("words", ["quokka"]))!;
+    expect([rows.size, held.get("quokka")?.size]).toEqual([1, 1]);
+    expect((await store.passageIndex("words", ["quokka"]))!.map((part) => part.size)).toEqual([0, 0]);
+    await g.close();
+  });
+
+  it("looks names up alike with and without the kept rows, and lets go of a read it stops early", async () => {
+    const file = `names-${Date.now()}.sqlite`;
+    const [g, store] = open(file);
+    await load(g);
+    const names = [["acme"], ["acme", "mara"], ["mara", "zurich", "invoice"], ["acme", "zzz"], ["zzz"]];
+    const both = async (): Promise<number[]> => {
+      await store.passageIndex("words", []);
+      expect(kept(store)).toBeDefined();
+      const found = await store.passageHolders("words", names, 1000);
+      (store as unknown as { passages?: unknown }).passages = undefined;
+      expect(await store.passageHolders("words", names, 1000)).toEqual(found);
+      return found.map((chunks) => chunks.size);
+    };
+    const before = await both();
+    expect(before.map((n) => n > 0)).toEqual([true, true, true, false, false]);
+    await store.passageIndex("words", []);
+    expect((await store.passageHolders("words", names, 2)).map((c) => c.size)).toEqual(
+      before.map((n) => Math.min(n, 3)),
+    );
+    const [other] = open(file);
+    for (let i = 0; i < 10; i++) await other.sources.retire(`s${i}`);
+    await other.close();
+    const [after] = await store.passageHolders("words", names, 1000);
+    expect(after!.size).toBeLessThan(before[0]!);
+    expect((await both())[0]).toBe(after!.size);
+    await g.close();
   });
 
   it("lets timers run between the batches that build the index", async () => {
@@ -498,7 +673,7 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     let reads = 0;
     let turns = 0;
     inner.rows = (sql, params) => {
-      if (sql.startsWith("SELECT * FROM passage_chunks_v2")) {
+      if (sql.startsWith("SELECT no, id, version")) {
         reads++;
         if (rows("SELECT count(*) AS n FROM passage_chunks_v2_dirty")[0]!.n) stale.push(turns);
       }

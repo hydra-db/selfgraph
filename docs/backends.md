@@ -240,6 +240,10 @@ same ids and records as every other store.
   process that crashes or is killed loses no committed write. A power loss or
   an operating system crash can lose the last commits, but the file is never
   corrupted.
+- SQLite moves the log into the database file each time it passes 32 MB, or 64 MB
+  while a search indexes new passages, so the `-wal` file beside an open graph
+  can grow to about that size. A connection that writes caches up to 16 MB of
+  pages.
 - A write connection also sets `secure_delete = ON`, so SQLite overwrites the
   pages a delete frees. After `sources.erase` and `close()`, the erased text is
   no longer in the database file. Other stores may keep freed data on disk
@@ -288,16 +292,19 @@ same ids and records as every other store.
   between any two batches. The first read after a large load, or on a file made
   before the index existed, takes longer: about a minute for 25,000 chunks. A
   read-only file without the index, or with such notes pending, reads every
-  chunk. The index adds about 9% to a file with extracted facts, and about 80%
-  with `extraction="off"`. Deleting a chunk takes its words out in the same
-  transaction. The number in the table names changes with the word rules or the
-  layout. A release removes indexes with a lower number only at the moment it
-  builds its own, never later. So when an older release opens the file again,
-  it builds its index once more, and from then on both stay and neither is
-  built again. The next higher number removes them all. A graph that was open
-  when a newer release removed its index reads every chunk until it is opened
-  again, and so does a read-only file with only another number. Release 0.4.0
-  has no word index and reads every chunk; the triggers note what it writes.
+  chunk. An open store keeps the list of a namespace's current chunks (their
+  ids and digests, no text, for at most 40,000 chunks) and reads it again after
+  any write to the file, by itself or by another process. The index adds about
+  9% to a file with extracted facts, and about 80% with `extraction="off"`.
+  Deleting a chunk takes its words out in the same transaction. The number in
+  the table names changes with the word rules or the layout. A release removes
+  indexes with a lower number only at the moment it builds its own, never
+  later. So when an older release opens the file again, it builds its index
+  once more, and from then on both stay and neither is built again. The next
+  higher number removes them all. A graph that was open when a newer release
+  removed its index reads every chunk until it is opened again, and so does a
+  read-only file with only another number. Release 0.4.0 has no word index and
+  reads every chunk; the triggers note what it writes.
 - The file does not shrink after `maintenance.prune`, `drop_namespace`, or
   `sources.erase`: SQLite keeps the freed pages and reuses them for later
   writes. To give the space back, close every graph and process that has the
@@ -898,7 +905,8 @@ one missing. `match_nodes` returns nodes in `id` order and `match_edges` edges i
 `--store`, `SELFGRAPH_STORE`, and the MCP server open only the built-in stores, so
 a custom store works only through `SelfGraph(store)`. The rest are optional, and
 SelfGraph uses them when present:
-`nodes_exist`, `lock_nodes`, `lock_keys`, `upsert_new_nodes`, `delete_edges_from`,
+`nodes_exist`, `lock_nodes`, `lock_keys`, `upsert_new_nodes`, `upsert_typed_nodes`,
+`delete_edges_from`,
 `iter_nodes`, `iter_edges`, `edge_versions`, `children_of`, `entities_matching`,
 `seed_candidates`, `read_plan`, `missing_name_indexes`, `check_node_writes`,
 `check_edge_writes`, `close`, and the flags `parallel_reads`,
@@ -1141,6 +1149,9 @@ checks when this primitive is unavailable or fails.
 `upsert_new_nodes` (`upsertNewNodes`) is an upsert hint for groups read as absent.
 It must preserve ordinary upsert behavior, including key and label repair.
 
+`upsert_typed_nodes(ns, label, by_type)` (`upsertTypedNodes`) takes the rows of
+several entity types in one call, for a store that keeps no second label.
+
 Transaction writers may implement `lock_nodes` (`lockNodes`) to acquire locks in
 the supplied order, and `lock_and_get_node` (`lockAndGetNode`) to return properties
 after acquiring a lock. Stores whose lock is a no-op declare
@@ -1263,8 +1274,7 @@ You do the setup. Self Graph never changes anything in your database.
    ```python
    import asyncio
 
-   from selfgraph import SelfGraph
-   from selfgraph.stores.pg_hydradb import PgHydraDBStore
+   from selfgraph import PgHydraDBStore, SelfGraph
 
 
    async def main():
