@@ -489,7 +489,7 @@ function suite(spec: StoreSpec): void {
     expect(await picked(g)).toEqual(["decision:2", "decision:1", "decision:3"]);
     const past = (await g.retrieve("Billing database", { as_of })).context_records;
     expect(past.filter((r) => r.kind === "decision").map((r) => [r.id, r.labels])).toEqual(
-      [1, 2, 3].map((i) => [`decision:${i}`, ["unsourced"]]),
+      [2, 1, 3].map((i) => [`decision:${i}`, ["unsourced"]]),
     );
   });
 

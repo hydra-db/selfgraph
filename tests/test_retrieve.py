@@ -116,7 +116,11 @@ def test_retrieve_orders_decisions_by_their_nearest_entity_and_caps_those_reache
         run(g.decisions.create(f"Unrelated choice {i}", actor_entity="person:jane", outcome_entity=f"topic:t{i}"))
     res = run(g.retrieve("Postgres", budget_tokens=60))
     assert res.subgraph.decisions[0].title == "Choose Postgres over MySQL"
-    assert "GRAPH [unsourced] | Decision: Choose Postgres over MySQL; outcome Postgres" in res.context.splitlines()
+    today = datetime.now(timezone.utc).date().isoformat()
+    assert (
+        f"GRAPH [unsourced] | Decision: Choose Postgres over MySQL; outcome Postgres; since {today}"
+        in res.context.splitlines()
+    )
     capped = run(g.retrieve("Postgres", max_nodes=2))
     assert len(capped.subgraph.decisions) == 2
     assert capped.subgraph.decisions[0].title == "Choose Postgres over MySQL"
@@ -947,8 +951,9 @@ def test_retrieve_marks_a_reversed_decision_in_every_context_format():
     forged = {**pick, "title": "Billing; status reversed", "outcome_entity": "tool:adyen", "status": "active"}
     run(g.insert.facts({"decisions": [forged]}))
     reversed_line = "Decision: Payment provider; outcome Stripe"
-    live_line = "Decision: Payment provider v2; outcome Adyen"
-    forged_line = "Decision: Billing; status reversed; outcome Adyen"
+    today = datetime.now(timezone.utc).date().isoformat()
+    live_line = f"Decision: Payment provider v2; outcome Adyen; since {today}"
+    forged_line = f"Decision: Billing; status reversed; outcome Adyen; since {today}"
     for fmt in ("prompt", "compact", "markdown", "json"):
         res = run(g.retrieve(entity_ids=["team:shop"], context_format=fmt))
         decisions = {r.text: r.labels for r in res.context_records if r.kind == "decision"}
