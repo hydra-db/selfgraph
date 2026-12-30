@@ -12,13 +12,6 @@ const FACTS = {
 };
 const REL = ids.relationId("person:ada", "WORKS_AT", "company:acme");
 
-/**
- * Read every page of an evidence listing, two items at a time.
- *
- * @param list ((id: string, options: { cursor?: string | null; limit?: number }) => Promise<Page<Evidence>>): the listing.
- * @param id (string): the entity or relation id.
- * @return (Evidence[]): all the evidence.
- */
 async function all(
   list: (id: string, options: { cursor?: string | null; limit?: number }) => Promise<Page<Evidence>>,
   id: string,
@@ -33,12 +26,6 @@ async function all(
   return items;
 }
 
-/**
- * Make the next write of evidence records fail, as a dropped connection does, and leave later writes alone.
- *
- * @param g (SelfGraph): the graph whose store fails.
- * @return (void): nothing.
- */
 function failNextEvidenceWrite(g: SelfGraph): void {
   const original = g.store.upsertNodes.bind(g.store);
   const spy = vi.spyOn(g.store, "upsertNodes").mockImplementation(async (ns, label, rows, options) => {

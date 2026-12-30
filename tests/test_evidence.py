@@ -131,23 +131,9 @@ def test_relation_evidence_accepts_dicts_and_rejects_bad_offsets():
 
 
 def _fail_next_evidence_write(g, monkeypatch):
-    """Make the next write of evidence records fail, as a dropped connection does, and leave later writes alone.
-
-    @param g (SelfGraph): the graph on an auto-commit store.
-    @param monkeypatch (Any): the pytest monkeypatch fixture.
-    @return (None): nothing.
-    """
     original = g.store.upsert_nodes
 
     async def fail(ns, label, rows, **kw):
-        """Write a batch of nodes, failing the first evidence one.
-
-        @param ns (str): namespace.
-        @param label (str): node label.
-        @param rows (list): the rows to write.
-        @param kw (Any): the store's other options.
-        @return (None): nothing.
-        """
         if label == "Evidence":
             monkeypatch.setattr(g.store, "upsert_nodes", original)
             raise RuntimeError("connection lost")
@@ -211,12 +197,6 @@ def test_a_relation_update_retried_after_its_evidence_write_failed_counts_each_s
 
 
 def _witness_count(g, target):
-    """The count a target's source count witness holds.
-
-    @param g (SelfGraph): the graph.
-    @param target (str): the entity or relation id.
-    @return (int | None): the witness count, or None without a witness.
-    """
     rows = run(g.store.match_nodes(g.namespace, "SourceCountWitness", equals={"target_id": target}))
     return rows[0]["count"] if rows else None
 

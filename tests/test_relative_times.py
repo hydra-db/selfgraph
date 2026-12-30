@@ -41,11 +41,6 @@ NAMED = {
 
 
 def stepping_clock(monkeypatch):
-    """Make each read of the clock an hour later than the last, so two reads in one call would disagree.
-
-    @param monkeypatch (pytest.MonkeyPatch): the fixture that patches the clock.
-    @return (None): nothing; the clock starts at AT.
-    """
     ticks = (AT + timedelta(hours=n) for n in itertools.count())
     for module in (client_module, _ops):
         monkeypatch.setattr(module, "now", lambda: next(ticks))

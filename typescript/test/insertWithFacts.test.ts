@@ -38,7 +38,6 @@ const ADYEN: FactsInput = {
   decisions: [{ title: "Use Adyen", outcome_entity: "tool:adyen", status: "active" }],
 };
 
-/** List a relation's evidence as tuples. @param g (SelfGraph): the graph. @param id (string): the relation id. @return (Promise<Array<Array<string | null>>>): source id, version, and quote per record. */
 async function evidenceOf(g: SelfGraph, id: string): Promise<Array<Array<string | null>>> {
   return (await g.relations.evidence(id)).items.map((ev) => [ev.source_id, ev.source_version, ev.quote ?? null]);
 }
@@ -62,7 +61,6 @@ async function located(g: SelfGraph, id: string): Promise<Located[]> {
   return rows.sort((a, b) => (a[0] === b[0] ? (a[3] ?? -1) - (b[3] ?? -1) : a[0] < b[0] ? -1 : 1));
 }
 
-/** An LLM that lists Ann Lee and Payments and Ann Lee LEADS Payments. @return (LLMClient & { calls: number; users: string[] }): the client. */
 const leadsLlm = () =>
   cannedLlm(
     [

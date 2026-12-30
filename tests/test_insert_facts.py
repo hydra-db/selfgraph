@@ -618,7 +618,6 @@ def test_a_large_insert_lets_other_tasks_run_between_entities(monkeypatch):
     check = _ops._validate_entity_identity
 
     def counted(*args):
-        """Note how often the other task ran, then check. @return (None): nothing."""
         seen.append(turns[0])
         return check(*args)
 

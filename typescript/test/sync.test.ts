@@ -11,11 +11,6 @@ import {
 import { currentVersions, storedSchema, syncedSources } from "../src/ops.js";
 import { cannedLlm, countStoreWrites, forEachStore, freshGraphs, type StoreSpec, storeCalls } from "./helpers.js";
 
-/**
- * An extractor that counts its calls and reads one "from TYPE to" relation per line, between Thing entities.
- *
- * @return (Extractor & { calls: number }): the extractor.
- */
 function countingExtractor(): Extractor & { calls: number } {
   const extractor = {
     calls: 0,
@@ -38,13 +33,6 @@ const failing = vi.hoisted(() => ({ op: null as string | null }));
 
 vi.mock("../src/ops.js", async (original) => {
   const ops = await original<typeof import("../src/ops.js")>();
-  /**
-   * Wrap an ops write so it throws while failing.op names it.
-   *
-   * @param name (string): the ops function name.
-   * @param fn ((...args: A) => Promise<R>): the real function.
-   * @return ((...args: A) => Promise<R>): the wrapped function.
-   */
   function crashing<A extends unknown[], R>(name: string, fn: (...args: A) => Promise<R>) {
     return (...args: A): Promise<R> =>
       failing.op === name ? Promise.reject(new Error("crash mid-write")) : fn(...args);
@@ -56,13 +44,6 @@ vi.mock("../src/ops.js", async (original) => {
   };
 });
 
-/**
- * Run a sync while one ops write throws.
- *
- * @param run (() => Promise<SyncResult>): the sync.
- * @param op (string): the ops function that throws.
- * @return (Promise<SyncResult>): the sync result.
- */
 async function crashDuring(run: () => Promise<SyncResult>, op: string): Promise<SyncResult> {
   failing.op = op;
   try {
@@ -72,12 +53,6 @@ async function crashDuring(run: () => Promise<SyncResult>, op: string): Promise<
   }
 }
 
-/**
- * Count the transactions a graph opens from now on.
- *
- * @param g (SelfGraph): the graph.
- * @return (() => number): the transactions opened since the last call.
- */
 function countTransactions(g: SelfGraph): () => number {
   const spy = vi.spyOn(g.store, "transaction");
   return () => {
@@ -87,11 +62,6 @@ function countTransactions(g: SelfGraph): () => number {
   };
 }
 
-/**
- * An LLM that reads Ann Lee WORKS_AT Acme Corp from any text.
- *
- * @return (LLMClient & { calls: number; users: string[] }): the client.
- */
 const extractingLlm = () =>
   cannedLlm(
     [

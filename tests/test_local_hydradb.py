@@ -1101,15 +1101,25 @@ def test_a_lock_that_cannot_be_parsed_is_taken_over_only_once_it_is_old(project,
         assert held.read() == ""
 
 
-def test_a_lock_past_its_age_limit_is_taken_over(project):
+@pytest.mark.parametrize("kind", ["stale", "dead"])
+def test_a_stale_or_dead_lock_is_taken_over(project, kind):
+    if kind == "dead" and sys.platform == "win32":
+        pytest.skip("a lock's pid is only probed on POSIX")
     folder = runtime._default_store_path("hydradb")
     port = node_port(folder)
     node_token(folder)
     lock = os.path.join(folder, "node.lock")
+    if kind == "dead":
+        dead = subprocess.Popen([sys.executable, "-c", ""])
+        dead.wait()
+        pid = dead.pid
+    else:
+        pid = os.getpid()
     with open(lock, "w") as out:
-        out.write(f'{{"pid":{os.getpid()},"at":{int(time.time())}}}')
-    old = time.time() - _local._LOCK_SECONDS - 1
-    os.utime(lock, (old, old))
+        out.write(f'{{"pid":{pid},"at":{int(time.time())}}}')
+    if kind == "stale":
+        old = time.time() - _local._LOCK_SECONDS - 1
+        os.utime(lock, (old, old))
     with pytest.raises(StoreError) as raised:
         ensure_node(folder, port, start=True)
     assert "neither graph-node nor docker is on PATH" in str(raised.value)
@@ -1150,22 +1160,6 @@ def test_a_lock_that_is_not_utf_8_is_taken_over_only_once_it_is_old(project, mon
     assert "did not listen" in str(raised.value)
     old = time.time() - _local._LOCK_SECONDS - 1
     os.utime(lock, (old, old))
-    with pytest.raises(StoreError) as raised:
-        ensure_node(folder, port, start=True)
-    assert "neither graph-node nor docker is on PATH" in str(raised.value)
-    assert not os.path.exists(lock)
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="a lock's pid is only probed on POSIX")
-def test_a_lock_with_a_dead_pid_is_taken_over(project):
-    folder = runtime._default_store_path("hydradb")
-    port = node_port(folder)
-    node_token(folder)
-    dead = subprocess.Popen([sys.executable, "-c", ""])
-    dead.wait()
-    lock = os.path.join(folder, "node.lock")
-    with open(lock, "w") as out:
-        out.write(f'{{"pid":{dead.pid},"at":{int(time.time())}}}')
     with pytest.raises(StoreError) as raised:
         ensure_node(folder, port, start=True)
     assert "neither graph-node nor docker is on PATH" in str(raised.value)

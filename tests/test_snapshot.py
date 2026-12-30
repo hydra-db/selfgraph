@@ -32,7 +32,6 @@ from selfgraph.runtime import to_jsonable
 
 ANN_ACME = relation_id("person:ann", "WORKS_AT", "company:acme")
 
-
 ANN_GLOBEX = relation_id("person:ann", "WORKS_AT", "company:globex")
 ENTITIES = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]
 END = {"kind": "end", "nodes": 0, "edges": 0}
@@ -319,12 +318,6 @@ def test_cli_import_snapshot_fails_on_a_file_cut_at_a_line(capsys, tmp_path):
 
 
 async def _stored(store, ns):
-    """Count the nodes of each label and the edges of each label pair the store holds for a namespace.
-
-    @param store (Any): the graph store.
-    @param ns (str): namespace.
-    @return (dict[str, int]): the nonzero counts by label or label pair.
-    """
     counts = {label: await store.count_nodes_in_ns(ns, label) for label in LABELS}
     for (a, b, _current), n in (await store.count_edge_versions_in_ns(ns)).items():
         counts[f"{a}->{b}"] = counts.get(f"{a}->{b}", 0) + n

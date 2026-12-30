@@ -95,12 +95,6 @@ function textOf(options: { prompt: Array<{ role: string; content: unknown }> }, 
   return (msg.content as Array<{ text?: string }>).map((p) => p.text ?? "").join("");
 }
 
-/**
- * Build a mock AI SDK model that answers each extraction pass with JSON.
- *
- * @param answer ((kind: Kind, options: Record<string, unknown>) => unknown): the reply for a pass; throw to fail the call.
- * @return (MockLanguageModelV4): the model.
- */
 function mockModel(
   answer: (kind: Kind, options: Record<string, unknown>) => unknown = (kind) => REPLIES[kind],
 ): MockLanguageModelV4 {
@@ -1020,7 +1014,7 @@ describe("LLM extraction through the AI SDK", () => {
     expect([assembled.relations, assembled.decisions[0]!.steps]).toEqual([[], []]);
   });
 
-  it("masks base_url credentials in the model-not-found error", () => {
+  it("masks credentials in model-not-found and summarized provider errors", () => {
     const exc = Object.assign(new Error("Not Found"), { statusCode: 404 });
     const err = fatalError(exc, {
       provider: "openai",
@@ -1030,11 +1024,8 @@ describe("LLM extraction through the AI SDK", () => {
     expect(err?.message).toContain("LLM model 'm' was not found for provider openai at https://***@llm.example/v1");
     expect(err?.message).not.toContain("hunter2");
     expect(err?.code).toBe("llm_model_not_found");
-  });
-
-  it("masks a base_url the provider quotes in a summarized error", () => {
-    const exc = new Error("APICallError: request to https://u:secret@llm.example/v1/chat failed");
-    const summary = summarizeError(exc, "https://u:secret@llm.example/v1");
+    const quoted = new Error("APICallError: request to https://u:secret@llm.example/v1/chat failed");
+    const summary = summarizeError(quoted, "https://u:secret@llm.example/v1");
     expect(summary).not.toContain("secret");
     expect(summary).toContain("https://***@llm.example/v1");
   });

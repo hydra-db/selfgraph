@@ -116,24 +116,19 @@ def test_a_reference_that_cannot_name_an_entity_still_fails():
         run(g.insert.facts(FACTS, placeholders="yes"))
 
 
-def test_entities_create_fills_a_placeholder_and_still_conflicts_on_a_real_entity():
+def test_entities_create_fills_a_placeholder_and_still_conflicts_on_a_real_entity(caplog):
     g = fresh_graph("ph_create_fill")
-    run(g.relations.create("person:bob", "KNOWS", "person:carl", placeholders=True))
+    with pytest.raises(ValidationError, match="relation endpoint"):
+        run(g.relations.create("person:bob", "KNOWS", "person:carl"))
+    with caplog.at_level(logging.WARNING, logger="selfgraph"):
+        run(g.relations.create("person:bob", "KNOWS", "person:carl", placeholders=True))
+    assert caplog.text.count("placeholder_created") == 2
     carl = run(g.entities.create("Carl", "Person", properties={"team": "ops"}))
     assert (carl.name, carl.type, carl.placeholder, carl.properties) == ("Carl", "Person", False, {"team": "ops"})
     assert run(g.entities.get("person:bob")).placeholder is True
     assert len(run(g.relations.list(to_entity="person:carl")).items) == 1
     with pytest.raises(Exception, match="already exists"):
         run(g.entities.create("Carl", "Person"))
-
-
-def test_relations_create_logs_its_placeholders(caplog):
-    g = fresh_graph("ph_relation")
-    with pytest.raises(ValidationError, match="relation endpoint"):
-        run(g.relations.create("person:bob", "KNOWS", "person:carl"))
-    with caplog.at_level(logging.WARNING, logger="selfgraph"):
-        run(g.relations.create("person:bob", "KNOWS", "person:carl", placeholders=True))
-    assert caplog.text.count("placeholder_created") == 2
 
 
 def test_placeholders_are_idempotent():

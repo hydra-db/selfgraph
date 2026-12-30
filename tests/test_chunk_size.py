@@ -13,12 +13,6 @@ TEXT = " ".join(f"Ann met Bob in Paris on day {i}." for i in range(40))
 
 
 def current(g, source_id):
-    """Read a source's current version ids.
-
-    @param g (SelfGraph): the graph.
-    @param source_id (str): the source id.
-    @return (list[str]): the current version ids.
-    """
     return run(current_versions(g.store, g.namespace, source_id))
 
 

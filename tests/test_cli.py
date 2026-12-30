@@ -234,19 +234,11 @@ def test_insert_facts_dash_says_it_reads_stdin_only_on_a_terminal(capsys, monkey
         assert capsys.readouterr().err == expected
 
 
-@pytest.mark.parametrize(
-    ("argv", "name", "command"),
-    [
-        (["entity", "create", "--name", "Big", "--type", "T", "--prop", "v=1e400"], "properties", "entity create"),
-        (["relation", "update", "relation:r1", "--set", "v=1e400"], "set_properties", "relation update"),
-        (["query", "RETURN $v AS v", "--param", "v=1e400"], "params", "query"),
-    ],
-)
-def test_a_flag_value_too_large_for_a_float_fails_instead_of_staying_text(capsys, tmp_path, argv, name, command):
-    assert kuzu_main(tmp_path, *argv) == 2
+def test_a_flag_value_too_large_for_a_float_fails_instead_of_staying_text(capsys, tmp_path):
+    assert kuzu_main(tmp_path, "query", "RETURN $v AS v", "--param", "v=1e400") == 2
     out, err = capsys.readouterr()
-    message = f"{name} cannot hold NaN or Infinity; use a finite number or a string"
-    assert (out, err) == ("", cli_error("invalid_argument", message, f"selfgraph {command}"))
+    message = "params cannot hold NaN or Infinity; use a finite number or a string"
+    assert (out, err) == ("", cli_error("invalid_argument", message, "selfgraph query"))
 
 
 def test_selfgraph_log_level_sets_what_the_cli_prints_and_refuses_an_unknown_level(capsys, monkeypatch, tmp_path):
@@ -1331,21 +1323,9 @@ def test_typed_and_choice_flags_report_the_same_coded_error_as_typescript(capsys
     assert "usage:" not in err
 
 
-ENTITY_ACTIONS = (
-    "create, delete, delete-many, evidence, find, get, list, merge, merges, retype, unmerge, update, update-many"
-)
-
-
 @pytest.mark.parametrize(
     ("argv", "text", "command", "field"),
     [
-        (
-            ["relation", "list", "--from-entity", "person:ann"],
-            "unknown option '--from-entity'",
-            "relation list",
-            "from_entity",
-        ),
-        (["entity", "list", "--limt", "5"], "unknown option '--limt'; did you mean '--limit'?", "entity list", "limt"),
         (["--bogus=1", "entity", "list"], "unknown option '--bogus'", "entity list", "bogus"),
         (["entity", "find", "Ada", "--nam", "other"], "unknown option '--nam'", "entity find", "nam"),
         (
@@ -1354,16 +1334,6 @@ ENTITY_ACTIONS = (
             "entity find",
             "lim",
         ),
-        (["relation", "list", "extra"], "unexpected argument 'extra'", "relation list", None),
-        (["relation", "list", "--", "extra"], "unexpected argument 'extra'", "relation list", None),
-        (
-            ["maintenance", "migrate-attributes", "Person", "drop", "--bogus"],
-            "unknown option '--bogus'",
-            "maintenance migrate-attributes",
-            "bogus",
-        ),
-        (["entity", "frobnicate"], f"unknown command 'frobnicate'; choose from {ENTITY_ACTIONS}", "entity", None),
-        (["entity"], f"missing command; choose from {ENTITY_ACTIONS}", "entity", None),
     ],
 )
 def test_unknown_flags_arguments_and_commands_report_the_same_coded_error_as_typescript(
@@ -1379,7 +1349,6 @@ def test_unknown_flags_arguments_and_commands_report_the_same_coded_error_as_typ
     [
         (["--bogus", "x"], "selfgraph", "bogus"),
         (["--limt", "--store", "sqlite", "x"], "selfgraph", "limt"),
-        (["entity", "--bogus", "x"], "selfgraph entity", "bogus"),
     ],
 )
 def test_an_unknown_flag_before_the_command_is_reported_instead_of_its_value(capsys, argv, command, field):

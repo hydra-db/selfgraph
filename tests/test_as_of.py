@@ -26,11 +26,6 @@ class Names:
         self.names = ["Ann"]
 
     async def extract(self, document):
-        """Extract each listed name as a Person, whatever the text.
-
-        @param document (ParsedDocument): the text.
-        @return (Extraction): the entities.
-        """
         return Extraction(entities=[EntityInput(type="Person", name=name) for name in self.names])
 
 
@@ -231,10 +226,6 @@ def test_a_failed_update_keeps_the_certification_until_one_succeeds(monkeypatch)
     certified = run(g.relations.certify(rel.id, by="alice"))
 
     async def too_large(*_):
-        """Reject every edge write, as a store does for a value over its size limit.
-
-        @return (None): nothing; raises StoreError.
-        """
         raise StoreError("value too large")
 
     with monkeypatch.context() as patch:

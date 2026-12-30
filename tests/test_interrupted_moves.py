@@ -7,7 +7,7 @@ from selfgraph import ConflictError, ValidationError
 from selfgraph._serde import L_WRITE_GENERATION
 from selfgraph.extraction.extractor import _EntitiesOut, _EntityOut
 
-ACME, WIDGETS, ADA, GLOBEX = "company:acme", "company:acme-widgets", "person:ada", "company:globex"
+ACME, WIDGETS, ADA, GLOBEX = ("company:acme", "company:acme-widgets", "person:ada", "company:globex")
 WRITES = [
     "create_edge",
     "create_edges",
@@ -79,7 +79,7 @@ def _state(g):
     ]
     evidence = run(g.store.match_nodes(g.namespace, "Evidence", limit=1000))
     via = sorted((e["target_id"], e["source_id"], e.get("via")) for e in evidence)
-    return sorted(relations, key=repr), sorted(entities), merges, sorted(prefs), sorted(decisions), via
+    return (sorted(relations, key=repr), sorted(entities), merges, sorted(prefs), sorted(decisions), via)
 
 
 def _cut_at(g, monkeypatch, k):
@@ -135,6 +135,7 @@ def test_a_move_cut_off_at_any_write_is_finished_by_running_it_again(op, monkeyp
 )
 @pytest.mark.parametrize("ended", [False, True])
 def test_a_merge_run_again_does_not_count_a_relation_it_already_moved(monkeypatch, ended):
+
     def merged(k):
         schema = {"relations": [{"type": "KNOWS", "to": {"types": ["Person"], "max_count": 2}}]}
         g = fresh_graph("moves", schema=schema, contradiction="supersede")
@@ -152,7 +153,7 @@ def test_a_merge_run_again_does_not_count_a_relation_it_already_moved(monkeypatc
             run(g.entities.merge("person:ann", "person:annie"))
         left = sorted(r.from_entity for r in run(g.relations.list()).items)
         run(g.close())
-        return writes[0], left
+        return (writes[0], left)
 
     writes, kept = merged(0)
     assert kept == ["person:ann", "person:bob"]
@@ -281,12 +282,12 @@ def test_filling_a_placeholder_keeps_its_unfinished_move(op, filled_by, monkeypa
 
 
 def _cut_after_mark(g, monkeypatch):
-    real, marked = g.store.upsert_nodes, []
+    real, marked = (g.store.upsert_nodes, [])
 
     async def write(ns, label, rows, **kwargs):
         if marked:
             raise RuntimeError("connection lost")
-        marked.extend(eid for eid, props in rows if props.get("move_id"))
+        marked.extend((eid for eid, props in rows if props.get("move_id")))
         return await real(ns, label, rows, **kwargs)
 
     monkeypatch.setattr(g.store, "upsert_nodes", write)

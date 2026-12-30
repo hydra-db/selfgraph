@@ -75,7 +75,7 @@ def test_the_shared_locks_are_dropped_with_the_database():
     path = a_path()
     store = EmbeddedStore(path)
     assert store._cache_key == path
-    assert path in _LOCKS and path in _WRITE_LOCKS and path in _DATABASE_OPTIONS
+    assert path in _LOCKS and path in _WRITE_LOCKS and (path in _DATABASE_OPTIONS)
     run(store.close())
     assert path not in _LOCKS, "the lock outlived the database"
     assert path not in _WRITE_LOCKS, "the write lock outlived the database"
@@ -97,7 +97,6 @@ def test_a_second_store_must_pass_the_same_options():
     finally:
         run(store.close())
     assert path not in _DATABASE_OPTIONS
-
     path = a_path()
     store = EmbeddedStore(path, max_num_threads=1)
     try:
@@ -124,7 +123,6 @@ def test_a_failed_connect_rolls_back_the_cache(monkeypatch):
     assert store._db is _DATABASES[path]
     run(store.close())
     assert path not in _DATABASES
-
     path = a_path()
     with pytest.raises(RuntimeError, match="connection refused"):
         EmbeddedStore(path)
@@ -229,7 +227,7 @@ def test_a_cancelled_waiter_does_not_unblock_the_waiter_behind_it():
     async def wait_and_check() -> None:
         async with lock:
             entered.set()
-            if holding.is_set() and not released.is_set():
+            if holding.is_set() and (not released.is_set()):
                 entered_while_holding.set()
 
     async def scenario() -> None:

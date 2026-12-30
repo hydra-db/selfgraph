@@ -143,13 +143,6 @@ await forEachStore("event-time ranges", suite);
 const uri = tempKuzu("selfgraph-range-");
 afterAll(close);
 
-/**
- * Run the CLI in process against the suite's Kuzu file and parse what it prints.
- *
- * @param ns (string): the namespace.
- * @param args (string[]): the CLI arguments after the store flags.
- * @return (Promise<any>): the parsed stdout.
- */
 async function cli(ns: string, args: string[]): Promise<any> {
   const chunks: string[] = [];
   const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown, cb?: unknown) => {

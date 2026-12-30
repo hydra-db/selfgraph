@@ -10,11 +10,15 @@ from selfgraph.mcp.server import bounded_sync
 from selfgraph.runtime import scan_folder, surfaced, sync_files, sync_glob, to_jsonable
 
 
+def _session(folder, monkeypatch, prefix):
+    monkeypatch.chdir(folder)
+    return mcp_session(prefix=prefix)
+
+
 def test_mcp_sync_folder_refuses_an_empty_globs_list(tmp_path, monkeypatch):
     (tmp_path / "notes").mkdir()
     (tmp_path / "notes" / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    with mcp_session(prefix="mcp-sync-globs") as srv:
+    with _session(tmp_path, monkeypatch, "mcp-sync-globs") as srv:
         with pytest.raises(
             ValidationError, match="^globs cannot be empty; leave it out to use the default patterns$"
         ) as caught:
@@ -33,8 +37,7 @@ def test_mcp_sync_folder_syncs_a_folder_inside_the_working_directory(tmp_path, m
     (tmp_path / "secret.md").write_text("Dan met Erin.", encoding="utf-8")
     os.symlink(root / "kept.md", root / "notes" / "inner.md")
     os.symlink(tmp_path / "secret.md", root / "notes" / "outer.md")
-    monkeypatch.chdir(root)
-    with mcp_session(prefix="mcp-sync") as srv:
+    with _session(root, monkeypatch, "mcp-sync") as srv:
         out = run(srv.sync_folder("notes"))
         assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
             ("notes/a.md", "added"),
@@ -71,8 +74,7 @@ def test_mcp_sync_folder_syncs_a_folder_inside_the_working_directory(tmp_path, m
 def test_mcp_sync_folder_moves_a_renamed_file(tmp_path, monkeypatch):
     (tmp_path / "notes").mkdir()
     (tmp_path / "notes" / "b.md").write_text("Alice works at Acme.", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    with mcp_session(prefix="mcp-sync-move") as srv:
+    with _session(tmp_path, monkeypatch, "mcp-sync-move") as srv:
         run(srv.sync_folder("notes"))
         (tmp_path / "notes" / "b.md").rename(tmp_path / "notes" / "moved.md")
         for dry_run in (True, False):
@@ -84,8 +86,7 @@ def test_mcp_sync_folder_moves_a_renamed_file(tmp_path, monkeypatch):
 def test_mcp_sync_folder_sends_insert_ids_and_counts_unless_full_result(tmp_path, monkeypatch):
     (tmp_path / "notes").mkdir()
     (tmp_path / "notes" / "a.md").write_text("Alice works at Acme.", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    with mcp_session(prefix="mcp-sync-ids") as srv:
+    with _session(tmp_path, monkeypatch, "mcp-sync-ids") as srv:
         out = run(srv.sync_folder("notes"))
         lean = out["sources"][0]["result"]
         assert (out["counts"], out["truncated"], out["sources"][0]["counts"]["source_diff"]["added"]) == (
@@ -131,8 +132,7 @@ def test_mcp_sync_folder_skips_what_gitignore_and_selfgraphignore_exclude(tmp_pa
     os.symlink(tmp_path / "rules", tmp_path / "linked" / ".gitignore")
     for name in ("meeting.md", "private/a.txt", "config.local.md", "drafts/plan.md", "drafts/keep.md", "linked/a.md"):
         (tmp_path / name).write_text("Alice met Bob at Acme.", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
-    with mcp_session(prefix="mcp-sync-ignore") as srv:
+    with _session(tmp_path, monkeypatch, "mcp-sync-ignore") as srv:
         out = run(srv.sync_folder("."))
     assert [s["source_id"] for s in out["sources"]] == [
         f"{tmp_path.name}/drafts/keep.md",
@@ -148,8 +148,7 @@ def test_mcp_sync_folder_retires_a_file_deleted_after_the_project_moved(tmp_path
     (tmp_path / "proj-a" / "notes").mkdir(parents=True)
     (tmp_path / "proj-a" / "notes" / "a.md").write_text("Ann Lee works at Acme Corp.", encoding="utf-8")
     (tmp_path / "proj-a" / "notes" / "b.md").write_text("Bob Ray works at Globex Inc.", encoding="utf-8")
-    monkeypatch.chdir(tmp_path / "proj-a")
-    with mcp_session(prefix="mcp-sync-moved") as srv:
+    with _session(tmp_path / "proj-a", monkeypatch, "mcp-sync-moved") as srv:
         run(srv.sync_folder("notes"))
         (tmp_path / "proj-a").rename(tmp_path / "proj-b")
         (tmp_path / "proj-b" / "notes" / "b.md").unlink()
@@ -291,8 +290,7 @@ def test_sync_files_names_the_folder_as_the_file_system_stores_it(tmp_path, monk
 
 def test_mcp_sync_folder_warns_and_retires_nothing_when_the_folder_is_ignored(tmp_path, monkeypatch):
     _, repo = _repo(tmp_path, monkeypatch)
-    monkeypatch.chdir(repo)
-    with mcp_session(prefix="mcp-sync-ignored-dir") as srv:
+    with _session(repo, monkeypatch, "mcp-sync-ignored-dir") as srv:
         run(srv.sync_folder("notes"))
         (repo / ".gitignore").write_text("/notes/\n", encoding="utf-8")
         out = run(srv.sync_folder("notes", remove_missing=True))
@@ -308,9 +306,8 @@ def test_mcp_sync_folder_warns_and_retires_nothing_when_the_folder_is_ignored(tm
 def test_mcp_sync_folder_warns_and_retires_nothing_when_ignore_rules_exclude_every_file(tmp_path, monkeypatch):
     _, repo = _repo(tmp_path, monkeypatch)
     (repo / "notes" / ".gitkeep").write_text("", encoding="utf-8")
-    monkeypatch.chdir(repo)
     outs = []
-    with mcp_session(prefix="mcp-sync-ignored-files") as srv:
+    with _session(repo, monkeypatch, "mcp-sync-ignored-files") as srv:
         run(srv.sync_folder("notes"))
         for rules in ("notes/*\n!notes/.gitkeep\n", "notes/**\n"):
             (repo / ".gitignore").write_text(rules, encoding="utf-8")

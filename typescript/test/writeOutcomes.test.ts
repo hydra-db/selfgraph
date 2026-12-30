@@ -3,13 +3,6 @@ import type { GraphAccess } from "../src/access.js";
 import type { Extractor } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
-/**
- * Build facts of Ann working at Acme in a role, with more people.
- *
- * @param role (string): the role on the relation.
- * @param names (string[]): more people to add.
- * @return (object): the facts.
- */
 function facts(role: string, ...names: string[]) {
   const entities = [...["Ann", ...names].map((name) => ({ type: "Person", name })), { type: "Company", name: "Acme" }];
   const relation = { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme", properties: { role } };
@@ -18,6 +11,26 @@ function facts(role: string, ...names: string[]) {
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "outcomes");
+
+  it("reports created, updated, and unchanged outcomes on insert.facts", async () => {
+    const g = open();
+    const first = await g.insert.facts(facts("dev"), { source_id: "crm" });
+    const rid = first.relations[0]!.id;
+    expect(first.status).toBe("created");
+    expect(first.outcomes.entities).toEqual({ created: 2, updated: 0, unchanged: 0 });
+    const again = await g.insert.facts(facts("dev"), { source_id: "crm" });
+    expect(again.status).toBe("unchanged");
+    expect(again.entities.map((r) => [r.id, r.outcome])).toEqual([
+      ["person:ann", "unchanged"],
+      ["company:acme", "unchanged"],
+    ]);
+    expect(again.relations.map((r) => [r.id, r.outcome])).toEqual([[rid, "unchanged"]]);
+    const changed = await g.insert.facts(facts("lead", "Bob"), { source_id: "crm" });
+    expect(changed.status).toBe("updated");
+    expect(changed.relations.map((r) => [r.id, r.outcome])).toEqual([[rid, "updated"]]);
+    expect(changed.outcomes.entities).toEqual({ created: 1, updated: 0, unchanged: 2 });
+    expect((await g.insert.facts(facts("lead"))).status).toBe("unchanged");
+  });
 
   it("counts as created only what an insert wrote after taking the write lock", async () => {
     const g = open();

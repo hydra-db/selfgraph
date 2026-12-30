@@ -779,11 +779,23 @@ def test_sqlite_deletes_the_edges_of_a_type_at_each_end_of_an_entity_through_tha
     run(store.close())
 
 
-def test_sqlite_keeps_every_edge_of_an_entity_when_the_delete_at_its_second_end_fails():
-    store = _store_with_edges(("sq",), _TOUCHING_A)
+@pytest.mark.parametrize(
+    "edges, work, ids",
+    [
+        (_TOUCHING_A, lambda store: store.delete_edges_touching_by_type("sq", "Entity", "a", "LINKS"), {"a", "b", "c"}),
+        (
+            [*_TOUCHING_A, ("LINKS", "a", "c"), ("LINKS", "c", "b")],
+            lambda store: store.delete_nodes("sq", "Entity", ["a", "b"]),
+            {"a", "b", "c"},
+        ),
+    ],
+)
+def test_sqlite_keeps_edges_when_the_delete_at_the_second_end_fails(edges, work, ids):
+    store = _store_with_edges(("sq",), edges)
     with _second_edge_delete_fails(store):
-        run(store.delete_edges_touching_by_type("sq", "Entity", "a", "LINKS"))
-    assert _stored_edges(store, "sq") == set(_TOUCHING_A)
+        run(work(store))
+    assert _stored_edges(store, "sq") == set(edges)
+    assert _stored_entities(store, "sq") == ids
     run(store.close())
 
 
@@ -802,16 +814,6 @@ def test_sqlite_deletes_the_edges_at_each_end_of_several_entities_through_that_e
         "edges_from (ns=? AND from_id=?)",
         "edges_to (ns=? AND to_id=?)",
     ]
-    run(store.close())
-
-
-def test_sqlite_keeps_several_entities_and_their_edges_when_the_delete_at_their_second_end_fails():
-    edges = [*_TOUCHING_A, ("LINKS", "a", "c"), ("LINKS", "c", "b")]
-    store = _store_with_edges(("sq",), edges)
-    with _second_edge_delete_fails(store):
-        run(store.delete_nodes("sq", "Entity", ["a", "b"]))
-    assert _stored_edges(store, "sq") == set(edges)
-    assert _stored_entities(store, "sq") == {"a", "b", "c"}
     run(store.close())
 
 

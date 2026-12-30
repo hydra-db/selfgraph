@@ -264,15 +264,13 @@ def _quoting(quotes, source_id="memo"):
     return {"entities": PEOPLE[:2], "relations": relations}
 
 
-def test_check_quotes_tells_how_each_quote_drifted_from_the_current_text():
+def test_check_quotes_reports_drift_live_quotes_and_scheduled_ends():
     g = fresh_graph("sources-quotes")
     run(g.insert.text(FIRST_DRAFT, source_id="memo", facts=_quoting(QUOTES)))
     same = run(g.sources.check_quotes("memo", "\ufeff" + FIRST_DRAFT))
     assert (same.source_id, same.intact, same.drifted) == ("memo", 5, [])
-
     found = run(g.sources.check_quotes("memo", FIRST_DRAFT.replace("works at", "WORKS\nAT", 1)))
     assert (found.intact, found.drifted) == (5, [])
-
     found = run(g.sources.check_quotes("memo", NEXT_DRAFT))
     at = NEXT_DRAFT.index("Ann advises")
     moved = NEXT_DRAFT.index("works at")
@@ -287,45 +285,39 @@ def test_check_quotes_tells_how_each_quote_drifted_from_the_current_text():
     }
     assert {d.evidence.quote for d in found.drifted} == set(QUOTES.values())
     assert run(g.sources.check_quotes("memo", FIRST_DRAFT)).intact == 5
-
     run(g.relations.end(ids["LIKES"], at=datetime.now(timezone.utc)))
     empty = run(g.sources.check_quotes("memo", ""))
     assert sorted(d.relation_id for d in empty.drifted) == sorted(v for k, v in ids.items() if k != "LIKES")
     assert {d.status for d in empty.drifted} == {"gone"}
 
-
-def test_check_quotes_reads_only_what_the_source_still_states():
-    g = fresh_graph("sources-quotes-live")
-    run(g.insert.text(FIRST_DRAFT, source_id="memo", facts=_quoting({"ADVISES": QUOTES["ADVISES"]})))
-    again = _quoting({"ADVISES": QUOTES["ADVISES"]})
-    run(g.insert.text(NEXT_DRAFT, source_id="memo", facts=again, replace_source=True))
-    found = run(g.sources.check_quotes("memo", NEXT_DRAFT))
+    live = fresh_graph("sources-quotes-live")
+    run(live.insert.text(FIRST_DRAFT, source_id="memo", facts=_quoting({"ADVISES": QUOTES["ADVISES"]})))
+    run(
+        live.insert.text(
+            NEXT_DRAFT, source_id="memo", facts=_quoting({"ADVISES": QUOTES["ADVISES"]}), replace_source=True
+        )
+    )
+    found = run(live.sources.check_quotes("memo", NEXT_DRAFT))
     assert (found.intact, found.drifted) == (1, [])
-
-    by_hand = _quoting({"KNOWS": "Ann knows Acme", "MET": "Ann"}, "call")
-    run(g.insert.facts(by_hand))
-    found = run(g.sources.check_quotes("call", "Ann knows Acme. Ann called."))
+    run(live.insert.facts(_quoting({"KNOWS": "Ann knows Acme", "MET": "Ann"}, "call")))
+    found = run(live.sources.check_quotes("call", "Ann knows Acme. Ann called."))
     assert (found.intact, [d.status for d in found.drifted]) == (1, ["ambiguous"])
-    assert [d.status for d in run(g.sources.check_quotes("call", "Bob called.")).drifted] == ["gone", "gone"]
-
+    assert [d.status for d in run(live.sources.check_quotes("call", "Bob called.")).drifted] == ["gone", "gone"]
     secret = "password=hunter2x9"
-    run(g.insert.text(f"Ann: {secret} ok", source_id="keys", facts=_quoting({"HAS": f"{secret} ok"}, "keys")))
-    assert run(g.sources.check_quotes("keys", f"Ann: {secret} ok")).intact == 1
-    assert run(g.sources.check_quotes("keys", f"Ann: {secret} ok", redact=False)).intact == 0
-
+    run(live.insert.text(f"Ann: {secret} ok", source_id="keys", facts=_quoting({"HAS": f"{secret} ok"}, "keys")))
+    assert run(live.sources.check_quotes("keys", f"Ann: {secret} ok")).intact == 1
+    assert run(live.sources.check_quotes("keys", f"Ann: {secret} ok", redact=False)).intact == 0
     with pytest.raises(NotFoundError, match="Source 'nope' does not exist"):
-        run(g.sources.check_quotes("nope", "text"))
+        run(live.sources.check_quotes("nope", "text"))
     with pytest.raises(ValidationError, match="text must be a string, got number"):
-        run(g.sources.check_quotes("memo", 3))
+        run(live.sources.check_quotes("memo", 3))
 
-
-def test_check_quotes_covers_a_relation_until_its_scheduled_end():
-    g = fresh_graph("sources-quotes-scheduled")
-    run(g.insert.text(FIRST_DRAFT, source_id="memo", facts=_quoting(QUOTES)))
+    scheduled = fresh_graph("sources-quotes-scheduled")
+    run(scheduled.insert.text(FIRST_DRAFT, source_id="memo", facts=_quoting(QUOTES)))
     rid = relation_id("person:ann", "LEFT", "company:acme")
-    run(g.relations.end(rid, at=datetime.now(timezone.utc) + timedelta(days=1)))
-    assert run(g.relations.get(rid)) is not None
-    assert run(g.sources.check_quotes("memo", FIRST_DRAFT)).intact == 5
+    run(scheduled.relations.end(rid, at=datetime.now(timezone.utc) + timedelta(days=1)))
+    assert run(scheduled.relations.get(rid)) is not None
+    assert run(scheduled.sources.check_quotes("memo", FIRST_DRAFT)).intact == 5
 
 
 def test_check_quotes_stops_looking_once_repeats_settle_the_answer(monkeypatch):

@@ -384,6 +384,12 @@ describe("error codes", () => {
   it("documents every code, with its hint as the first paragraph of its section", () => {
     expect(sections("Codes", "Messages")).toEqual(HINTS);
     expect(sections("Warning codes", "Warnings and logging")).toEqual(WARNING_HINTS);
+    for (const [code, hint] of Object.entries(HINTS)) {
+      const exc = new SelfGraphError("invalid input", { code: code as ErrorCode });
+      expect(exc.hint).toBe(hint);
+      expect(exc.toJSON().hint).toBe(hint);
+      expect(hint).not.toContain("\n");
+    }
   });
 
   it("raises every code from a real call", async () => {

@@ -68,12 +68,6 @@ const LATER: Extraction = {
 };
 const ends = (from: string, type: string, to: string) => ({ from_entity: from, type, to_entity: to });
 
-/**
- * Fill a graph with entities, a placeholder, certified and retired relations, a preference, and a decision.
- *
- * @param g (SelfGraph): the graph.
- * @return (Promise<SelfGraph>): the same graph.
- */
 async function fill(g: SelfGraph): Promise<SelfGraph> {
   await g.insert.facts(FIRST, { source_id: "hr", placeholders: true });
   await g.relations.certify(ANN_ACME, { by: "alice" });

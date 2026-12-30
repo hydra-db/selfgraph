@@ -134,8 +134,7 @@ EVIDENCE = {"source_id": "s1", "source_version": "sv:1", "quote": "Ann knows Bob
         (
             CODE,
             {},
-            "updated a.py (1 added, 2 kept, 0 retired)\n2 files: 1 updated, 1 unchanged, 2 skipped (1 too_large, 1 unsupported); "
-            "5 entities, 1 relation",
+            "updated a.py (1 added, 2 kept, 0 retired)\n2 files: 1 updated, 1 unchanged, 2 skipped (1 too_large, 1 unsupported); 5 entities, 1 relation",
         ),
         (NOT_READY, {}, "not ready: namespace empty on SQLiteStore holds no entities\nlint orphan_entity: 2"),
         (UNREACHABLE, {"quiet": True}, "not ready: the store is unreachable: connection refused"),
@@ -195,28 +194,18 @@ def test_text_summaries_match_the_typescript_cli(data, options, expected):
     assert summary(data, **options) == expected
 
 
-def test_text_summaries_add_warnings_when_verbose_and_color_statuses_on_request():
+def test_text_summaries_warnings_output_mode_and_color():
     assert "warning:" not in summary(INSERT, verbose=1)
     assert summary({**ANN, "warnings": [{"code": "c", "message": "m"}]}, verbose=1).endswith("\nwarning: c: m")
     assert summary(SYNC, color=True).startswith("\x1b[32madded\x1b[0m a.md (120 added")
-
-
-@pytest.mark.parametrize(
-    ("flag", "env", "tty", "expected"),
-    [
+    for flag, env, tty, expected in [
         (None, None, True, "text"),
         (None, None, False, "json"),
         (None, "text", False, "text"),
         ("json", "text", True, "json"),
-    ],
-)
-def test_output_mode_prints_text_on_a_terminal_and_json_when_piped(flag, env, tty, expected):
-    assert output_mode(flag, env, tty) == expected
-
-
-@pytest.mark.parametrize(
-    ("flag", "env", "tty", "expected"),
-    [
+    ]:
+        assert output_mode(flag, env, tty) == expected
+    for flag, env, tty, expected in [
         ("never", {"FORCE_COLOR": "1"}, True, False),
         ("always", {"NO_COLOR": "1"}, False, True),
         (None, {"NO_COLOR": "1", "FORCE_COLOR": "1"}, True, False),
@@ -227,13 +216,11 @@ def test_output_mode_prints_text_on_a_terminal_and_json_when_piped(flag, env, tt
         (None, {"TERM": "dumb"}, True, False),
         (None, {"TERM": "dumb", "FORCE_COLOR": "1"}, True, True),
         ("always", {"TERM": "dumb"}, True, True),
-    ],
-)
-def test_color_honours_the_flag_then_no_color_then_force_color_then_the_terminal(flag, env, tty, expected):
-    assert color_on(flag, env, tty) is expected
+    ]:
+        assert color_on(flag, env, tty) is expected
 
 
-def test_cli_prints_text_summaries_quiet_ids_and_colored_errors(capsys, monkeypatch, tmp_path):
+def test_cli_prints_text_summaries_quiet_ids_json_fallbacks_and_colored_errors(capsys, monkeypatch, tmp_path):
     monkeypatch.delenv("SELFGRAPH_OUTPUT", raising=False)
     monkeypatch.delenv("NO_COLOR", raising=False)
     store = ["--store", "sqlite", "--uri", str(tmp_path / "g.sqlite")]
@@ -241,8 +228,11 @@ def test_cli_prints_text_summaries_quiet_ids_and_colored_errors(capsys, monkeypa
     assert capsys.readouterr() == ("person:ann\n", "")
     assert main([*store, "search", "Ann", "--output", "text", "-v"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert lines[0].startswith("entity   person:ann  ") and lines[1:3] == ["1 hit", "tiers: rerank=off, seeds=bm25"]
-    assert lines[3].startswith("took ") and len(lines) == 4
+    assert (
+        lines[0].startswith("entity   person:ann  ")
+        and lines[1:3] == ["1 hit", "tiers: rerank=off, seeds=bm25"]
+        and lines[3].startswith("took ")
+    )
     assert json.loads((main([*store, "search", "Ann"]), capsys.readouterr().out)[1])["hits"][0]["id"] == "person:ann"
     monkeypatch.setenv("SELFGRAPH_OUTPUT", "text")
     assert (main([*store, "entity", "list"]), capsys.readouterr().out) == (0, "person:ann  Ann  (Person)\n")

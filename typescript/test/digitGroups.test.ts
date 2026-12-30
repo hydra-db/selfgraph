@@ -18,16 +18,12 @@ const MERGE = [
   ["The deal closed on 2021-03-05 [1].", "The deal closed on 2021-03-05-14."],
 ] as const;
 
-it.each(SEPARATE)("1528 check_citations rejects %s against %s", (answer, record) => {
-  const report = checkCitations(answer, [{ n: 1, text: record }]);
-  expect(report.ok).toBe(false);
-  expect(report.unsupported).toHaveLength(1);
-});
-
 it("1528 check_citations accepts the same digit groups and rejects the changed ones", () => {
-  const verdict = ([answer, record]: readonly [string, string]) => checkCitations(answer, [{ n: 1, text: record }]).ok;
-  expect(MERGE.map(verdict)).toEqual(MERGE.map(() => true));
-  expect(SEPARATE.map(verdict)).toEqual(SEPARATE.map(() => false));
+  const report = ([answer, record]: readonly [string, string]) => checkCitations(answer, [{ n: 1, text: record }]);
+  expect(MERGE.map((row) => report(row).ok)).toEqual(MERGE.map(() => true));
+  expect(SEPARATE.map((row) => [report(row).ok, report(row).unsupported.length])).toEqual(
+    SEPARATE.map(() => [false, 1]),
+  );
   const started = performance.now();
   const record = `Codes ${Array(1600).fill("12").join("-")}`;
   expect(checkCitations("Codes 12-12 [1].", [{ n: 1, text: record }]).ok).toBe(true);

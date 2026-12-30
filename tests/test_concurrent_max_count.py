@@ -9,7 +9,6 @@ from helpers import AUTO_COMMIT, WORKS_AT_SPEC, cut_store_write, fresh_graph, ru
 from selfgraph import ConflictError, ValidationError
 
 concurrent_only = pytest.mark.skipif(AUTO_COMMIT, reason="an auto-commit store has no write transactions to race")
-
 TO_CAP = {
     "entities": [{"name": "Person"}, {"name": "Company"}],
     "relations": [{"type": "WORKS_AT", "to": {"types": ["Company"], "max_count": 1}}],
@@ -18,7 +17,6 @@ BOTH_CAP = {
     "entities": [{"name": "Person"}, {"name": "Company"}],
     "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}, "to": {"max_count": 1}}],
 }
-
 PEOPLE = [f"person:p{i}" for i in range(4)]
 
 
@@ -157,9 +155,7 @@ def _move_to_globex(g, via: str):
 
 
 @pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
-def test_a_relation_write_cut_off_at_any_write_never_leaves_two_current_relations_and_a_retry_completes_it(
-    monkeypatch,
-):
+def test_a_relation_write_cut_off_at_any_write_never_leaves_two_current_relations_and_a_retry_completes_it(monkeypatch):
     for via in ("insert", "create", "update"):
         g = _employed_at_acme()
         with cut_store_write(g, monkeypatch) as writes:

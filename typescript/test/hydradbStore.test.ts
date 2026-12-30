@@ -22,6 +22,16 @@ import {
 } from "./helpers.js";
 
 const props = (ns: string, id: string) => ({ id, ns, name: id });
+const entityProps = (ns: string, id: string) => ({
+  ...props(ns, id),
+  type: "X",
+  aliases: [] as string[],
+  external_ids_json: "{}",
+  properties_json: "{}",
+  source_count: 0,
+  created_at: "2026-01-01T00:00:00+00:00",
+  updated_at: "2026-01-01T00:00:00+00:00",
+});
 
 function suite(spec: StoreSpec) {
   it.runIf(spec.name === "hydradb")("pages full drop labels and counts each id once", async () => {
@@ -122,18 +132,7 @@ function suite(spec: StoreSpec) {
     ] as const;
     try {
       await store.initialize();
-      for (const node of nodes) {
-        await store.upsertNode(ns, "Entity", node, {
-          ...props(ns, node),
-          type: "X",
-          aliases: [],
-          external_ids_json: "{}",
-          properties_json: "{}",
-          source_count: 0,
-          created_at: "2026-01-01T00:00:00+00:00",
-          updated_at: "2026-01-01T00:00:00+00:00",
-        });
-      }
+      for (const node of nodes) await store.upsertNode(ns, "Entity", node, entityProps(ns, node));
       for (const [id, revision, source, target] of edges) {
         const edge = { id, ns, revision, is_current: revision !== 1 || id !== sid };
         expect(await store.createEdge(ns, "LINK", "Entity", source, "Entity", target, edge)).toBe(true);
@@ -212,16 +211,7 @@ function suite(spec: StoreSpec) {
       await store.initialize();
       for (const ns of namespaces) {
         for (const node of ["x:a", "x:b", "x:c", "x:d"]) {
-          await store.upsertNode(ns, "Entity", node, {
-            ...props(ns, node),
-            type: "X",
-            aliases: [],
-            external_ids_json: "{}",
-            properties_json: "{}",
-            source_count: 0,
-            created_at: "2026-01-01T00:00:00+00:00",
-            updated_at: "2026-01-01T00:00:00+00:00",
-          });
+          await store.upsertNode(ns, "Entity", node, entityProps(ns, node));
         }
         for (const [revision, source, target] of [
           [1, "x:a", "x:b"],
@@ -1058,9 +1048,24 @@ await other.close();`;
 
 await forEachStore("HydraDB write queue", suite);
 
+type ExecCall = { query: string; params?: Record<string, unknown> };
+
+function mockStore(rows: unknown[] = []) {
+  const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
+  const calls: ExecCall[] = [];
+  const driver = store as unknown as {
+    exec: (query: string, params?: Record<string, unknown>) => Promise<{ rows: unknown[] }>;
+  };
+  driver.exec = async (query, params) => {
+    calls.push({ query, params });
+    return { rows };
+  };
+  return { store, calls, driver };
+}
+
 describe("namespace edge counts", () => {
   it("walk edge ids and never use edge property equality", async () => {
-    const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
+    const { store, calls, driver } = mockStore();
     const edges = [
       { iid: 1, ns: "work", fl: "Entity", tl: "Entity", active: true },
       { iid: 2, ns: "work", fl: "Entity", tl: "Entity", active: null },
@@ -1077,10 +1082,6 @@ describe("namespace edge counts", () => {
         ],
       },
     ];
-    const calls: { query: string; params?: Record<string, unknown> }[] = [];
-    const driver = store as unknown as {
-      exec: (query: string, params?: Record<string, unknown>) => Promise<{ rows: unknown[] }>;
-    };
     let next = 0;
     driver.exec = async (query, params) => {
       calls.push({ query, params });
@@ -1114,7 +1115,7 @@ describe("namespace edge counts", () => {
   });
 
   it("lists namespaces paging the edge count on a server that times out a full edge read", async () => {
-    const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
+    const { store, driver } = mockStore();
     const budget = 4096;
     const nodes: Record<string, { ns: string; c: number }[]> = {
       Entity: [
@@ -1132,9 +1133,6 @@ describe("namespace edge counts", () => {
       tl: i % 50 === 1 ? "Source" : "Entity",
       active: i % 4 !== 3,
     }));
-    const driver = store as unknown as {
-      exec: (query: string, params?: Record<string, unknown>) => Promise<{ rows: unknown[] }>;
-    };
     driver.exec = async (query, params) => {
       if (!query.includes("-[r:RELATES]->")) return { rows: nodes[/MATCH \(n:(\w+)\)/.exec(query)![1]!]! };
       let rows = edges;
@@ -1161,17 +1159,10 @@ describe("namespace edge counts", () => {
     }
   });
 });
+
 describe("property IN lists", () => {
   it("dedupe and batch inside the index alternative limit", async () => {
-    const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
-    const calls: { query: string; params?: Record<string, unknown> }[] = [];
-    const driver = store as unknown as {
-      exec: (query: string, params?: Record<string, unknown>) => Promise<{ rows: unknown[] }>;
-    };
-    driver.exec = async (query, params) => {
-      calls.push({ query, params });
-      return { rows: [] };
-    };
+    const { store, calls } = mockStore();
     try {
       await store.entitiesMatching(
         "ns",
@@ -1219,15 +1210,11 @@ describe("property IN lists", () => {
   });
 
   it("seeks a list past the index limit in chunks and pages in id order", async () => {
-    const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
-    const calls: { query: string; params: Record<string, unknown> }[] = [];
-    const driver = store as unknown as {
-      exec: (query: string, params: Record<string, unknown>) => Promise<{ rows: unknown[] }>;
-    };
+    const { store, calls, driver } = mockStore();
     driver.exec = async (query, params) => {
       calls.push({ query, params });
-      const [skip, limit] = [params.skip as number, params.limit as number];
-      const ids = ((params.in0 ?? []) as string[]).map((t) => `evidence:${t.slice(2)}`).sort();
+      const [skip, limit] = [params!.skip as number, params!.limit as number];
+      const ids = ((params!.in0 ?? []) as string[]).map((t) => `evidence:${t.slice(2)}`).sort();
       const rows = ids.slice(skip, skip + limit);
       return { rows: rows.map((id) => ({ doc: JSON.stringify({ id }), stored_id: id, stored_ns: "ns", __ob: id })) };
     };
@@ -1237,7 +1224,7 @@ describe("property IN lists", () => {
       expect(page.map((row) => row.id)).toEqual(
         Array.from({ length: 250 }, (_, i) => `evidence:${String(300 + i).padStart(4, "0")}`),
       );
-      expect(calls.map(({ params }) => (params.in0 as unknown[]).length)).toEqual([...Array<number>(31).fill(32), 8]);
+      expect(calls.map(({ params }) => (params!.in0 as unknown[]).length)).toEqual([...Array<number>(31).fill(32), 8]);
       for (const { query } of calls) expect(query).not.toContain("NOT (NOT");
 
       calls.length = 0;
@@ -1256,6 +1243,24 @@ describe("property IN lists", () => {
   });
 });
 
+type SeekExpect = {
+  has: string[];
+  seek?: unknown;
+  seekLimit?: number;
+  noSeek?: boolean;
+  sources?: unknown[];
+  noSources?: boolean;
+};
+
+function assertSeekCall(call: [string, Record<string, unknown> | undefined], want: SeekExpect) {
+  for (const part of want.has) expect(call[0]).toContain(part);
+  if (want.seek !== undefined) expect(call[1]!.seek).toBe(want.seek);
+  if (want.seekLimit !== undefined) expect(call[1]!.seek_limit).toBe(want.seekLimit);
+  if (want.noSeek) expect(call[1]).not.toHaveProperty("seek_limit");
+  if (want.sources) expect(call[1]!.sources).toEqual(want.sources);
+  if (want.noSources) expect(call[1]).not.toHaveProperty("sources");
+}
+
 describe("matchEdges unanchored seek", () => {
   const spyExec = (store: HydraDBStore) =>
     vi.spyOn(
@@ -1267,109 +1272,96 @@ describe("matchEdges unanchored seek", () => {
     const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
     const exec = spyExec(store).mockResolvedValue({ rows: [] });
     vi.spyOn(store as unknown as { allKeyed: () => Promise<boolean> }, "allKeyed").mockResolvedValue(false);
+    const owns = { from_label: "Entity", to_label: "Entity", type: "OWNS", current_only: true } as const;
     try {
-      expect(
-        await store.matchEdges("versions", {
-          from_label: "Entity",
-          to_label: "Entity",
-          type: "OWNS",
-          current_only: true,
-        }),
-      ).toEqual([]);
-      const [probe] = exec.mock.calls.slice(-1);
-      expect(probe![0]).toContain("{`etype`: $seek}");
-      expect(probe![0]).toContain("LIMIT $seek_limit");
-      expect(probe![1]!.seek).toBe("OWNS");
-      expect(probe![1]!.seek_limit).toBe(257);
-
-      exec.mockClear();
-      exec
-        .mockResolvedValueOnce({ rows: [{ source: 1 }, { source: 1 }, { source: 2 }] })
-        .mockResolvedValueOnce({ rows: [] });
-      expect(
-        await store.matchEdges("versions", {
-          from_label: "Entity",
-          to_label: "Entity",
-          type: "OWNS",
-          current_only: true,
-        }),
-      ).toEqual([]);
-      const seeded = exec.mock.calls[1]!;
-      expect(seeded[0]).toContain("UNWIND $sources AS __a MATCH (a:Entity {id: __a})");
-      expect(seeded[0]).toContain("NOT r.`etype` <> $eq1");
-      expect(seeded[0]).toContain("NOT r.is_current <> true");
-      expect(seeded[1]!.sources).toEqual([1, 2]);
-
-      exec.mockClear();
-      exec
-        .mockResolvedValueOnce({ rows: Array.from({ length: 257 }, (_, i) => ({ source: i })) })
-        .mockResolvedValueOnce({ rows: [] });
-      expect(
-        await store.matchEdges("versions", {
-          from_label: "Entity",
-          to_label: "Entity",
-          type: "OWNS",
-          current_only: true,
-        }),
-      ).toEqual([]);
-      const fallback = exec.mock.calls[1]!;
-      expect(fallback[0]).toContain("(a:Entity {ns: $ns})");
-      expect(fallback[1]).not.toHaveProperty("sources");
-      expect(fallback[0]).toContain("NOT r.`etype` <> $eq1");
-
-      for (const equals of [undefined, { value: ["a"] }]) {
+      const cases: Array<{
+        filters: Parameters<HydraDBStore["matchEdges"]>[1];
+        replies?: unknown[][];
+        calls: number;
+        first: SeekExpect;
+        second?: SeekExpect;
+      }> = [
+        {
+          filters: owns,
+          calls: 1,
+          first: { has: ["{`etype`: $seek}", "LIMIT $seek_limit"], seek: "OWNS", seekLimit: 257 },
+        },
+        {
+          filters: owns,
+          replies: [[{ source: 1 }, { source: 1 }, { source: 2 }], []],
+          calls: 2,
+          first: { has: ["{`etype`: $seek}"] },
+          second: {
+            has: [
+              "UNWIND $sources AS __a MATCH (a:Entity {id: __a})",
+              "NOT r.`etype` <> $eq1",
+              "NOT r.is_current <> true",
+            ],
+            sources: [1, 2],
+          },
+        },
+        {
+          filters: owns,
+          replies: [Array.from({ length: 257 }, (_, i) => ({ source: i })), []],
+          calls: 2,
+          first: { has: ["{`etype`: $seek}"] },
+          second: { has: ["(a:Entity {ns: $ns})", "NOT r.`etype` <> $eq1"], noSources: true },
+        },
+        {
+          filters: { from_label: "Profile", current_only: true },
+          replies: [[{ source: 7 }], []],
+          calls: 2,
+          first: { has: ["{`fl`: $seek}"], seek: "Profile", seekLimit: 257 },
+          second: { has: ["UNWIND $sources AS __a MATCH (a:Profile {id: __a})"], sources: [7] },
+        },
+        {
+          filters: { from_label: "Profile", current_only: true, equals: { value: ["a"] } },
+          replies: [[{ source: 7 }], []],
+          calls: 2,
+          first: { has: ["{`fl`: $seek}"], seek: "Profile", seekLimit: 257 },
+          second: { has: ["UNWIND $sources AS __a MATCH (a:Profile {id: __a})"], sources: [7] },
+        },
+        {
+          filters: { from_label: "Profile", current_only: true },
+          calls: 1,
+          first: { has: ["{`fl`: $seek}"], seek: "Profile", seekLimit: 257 },
+        },
+        {
+          filters: { from_label: "Profile", current_only: true },
+          replies: [Array.from({ length: 257 }, (_, i) => ({ source: i })), []],
+          calls: 2,
+          first: { has: ["{`fl`: $seek}"] },
+          second: { has: ["(a:Profile {ns: $ns})"], noSources: true },
+        },
+        {
+          filters: { from_label: "DecisionTrace", to_label: "Entity", type: "CONSIDERED" },
+          calls: 1,
+          first: { has: ["{`etype`: $seek}"], seek: "CONSIDERED" },
+        },
+        {
+          filters: { from_label: "Profile", to_label: "Entity", type: "PREF", equals: { about_entity: "x:a" } },
+          calls: 1,
+          first: { has: ["{`about_entity`: $seek}"], seek: "x:a" },
+        },
+        {
+          filters: { from_label: "Entity", to_label: "Entity" },
+          calls: 1,
+          first: { has: ["(a:Entity {ns: $ns})"], noSeek: true },
+        },
+      ];
+      for (const row of cases) {
         exec.mockClear();
-        exec.mockResolvedValueOnce({ rows: [{ source: 7 }] }).mockResolvedValueOnce({ rows: [] });
-        expect(await store.matchEdges("versions", { from_label: "Profile", current_only: true, equals })).toEqual([]);
-        const [seed, main] = exec.mock.calls;
-        expect(seed![0]).toContain("{`fl`: $seek}");
-        expect(seed![1]!.seek).toBe("Profile");
-        expect(seed![1]!.seek_limit).toBe(257);
-        expect(main![0]).toContain("UNWIND $sources AS __a MATCH (a:Profile {id: __a})");
-        expect(main![1]!.sources).toEqual([7]);
+        if (row.replies) {
+          exec.mockResolvedValue({ rows: [] });
+          for (const reply of row.replies) exec.mockResolvedValueOnce({ rows: reply });
+        } else {
+          exec.mockResolvedValue({ rows: [] });
+        }
+        expect(await store.matchEdges("versions", row.filters)).toEqual([]);
+        expect(exec).toHaveBeenCalledTimes(row.calls);
+        assertSeekCall(exec.mock.calls[0] as [string, Record<string, unknown> | undefined], row.first);
+        if (row.second) assertSeekCall(exec.mock.calls[1] as [string, Record<string, unknown> | undefined], row.second);
       }
-
-      exec.mockClear();
-      expect(await store.matchEdges("versions", { from_label: "Profile", current_only: true })).toEqual([]);
-      expect(exec).toHaveBeenCalledTimes(1);
-      const [flSeed] = exec.mock.calls;
-      expect(flSeed![0]).toContain("{`fl`: $seek}");
-      expect(flSeed![1]!.seek).toBe("Profile");
-      expect(flSeed![1]!.seek_limit).toBe(257);
-
-      exec.mockClear();
-      exec
-        .mockResolvedValueOnce({ rows: Array.from({ length: 257 }, (_, i) => ({ source: i })) })
-        .mockResolvedValueOnce({ rows: [] });
-      expect(await store.matchEdges("versions", { from_label: "Profile", current_only: true })).toEqual([]);
-      const flFallback = exec.mock.calls[1]!;
-      expect(flFallback[0]).toContain("(a:Profile {ns: $ns})");
-      expect(flFallback[1]).not.toHaveProperty("sources");
-
-      exec.mockClear();
-      exec.mockResolvedValue({ rows: [] });
-      expect(
-        await store.matchEdges("versions", { from_label: "DecisionTrace", to_label: "Entity", type: "CONSIDERED" }),
-      ).toEqual([]);
-      expect(exec.mock.calls[0]![0]).toContain("{`etype`: $seek}");
-      expect(exec.mock.calls[0]![1]!.seek).toBe("CONSIDERED");
-
-      exec.mockClear();
-      expect(
-        await store.matchEdges("versions", {
-          from_label: "Profile",
-          to_label: "Entity",
-          type: "PREF",
-          equals: { about_entity: "x:a" },
-        }),
-      ).toEqual([]);
-      expect(exec.mock.calls[0]![0]).toContain("{`about_entity`: $seek}");
-      expect(exec.mock.calls[0]![1]!.seek).toBe("x:a");
-
-      exec.mockClear();
-      expect(await store.matchEdges("versions", { from_label: "Entity", to_label: "Entity" })).toEqual([]);
-      expect(exec.mock.calls[0]![0]).toContain("(a:Entity {ns: $ns})");
-      expect(exec.mock.calls[0]![1]).not.toHaveProperty("seek_limit");
     } finally {
       await store.close();
     }
@@ -1377,21 +1369,8 @@ describe("matchEdges unanchored seek", () => {
 });
 
 describe("value list seeks", () => {
-  const stubbed = (rows: unknown[]) => {
-    const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
-    const calls: { query: string; params?: Record<string, unknown> }[] = [];
-    const driver = store as unknown as {
-      exec: (query: string, params?: Record<string, unknown>) => Promise<{ rows: unknown[] }>;
-    };
-    driver.exec = async (query, params) => {
-      calls.push({ query, params });
-      return { rows };
-    };
-    return { store, calls };
-  };
-
   it("send each distinct value once and keep 1 and true apart", async () => {
-    const { store, calls } = stubbed([]);
+    const { store, calls } = mockStore();
     try {
       await store.matchNodes("seek", "Source", { any_of: { flag: [1, true, 1, true] } });
     } finally {
@@ -1408,7 +1387,7 @@ describe("value list seeks", () => {
       stored_ns: "seek",
       __ob: id,
     });
-    const { store, calls } = stubbed([row("x:b"), row("x:a")]);
+    const { store, calls } = mockStore([row("x:b"), row("x:a")]);
     try {
       const found = await store.matchNodes("seek", "Source", {
         any_of: { flag: Array.from({ length: 33 }, (_, i) => i) },
@@ -1444,17 +1423,14 @@ it("seeks a type filter to its ids instead of reading every entity", async () =>
     )
     .sort((a, b) => comparePy(a.id as string, b.id as string));
   const sent: Array<{ query: string; params: Record<string, unknown> }> = [];
-  const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
-  const driver = store as unknown as {
-    exec: (query: string, params: Record<string, unknown>) => Promise<{ rows: unknown[] }>;
-  };
+  const { store, driver } = mockStore();
   driver.exec = async (query, params) => {
-    sent.push({ query, params });
-    const after = (params.id_gt as string | undefined) ?? "";
-    const skip = Number(params.skip);
+    sent.push({ query, params: params! });
+    const after = (params!.id_gt as string | undefined) ?? "";
+    const skip = Number(params!.skip);
     const rows = stored
       .filter((doc) => comparePy(doc.id as string, after) > 0)
-      .slice(skip, skip + Number(params.limit));
+      .slice(skip, skip + Number(params!.limit));
     return { rows: rows.map((doc) => ({ doc: JSON.stringify(doc), stored_id: doc.id, stored_ns: "seek" })) };
   };
   try {
@@ -1469,13 +1445,7 @@ it("seeks a type filter to its ids instead of reading every entity", async () =>
 });
 
 it("filters version reads after selecting sources", async () => {
-  const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
-  const queries: string[] = [];
-  const driver = store as unknown as { exec: (query: string) => Promise<{ rows: unknown[] }> };
-  driver.exec = async (query) => {
-    queries.push(query);
-    return { rows: [] };
-  };
+  const { store, calls } = mockStore();
   try {
     await store.matchEdges("versions", {
       from_label: "Entity",
@@ -1490,38 +1460,40 @@ it("filters version reads after selecting sources", async () => {
   } finally {
     await store.close();
   }
-  expect(queries).toHaveLength(6);
-  const [keyless, current, history, byId, versions, batch] = queries;
-  expect(keyless).toContain("MATCH ()-[r:RELATES {ns: $ns}]->()");
-  expect(keyless).toContain("` IS NULL");
-  expect(keyless).toContain("RETURN DISTINCT r.fl AS fl");
-  expect(current).toContain("MATCH ()-[r:RELATES]->() WHERE r.`k_RELATES_Entity_");
-  expect(current).toContain("STARTS WITH ''");
-  expect(current).toContain("NOT r.`tl` <> $tl");
-  expect(current).toContain("NOT r.`etype` <> $etype");
-  expect(current).toContain("NOT r.is_current <> true");
-  expect(history).toContain("UNWIND $fiids_in AS __a MATCH (a:Entity {id: __a})");
-  expect(history).toContain("NOT r.`ns` <> $eq0");
-  expect(history).not.toContain("r.is_current");
-  expect(byId).toContain("{sid: $sid}");
-  expect(byId).toContain("NOT r.is_current <> true");
-  expect(versions).toContain("MATCH ()-[r:RELATES {sid: $sid}]->()");
-  expect(versions).toContain("NOT r.`ns` <> $ns");
-  expect(versions).toContain("ORDER BY rev");
-  expect(versions).not.toContain("r.`sid`");
-  expect(batch).toContain("r.sid IN $sids");
-  expect(batch).toContain("NOT r.`fl` <> $fl");
-  expect(batch).toContain("RETURN r.sid AS sid");
+  expect(calls).toHaveLength(6);
+  const checks: Array<[number, string[], string[]]> = [
+    [0, ["MATCH ()-[r:RELATES {ns: $ns}]->()", "` IS NULL", "RETURN DISTINCT r.fl AS fl"], []],
+    [
+      1,
+      [
+        "MATCH ()-[r:RELATES]->() WHERE r.`k_RELATES_Entity_",
+        "STARTS WITH ''",
+        "NOT r.`tl` <> $tl",
+        "NOT r.`etype` <> $etype",
+        "NOT r.is_current <> true",
+      ],
+      [],
+    ],
+    [2, ["UNWIND $fiids_in AS __a MATCH (a:Entity {id: __a})", "NOT r.`ns` <> $eq0"], ["r.is_current"]],
+    [3, ["{sid: $sid}", "NOT r.is_current <> true"], []],
+    [4, ["MATCH ()-[r:RELATES {sid: $sid}]->()", "NOT r.`ns` <> $ns", "ORDER BY rev"], ["r.`sid`"]],
+    [5, ["r.sid IN $sids", "NOT r.`fl` <> $fl", "RETURN r.sid AS sid"], []],
+  ];
+  for (const [i, has, lacks] of checks) {
+    for (const part of has) expect(calls[i]!.query).toContain(part);
+    for (const part of lacks) expect(calls[i]!.query).not.toContain(part);
+  }
 });
 
 it("writes retirements first in one statement per column set", async () => {
-  const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
+  const { store, driver } = mockStore();
   const statements: boolean[][] = [];
-  const driver = store as unknown as {
-    exec: (query: string, params?: { rows?: Array<{ is_current: boolean }> }) => Promise<{ rows: unknown[] }>;
-  };
   driver.exec = async (query, params) => {
-    if (query.includes("MERGE (a)-[r:")) statements.push([...new Set(params!.rows!.map((r) => r.is_current))]);
+    if (query.includes("MERGE (a)-[r:")) {
+      statements.push([
+        ...new Set((params as { rows?: Array<{ is_current: boolean }> }).rows!.map((r) => r.is_current)),
+      ]);
+    }
     return { rows: [] };
   };
   const rows: Array<[string, string, string, Record<string, unknown>]> = [false, true].flatMap((current) =>
@@ -1629,30 +1601,29 @@ describe("HydraDB write queue failure", () => {
     }
   });
 });
+
 describe("empty list filters", () => {
   it("returns without running a query when a list filter is empty", async () => {
-    const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
-    const queries: string[] = [];
-    const queue = store as unknown as { exec: (query: string, params?: unknown) => Promise<unknown> };
-    queue.exec = (query) => {
-      queries.push(query);
-      return Promise.resolve({ rows: [] });
-    };
+    const { store, calls } = mockStore();
     try {
-      expect(await store.matchNodes("ns", "Entity", { any_of: { id: [] } })).toEqual([]);
-      expect(await store.matchNodes("ns", "Entity", { any_of: { type: [] } })).toEqual([]);
-      expect(await store.matchNodes("ns", "Entity", { any_of: { id: ["x:a"], type: [] } })).toEqual([]);
-      expect(await store.matchEdges("ns", { from_label: "Entity", from_in: [] })).toEqual([]);
-      expect(await store.matchEdges("ns", { from_label: "Entity", to_in: [] })).toEqual([]);
-      expect(await store.matchEdges("ns", { from_label: "Entity", from_id: "x:a", to_in: [] })).toEqual([]);
+      const empty: Array<() => Promise<unknown>> = [
+        () => store.matchNodes("ns", "Entity", { any_of: { id: [] } }),
+        () => store.matchNodes("ns", "Entity", { any_of: { type: [] } }),
+        () => store.matchNodes("ns", "Entity", { any_of: { id: ["x:a"], type: [] } }),
+        () => store.matchEdges("ns", { from_label: "Entity", from_in: [] }),
+        () => store.matchEdges("ns", { from_label: "Entity", to_in: [] }),
+        () => store.matchEdges("ns", { from_label: "Entity", from_id: "x:a", to_in: [] }),
+      ];
+      for (const call of empty) expect(await call()).toEqual([]);
       expect(await store.deleteEdgesFrom("ns", [], ["x:a"])).toBe(0);
       expect(await store.deleteEdgesFrom("ns", ["r:1"], [])).toBe(0);
     } finally {
       await store.close();
     }
-    expect(queries).toEqual([]);
+    expect(calls.map((c) => c.query)).toEqual([]);
   });
 });
+
 describe("createEdges unset batching", () => {
   it("scopes and batches the unset probes and removes", async () => {
     const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
@@ -1764,55 +1735,46 @@ describe("createEdges unset batching", () => {
   });
 });
 
-it("keeps retrying a split Bolt handshake past 10 s, within the read timeout", async () => {
-  const splitUntil = performance.now() + 11_000;
-  const handshakeNegotiationV2 = (): RangeError =>
-    Object.assign(new RangeError('The value of "offset" is out of range.'), { code: "ERR_OUT_OF_RANGE" });
-  const summary = {
-    server: { agent: "Neo4j/5.26.0 compatible - SlateDBGraph/0.6.0" },
-    counters: { updates: () => ({}) },
-  };
-  const result = Object.assign(Promise.resolve({ summary, records: [] }), { keys: async () => [] });
-  const driver = {
-    verifyConnectivity: async () => {
-      if (performance.now() < splitUntil) throw handshakeNegotiationV2();
-    },
-    session: () => ({ run: () => result, close: async () => undefined }),
-    close: async () => undefined,
-  } as unknown as Driver;
-  const open = vi.spyOn(neo4j, "driver").mockReturnValue(driver);
-  const store = new HydraDBStore("bolt://127.0.0.1:7687", { auth: ["neo4j", "token"] });
-  try {
-    await expect(store.initialize()).resolves.toBeUndefined();
-  } finally {
-    await store.close();
-    open.mockRestore();
-  }
-}, 30_000);
+const handshakeNegotiationV2 = (): RangeError =>
+  Object.assign(new RangeError('The value of "offset" is out of range.'), { code: "ERR_OUT_OF_RANGE" });
 
-it("stops retrying a split Bolt handshake when the read timeout runs out", async () => {
-  const handshakeNegotiationV2 = (): RangeError =>
-    Object.assign(new RangeError('The value of "offset" is out of range.'), { code: "ERR_OUT_OF_RANGE" });
-  const driver = {
-    verifyConnectivity: async () => {
-      throw handshakeNegotiationV2();
-    },
-    close: async () => undefined,
-  } as unknown as Driver;
-  const open = vi.spyOn(neo4j, "driver").mockReturnValue(driver);
-  const store = new HydraDBStore("bolt://127.0.0.1:7687", { auth: ["neo4j", "token"], read_timeout: 1 });
-  try {
-    await expect(store.initialize()).rejects.toMatchObject({ code: "store_unreachable" });
-  } finally {
-    await store.close();
-    open.mockRestore();
-  }
-});
+it.each([
+  ["keeps retrying a split Bolt handshake past 10 s, within the read timeout", "retry", undefined],
+  ["stops retrying a split Bolt handshake when the read timeout runs out", "timeout", 1],
+] as const)(
+  "%s",
+  async (_name, kind, readTimeout) => {
+    const splitUntil = performance.now() + 11_000;
+    const summary = {
+      server: { agent: "Neo4j/5.26.0 compatible - SlateDBGraph/0.6.0" },
+      counters: { updates: () => ({}) },
+    };
+    const result = Object.assign(Promise.resolve({ summary, records: [] }), { keys: async () => [] });
+    const driver = {
+      verifyConnectivity: async () => {
+        if (kind === "timeout" || performance.now() < splitUntil) throw handshakeNegotiationV2();
+      },
+      session: () => ({ run: () => result, close: async () => undefined }),
+      close: async () => undefined,
+    } as unknown as Driver;
+    const open = vi.spyOn(neo4j, "driver").mockReturnValue(driver);
+    const store = new HydraDBStore("bolt://127.0.0.1:7687", {
+      auth: ["neo4j", "token"],
+      ...(readTimeout === undefined ? {} : { read_timeout: readTimeout }),
+    });
+    try {
+      if (kind === "retry") await expect(store.initialize()).resolves.toBeUndefined();
+      else await expect(store.initialize()).rejects.toMatchObject({ code: "store_unreachable" });
+    } finally {
+      await store.close();
+      open.mockRestore();
+    }
+  },
+  30_000,
+);
 
 it("does not run a statement again once the server replied to it", async () => {
   let runs = 0;
-  const handshakeNegotiationV2 = (): RangeError =>
-    Object.assign(new RangeError('The value of "offset" is out of range.'), { code: "ERR_OUT_OF_RANGE" });
   const driver = {
     session: () => ({
       run: () => {

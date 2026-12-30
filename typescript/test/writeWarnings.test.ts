@@ -44,6 +44,19 @@ await forEachStore("write warnings", (spec) => {
     expect((await graph.entities.delete(person.id)).warnings).toEqual([]);
   });
 
+  it("explains empty graphs and missing matches on empty reads", async () => {
+    const graph = open({ level: "light" });
+    expect((await graph.retrieve("nobody")).reason).toBe("empty_graph");
+    expect((await graph.search("nobody")).reason).toBe("empty_graph");
+    const [empty] = (await graph.checkAnswerable("who runs Acme")).missing_information;
+    expect([empty!.reason, empty!.terms]).toEqual(["empty_graph", ["runs", "acme"]]);
+    await graph.entities.create("Ada", "Person");
+    expect((await graph.retrieve("unmatched")).reason).toBe("no_seeds_matched");
+    expect((await graph.search("unmatched")).reason).toBe("no_matches");
+    expect((await graph.retrieve("Ada")).reason).toBeNull();
+    expect((await graph.search("Ada")).reason).toBeNull();
+  });
+
   it("names a namespace that differs from an empty one only by case or separators", async () => {
     const held = open({});
     await held.entities.create("Ada", "Person");

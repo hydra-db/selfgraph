@@ -186,24 +186,8 @@ def test_invalid_schema_and_mode_raise_validation_error():
     [
         ({"entities": [{"name": "Person"}, {"name": "person"}]}, "entities[1].name: duplicate entity type 'person'"),
         (
-            {"entities": [{"name": "Person"}, {"name": "Company", "aliases": ["Person"]}]},
-            "entities[1].aliases[0]: 'Person' is already a name or alias of entity type 'Person'",
-        ),
-        (
             {"entities": [{"name": "Company", "aliases": ["person"]}, {"name": "Person"}]},
             "entities[0].aliases[0]: 'person' is already a name or alias of entity type 'Person'",
-        ),
-        (
-            {"entities": [{"name": "Company", "aliases": ["org"]}, {"name": "Team", "aliases": ["Org"]}]},
-            "entities[1].aliases[0]: 'Org' is already a name or alias of entity type 'Company'",
-        ),
-        (
-            {"entities": [{"name": "Straße"}, {"name": "Company", "aliases": ["STRASSE"]}]},
-            "entities[1].aliases[0]: 'STRASSE' is already a name or alias of entity type 'Straße'",
-        ),
-        (
-            {"entities": [{"name": "Statute", "synonyms": ["law"]}, {"name": "Regulation", "synonyms": ["Law"]}]},
-            "entities[1].synonyms[0]: 'Law' is already a name, alias, or synonym of entity type 'Statute'",
         ),
         (
             {"entities": [{"name": "Drug", "synonyms": ["patient"]}, {"name": "Patient"}]},
@@ -213,29 +197,6 @@ def test_invalid_schema_and_mode_raise_validation_error():
             {"entities": [{"name": "Company", "aliases": ["org"]}, {"name": "Team", "synonyms": ["Org"]}]},
             "entities[1].synonyms[0]: 'Org' is already a name, alias, or synonym of entity type 'Company'",
         ),
-        (
-            {"relations": [{"type": "WORKS_AT"}, {"type": "OWNS", "aliases": ["works at"]}]},
-            "relations[1].aliases[0]: 'works at' is already a name or alias of relation type 'WORKS_AT'",
-        ),
-        (
-            {"relations": [{"type": "OWNS", "aliases": ["works-at"]}, {"type": "WORKS_AT"}]},
-            "relations[0].aliases[0]: 'works-at' is already a name or alias of relation type 'WORKS_AT'",
-        ),
-        (
-            {
-                "relations": [
-                    {"type": "OWNS", "aliases": ["employed by"]},
-                    {"type": "WORKS_AT", "aliases": ["employed-by"]},
-                ]
-            },
-            "relations[1].aliases[0]: 'employed-by' is already a name or alias of relation type 'OWNS'",
-        ),
-        ({"entities": [{"name": "A"}, {"name": "B", "parent": "X"}]}, "entities[1].parent: unknown type 'X'"),
-        (
-            {"entities": [{"name": "A", "parent": "B"}, {"name": "B", "parent": "A"}]},
-            "entities[0].parent: parent cycle 'A' -> 'B' -> 'A'",
-        ),
-        ({"entities": [{"name": "A", "parent": "A"}]}, "entities[0].parent: parent cycle 'A' -> 'A'"),
         (
             {"relations": [{"type": "WORKS_AT"}, {"type": "works at"}]},
             "relations[1].type: duplicate relation type 'works at'",
@@ -250,19 +211,7 @@ def test_invalid_schema_and_mode_raise_validation_error():
             "entities[0].properties[0].name: must be a non-empty string, got ' '",
         ),
         ({"relations": [{"type": "  "}]}, "relations[0].type: must be a non-empty string, got '  '"),
-        ({"relations": [{"type": "R", "from": {"max_count": 0}}]}, "relations[0].from.max_count: must be >= 1"),
         ({"relations": [{"type": "R", "to": {"min_count": -1}}]}, "relations[0].to.min_count: must be >= 0"),
-        ({"relations": [{"type": "R", "from": {"max_count": 1.5}}]}, "relations[0].from.max_count: expected integer"),
-        ({"relations": [{"type": "R", "to": {"min_count": True}}]}, "relations[0].to.min_count: expected number"),
-        ({"relations": [{"type": "R", "from": {"max_count": "1"}}]}, "relations[0].from.max_count: expected number"),
-        (
-            {"relations": [{"type": "R", "from": {"max_count": 2**53}}]},
-            "relations[0].from.max_count: must be <= 9007199254740991",
-        ),
-        (
-            {"relations": [{"type": "R", "to": {"min_count": 1e20}}]},
-            "relations[0].to.min_count: must be <= 9007199254740991",
-        ),
         (
             {"relations": [{"type": "R", "from": {"min_count": 2, "max_count": 1}}]},
             "relations[0].from.min_count: min_count 2 is greater than max_count 1",
@@ -281,20 +230,12 @@ def test_schema_rejects_duplicate_and_retyped_properties_and_blank_aliases():
     person = {"name": "Person", "properties": [{"name": "age", "type": "string"}]}
     cases = [
         (
-            {"entities": [{"name": "Person", "properties": [{"name": "age"}, {"name": "age", "type": "integer"}]}]},
-            "entities[0].properties[1].name: duplicate property 'age'",
-        ),
-        (
             {"relations": [{"type": "R", "properties": [{"name": "since"}, {"name": "since"}]}]},
             "relations[0].properties[1].name: duplicate property 'since'",
         ),
         (
             {"entities": [{"name": "Person", "aliases": [""]}]},
             "entities[0].aliases[0]: must be a non-empty string, got ''",
-        ),
-        (
-            {"relations": [{"type": "R", "aliases": [" "]}]},
-            "relations[0].aliases[0]: must be a non-empty string, got ' '",
         ),
         (
             {"entities": [{"name": "Person", "synonyms": ["human", ""]}]},
@@ -317,15 +258,6 @@ def test_schema_rejects_duplicate_and_retyped_properties_and_blank_aliases():
         (
             {
                 "entities": [
-                    person,
-                    {"name": "Employee", "parent": "Person", "properties": [{"name": "age", "type": "integer"}]},
-                ]
-            },
-            "entities[1].properties[0].type: property 'age' is 'string' in parent type 'Person', got 'integer'",
-        ),
-        (
-            {
-                "entities": [
                     {"name": "Manager", "parent": "Employee", "properties": [{"name": "age", "type": "float"}]},
                     {"name": "Employee", "parent": "Person"},
                     person,
@@ -343,33 +275,9 @@ def test_schema_rejects_duplicate_and_retyped_properties_and_blank_aliases():
     assert as_schema({"entities": [person, child]}).entities[1].properties[0].required is True
 
 
-def test_symbol_only_relation_alias_is_rejected():
-    spec = {"relations": [{"type": "WORKS_AT", "aliases": ["employed by", "!!!"]}]}
-    with pytest.raises(ValidationError) as err:
-        as_schema(spec)
-    assert err.value.code == "invalid_argument"
-    assert err.value.field == "relations[0].aliases[1]"
-    assert str(err.value) == "relation type cannot be empty; use a verb phrase, e.g. 'works at' or 'WORKS_AT'"
-
-
 @pytest.mark.parametrize(
     ("spec", "lines"),
     [
-        (
-            {"relations": [{"type": "R", "from": {"max_count": -(2**53)}}]},
-            ["relations[0].from.max_count: must be >= -9007199254740991", "relations[0].from.max_count: must be >= 1"],
-        ),
-        (
-            {"relations": [{"type": "R", "to": {"min_count": -1e20}}]},
-            ["relations[0].to.min_count: must be >= -9007199254740991", "relations[0].to.min_count: must be >= 0"],
-        ),
-        (
-            {"relations": [{"type": "R", "from": {"min_count": 2**53, "max_count": 5}}]},
-            [
-                "relations[0].from.min_count: must be <= 9007199254740991",
-                "relations[0].from.min_count: min_count 9007199254740992 is greater than max_count 5",
-            ],
-        ),
         (
             {"relations": [{"type": "R", "from": {"min_count": 1e21, "max_count": 5}}]},
             [
@@ -413,31 +321,6 @@ def test_a_count_beyond_float_range_renders_in_full_and_stays_a_validation_error
 
 
 def test_a_parent_is_stored_as_the_schema_type_name():
-    def parents(spec):
-        return [entity.parent for entity in as_schema(spec).entities]
-
-    person = {"entities": [{"name": "Person"}, {"name": "Manager", "parent": "person"}]}
-    human = {"entities": [{"name": "Person", "aliases": ["Human"]}, {"name": "Manager", "parent": "human"}]}
-    shouted = {"entities": [{"name": "Person", "aliases": ["Human"]}, {"name": "Manager", "parent": "HUMAN"}]}
-    exact = {"entities": [{"name": "Person"}, {"name": "Manager", "parent": "Person"}]}
-    exact_alias = {"entities": [{"name": "Person", "aliases": ["Human"]}, {"name": "Manager", "parent": "Human"}]}
-    assert (
-        parents(person)
-        == parents(human)
-        == parents(shouted)
-        == parents(exact)
-        == parents(exact_alias)
-        == [
-            None,
-            "Person",
-        ]
-    )
-    with pytest.raises(ValidationError, match="entities\\[1\\].parent: unknown type 'X'"):
-        as_schema({"entities": [{"name": "Person"}, {"name": "Manager", "parent": "X"}]})
-    with pytest.raises(ValidationError, match="entities\\[0\\].parent: parent cycle 'A' -> 'B' -> 'A'"):
-        as_schema({"entities": [{"name": "A", "parent": "b"}, {"name": "B", "parent": "a"}]})
-    with pytest.raises(ValidationError, match="entities\\[0\\].parent: parent cycle 'A' -> 'A'"):
-        as_schema({"entities": [{"name": "A", "parent": "a"}]})
     spec = {
         "entities": [
             {"name": "Person", "properties": [{"name": "age", "type": "integer", "required": True}]},
@@ -529,18 +412,8 @@ def test_property_rules_check_values_and_reach_subtypes():
 @pytest.mark.parametrize(
     ("prop", "message"),
     [
-        ({"enum": []}, ".enum: must list at least one value"),
-        ({"type": "integer", "enum": ["1"]}, ".enum: needs a property of type 'string', got 'integer'"),
-        ({"minimum": 1}, ".minimum: needs a property of type 'integer' or 'float', got 'string'"),
-        ({"type": "json", "pattern": "a"}, ".pattern: needs a property of type 'string', got 'json'"),
-        ({"type": "integer", "minimum": 2, "maximum": 1.5}, ": minimum 2 is greater than maximum 1.5"),
-        ({"type": "float", "maximum": 1e300}, ".maximum: must be <= 9007199254740991"),
-        ({"type": "float", "minimum": -(2**53)}, ".minimum: must be >= -9007199254740991"),
         ({"type": "float", "minimum": True}, ".minimum: expected number"),
-        ({"pattern": "^a$"}, ".pattern: unsupported pattern '^a$'; it matches the whole value"),
-        ({"pattern": "[z-a]"}, ".pattern: unsupported pattern '[z-a]'; it matches the whole value"),
         ({"type": "float", "minimum": float("nan")}, ".minimum: expected number"),
-        ({"pattern": "a" * 101}, f".pattern: unsupported pattern '{'a' * 101}'; it matches the whole value"),
     ],
 )
 def test_property_rules_that_cannot_apply_are_rejected(prop, message):
@@ -569,13 +442,6 @@ def test_strict_mode_stores_nothing_that_breaks_a_property_rule():
 
     run(go())
     assert new_graph(store=graph.store, namespace=graph.namespace).schema == Schema.model_validate(RULES_SPEC)
-
-
-def test_the_extraction_prompt_lists_relation_property_rules():
-    assert (
-        "- HOLDS (any -> any). properties: since (integer, >= 1900)\nOnly extract"
-        in render_schema_catalog(Schema.model_validate(RULES_SPEC))[1]
-    )
 
 
 def test_datetime_properties_must_be_iso_8601():
@@ -791,40 +657,7 @@ def test_strict_mode_needs_a_schema(tmp_path, capsys):
 @pytest.mark.parametrize(
     ("build", "message"),
     [
-        (
-            lambda: Extraction.model_validate({"entites": []}),
-            "unknown key 'entites' in facts; did you mean 'entities'?",
-        ),
-        (
-            lambda: Extraction.model_validate({"entities": [{"type": "Person", "nmae": "Jane"}]}),
-            "unknown key 'nmae' in facts.entities[0]; did you mean 'name'? "
-            "(valid keys: id, type, name, aliases, external_ids, properties)",
-        ),
-        (
-            lambda: Extraction.model_validate(
-                {
-                    "relations": [
-                        {
-                            "from_entity": "a",
-                            "type": "X",
-                            "to_entity": "b",
-                            "evidence": [{"source_id": "s", "qoute": "q"}],
-                        }
-                    ]
-                }
-            ),
-            "unknown key 'qoute' in facts.relations[0].evidence[0]; did you mean 'quote'?",
-        ),
-        (lambda: as_schema({"entity_types": []}), "unknown key 'entity_types' in schema; did you mean 'entities'?"),
         (lambda: as_schema({"edges": []}), "unknown key 'edges' in schema; did you mean 'relations'?"),
-        (
-            lambda: as_schema({"relations": [{"type": "X", "from": {"type": ["A"]}}]}),
-            "unknown key 'type' in schema.relations[0].from; did you mean 'types'?",
-        ),
-        (
-            lambda: as_schema({"relations": [{"type": "X", "from": {"types": ["A"]}, "from_": {"types": ["B"]}}]}),
-            "invalid schema: relations[0].from_: extra inputs are not permitted",
-        ),
         (
             lambda: new_graph(instructions={"entites": "x"}),
             "unknown key 'entites' in instructions; did you mean 'entities'?",

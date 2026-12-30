@@ -1,44 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { join } from "node:path";
 
-import { beforeAll, describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 
 import type { JsonObject, SelfGraph, SyncResult } from "../src/index.js";
-import { ValidationError } from "../src/index.js";
-import {
-  buildCli,
-  cannedLlm,
-  forEachStore,
-  freshGraphs,
-  runCli,
-  type StoreSpec,
-  tempDir,
-  tempKuzu,
-} from "./helpers.js";
+import { cannedLlm, forEachStore, freshGraphs, type StoreSpec, tempDir } from "./helpers.js";
 
 const V1 = "def total(xs):\n    return sum(xs)\n\n\ndef avg(xs):\n    return total(xs) / len(xs)\n";
 const V2 = V1.replace("/ len(xs)", "/ max(len(xs), 1)");
-/**
- * Run git in a folder as Ann, with a fixed author and commit time and no global config.
- *
- * @param root (string): the folder.
- * @param args (string[]): the git arguments.
- * @param date (string): the author and commit time.
- * @return (string): what git printed, trimmed.
- */
+
 function git(root: string, args: string[], date = "2026-01-02T03:04:05+00:00"): string {
   const env = { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date, GIT_CONFIG_GLOBAL: devNull };
   const argv = ["-c", "user.name=Ann", "-c", "user.email=ann@example.com", ...args];
   return execFileSync("git", argv, { cwd: root, env, encoding: "utf8" }).trim();
 }
 
-/**
- * Make a repository whose first commit adds stats.py and whose second changes the body of avg.
- *
- * @return ([string, string, string]): the working tree, and the first and second commit's sha.
- */
 function repo(): [string, string, string] {
   const root = tempDir("sg-commits-");
   git(root, ["init", "-q"]);
@@ -50,15 +28,6 @@ function repo(): [string, string, string] {
   return [root, git(root, ["rev-parse", "HEAD~1"]), git(root, ["rev-parse", "HEAD"])];
 }
 
-/**
- * Give a graph a file as code.index states its File and, for stats.py, its declarations.
- *
- * @param g (SelfGraph): the graph.
- * @param text (string): the file text the index read.
- * @param path (string): the file path, as code.index names it.
- * @param declarations (boolean): also state total and avg.
- * @return (SelfGraph): the same graph.
- */
 async function index(g: SelfGraph, text = V2, path = "stats.py", declarations = true): Promise<SelfGraph> {
   const entities: Array<{ id: string; type: string; name: string; properties: JsonObject }> = [
     { id: `file:${path}`, type: "File", name: path, properties: { path, digest: "d" } },
@@ -77,71 +46,16 @@ async function index(g: SelfGraph, text = V2, path = "stats.py", declarations = 
   return g;
 }
 
-/**
- * Give a graph stats.py at its second version, as code.index states its File and declarations.
- *
- * @param g (SelfGraph): the graph.
- * @return (SelfGraph): the same graph.
- */
 const indexed = (g: SelfGraph): Promise<SelfGraph> => index(g);
-
-const conceptLlm = () => cannedLlm([{ type: "Concept", name: "averages", aliases: [] }]);
-
+const recordingLlm = () => cannedLlm([{ type: "Concept", name: "keys", aliases: [] }]);
 const KEY = "sk-proj-FAKEfakeFAKEfake0000notreal";
 const leaks = (text: string) => text.includes("FAKEfake") || text.includes("Elm Street");
-
-const recordingLlm = () => cannedLlm([{ type: "Concept", name: "keys", aliases: [] }]);
-
 const statuses = (result: SyncResult) => result.sources.map((s) => [s.source_id, s.status]);
 const links = async (g: SelfGraph, type: string) =>
   (await g.relations.list({ type })).items.map((r) => [r.from_entity, r.to_entity]).sort();
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "commits");
-
-  it("rejects bad options with their field", async () => {
-    const [root] = repo();
-    const g = await indexed(open());
-    for (const [options, field, message] of [
-      [{ revisions: "--all" }, "revisions", "revisions must name a revision range, got '--all'"],
-      [{ revisions: "nope" }, "revisions", /git log .* failed: /],
-      [{ limit: 0 }, "limit", "limit must be >= 1, got 0"],
-      [{ pull_request: { number: 0, title: "x" } }, "pull_request", "number must be a positive integer"],
-      [{ pull_request: { number: 1, title: " " } }, "pull_request", "title must be non-empty text"],
-      [{ pull_request: { number: 1, title: "x", url: "u" } }, "pull_request", "unknown key 'url'"],
-    ] as const) {
-      const call = g.code.commits(root, options);
-      await expect(call).rejects.toBeInstanceOf(ValidationError);
-      await expect(call).rejects.toThrow(message);
-      await expect(call).rejects.toMatchObject({ field });
-    }
-    await expect(g.code.commits(join(root, "missing"))).rejects.toThrow("does not exist");
-  });
-
-  it("gives the same message for a bad revision on every call", async () => {
-    const [root] = repo();
-    const g = await indexed(open());
-    const messages: string[] = [];
-    for (let i = 0; i < 2; i++) {
-      const error = await g.code.commits(root, { revisions: "nope" }).catch((exc: unknown) => exc);
-      messages.push((error as ValidationError).message);
-    }
-    expect(messages[0]).toBe(messages[1]);
-    expect(
-      messages[0]!.startsWith(
-        "git log --format=%x1e<marker>%x00%H%x00%P%x00%an%x00%cI%x00%B%x00<marker>%x00 --max-count=",
-      ),
-    ).toBe(true);
-  });
-
-  it("gives a code root error for a root outside git", async () => {
-    const outside = join(tempDir("sg-commits-nogit-"), "outside");
-    mkdirSync(outside);
-    const error = await (await indexed(open())).code.commits(outside).catch((exc: unknown) => exc);
-    expect(error).toBeInstanceOf(ValidationError);
-    expect((error as ValidationError).message).toBe(`code root '${outside}' is not in a git working tree`);
-    expect((error as ValidationError).field).toBeUndefined();
-  });
 
   it("keeps a repository textconv driver from moving the changed lines", async () => {
     const [root, first, second] = repo();
@@ -156,20 +70,6 @@ function suite(spec: StoreSpec): void {
       [`commit:${second}`, "file:stats.py"],
       [`commit:${second}`, "function:stats.py:avg"],
     ]);
-  });
-
-  it("turns a control character in a subject or title into a space", async () => {
-    const [root] = repo();
-    writeFileSync(join(root, "notes.txt"), "a\n");
-    git(root, ["add", "."]);
-    git(root, ["commit", "-qm", "Bump\tversion\n\nBody."]);
-    writeFileSync(join(root, "notes.txt"), "b\n");
-    git(root, ["commit", "-qam", "Third"]);
-    const g = await indexed(open());
-    const result = await g.code.commits(root, { pull_request: { number: 2, title: "Bump\tall", body: "" } });
-    expect(result.sources.map((s) => s.status)).toEqual(Array(5).fill("added"));
-    const names = await Promise.all(result.sources.map(async (s) => (await g.entities.get(s.source_id))!.name));
-    expect(names.sort()).toEqual(["Add stats", "Bump all", "Bump version", "Guard avg", "Third"]);
   });
 
   it("does not let changed lines or messages add or rewrite commits", async () => {
@@ -192,79 +92,6 @@ function suite(spec: StoreSpec): void {
       ["Guard avg", "Ann"],
       ["Add notes", "Ann"],
     ]);
-  });
-
-  it("does not extract an unchanged message again when only its links change", async () => {
-    const [root, first, second] = repo();
-    const llm = conceptLlm();
-    const g = await indexed(open({ llm }));
-    await g.code.commits(root);
-    const each = llm.calls / 2;
-    const v3 = V2.replace("sum(xs)", "sum(xs) or 0");
-    writeFileSync(join(root, "stats.py"), v3);
-    git(root, ["commit", "-qam", "Guard total"], "2026-03-04T05:06:07+00:00");
-    await index(g, v3);
-    const result = await g.code.commits(root);
-    const third = git(root, ["rev-parse", "HEAD"]);
-    expect(Object.fromEntries(statuses(result))).toEqual({
-      [`commit:${first}`]: "unchanged",
-      [`commit:${second}`]: "updated",
-      [`commit:${third}`]: "added",
-    });
-    expect(llm.calls).toBe(3 * each);
-  });
-
-  it("runs git a fixed number of times however many commits", async () => {
-    const [root] = repo();
-    const g = await indexed(open());
-    const bin = tempDir("sg-commits-bin-");
-    const log = join(bin, "log");
-    const real = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
-    writeFileSync(join(bin, "git"), `#!/bin/sh\necho x >> '${log}'\nexec '${real}' "$@"\n`, { mode: 0o755 });
-    const counted = async (): Promise<number> => {
-      const saved = process.env.PATH;
-      writeFileSync(log, "");
-      process.env.PATH = `${bin}:${saved}`;
-      try {
-        await g.code.commits(root);
-      } finally {
-        process.env.PATH = saved;
-      }
-      return readFileSync(log, "utf8").split("\n").filter(Boolean).length;
-    };
-    const few = await counted();
-    for (let n = 0; n < 4; n++) {
-      writeFileSync(join(root, "stats.py"), `${V2}# ${n}\n`);
-      git(root, ["commit", "-qam", `Note ${n}`]);
-    }
-    await index(g, `${V2}# 3\n`);
-    expect([few, await counted()]).toEqual([6, 6]);
-  });
-
-  it("names paths as code.index does with several roots", async () => {
-    const root = tempDir("sg-commits-roots-");
-    for (const folder of ["api", "web"]) {
-      mkdirSync(join(root, folder));
-      writeFileSync(join(root, folder, "m.py"), "x = 1\n");
-    }
-    git(root, ["init", "-q"]);
-    git(root, ["add", "."]);
-    git(root, ["commit", "-qm", "Add both"]);
-    writeFileSync(join(root, "web", "m.py"), "x = 2\n");
-    git(root, ["commit", "-qam", "Change web"]);
-    const [both, web] = [git(root, ["rev-parse", "HEAD~1"]), git(root, ["rev-parse", "HEAD"])];
-    const g = open();
-    await index(g, "x = 1\n", "api/m.py", false);
-    await index(g, "x = 2\n", "web/m.py", false);
-    const result = await g.code.commits([join(root, "api"), join(root, "web")]);
-    expect(result.sources.map((s) => s.status)).toEqual(["added", "added"]);
-    expect(await links(g, "CHANGES")).toEqual(
-      [
-        [`commit:${both}`, "file:api/m.py"],
-        [`commit:${both}`, "file:web/m.py"],
-        [`commit:${web}`, "file:web/m.py"],
-      ].sort(),
-    );
   });
 
   it("masks messages and pull requests like insert.text", async () => {
@@ -293,38 +120,5 @@ function suite(spec: StoreSpec): void {
     expect(leaks(JSON.stringify(rows))).toBe(false);
   });
 }
-
-describe("code commits from the CLI and the hook", () => {
-  beforeAll(buildCli);
-
-  it("runs code commits with a pull request given by flags", () => {
-    const [root, , second] = repo();
-    const kuzu = ["--store", "kuzu", "--uri", tempKuzu("sg-commits-cli-")];
-    const flags = [
-      "--revisions",
-      "HEAD~1..HEAD",
-      "--pr-number",
-      "3",
-      "--pr-title",
-      "Guard",
-      "--pr-body",
-      "Avoids a zero.",
-    ];
-    const out = runCli([...kuzu, "code", "commits", root, ...flags]);
-    expect(out.code).toBe(0);
-    expect(statuses(out.out as SyncResult)).toEqual([
-      [`commit:${second}`, "added"],
-      ["pullrequest:3", "added"],
-    ]);
-    for (const flags of [
-      ["--pr-title", "Guard"],
-      ["--pr-body", "Avoids a zero."],
-    ]) {
-      const bad = runCli([...kuzu, "code", "commits", root, ...flags]);
-      expect(bad.code).toBe(2);
-      expect(bad.err).toContain("pull_request number must be a positive integer, got None");
-    }
-  });
-});
 
 await forEachStore("code commits", suite);

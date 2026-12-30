@@ -5,12 +5,6 @@ type Row = [string, string, string];
 
 const utc = (year: number, month = 1) => new Date(Date.UTC(year, month - 1, 1));
 
-/**
- * Build facts with one Thing per name and one relation per row.
- *
- * @param rows (Row[]): each relation as [from name, type, to name].
- * @return (object): the facts.
- */
 function facts(rows: Row[]) {
   const names = [...new Set(rows.flatMap(([a, , b]) => [a, b]))].sort();
   return {

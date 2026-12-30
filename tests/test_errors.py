@@ -528,6 +528,11 @@ def test_every_code_is_documented_and_its_hint_is_the_first_paragraph_of_its_sec
     assert get_args(ErrorCode) == tuple(HINTS)
     assert _sections("Warning codes", "Warnings and logging") == WARNING_HINTS
     assert _warning_codes() <= WARNING_HINTS.keys()
+    for code, hint in HINTS.items():
+        exc = SelfGraphError("invalid input", code=code)
+        assert exc.hint == hint
+        assert exc.to_dict()["hint"] == hint
+        assert "\n" not in hint
 
 
 def test_insert_warning_code_is_typed_as_the_documented_set_and_takes_a_custom_one():
@@ -994,23 +999,6 @@ def test_query_failed_escapes_control_characters():
     assert "\\x1b" in str(exc.value)
 
 
-def test_only_a_selfgraph_key_violation_is_retried():
-    neo4j, memgraph = (
-        "Neo.ClientError.Schema.ConstraintValidationFailed",
-        "Memgraph.ClientError.MemgraphError.MemgraphError",
-    )
-    cases = [
-        (neo4j, "Node(7) already exists with label `Employee` and property `name` = 'Jane Doe'", False),
-        (neo4j, "Node(7) already exists with label `Entity` and properties `id` = 'p:j', `ns` = 'x'", True),
-        (memgraph, "Unable to commit due to unique constraint violation on :Employee(name)", False),
-        (memgraph, "Unable to commit due to unique constraint violation on :Entity(id, ns)", True),
-    ]
-    mapped = [_translate_cypher_error(DriverError(code, message), "bolt://h:1", None) for code, message, _ in cases]
-    assert [(e.retryable, e.code) for e in mapped] == [
-        (retryable, "write_conflict" if retryable else "query_failed") for _, _, retryable in cases
-    ]
-
-
 @pytest.mark.parametrize("kind", ["list", "map"])
 def test_cypher_result_depth_is_a_coded_error(kind):
     from selfgraph.errors import ValidationError
@@ -1028,72 +1016,21 @@ def test_cypher_result_depth_is_a_coded_error(kind):
     assert str(caught.value) == "run_cypher result exceeds the maximum nesting depth of 254"
 
 
-@pytest.mark.parametrize(
-    ("code", "hint"),
-    [
-        (
-            "invalid_argument",
-            "An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range.",
-        ),
-        (
-            "unknown_key",
-            "The call does not accept the key or option named in the message. Rename it to the `did you mean` suggestion when present; otherwise check the accepted keys for that call. Preserve the intended value.",
-        ),
-        (
-            "invalid_setting",
-            "A graph setting is missing or invalid. Correct the setting named by the message or `field` in the graph options, CLI flag, or corresponding `SELFGRAPH_*` environment variable, then reconnect.",
-        ),
-        (
-            "schema_violation",
-            "The write contains facts that do not match the strict schema. Correct the types, properties, endpoints, or relation counts identified in the message and retry the write. Ask the user before changing the schema or its mode.",
-        ),
-        (
-            "unknown_reference",
-            "An entity or relation id in the input does not exist in the active namespace. Correct the referenced id or namespace, or create the referenced object first when supported by the facts.",
-        ),
-        (
-            "invalid_cursor",
-            "The cursor is malformed or does not match this listing. Restart the listing without a cursor, then pass its returned `next_cursor` unchanged with the same filters.",
-        ),
-        (
-            "not_found",
-            "The requested object id was not found in the active namespace. Check the id and namespace in the message; use the `did you mean` id when present, or list objects in that namespace to find the correct id. Do not create a placeholder to bypass the error.",
-        ),
-        (
-            "graph_closed",
-            "This graph instance has been closed and cannot be reused. Create a new store and graph instance before making another call.",
-        ),
-        (
-            "store_closed",
-            "This store instance has been closed because the last SelfGraph using it closed or close() was called on the store. Open a new store for the next graph; do not reuse the closed store.",
-        ),
-        (
-            "store_unreachable",
-            "The connection to the backend failed. Check the host, port, and reason in the message, verify the server is running and reachable from this process, and correct the address or network access before retrying.",
-        ),
-        (
-            "store_locked",
-            "Another process has the embedded database open. On Linux and macOS, `lsof` with the file's path lists that process's id. Stop it, set `kuzu_busy_timeout` to wait for it, or use a different database path, then open the store again. Do not delete database files to release the lock.",
-        ),
-        (
-            "store_auth_failed",
-            "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, `--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error reports.",
-        ),
-        (
-            "database_not_found",
-            "The database named in the connection settings does not exist: the server has no database of that name, or read-only mode found no store file or graph to open. Correct the database name or path, or ask the user to create that database, then reconnect.",
-        ),
-        (
-            "wrong_engine",
-            "The server does not match the configured store backend. Check which engine is running at the configured host and port, then correct the `store` setting or server address before reconnecting.",
-        ),
-    ],
-)
-def test_actionable_error_hints(code, hint):
-    exc = SelfGraphError("invalid input", code=code)
-    assert exc.hint == hint
-    assert exc.to_dict()["hint"] == hint
-    assert "\n" not in hint
+def test_only_a_selfgraph_key_violation_is_retried():
+    neo4j, memgraph = (
+        "Neo.ClientError.Schema.ConstraintValidationFailed",
+        "Memgraph.ClientError.MemgraphError.MemgraphError",
+    )
+    cases = [
+        (neo4j, "Node(7) already exists with label `Employee` and property `name` = 'Jane Doe'", False),
+        (neo4j, "Node(7) already exists with label `Entity` and properties `id` = 'p:j', `ns` = 'x'", True),
+        (memgraph, "Unable to commit due to unique constraint violation on :Employee(name)", False),
+        (memgraph, "Unable to commit due to unique constraint violation on :Entity(id, ns)", True),
+    ]
+    mapped = [_translate_cypher_error(DriverError(code, message), "bolt://h:1", None) for code, message, _ in cases]
+    assert [(e.retryable, e.code) for e in mapped] == [
+        (retryable, "write_conflict" if retryable else "query_failed") for _, _, retryable in cases
+    ]
 
 
 def test_a_postgres_password_in_the_uri_query_stays_out_of_errors():

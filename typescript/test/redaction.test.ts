@@ -27,18 +27,15 @@ const FACTS: FactsInput = {
   relations: [{ from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme", evidence: [{ quote: QUOTE }] }],
 };
 
-/** Tell whether a value holds the fake key or the private address. @param value (unknown): the value. @return (boolean): whether it leaks. */
 function leaks(value: unknown): boolean {
   const text = typeof value === "string" ? value : JSON.stringify(value);
   return text.includes("FAKEfake") || text.includes("Elm Street");
 }
 
-/** Export a graph's stored rows without the snapshot header and end row. @param g (SelfGraph): the graph. @return (Promise<unknown[]>): the rows. */
 async function stored(g: SelfGraph): Promise<unknown[]> {
   return (await g.exportSnapshot()).slice(1, -1);
 }
 
-/** An LLM that reads Ann WORKS_AT Acme. @return (LLMClient & { calls: number; users: string[] }): the client. */
 const recordingLlm = () =>
   cannedLlm(
     [
@@ -48,7 +45,6 @@ const recordingLlm = () =>
     [{ from_name: "Ann", type: "WORKS_AT", to_name: "Acme", properties: {} }],
   );
 
-/** Run the CLI in process and capture what it prints. @param argv (string[]): the arguments. @return (Promise<[number, string]>): the exit code and stdout. */
 async function cli(argv: string[]): Promise<[number, string]> {
   const out: string[] = [];
   const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown, ...rest: unknown[]) => {

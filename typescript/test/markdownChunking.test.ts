@@ -13,13 +13,6 @@ const DOC =
 
 const graph = freshGraphs(KUZU_SPEC, "md");
 
-/**
- * Read a source version's stored chunk nodes in order.
- *
- * @param g (SelfGraph): the graph.
- * @param sv (string): the source version id.
- * @return (Promise<Record<string, unknown>[]>): the chunk nodes.
- */
 async function storedChunks(g: SelfGraph, sv: string): Promise<Record<string, unknown>[]> {
   const rows = await g.store.childNodes(g.namespace, "SourceVersion", sv, "HAS_CHUNK", "Chunk");
   return rows.sort((a, b) => Number(a.index) - Number(b.index));
@@ -242,43 +235,27 @@ it.each([false, true])("markdown balances tiny tails and bounds long sections wi
   }
 });
 
-it("markdown keeps a fenced block whole when its edge fits the budget", () => {
+it("markdown keeps fitting fences and list items whole", () => {
   setTokenizer(null);
   try {
     const doc = "```txt\n" + "sample line\n".repeat(15) + "```\n\n" + "word ".repeat(20);
     const block = "```txt\n" + "sample line\n".repeat(15) + "```\n";
-    const chunks = chunkMarkdown(doc, { max_tokens: 64, overlap_tokens: 0 });
+    let chunks = chunkMarkdown(doc, { max_tokens: 64, overlap_tokens: 0 });
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.some((c) => c.text.includes(block))).toBe(true);
     const close = doc.indexOf(block) + block.length;
     expect(chunks.some((c) => c.start_offset < close && close < c.end_offset)).toBe(false);
     expect(chunks.map((c) => c.text).join("")).toBe(doc);
-  } finally {
-    setTokenizer(getEncoding("cl100k_base"));
-  }
-});
-
-it("markdown keeps a list item whole when its edge fits the budget", () => {
-  setTokenizer(null);
-  try {
-    const doc = "- item\n" + "  detail\n".repeat(21) + "- two\n" + "  tail line\n".repeat(9);
+    const list = "- item\n" + "  detail\n".repeat(21) + "- two\n" + "  tail line\n".repeat(9);
     const item = "- item\n" + "  detail\n".repeat(21);
-    const chunks = chunkMarkdown(doc, { max_tokens: 64, overlap_tokens: 0 });
+    chunks = chunkMarkdown(list, { max_tokens: 64, overlap_tokens: 0 });
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.some((c) => c.text.includes(item))).toBe(true);
     expect(chunks.some((c) => c.start_offset < item.length && item.length < c.end_offset)).toBe(false);
-    expect(chunks.map((c) => c.text).join("")).toBe(doc);
-  } finally {
-    setTokenizer(getEncoding("cl100k_base"));
-  }
-});
-
-it("markdown overlap starts never land inside a fenced block", () => {
-  setTokenizer(null);
-  try {
-    const doc = ("```txt\n" + "sample line\n".repeat(10) + "```\n\n").repeat(4);
-    const chunks = chunkMarkdown(doc, { max_tokens: 64 });
-    const cps = Array.from(doc);
+    expect(chunks.map((c) => c.text).join("")).toBe(list);
+    const fenced = ("```txt\n" + "sample line\n".repeat(10) + "```\n\n").repeat(4);
+    chunks = chunkMarkdown(fenced, { max_tokens: 64 });
+    const cps = Array.from(fenced);
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.every((c) => c.text.startsWith("```txt"))).toBe(true);
     for (const c of chunks) expect(cps.slice(c.start_offset, c.end_offset).join("")).toBe(c.text);

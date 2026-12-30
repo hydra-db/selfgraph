@@ -4,11 +4,6 @@ import { DefaultResolver, SelfGraph } from "../src/index.js";
 import type { ParsedEntityInput } from "../src/models.js";
 import { forEachStore, freshGraphs } from "./helpers.js";
 
-/**
- * Two resolvers that each wait a moment for the other writer before resolving, so both read before either writes.
- *
- * @return ([EntityResolver, EntityResolver]): one resolver per writer.
- */
 function meeting(): [EntityResolver, EntityResolver] {
   const arrived = [false, false];
   const wake: (() => void)[] = [];

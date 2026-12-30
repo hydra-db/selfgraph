@@ -9,11 +9,6 @@ from selfgraph.runtime import to_jsonable
 
 
 def _history(g):
-    """Write a window holding every kind of change, some sharing a known time.
-
-    @param g (SelfGraph): the graph.
-    @return (tuple): the window's since and until.
-    """
     start = instant()
     run(g.insert.facts({"entities": [{"type": "Tool", "name": "Anvil"}]}, source_id="doc"))
     acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
@@ -27,14 +22,6 @@ def _history(g):
 
 
 def _pages(g, since, until=None, **options):
-    """Read a diff page by page, passing until only on the first page.
-
-    @param g (SelfGraph): the graph.
-    @param since (datetime): the window start.
-    @param until (datetime | None): the window end.
-    @param options: entity and limit.
-    @return (list[GraphDiff]): every page.
-    """
     pages = [run(g.diff(since, until, **options))]
     while pages[-1].next_cursor is not None:
         pages.append(run(g.diff(since, cursor=pages[-1].next_cursor, **options)))
@@ -42,20 +29,10 @@ def _pages(g, since, until=None, **options):
 
 
 def _changes(events):
-    """The change kind, id, and revision of each timeline event.
-
-    @param events (list[TimelineEvent]): the events.
-    @return (list[tuple]): one tuple per event.
-    """
     return [(e.change, e.record.id, getattr(e.record, "revision", 0)) for e in events]
 
 
 def _ids(records):
-    """The sorted ids and revisions of a list's records.
-
-    @param records (Iterable): the records.
-    @return (list[tuple]): the sorted (id, revision) pairs.
-    """
     return sorted((r.id, getattr(r, "revision", 0)) for r in records)
 
 

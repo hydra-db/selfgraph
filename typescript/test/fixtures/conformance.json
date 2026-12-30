@@ -236,16 +236,16 @@
   ],
   "TOKEN_CHUNK_TEXTS": [
     "Line one Line two",
-    "End of first file. ﻿Second file starts here.",
+    "End of first file. \ufeffSecond file starts here.",
     " !",
-    " ﻿!",
-    "﻿BOM at the start",
-    "after a newline\n﻿BOM",
+    " \ufeff!",
+    "\ufeffBOM at the start",
+    "after a newline\n\ufeffBOM",
     "NELwithout a space",
-    "a  b ﻿﻿ c",
-    "rocket 🚀 🚀 ﻿🚀 end",
+    "a  b \ufeff\ufeff c",
+    "rocket 🚀 🚀 \ufeff🚀 end",
     "",
-    "﻿",
+    "\ufeff",
     "José Müller 12345 [Person] -[WORKS_AT]-> 東京 😀!\nok"
   ],
   "RESOLVED_NAMES": [

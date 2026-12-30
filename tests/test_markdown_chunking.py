@@ -152,7 +152,7 @@ def test_markdown_zero_overlap_preserves_every_character(monkeypatch, fallback):
     assert all(doc[c.start_offset : c.end_offset] == c.text for c in chunks)
 
 
-def test_markdown_keeps_a_fenced_block_whole_when_its_edge_fits_the_budget(monkeypatch):
+def test_markdown_keeps_fitting_fences_and_list_items_whole(monkeypatch):
     from selfgraph.extraction import chunking
 
     monkeypatch.setattr(chunking, "_encoder", lambda: None)
@@ -163,6 +163,18 @@ def test_markdown_keeps_a_fenced_block_whole_when_its_edge_fits_the_budget(monke
     assert any(block in c.text for c in chunks)
     assert not any(c.start_offset < doc.index(block) + len(block) < c.end_offset for c in chunks)
     assert "".join(c.text for c in chunks) == doc
+    doc = "- item\n" + "  detail\n" * 21 + "- two\n" + "  tail line\n" * 9
+    item = "- item\n" + "  detail\n" * 21
+    chunks = chunk_markdown(doc, max_tokens=64, overlap_tokens=0)
+    assert len(chunks) > 1
+    assert any(item in c.text for c in chunks)
+    assert not any(c.start_offset < len(item) < c.end_offset for c in chunks)
+    assert "".join(c.text for c in chunks) == doc
+    fenced = ("```txt\n" + "sample line\n" * 10 + "```\n\n") * 4
+    chunks = chunk_markdown(fenced, max_tokens=64)
+    assert len(chunks) > 1
+    assert all(c.text.startswith("```txt") for c in chunks)
+    assert all(fenced[c.start_offset : c.end_offset] == c.text for c in chunks)
 
 
 ARABIC_LIST = "مقدمة قصيرة هنا\n١. البند الأول في القائمة\nسطر آخر بعد القائمة\n٢. البند الثاني\n"
@@ -192,30 +204,6 @@ ARABIC_LIST = "مقدمة قصيرة هنا\n١. البند الأول في ال
 def test_markdown_list_numbers_are_ascii_digits_as_in_typescript(size, expected):
     pytest.importorskip("tiktoken")
     assert [c.text for c in chunk_markdown(ARABIC_LIST, max_tokens=size, overlap_tokens=0)] == expected
-
-
-def test_markdown_keeps_a_list_item_whole_when_its_edge_fits_the_budget(monkeypatch):
-    from selfgraph.extraction import chunking
-
-    monkeypatch.setattr(chunking, "_encoder", lambda: None)
-    doc = "- item\n" + "  detail\n" * 21 + "- two\n" + "  tail line\n" * 9
-    item = "- item\n" + "  detail\n" * 21
-    chunks = chunk_markdown(doc, max_tokens=64, overlap_tokens=0)
-    assert len(chunks) > 1
-    assert any(item in c.text for c in chunks)
-    assert not any(c.start_offset < len(item) < c.end_offset for c in chunks)
-    assert "".join(c.text for c in chunks) == doc
-
-
-def test_markdown_overlap_starts_never_land_inside_a_fenced_block(monkeypatch):
-    from selfgraph.extraction import chunking
-
-    monkeypatch.setattr(chunking, "_encoder", lambda: None)
-    doc = ("```txt\n" + "sample line\n" * 10 + "```\n\n") * 4
-    chunks = chunk_markdown(doc, max_tokens=64)
-    assert len(chunks) > 1
-    assert all(c.text.startswith("```txt") for c in chunks)
-    assert all(doc[c.start_offset : c.end_offset] == c.text for c in chunks)
 
 
 def test_markdown_front_matter_does_not_pollute_nested_breadcrumbs():

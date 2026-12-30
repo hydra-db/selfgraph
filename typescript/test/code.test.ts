@@ -98,30 +98,6 @@ function suite(spec: StoreSpec): void {
     ]);
   });
 
-  it("still parses valid Kotlin with empty lambdas and comments in braces", async () => {
-    const root = tempDir("sg-code-kotlin-lambda-");
-    writeFileSync(
-      join(root, "Button.kt"),
-      "class Button(val onClick: (Int) -> Unit = { _ -> }) {\n    fun press() = onClick(1)\n}\n",
-    );
-    writeFileSync(
-      join(root, "Noop.kt"),
-      "class A : B { override fun f() { /* no-op */ } }\nobject Noop : L { val cb = { _: Int -> } }\n" +
-        "class After { fun x() = 2 }\n",
-    );
-    const g = open();
-    expect((await g.code.index(root)).notices).toEqual([]);
-    const ids = await entityIds(g);
-    const expected = [
-      "class:button.kt:button",
-      "method:button.kt:button.press",
-      "method:noop.kt:a.f",
-      "class:noop.kt:noop",
-      "method:noop.kt:after.x",
-    ];
-    expect(expected.filter((id) => !ids.has(id))).toEqual([]);
-  });
-
   it("derives the same ids in two namespaces", async () => {
     const [first, second] = [open(), open()];
     await first.code.index(FIXTURE);

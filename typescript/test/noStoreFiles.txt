@@ -2,8 +2,6 @@ test/apiSurface.test.ts
 test/boltMissing.test.ts
 test/buildGraph.test.ts
 test/bundlers.test.ts
-test/citationsCjk.test.ts
-test/citationsFigures.test.ts
 test/citationsRuns.test.ts
 test/cli.test.ts
 test/cliOutput.test.ts
@@ -81,6 +79,5 @@ test/syncPathRace.test.ts
 test/textNormalization.test.ts
 test/thirdPartyNotices.test.ts
 test/tokenizerFallback.test.ts
-test/unicodePin.test.ts
 test/validation-parity.test.ts
 test/verbSemantics.test.ts

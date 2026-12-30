@@ -35,12 +35,6 @@ const PEOPLE = {
   ],
 };
 
-/**
- * Run the CLI in process and collect what it writes.
- *
- * @param args (string[]): the CLI arguments.
- * @return (Promise<{ code: number; out: string; err: string }>): the exit code, stdout, and stderr.
- */
 async function cli(args: string[]): Promise<{ code: number; out: string; err: string }> {
   const { result: code, out, err } = await captureOutput(() => main(args));
   return { code, out, err };

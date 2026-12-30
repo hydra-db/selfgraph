@@ -1,5 +1,4 @@
 import { beforeAll, describe, expect, it } from "vitest";
-
 import { TOOLS } from "../src/mcp.js";
 import {
   buildCli,
@@ -47,9 +46,9 @@ describe.skipIf(!neo4jUp)("built CLI against Neo4j", () => {
     const inserted = cli([...GLOBAL, "insert", "facts", "-", "--source-id", "stdin"], { input: facts });
     expect(inserted.code).toBe(0);
     expect((inserted.out as { relations: Array<{ type: string }> }).relations[0]!.type).toBe("WORKS_AT");
-
-    const listed = cli([...GLOBAL, "relation", "list", "--from", "person:jane-doe"]);
-    expect((listed.out as { items: unknown[] }).items).toHaveLength(1);
+    expect(
+      (cli([...GLOBAL, "relation", "list", "--from", "person:jane-doe"]).out as { items: unknown[] }).items,
+    ).toHaveLength(1);
 
     const q = cli([
       ...GLOBAL,
@@ -70,17 +69,15 @@ describe.skipIf(!neo4jUp)("built CLI against Neo4j", () => {
     expect((example.out as { rows: Array<Record<string, string>> }).rows).toEqual(
       expect.arrayContaining([{ "n.id": "person:jane-doe", "n.name": "Jane Doe" }]),
     );
-
-    const r = cli([...GLOBAL, "retrieve", "where does Jane work", "--depth", "1"]);
-    expect((r.out as { context: string }).context).toContain("Jane Doe -[WORKS_AT]-> Acme");
+    expect(
+      (cli([...GLOBAL, "retrieve", "where does Jane work", "--depth", "1"]).out as { context: string }).context,
+    ).toContain("Jane Doe -[WORKS_AT]-> Acme");
   });
 
   it("exits 2 for validation errors and 1 for other SelfGraph errors", () => {
     const missing = cli([...GLOBAL, "entity", "delete", "person:nobody"]);
-    expect(missing.code).toBe(1);
-    expect(missing.err).toContain("Entity 'person:nobody' does not exist");
-    const badRef = cli([...GLOBAL, "relation", "create", "person:jane-doe", "KNOWS", "person:nobody"]);
-    expect(badRef.code).toBe(2);
+    expect([missing.code, missing.err.includes("Entity 'person:nobody' does not exist")]).toEqual([1, true]);
+    expect(cli([...GLOBAL, "relation", "create", "person:jane-doe", "KNOWS", "person:nobody"]).code).toBe(2);
     expect(cli([...GLOBAL, "retrieve", "x", "--depth", "lots"]).code).toBe(2);
     expect(cli(["--store", "kuzu-nope", "init"]).code).toBe(2);
   });
@@ -97,15 +94,18 @@ describe.skipIf(!neo4jUp)("built MCP server over stdio", () => {
     });
     const client = new Client({ name: "e2e", version: "0" });
     await client.connect(transport);
+    const call = (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args });
     try {
       const { tools } = await client.listTools();
       expect(tools.map((t) => t.name).sort()).toEqual(TOOLS.map((t) => t.name).sort());
-      const created = await client.callTool({ name: "create_entity", arguments: { name: "Mcp Bot", type: "Agent" } });
-      expect(created.isError).toBeFalsy();
-      expect(created.structuredContent).toMatchObject({ id: "agent:mcp-bot" });
-      const got = await client.callTool({ name: "get_entity", arguments: { id: "agent:mcp-bot" } });
+      const created = await call("create_entity", { name: "Mcp Bot", type: "Agent" });
+      expect([Boolean(created.isError), created.structuredContent]).toEqual([
+        false,
+        expect.objectContaining({ id: "agent:mcp-bot" }),
+      ]);
+      const got = await call("get_entity", { id: "agent:mcp-bot" });
       expect(JSON.parse((got.content as Array<{ text: string }>)[0]!.text)).toMatchObject({ name: "Mcp Bot" });
-      const missing = await client.callTool({ name: "delete_entity", arguments: { id: "agent:nobody" } });
+      const missing = await call("delete_entity", { id: "agent:nobody" });
       expect(missing.isError).toBe(true);
       expect(missing.structuredContent).toEqual({
         error: `Entity 'agent:nobody' does not exist in namespace '${ns}'`,
@@ -115,17 +115,21 @@ describe.skipIf(!neo4jUp)("built MCP server over stdio", () => {
         ...errorLinks("not_found"),
         tool: "delete_entity",
       });
-      const write = await client.callTool({ name: "run_cypher", arguments: { query: "MATCH (n) DETACH DELETE n" } });
-      expect(write.isError).toBe(true);
-      expect((write.structuredContent as { error_type: string }).error_type).toBe("ValidationError");
-      const read = await client.callTool({
-        name: "run_cypher",
-        arguments: { query: "MATCH (n:Entity) WHERE n.ns = $ns RETURN count(n) AS c", params: { ns } },
+      const write = await call("run_cypher", { query: "MATCH (n) DETACH DELETE n" });
+      expect([write.isError, (write.structuredContent as { error_type: string }).error_type]).toEqual([
+        true,
+        "ValidationError",
+      ]);
+      const read = await call("run_cypher", {
+        query: "MATCH (n:Entity) WHERE n.ns = $ns RETURN count(n) AS c",
+        params: { ns },
       });
       expect(read.structuredContent).toMatchObject({ columns: ["c"] });
-      const versions = await client.callTool({ name: "relation_versions", arguments: { id: "relation:none" } });
-      expect(versions.isError).toBe(true);
-      expect(versions.structuredContent).toMatchObject({ error_type: "NotFoundError" });
+      const versions = await call("relation_versions", { id: "relation:none" });
+      expect([versions.isError, versions.structuredContent]).toEqual([
+        true,
+        expect.objectContaining({ error_type: "NotFoundError" }),
+      ]);
     } finally {
       await client.close();
     }

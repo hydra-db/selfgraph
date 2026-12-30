@@ -10,13 +10,13 @@ def test_merge_settles_and_unmerge_restores_relations_and_preferences(survivor):
         "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["Company"]}}]
     }
     g = fresh_graph("merge-settlement", schema=schema, contradiction="supersede")
-    for name, kind in [
+    for name, kind in (
         ("Ann", "Person"),
         ("Annie", "Person"),
         ("Acme", "Company"),
         ("Globex", "Company"),
         ("HydraDB", "Database"),
-    ]:
+    ):
         run(g.entities.create(name, kind))
     run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time="2020-01-01"))
     run(g.relations.create("person:annie", "WORKS_AT", "company:globex", event_time="2022-01-01"))
@@ -54,7 +54,7 @@ def test_nested_manual_merges_can_be_unmerged_in_either_order(order):
         "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["Company"]}}]
     }
     g = fresh_graph("merge-order", schema=schema, contradiction="supersede")
-    for name, kind in [
+    for name, kind in (
         ("Ann", "Person"),
         ("Annie", "Person"),
         ("Anna", "Person"),
@@ -62,7 +62,7 @@ def test_nested_manual_merges_can_be_unmerged_in_either_order(order):
         ("Globex", "Company"),
         ("Initech", "Company"),
         ("HydraDB", "Database"),
-    ]:
+    ):
         run(g.entities.create(name, kind))
     for person, company, year in [("ann", "acme", 2020), ("annie", "globex", 2021), ("anna", "initech", 2022)]:
         run(g.relations.create(f"person:{person}", "WORKS_AT", f"company:{company}", event_time=f"{year}-01-01"))

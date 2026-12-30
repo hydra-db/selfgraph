@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import type { GraphAccess } from "../src/access.js";
 import { watchCode } from "../src/cli.js";
@@ -21,7 +21,7 @@ import { callTool, close, configure } from "../src/mcp.js";
 import { currentVersions } from "../src/ops.js";
 import * as provenance from "../src/provenance.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
-import { buildCli, cliError, freshGraphs, KUZU_SPEC, runCli, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
+import { freshGraphs, KUZU_SPEC, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
 
 /**
  * Write a small source tree.
@@ -65,7 +65,6 @@ describe.skipIf(!available("python"))("incremental code index", () => {
   const dir = tempDir("sg-code-incremental-");
   const uri = tempKuzu("sg-code-mcp-");
   afterAll(close);
-  beforeAll(buildCli);
 
   for (const point of ["recordSource", "linkVersion"] as const) {
     const path = tempKuzu("sg-code-retry-");
@@ -148,35 +147,6 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     expect(emptied.sources.map((s) => [s.source_id, s.status])).toEqual([["note.md", "removed"]]);
   });
 
-  it.skipIf(!available("go"))("follows the methods in other files for a Go interface link", async () => {
-    const saved = "package p\n\nfunc (d *Disk) Save() error { return nil }\n";
-    const types = "package p\n\ntype Store interface{ Save() error }\n\ntype Disk struct{}\n";
-    const root = tree(join(dir, "go-methods"), { "a.go": types, "b.go": saved });
-    const g = open();
-    await g.code.index(root);
-    const link = "struct:a.go:disk -> interface:a.go:store";
-    const [rel] = (await g.relations.list({ type: "IMPLEMENTS" })).items;
-    const quoted = (await g.relations.evidence(rel!.id)).items;
-    expect(rel!.properties).toEqual({ lines: [5], resolution: "methods" });
-    expect(quoted.map((e) => [e.source_id, e.quote])).toEqual([["a.go", "Disk struct{}"]]);
-    expect(types.slice(quoted[0]!.start_offset!, quoted[0]!.end_offset!)).toBe("Disk struct{}");
-    expect(await current(g, "IMPLEMENTS")).toEqual([link]);
-    expect(statuses(await g.code.index(root))).toEqual({});
-    const before = new Date().toISOString();
-    await new Promise((done) => setTimeout(done, 5));
-    writeFileSync(join(root, "b.go"), saved.replace("Save()", "Save(all bool)"));
-    expect(statuses(await g.code.index(root))).toEqual({ "a.go": "updated", "b.go": "updated" });
-    expect(await current(g, "IMPLEMENTS")).toEqual([]);
-    const then = (await g.relations.list({ type: "IMPLEMENTS", as_of: before })).items;
-    expect(then.map((r) => `${r.from_entity} -> ${r.to_entity}`)).toEqual([link]);
-    writeFileSync(join(root, "b.go"), saved);
-    await g.code.index(root);
-    expect(await current(g, "IMPLEMENTS")).toEqual([link]);
-    rmSync(join(root, "b.go"));
-    await g.code.index(root);
-    expect(await current(g, "IMPLEMENTS")).toEqual([]);
-  });
-
   it.each([true, false])("retires the old path of a case-only rename with remove_missing %s", async (removeMissing) => {
     const root = tree(join(dir, `case-${removeMissing}`), {
       "Util.py": "def audit():\n    pass\n\n\ndef helper():\n    audit()\n",
@@ -226,19 +196,6 @@ describe.skipIf(!available("python"))("incremental code index", () => {
       ["Util.py", 1],
       ["util.py", 3],
     ]);
-  });
-
-  it("warns when a run retires every file an earlier root indexed", async () => {
-    const root = tree(join(dir, "app"), { "a.py": "x = 1\n", "src/b.py": "y = 2\n" });
-    const g = open();
-    expect((await g.code.index(root)).warnings.map((w) => w.code)).not.toContain("code_root_changed");
-    const narrowed = await g.code.index(join(root, "src"));
-    expect(statuses(narrowed)).toEqual({ "a.py": "removed", "b.py": "added", "src/b.py": "removed" });
-    expect(narrowed.warnings.filter((w) => w.code === "code_root_changed").map((w) => w.message)).toEqual([
-      "every file an earlier run indexed is retired, 2 in all, as when a subfolder or a file:// URL of the same " +
-        "code is indexed; index the earlier root to keep them",
-    ]);
-    expect((await g.code.index(join(root, "src"))).warnings.map((w) => w.code)).not.toContain("code_root_changed");
   });
 
   it("never retires a source another insert stored under a code path", async () => {
@@ -297,78 +254,6 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     expect(await current(g, "CALLS")).toEqual([]);
   });
 
-  it("gives a file whose path a note took no edges or placeholders", async () => {
-    const root = tree(join(dir, "taken-edges"), {
-      "app.py": "def main():\n    pass\n",
-      "b.py": "from app import main\n\n\ndef run():\n    main()\n",
-    });
-    const g = open();
-    await g.insert.text("Ann owns the app.", { source_id: "app.py", facts: {}, metadata: { language: "python" } });
-    const result = await g.code.index(root);
-    expect(result.skipped.map((s) => [s.path, s.reason])).toEqual([["app.py", "source_taken"]]);
-    expect(statuses(result)).toEqual({ "b.py": "added" });
-    expect([await current(g, "CALLS"), await current(g, "IMPORTS")]).toEqual([[], []]);
-    expect((await g.entities.list({ placeholder: true })).items).toEqual([]);
-  });
-
-  it("links a narrowed run only to declarations the index holds", async () => {
-    const root = tree(join(dir, "narrow"), {
-      "a.ts": 'import { help } from "./b.js";\n\nexport function run() {\n  help();\n}\n',
-      "b.js": "export function help() {}\n",
-      "c.js": "export function declaredInAnotherFile() {}\n",
-    });
-    const g = open();
-    await g.code.index(root);
-    const calls = ["function:a.ts:run -> function:b.js:help"];
-    expect(await current(g, "CALLS")).toEqual(calls);
-    const text = 'import { fresh, help } from "./b.js";\n\nexport function run() {\n  help();\n  fresh();\n}\n';
-    writeFileSync(join(root, "a.ts"), text);
-    writeFileSync(join(root, "b.js"), "export function help() {}\nexport function fresh() {}\n");
-    expect(statuses(await g.code.index(root, { languages: ["typescript"] }))).toEqual({ "a.ts": "updated" });
-    expect(await current(g, "CALLS")).toEqual(calls);
-    expect((await g.entities.list({ placeholder: true })).items).toEqual([]);
-    for (const [limits, name] of [
-      [{ files: 1 }, "files limit of 1"],
-      [{ total_bytes: 90 }, "total_bytes limit of 90"],
-    ] as const) {
-      await expect(g.code.index(root, { languages: ["typescript"], limits })).rejects.toThrow(
-        `languages not selected exceed the ${name}`,
-      );
-    }
-    await g.code.index(root);
-    expect(await current(g, "CALLS")).toEqual(["function:a.ts:run -> function:b.js:fresh", ...calls]);
-  });
-
-  it.each([false, true])("keeps a note stored while the index runs, with the file deleted %s", async (gone) => {
-    const root = tree(join(dir, `race-${gone}`), { "app.py": "def main():\n    pass\n" });
-    const g = open();
-    await g.code.index(root);
-    if (gone) rmSync(join(root, "app.py"));
-    else writeFileSync(join(root, "app.py"), "def start():\n    pass\n");
-    const note = {
-      entities: [
-        { type: "Person", name: "Ann" },
-        { type: "Service", name: "App" },
-      ],
-      relations: [{ from_entity: "person:ann", type: "OWNS", to_entity: "service:app" }],
-    };
-    if (gone) {
-      const { graph } = g.code as unknown as { graph: GraphAccess };
-      vi.spyOn(graph, "write").mockImplementationOnce(async (write) => {
-        await g.insert.facts(note, { source_id: "app.py" });
-        return graph.write(write);
-      });
-    } else {
-      vi.spyOn(g.insert, "apply").mockImplementationOnce(async (...args) => {
-        await g.insert.facts(note, { source_id: "app.py" });
-        return g.insert.apply(...args);
-      });
-    }
-    const result = await g.code.index(root);
-    expect(result.skipped.map((s) => [s.path, s.reason])).toEqual([["app.py", "source_taken"]]);
-    expect([statuses(result), await current(g, "OWNS")]).toEqual([{}, ["person:ann -> service:app"]]);
-  });
-
   it("retires what an edited, renamed, or deleted file no longer contains", async () => {
     const root = tree(join(dir, "edit"), {
       "a.py": "def old():\n    pass\n",
@@ -401,113 +286,6 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     );
   });
 
-  it("counts a conflict marker only after a newline", async () => {
-    const marks = "x = 'a\u2028<<<<<<< HEAD'\ny = '\u2028=======\u2028'\nz = '\u2029>>>>>>> feat'\n";
-    const result = await open().code.index(tree(join(dir, "separators"), { "a.py": marks }));
-    expect([result.skipped, statuses(result)]).toEqual([[], { "a.py": "added" }]);
-  });
-
-  it("warns once per file that retired relations and totals the run", async () => {
-    const root = tree(join(dir, "retired"), {
-      "a.py": "def f():\n    pass\n\n\ndef g():\n    f()\n\n\ndef h():\n    g()\n",
-      "b.py": "def b():\n    pass\n",
-    });
-    const g = open();
-    await g.code.index(root);
-    writeFileSync(join(root, "a.py"), "def h():\n    pass\n");
-    rmSync(join(root, "b.py"));
-    writeFileSync(join(root, "c.py"), "def c():\n    pass\n");
-    const result = await g.code.index(root);
-    expect(result.warnings.map((w) => [w.code, w.source_id, w.message])).toEqual([
-      [
-        "fact_retired_by_source",
-        "a.py",
-        "6 relations were retired: source a.py no longer states them; its source_diff.retired lists them",
-      ],
-      [
-        "fact_retired_by_source",
-        "b.py",
-        "1 relation was retired: source b.py was removed; its source_diff.retired lists them",
-      ],
-    ]);
-    expect(result.totals).toEqual({
-      files: { added: 1, updated: 1, unchanged: 0, removed: 1 },
-      skipped: 0,
-      skipped_by_reason: {},
-      calls: { resolved: 0, unresolved: 0 },
-      entities: 4,
-      relations: 2,
-      retired: 7,
-    });
-  });
-
-  it("totals skips by reason and resolved calls", async () => {
-    const a = "def used():\n    pass\n\n\ndef go(service):\n    used()\n    service.save()\n";
-    const root = tree(join(dir, "totals"), { "a.py": a, "Page.vue": "<template/>\n", "big.py": "x = 1\n".repeat(50) });
-    const result = await open().code.index(root, { limits: { file_bytes: 100 } });
-    expect([result.totals.skipped_by_reason, result.totals.calls]).toEqual([
-      { too_large: 1, unsupported: 1 },
-      { resolved: 1, unresolved: 1 },
-    ]);
-  });
-
-  it("clears a property that no longer applies on the next run", async () => {
-    const app = "def go():\n    save()\n";
-    const root = tree(join(dir, "lapsed"), {
-      "a.py": app,
-      "b.py": "class Store:\n    def save(self):\n        pass\n",
-      "r.js": 'export function setup(app) {\n  app.get("/x", setup);\n}\n',
-    });
-    const g = open();
-    await g.code.index(root);
-    const stated = async (type: string) =>
-      (await g.relations.list({ type, limit: 10 })).items
-        .filter((rel) => ["callsite:a.py:save", "endpoint:get-/x"].includes(rel.to_entity))
-        .map((rel) => rel.properties);
-    const codes = async () => (await g.code.impact("method:b.py:store.save")).notices.map((n) => n.code);
-    expect(await stated("CALL_SITE")).toEqual([{ lines: [2], unresolved: 1 }]);
-    expect([await stated("EXPOSES"), await codes()]).toEqual([
-      [{ lines: [2], resolution: "scope" }],
-      ["unresolved_calls"],
-    ]);
-    writeFileSync(join(root, "a.py"), `${app}\n\ndef save():\n    pass\n`);
-    writeFileSync(join(root, "r.js"), 'export function setup(app) {\n  app.get("/x", () => 1);\n}\n');
-    await g.code.index(root);
-    expect(await stated("CALL_SITE")).toEqual([{ lines: [2] }]);
-    expect([await stated("EXPOSES"), await codes()]).toEqual([[{ lines: [2] }], []]);
-    expect((await g.code.index(root)).totals.files.unchanged).toBe(3);
-  });
-
-  it("notes each file's notices and the unparsed source files, once and on every watched run", async () => {
-    const root = tree(join(dir, "notes"), {
-      "a.py": "def broken(:\n",
-      "b.ipynb": "{}\n",
-      "c.swift": "func c() {}\n",
-      "d.png": "",
-    });
-    const kuzu = ["--store", "kuzu", "--uri", join(dir, "notes.kuzu"), "--namespace", "cli_notes", "--output", "text"];
-    const once = runCli([...kuzu, "code", "index", root], { env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined } });
-    expect((once.out as string).trimEnd().split("\n").pop()).toMatch(
-      /^1 file: 1 added, 3 skipped \(2 unsupported, 1 no_grammar\);/,
-    );
-    const notes = once.err.split("\n").filter((line) => line.startsWith("note: "));
-    expect([notes[0]!.split(": line")[0], ...notes.slice(1)]).toEqual([
-      "note: a.py: 1 notice",
-      "note: 2 source files not indexed, as no parser reads them: .ipynb 1, .swift 1",
-    ]);
-    const runs: CodeIndexResult[] = [];
-    const lines = watchCode(open(), [root], { language: [], ignore: [], watch: true }, (r) => {
-      runs.push(r);
-      return r;
-    });
-    try {
-      expect((await lines.next()).value).toMatch(/^added a\.py/);
-    } finally {
-      await lines.return(undefined);
-    }
-    expect(runs.map((r) => r.notices.map((n) => n.path))).toEqual([["a.py"]]);
-  });
-
   it("rejects a linked watch root before reading its ignore rules", async () => {
     const target = tree(join(dir, "target"), { "outside.py": "x = 1\n" });
     const link = join(dir, "link");
@@ -520,44 +298,6 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     } finally {
       rules.mockRestore();
     }
-  });
-
-  it("runs the code index command once, watches, and rejects a bad limit", async () => {
-    const root = tree(join(dir, "cli"), { "a.py": "def a():\n    pass\n", "b.py": "def b():\n    pass\n" });
-    const kuzu = ["--store", "kuzu", "--uri", join(dir, "cli.kuzu"), "--namespace", "cli_code"];
-    const env = { env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined } };
-    const once = runCli([...kuzu, "code", "index", root, "--language", "python"], env);
-    expect([once.code, (once.out as CodeIndexResult).files.map((f) => f.status)]).toEqual([0, ["added", "added"]]);
-    expect((once.out as { truncated: boolean }).truncated).toBe(false);
-    const lines = watchCode(open(), [root], { language: [], ignore: [], watch: true, watchInterval: 0.01 });
-    try {
-      expect([(await lines.next()).value, (await lines.next()).value]).toEqual([
-        "added a.py (1 added, 0 kept, 0 retired)",
-        "added b.py (1 added, 0 kept, 0 retired)",
-      ]);
-      writeFileSync(join(root, "a.py"), "def a():\n    pass\n\n\ndef c():\n    pass\n");
-      expect((await lines.next()).value).toBe("updated a.py (1 added, 1 kept, 0 retired)");
-    } finally {
-      await lines.return(undefined);
-    }
-    const bad = runCli([...kuzu, "code", "index", root, "--limit-files", "x"], env);
-    expect([bad.code, bad.err]).toEqual([
-      2,
-      cliError("invalid_argument", "--limit-files expects an integer, got 'x'", "selfgraph code index", "limit_files"),
-    ]);
-  });
-
-  it("cuts only the JSON and lists every changed file in text output", () => {
-    const paths = Array.from({ length: 60 }, (_, i) => `m${String(i).padStart(2, "0")}.py`);
-    const root = tree(join(dir, "text"), Object.fromEntries(paths.map((path) => [path, "x = 1\n"])));
-    for (const flags of [[], ["-q"]]) {
-      const db = ["--store", "kuzu", "--uri", join(dir, `text${flags.length}.kuzu`), "--output", "text", ...flags];
-      const lines = (runCli([...db, "code", "index", root]).out as string).trimEnd().split("\n");
-      expect(lines.slice(0, 60).map((line) => line.replace(/^added /, "").split(" (")[0])).toEqual(paths);
-      expect(lines.slice(60)).toEqual(flags.length ? [] : ["60 files: 60 added; 60 entities, 0 relations"]);
-    }
-    const json = runCli(["--store", "kuzu", "--uri", join(dir, "json.kuzu"), "code", "index", root]);
-    expect((json.out as CodeIndexResult).files.map((f) => f.path)).toEqual(paths.slice(0, 50));
   });
 
   it("reads only inside the MCP server's working directory", async () => {

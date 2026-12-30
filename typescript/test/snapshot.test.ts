@@ -96,12 +96,6 @@ const ANN_ACME = relationId("person:ann", "WORKS_AT", "company:acme");
 const ANN = { type: "Person", name: "Ann" };
 const ACME = { type: "Company", name: "Acme" };
 
-/**
- * Fill a graph with a source passage, a retired relation version, and a merge, then take a time after all of it.
- *
- * @param g (SelfGraph): the graph.
- * @return (Promise<Date>): a time after every write.
- */
 async function fill(g: SelfGraph): Promise<Date> {
   const facts = { entities: [ANN, ACME], relations: [worksAt("person:ann", "company:acme", 2020)] };
   await g.insert.text("Ann works at Acme since 2020.", { source_id: "cv", facts });
@@ -114,13 +108,6 @@ async function fill(g: SelfGraph): Promise<Date> {
   return instant();
 }
 
-/**
- * Read what a restore must keep: search hits, as_of and known_at reads, relation versions, and merges.
- *
- * @param g (SelfGraph): the graph.
- * @param held (Date): a time after the original writes.
- * @return (Promise<Record<string, unknown>>): the reads.
- */
 async function view(g: SelfGraph, held: Date): Promise<Record<string, unknown>> {
   const ids = async (at: { as_of?: Date; known_at?: Date }) =>
     (await g.retrieve("Ann", at)).subgraph.relations.map((r) => r.id).sort();
@@ -133,12 +120,6 @@ async function view(g: SelfGraph, held: Date): Promise<Record<string, unknown>> 
   };
 }
 
-/**
- * Count the nodes of each label and the edges of each label pair the store holds for the graph's namespace.
- *
- * @param g (SelfGraph): the graph.
- * @return (Promise<Record<string, number>>): the nonzero counts by label or label pair.
- */
 async function stored(g: SelfGraph): Promise<Record<string, number>> {
   const counts: Record<string, number> = {};
   for (const label of LABELS) counts[label] = await g.store.countNodesInNs(g.namespace, label);

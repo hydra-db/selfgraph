@@ -4,11 +4,6 @@ from selfgraph import Extraction
 
 
 def _facts(*rows):
-    """Build facts with one Thing per name and one relation per row.
-
-    @param rows (tuple[str, str, str]): each relation as (from name, type, to name).
-    @return (Extraction): the facts.
-    """
     names = sorted({name for a, _, b in rows for name in (a, b)})
     return Extraction.model_validate(
         {

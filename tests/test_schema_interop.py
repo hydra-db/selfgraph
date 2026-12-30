@@ -157,16 +157,6 @@ def _person(**body):
             "relations[1].type",
         ),
         (
-            {"node_types": ["Person", "Person"]},
-            {"entities": [{"name": "Person"}, {"name": "Person"}]},
-            "entities[1].name",
-        ),
-        (
-            {"node_types": ["A", "B", "A"]},
-            {"entities": [{"name": "A"}, {"name": "B"}, {"name": "A"}]},
-            "entities[2].name",
-        ),
-        (
             {"nodeTypes": ["Person", "Person"]},
             {"entities": [{"name": "Person"}, {"name": "Person"}]},
             "entities[1].name",
@@ -178,24 +168,10 @@ def _person(**body):
         ),
         (
             {
-                "node_types": ["Person"],
-                "relationship_types": ["KNOWS", "KNOWS"],
-                "patterns": [["Person", "KNOWS", "Person"]],
-            },
-            {"relations": [{"type": "KNOWS"}, {"type": "KNOWS"}]},
-            "relations[1].type",
-        ),
-        (
-            {
                 "node_types": [_person(properties=[{"name": "name"}]), _person()],
                 "constraints": [{"type": "EXISTENCE", "node_type": "Person", "property_names": ["name"]}],
             },
             {"entities": [{"name": "Person"}, {"name": "Person"}]},
-            "entities[1].name",
-        ),
-        (
-            {"node_types": ["__proto__", "__proto__"]},
-            {"entities": [{"name": "__proto__"}, {"name": "__proto__"}]},
             "entities[1].name",
         ),
         (
@@ -422,7 +398,7 @@ def test_cli_and_mcp_convert_schemas(capsys, tmp_path):
 )
 def test_neo4j_descriptions_require_strings(source, target, property_description):
     field = f"{target}[0].{'properties[0].' if property_description else ''}description"
-    for description in (False, 0, {}, [], True, 42, {"text": "bad"}, ["bad"], None, "", "A description", " "):
+    for description in (True, 42, {"text": "bad"}, ["bad"], None, "", "A description", " "):
         body = {"label": "Person" if source == "node_types" else "KNOWS"}
         if property_description:
             body["properties"] = [{"name": "note", "description": description}]

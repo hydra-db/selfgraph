@@ -9,11 +9,6 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/**
- * Build a graph whose every write waits inside its open transaction until the returned gate opens.
- *
- * @return ({ g: SelfGraph; entered: Promise<void>; open: () => void }): the graph, a promise kept once a write is inside, and the gate.
- */
 async function gated(): Promise<{ g: SelfGraph; entered: Promise<void>; open: () => void }> {
   const store = new SQLiteStore(":memory:");
   const g = new SelfGraph(store);
@@ -69,11 +64,6 @@ it.skipIf(sqlite === undefined)("close past the wait fails the write as graph_cl
   });
 });
 
-/**
- * A gate that holds callers until it opens.
- *
- * @return ({ hold: () => Promise<void>; entered: Promise<void>; open: () => void }): waits at the gate, a promise kept once something waits, and the gate.
- */
 function gate(): { hold: () => Promise<void>; entered: Promise<void>; open: () => void } {
   let inside!: () => void;
   let open!: () => void;
@@ -93,14 +83,6 @@ function gate(): { hold: () => Promise<void>; entered: Promise<void>; open: () =
   };
 }
 
-/**
- * Close g while write is held, check close waits, then open the gate.
- *
- * @param g (SelfGraph): the graph to close.
- * @param write (Promise<T>): the running write.
- * @param held (ReturnType<typeof gate>): the gate holding the write.
- * @return (T): the write's result.
- */
 async function closeWhileHeld<T>(g: SelfGraph, write: Promise<T>, held: ReturnType<typeof gate>): Promise<T> {
   const outcome = write.catch((exc: unknown) => exc);
   await held.entered;

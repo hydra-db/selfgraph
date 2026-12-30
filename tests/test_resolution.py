@@ -431,55 +431,65 @@ def _merge_with_references(g, **facts):
     return merge
 
 
-def test_unmerge_skips_preferences_and_decisions_removed_with_a_deleted_entity():
+@pytest.mark.parametrize(
+    ("facts", "gone", "check"),
+    [
+        (
+            {
+                "preferences": [{"subject_entity": BOB_ID, "key": "tool", "value_entity": entity_id("Tool", "Hammer")}],
+                "decisions": [
+                    {"title": "Pick a hammer", "actor_entity": BOB_ID, "outcome_entity": entity_id("Tool", "Hammer")}
+                ],
+            },
+            entity_id("Tool", "Hammer"),
+            "prefs_and_decisions",
+        ),
+        (
+            {"relations": [{"from_entity": BOB_ID, "type": "USES", "to_entity": entity_id("Tool", "Hammer")}]},
+            entity_id("Tool", "Hammer"),
+            "relation",
+        ),
+        (
+            {
+                "relations": [{"from_entity": BOB_ID, "type": "USES", "to_entity": entity_id("Tool", "Hammer")}],
+                "decisions": [
+                    {
+                        "title": "Pick a hammer",
+                        "actor_entity": BOB_ID,
+                        "steps": [relation_id(BOB_ID, "USES", entity_id("Tool", "Hammer"))],
+                    }
+                ],
+            },
+            entity_id("Tool", "Hammer"),
+            "decision_step",
+        ),
+        (
+            {"preferences": [{"subject_entity": ADA, "key": "friend", "value_entity": BOB_ID, "about_entity": BOB_ID}]},
+            ADA,
+            "preference_subject",
+        ),
+    ],
+)
+def test_unmerge_skips_facts_removed_with_a_deleted_entity(facts, gone, check):
     g = fresh_graph("res", resolver="default")
-    hammer = entity_id("Tool", "Hammer")
-    facts = {
-        "preferences": [{"subject_entity": BOB_ID, "key": "tool", "value_entity": hammer}],
-        "decisions": [{"title": "Pick a hammer", "actor_entity": BOB_ID, "outcome_entity": hammer}],
-    }
     merge = _merge_with_references(g, **facts)
-    run(g.entities.delete(hammer))
-
+    run(g.entities.delete(gone))
     out = run(g.entities.unmerge(merge.id))
-
     assert out.merge.reverted_at is not None
-    assert run(g.entities.get(BOB_ID)) is not None
-    assert (out.preferences, out.decisions) == ([], [])
-    assert run(g.preferences.list(limit=100)).items == []
-    assert run(g.decisions.list(limit=100)).items == []
-
-
-def test_unmerge_does_not_report_a_relation_to_a_deleted_entity_as_restored():
-    g = fresh_graph("res", resolver="default")
-    hammer = entity_id("Tool", "Hammer")
-    uses = {"from_entity": BOB_ID, "type": "USES", "to_entity": hammer}
-    merge = _merge_with_references(g, relations=[uses])
-    run(g.entities.delete(hammer))
-
-    out = run(g.entities.unmerge(merge.id))
-
-    assert out.merge.reverted_at is not None
-    assert out.relations == []
-    assert run(g.relations.get(relation_id(BOB_ID, "USES", hammer))) is None
-
-
-def test_unmerge_skips_a_decision_whose_step_relation_was_deleted():
-    g = fresh_graph("res", resolver="default")
-    hammer = entity_id("Tool", "Hammer")
-    uses = relation_id(BOB_ID, "USES", hammer)
-    facts = {
-        "relations": [{"from_entity": BOB_ID, "type": "USES", "to_entity": hammer}],
-        "decisions": [{"title": "Pick a hammer", "actor_entity": BOB_ID, "steps": [uses]}],
-    }
-    merge = _merge_with_references(g, **facts)
-    run(g.entities.delete(hammer))
-
-    out = run(g.entities.unmerge(merge.id))
-
-    assert out.merge.reverted_at is not None
-    assert out.decisions == []
-    assert run(g.decisions.list(limit=100)).items == []
+    if check == "prefs_and_decisions":
+        assert run(g.entities.get(BOB_ID)) is not None
+        assert (out.preferences, out.decisions) == ([], [])
+        assert run(g.preferences.list(limit=100)).items == []
+        assert run(g.decisions.list(limit=100)).items == []
+    elif check == "relation":
+        assert out.relations == []
+        assert run(g.relations.get(relation_id(BOB_ID, "USES", gone))) is None
+    elif check == "decision_step":
+        assert out.decisions == []
+        assert run(g.decisions.list(limit=100)).items == []
+    else:
+        assert out.preferences == []
+        assert run(g.entities.get(BOB_ID)) is not None
 
 
 @pytest.mark.parametrize("edit", ["add", "replace", "clear"])
@@ -510,20 +520,6 @@ def test_unmerge_preserves_post_merge_decision_step_edits(edit):
     assert [s.relation_id for s in out.decisions[0].steps] == expected
     assert restored.summary == "reviewed later"
     assert run(g.decisions.get(trace_id)) is None
-
-
-def test_unmerge_skips_a_preference_whose_subject_was_deleted():
-    g = fresh_graph("res", resolver="default")
-    ada = entity_id("Person", "Ada")
-    facts = {"preferences": [{"subject_entity": ada, "key": "friend", "value_entity": BOB_ID, "about_entity": BOB_ID}]}
-    merge = _merge_with_references(g, **facts)
-    run(g.entities.delete(ada))
-
-    out = run(g.entities.unmerge(merge.id))
-
-    assert out.merge.reverted_at is not None
-    assert out.preferences == []
-    assert run(g.entities.get(BOB_ID)) is not None
 
 
 def test_unmerge_restores_a_kept_decision_and_preference_without_the_deleted_reference():
@@ -655,10 +651,28 @@ def test_deleting_either_side_drops_merge_records_so_a_later_merge_starts_fresh(
         run(g.entities.merges(ROBERT_ID))
 
 
-@pytest.mark.skipif(not HYDRADB, reason="the match key index is HydraDB's")
-def test_hydradb_key_index_finds_alias_and_external_id_matches_and_drops_stale_keys():
+def _hydradb_key_own(ns, robert):
     from selfgraph.stores.hydradb import _sk
 
+    return {"iids": [_sk(ns, robert)]}
+
+
+@pytest.mark.parametrize(
+    ("keys", "own_for"),
+    [
+        pytest.param(
+            "MATCH (k:_SgEntityKey) WHERE k.eid IN $iids RETURN count(*) AS n",
+            _hydradb_key_own,
+            marks=pytest.mark.skipif(not HYDRADB, reason="the match key index is HydraDB's"),
+        ),
+        pytest.param(
+            "MATCH (k:K) WHERE k.ns = $ns AND k.eid = $eid RETURN count(*) AS n",
+            lambda ns, robert: {"ns": ns, "eid": robert},
+            marks=pytest.mark.skipif(not KUZU, reason="the match key table is Kuzu's"),
+        ),
+    ],
+)
+def test_key_index_finds_alias_and_external_id_matches_and_drops_stale_keys(keys, own_for):
     ns = unique_ns("keys")
     _seed(
         new_graph(namespace=ns, resolver="default"),
@@ -666,40 +680,7 @@ def test_hydradb_key_index_finds_alias_and_external_id_matches_and_drops_stale_k
         {"type": "Person", "name": "Robert Smith", "aliases": ["Bob Smith"]},
     )
     robert = entity_id("Person", "Robert Smith")
-    keys = "MATCH (k:_SgEntityKey) WHERE k.eid IN $iids RETURN count(*) AS n"
-    own = {"iids": [_sk(ns, robert)]}
-    assert run(new_graph(namespace=ns).run_cypher(keys, own)).rows == [{"n": 5}]
-
-    g = new_graph(namespace=ns, resolver="default")
-    facts = {
-        "entities": [
-            {"type": "Person", "name": "bob smith"},
-            {"type": "Company", "name": "IBM Corp", "external_ids": {"ticker": "IBM"}},
-        ]
-    }
-    merges = run(g.insert.facts(facts)).merges
-    assert sorted((m.survivor_id, m.reason) for m in merges) == [(IBM, "external_id"), (robert, "alias")]
-
-    run(g.entities.update(robert, remove_aliases=run(g.entities.get(robert)).aliases))
-    assert run(g.insert.facts({"entities": [{"type": "Person", "name": "Bob Smith"}]})).merges == []
-    assert [m.entity.id for m in run(g.entities.find("Bob Smith"))] == ["person:bob-smith"]
-    assert run(g.run_cypher(keys, own)).rows == [{"n": 3}]
-
-    run(g.entities.delete(robert))
-    assert run(g.run_cypher(keys, own)).rows == [{"n": 0}]
-
-
-@pytest.mark.skipif(not KUZU, reason="the match key table is Kuzu's")
-def test_kuzu_key_table_finds_alias_and_external_id_matches_and_drops_stale_keys():
-    ns = unique_ns("keys")
-    _seed(
-        new_graph(namespace=ns, resolver="default"),
-        IBM_SEED,
-        {"type": "Person", "name": "Robert Smith", "aliases": ["Bob Smith"]},
-    )
-    robert = entity_id("Person", "Robert Smith")
-    keys = "MATCH (k:K) WHERE k.ns = $ns AND k.eid = $eid RETURN count(*) AS n"
-    own = {"ns": ns, "eid": robert}
+    own = own_for(ns, robert)
     assert run(new_graph(namespace=ns).run_cypher(keys, own)).rows == [{"n": 5}]
 
     g = new_graph(namespace=ns, resolver="default")
@@ -886,33 +867,27 @@ def test_neo4j_entity_lookup_seeks_the_entity_key_index():
 
 
 @pytest.mark.skipif(not KUZU, reason="the match key table is Kuzu's")
-def test_kuzu_initialize_indexes_entities_stored_before_the_key_table(tmp_path):
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_kuzu_initialize_indexes_entities_stored_before_the_key_table(tmp_path, corrupt):
     store = EmbeddedStore(str(tmp_path / "graph.kuzu"), max_db_size=1 << 30)
     g = SelfGraph(store=store, namespace="old", resolver="default")
     run(g.initialize())
-    _seed(g, IBM_SEED)
+    _seed(g, IBM_SEED, *([{"type": "Person", "name": "Ada"}] if corrupt else []))
     run(g.run_cypher("MATCH (k:K) DELETE k"))
-    assert run(g.run_cypher("MATCH (k:K) RETURN count(*) AS n")).rows == [{"n": 0}]
+    if not corrupt:
+        assert run(g.run_cypher("MATCH (k:K) RETURN count(*) AS n")).rows == [{"n": 0}]
+    if corrupt:
+        run(g.run_cypher("MATCH (n:N) WHERE n.id = $id SET n.doc = 'x'", {"id": ADA}))
     run(store.initialize())
-    assert run(g.run_cypher("MATCH (k:K) RETURN count(*) AS n")).rows[0]["n"] > 0
-    merges = run(
-        g.insert.facts({"entities": [{"type": "Company", "name": "IBM Corp", "external_ids": {"ticker": "IBM"}}]})
-    ).merges
-    assert [(m.survivor_id, m.reason) for m in merges] == [(IBM, "external_id")]
-    run(g.close())
-
-
-@pytest.mark.skipif(not KUZU, reason="the match key table is Kuzu's")
-def test_kuzu_initialize_skips_a_corrupt_entity_document_while_indexing(tmp_path):
-    store = EmbeddedStore(str(tmp_path / "graph.kuzu"), max_db_size=1 << 30)
-    g = SelfGraph(store=store, namespace="old", resolver="default")
-    run(g.initialize())
-    _seed(g, IBM_SEED, {"type": "Person", "name": "Ada"})
-    run(g.run_cypher("MATCH (k:K) DELETE k"))
-    run(g.run_cypher("MATCH (n:N) WHERE n.id = $id SET n.doc = 'x'", {"id": ADA}))
-    run(store.initialize())
-    keys = run(g.run_cypher("MATCH (k:K) RETURN k.eid AS eid")).rows
-    assert {r["eid"] for r in keys} == {IBM}
+    if corrupt:
+        keys = run(g.run_cypher("MATCH (k:K) RETURN k.eid AS eid")).rows
+        assert {r["eid"] for r in keys} == {IBM}
+    else:
+        assert run(g.run_cypher("MATCH (k:K) RETURN count(*) AS n")).rows[0]["n"] > 0
+        merges = run(
+            g.insert.facts({"entities": [{"type": "Company", "name": "IBM Corp", "external_ids": {"ticker": "IBM"}}]})
+        ).merges
+        assert [(m.survivor_id, m.reason) for m in merges] == [(IBM, "external_id")]
     run(g.close())
 
 
