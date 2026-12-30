@@ -156,6 +156,7 @@ src/index.ts KuzuStore: class extends AutoCommitStore
   .releaseRead: () => void
   .runCypher: (query: string, params?: Record<string, JsonValue> | null | undefined, limits?: CypherLimits) => Promise<CypherResult>
   .transaction: <T>(fn: (tx: GraphPrimitives) => Promise<T>) => Promise<T>
+  .holdWrites: () => void
   .initialize: () => Promise<void>
   .entitiesMatching: (ns: string, keys: Iterable<string>) => Promise<Props[]>
   .close: () => Promise<void>
@@ -163,6 +164,7 @@ src/index.ts KuzuStore: class extends AutoCommitStore
   .nodeExists: (ns: string, label: string, id: string) => Promise<boolean>
   .nodesExist: (ns: string, label: string, ids: readonly string[]) => Promise<Set<string>>
   .upsertNode: (ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions) => Promise<void>
+  .upsertTypedNodes: (ns: string, label: string, byType: ReadonlyMap<string, readonly NodeRow[]>) => Promise<void>
   .removeNodeLabel: () => Promise<void>
   .matchNodes: (ns: string, label: string, options?: MatchNodesOptions) => Promise<Props[]>
   .iterNodes: (ns: string, label: string, page?: number) => AsyncGenerator<Props[], any, any>

@@ -756,7 +756,7 @@ and the MCP `get_schema` tool takes `format: "ossie"`.
 | SelfGraph | Ossie |
 |-----------|-------|
 | Entity type | An `EntityType` entry of `concepts`, with its `name` and `extends: [parent]`. |
-| Property | A `ManyToOne` relationship to the built-in value type (`json` becomes `String`). |
+| Property | A `ManyToOne` relationship to the built-in value type. For `json`, to a `ValueType` entry named `Json` that extends `String`; the name gets a `_` when an entity type is called `Json`. |
 | `minimum`, `maximum` | `requires` expressions on that relationship, such as `Integer >= 1`. |
 | Relation type | A relationship under each `from` type, one per `to` type (`Any` when none), named by the type, plus the `to` type when there are several. |
 | `from.max_count: 1` | `ManyToOne`, or `OneToOne` when `to.max_count` is 1 too. |
@@ -785,7 +785,7 @@ writes the warnings to stderr. The file must be JSON, so convert a YAML document
 | Ossie | SelfGraph |
 |-------|-----------|
 | `EntityType` concept | Entity type. The first declared concept in `extends` is its `parent`. |
-| `ValueType` concept | No type of its own. A property that uses it gets the type of the built-in value type it extends. |
+| `ValueType` concept | No type of its own. A property that uses it gets the type of the built-in value type it extends, or `json` for the value type that export writes for `json`. |
 | Relationship to a value type | Property. `Date` and `DateTime` become `datetime`, `Decimal` becomes `float`. Without a `multiplicity` it may hold several values, so it becomes `json`. |
 | Relationship with no other role | `boolean` property. |
 | Relationship to an entity type | Relation type with the normalized name. `ManyToOne` sets `from.max_count` to 1, and `OneToOne` sets both sides. |
@@ -797,7 +797,7 @@ one is dropped. Import reads the `concepts` and `name` keys of the published
 spec, and the `ontology` and `concept` keys that `to_ossie` in 0.4.0 writes.
 
 A round trip keeps what export writes. Relation types come back in upper snake case and
-may change order, and a `json` property comes back as `string`.
+may change order.
 
 ## OGS export and import
 

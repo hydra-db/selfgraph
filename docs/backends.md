@@ -906,7 +906,7 @@ one missing. `match_nodes` returns nodes in `id` order and `match_edges` edges i
 a custom store works only through `SelfGraph(store)`. The rest are optional, and
 SelfGraph uses them when present:
 `nodes_exist`, `lock_nodes`, `lock_keys`, `upsert_new_nodes`, `upsert_typed_nodes`,
-`delete_edges_from`,
+`hold_writes`, `delete_edges_from`,
 `iter_nodes`, `iter_edges`, `edge_versions`, `children_of`, `entities_matching`,
 `seed_candidates`, `read_plan`, `missing_name_indexes`, `check_node_writes`,
 `check_edge_writes`, `close`, and the flags `parallel_reads`,
@@ -1151,6 +1151,16 @@ It must preserve ordinary upsert behavior, including key and label repair.
 
 `upsert_typed_nodes(ns, label, by_type)` (`upsertTypedNodes`) takes the rows of
 several entity types in one call, for a store that keeps no second label.
+
+`hold_writes()` (`holdWrites`) lets a store that commits each statement on its own
+commit a whole write at once. It is called inside `transaction()`, before the first
+write. From then on the store keeps the writes, with deletions and updates in their
+order, and commits them together when the transaction ends, or drops them when it
+fails. A group that holds more than 64 MB is committed in parts as it goes, so if it
+fails later, the parts committed before stay. A raw Cypher statement still runs at
+once. Reads until then return the graph as it was before those writes. An edge
+written before its endpoints in the same group may be kept, where a group that holds
+nothing drops it. `KuzuStore` and `LadybugStore` implement it.
 
 Transaction writers may implement `lock_nodes` (`lockNodes`) to acquire locks in
 the supplied order, and `lock_and_get_node` (`lockAndGetNode`) to return properties

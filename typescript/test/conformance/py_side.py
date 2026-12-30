@@ -4131,7 +4131,7 @@ OSSIE_SPEC = {
     "name": "conformance",
     "entities": [
         {"name": "Person", "aliases": ["User"], "properties": [{"name": "age", "type": "integer"}]},
-        {"name": "Company", "aliases": ["Org"]},
+        {"name": "Company", "aliases": ["Org"], "properties": [{"name": "meta", "type": "json"}]},
     ],
     "relations": [
         {

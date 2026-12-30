@@ -2213,9 +2213,8 @@ class SelfGraph:
         @param progress (Callable[[int, int], object] | None): called with the facts written so far and the total after
             each kind of fact is written.
         @param stopped (bool | None): given by code.index, whether an earlier run stopped while writing this source,
-            else None. Unless the store holds a new source's writes to commit them whole, its versions are marked
-            unfinished while written, and their evidence goes out before the facts, so the next run finds what a stopped
-            one left, retires what the file no longer states, and counts again.
+            else None. Its versions are marked unfinished while written, and their evidence goes out before the facts,
+            so the next run finds what a stopped one left, retires what the file no longer states, and counts again.
         @param waits (bool): the text is saved without its facts, which a later build writes.
         @return (InsertResult): the insert result.
         """
@@ -2280,7 +2279,7 @@ class SelfGraph:
             )
             added_to = None if replace_source else source_id
             returned |= await _resaved_targets(tx, ns, added_to, parsed_text, sizes, facts, resolved)
-            tracked = stopped is not None and not (fresh and getattr(tx, "hold_writes", None) is not None)
+            tracked = stopped is not None
             judgment = None
             if judged and self._judge_llm is not None:
                 planned = await _ops.upsert_relations(
@@ -2306,7 +2305,7 @@ class SelfGraph:
             report = partial(
                 _report, progress, (resolved.entities, resolved.relations, resolved.preferences, resolved.decisions)
             )
-            source_version: str | None = None
+            source_version = recorded = None
             base_evidence = []
             had = [] if fresh or source_id is None else await _ops.current_versions(tx, ns, source_id)
             before = version = None
@@ -2318,7 +2317,7 @@ class SelfGraph:
             incomplete = any(w.code == "extraction_partial_failure" and w.chunk_id is not None for w in warnings)
             completes = not (incomplete or waits) and before is not None and _ops.failed_in_part(before)
             if source_id is not None:
-                source_version, base_evidence = await record_source(
+                source_version, base_evidence, recorded = await record_source(
                     tx,
                     ns,
                     source_id=source_id,
@@ -2538,7 +2537,7 @@ class SelfGraph:
             if source_id is not None and source_version is not None:
                 fields = version_fields(metadata, default_event_time)
                 part = incomplete or withheld
-                await link_version(tx, ns, source_id, source_version, fingerprint, part, fields, waits)
+                await link_version(tx, ns, source_id, source_version, fingerprint, part, fields, waits, recorded)
             _log.debug(
                 "inserted %d entities, %d relations, %d preferences, %d decisions (source=%s)",
                 len(resolved.entities),

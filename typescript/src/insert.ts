@@ -697,7 +697,7 @@ async function finishSourceReplacement(
  * @param facts (ParsedExtraction): the resolved facts.
  * @param resolution (Resolution | null): the resolution the insert planned.
  * @param check ({ judged: boolean; caps: ReadonlyMap<string, unknown>; given: ParsedExtraction }): the contradiction check, which reads what the insert writes, and the facts as given.
- * @return (Promise<[Set<string>, boolean, Set<string>, boolean]>): the ids the source's current versions support, true for a source first stated by this insert, what ops.returnedTargets lists, and whether to mark the version, which a store that holds a new source's writes to commit them whole does not need.
+ * @return (Promise<[Set<string>, boolean, Set<string>, boolean]>): the ids the source's current versions support, true for a source first stated by this insert, what ops.returnedTargets lists, and whether to mark the version.
  */
 async function sourceState(
   tx: GraphPrimitives,
@@ -713,8 +713,7 @@ async function sourceState(
   const tracked = source.stopped !== undefined;
   const plain = source.restated && source.fingerprint == null && !check.judged && !check.caps.size && !prior.size;
   if (plain && !(resolution && changedFacts(resolution))) {
-    if (await ops.firstStatement(tx, ns, replaced, facts, source.warnings))
-      return [prior, true, new Set(), tracked && !tx.holdWrites];
+    if (await ops.firstStatement(tx, ns, replaced, facts, source.warnings)) return [prior, true, new Set(), tracked];
   }
   const returned = await ops.returnedTargets(tx, ns, replaced, source.stopped ? new Set() : prior, facts);
   const id = source.source_id;
@@ -932,6 +931,7 @@ export class Insert {
       }
       let sourceVersion: string | null = null;
       let baseEvidence: Evidence[] = [];
+      let recorded: Props | null = null;
       const had = source.source_id === null ? [] : await ops.currentVersions(tx, ns, source.source_id);
 
       const { source_id: id, parsed_text: body, sizes = null, replace_source: replace } = source;
@@ -940,7 +940,7 @@ export class Insert {
       const restates = source.restated === true && before !== null;
       const incomplete = source.warnings.some((w) => w.code === "extraction_partial_failure" && w.chunk_id !== null);
       if (source.source_id !== null) {
-        [sourceVersion, baseEvidence] = await recordSource(tx, ns, {
+        [sourceVersion, baseEvidence, recorded] = await recordSource(tx, ns, {
           ...source,
           source_id: source.source_id,
           version,
@@ -1102,9 +1102,10 @@ export class Insert {
       const bridges = resolution?.bridges ?? [];
       const bridged = await mergeBridges(tx, ns, bridges, activeSchema, source.source_id, left, caps);
       if (source.source_id !== null && sourceVersion !== null) {
-        const { fingerprint: settings = null, waits } = source;
+        const { source_id: linked, fingerprint = null, waits } = source;
         const fields = versionFields(source.metadata, source.default_event_time);
-        await linkVersion(tx, ns, source.source_id, sourceVersion, settings, incomplete || withheld, fields, waits);
+        const partly = incomplete || withheld;
+        await linkVersion(tx, ns, linked, sourceVersion, fingerprint, partly, fields, waits, recorded);
       }
       log(
         `inserted ${entities.length} entities, ${relations.length} relations, ${preferences.length} preferences, ${decisions.length} decisions (source=${pyStr(source.source_id)})`,

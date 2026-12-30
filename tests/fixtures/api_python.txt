@@ -657,6 +657,7 @@ selfgraph.KuzuStore: class(AutoCommitStore)
   .entities_matching(self, ns: str, keys: Iterable[str]) -> list[dict]
   .get_current_edge(self, ns: str, id: str) -> dict | None
   .get_node(self, ns: str, label: str, id: str) -> dict | None
+  .hold_writes(self) -> None
   .initialize(self) -> None
   .iter_edges(self, ns: str, *, from_label: str, to_label: str | None = None, current_only: bool = False, page: int = 500) -> AsyncIterator[list[dict]]
   .iter_nodes(self, ns: str, label: str, *, page: int = 500) -> AsyncIterator[list[dict]]
@@ -673,6 +674,7 @@ selfgraph.KuzuStore: class(AutoCommitStore)
   .update_current_edge(self, ns: str, id: str, props: dict) -> None
   .upsert_node(self, ns: str, label: str, id: str, props: dict, *, extra_label: str | None = None) -> None
   .upsert_nodes(self, ns: str, label: str, rows: list[tuple[str, dict]], *, extra_label: str | None = None) -> None
+  .upsert_typed_nodes(self, ns: str, label: str, by_type: Mapping[str, list[tuple[str, dict]]]) -> None
 selfgraph.LLMClient: class(Protocol)
   .__init__(self, *args, **kwargs)
   .generate(self, *, system: str, user: str, output: type[T]) -> T
@@ -721,6 +723,7 @@ selfgraph.LadybugStore: class(KuzuStore)
   .entities_matching(self, ns: str, keys: Iterable[str]) -> list[dict]
   .get_current_edge(self, ns: str, id: str) -> dict | None
   .get_node(self, ns: str, label: str, id: str) -> dict | None
+  .hold_writes(self) -> None
   .initialize(self) -> None
   .iter_edges(self, ns: str, *, from_label: str, to_label: str | None = None, current_only: bool = False, page: int = 500) -> AsyncIterator[list[dict]]
   .iter_nodes(self, ns: str, label: str, *, page: int = 500) -> AsyncIterator[list[dict]]
@@ -737,6 +740,7 @@ selfgraph.LadybugStore: class(KuzuStore)
   .update_current_edge(self, ns: str, id: str, props: dict) -> None
   .upsert_node(self, ns: str, label: str, id: str, props: dict, *, extra_label: str | None = None) -> None
   .upsert_nodes(self, ns: str, label: str, rows: list[tuple[str, dict]], *, extra_label: str | None = None) -> None
+  .upsert_typed_nodes(self, ns: str, label: str, by_type: Mapping[str, list[tuple[str, dict]]]) -> None
 selfgraph.Level = Literal['light', 'balanced', 'max']
 selfgraph.LintIssue: class(BaseModel)
   .code: Literal['orphan_entity', 'unsupported_fact', 'stale_decision_step', 'type_off_schema', 'missing_required_property', 'property_type_mismatch', 'property_rule_violation', 'undeclared_property', 'endpoint_type_violation', 'cardinality_violation', 'unresolved_placeholder', 'missing_trgm_index', 'similar_namespace']
