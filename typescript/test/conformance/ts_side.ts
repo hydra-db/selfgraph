@@ -7027,7 +7027,8 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   await seed.entities.create("Seed", "Company");
   const linked = new SelfGraph(graph.store, { namespace: seed.namespace });
   const vault = JSON.parse(readFileSync(new URL("../../../tests/fixtures/wiki_links.json", import.meta.url), "utf8"));
-  await linked.insert.sync(vault, { links: true });
+  const imported = await linked.insert.sync(vault, { links: true });
+  out.ignored_fields = imported.warnings.filter((w) => w.code === "front_matter_ignored").map((w) => w.source_id);
   out.wiki_links = await linked.exportFacts();
   out.export_facts = await exportRoundTrip(graph);
   out.snapshot = await snapshotCase(graph);

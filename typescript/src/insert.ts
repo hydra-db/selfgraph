@@ -1424,6 +1424,7 @@ export class Insert {
     const [extracted, found, held] = masked(note ? noteFacts(note, sourceId, prose) : prose!, rules);
     const [facts, missed] = await checkQuotes(extracted, sourceId, text, chunking, sizes);
     const warnings: InsertWarning[] = [
+      ...(options.links && note ? note.warnings : []),
       ...(extractor.popWarnings?.() ?? []),
       ...redactedWarning(secrets + found, hidden + held, percent),
       ...missed,
@@ -1500,25 +1501,6 @@ export class Insert {
     );
   }
 
-  /** Parse the schema override and index any Markdown before extraction.
-   * @param sources (Record): files. @param options (SyncOptions): sync settings. @param rules (Redactor | null): masks.
-   * @return (object): the schema override and the notes by source. */
-  private async syncNotes(sources: Record<string, string | null>, options: SyncOptions, rules: Redactor | null) {
-    const active = asSchema(options.schema);
-    if (!options.links) return { active, vault: new Map<string, Note>() };
-    const markdown = new Map<string, string>();
-    for (const id of Object.keys(sources).sort(comparePy)) {
-      const text = sources[id];
-      if (text == null && id.toLowerCase().endsWith(".md"))
-        throw new ValidationError(`incomplete wiki link index: no text for ${maskUri(id)}`, { field: "links" });
-      if (text == null || id.toLowerCase().endsWith(".txt")) continue;
-      const value = ids.normalizeSourceText(text);
-      if (pyStrip(value)) markdown.set(id, rules ? rules.mask(value)[0] : value);
-    }
-    await this.graph.ensureReady();
-    return { active, vault: notes(markdown, options.folder ?? null, active ?? this.graph.schema) };
-  }
-
   /**
    * Sync the sources, as insert.sync does inside its span.
    *
@@ -1563,7 +1545,22 @@ export class Insert {
         throw new ValidationError(`sources[${pyRepr(sourceId)}] must be text without NUL characters`);
       }
     }
-    const { active, vault } = await this.syncNotes(sources, options, rules);
+    const active = asSchema(textOptions.schema);
+    const indexNotes = async () => {
+      if (!links) return new Map<string, Note>();
+      const markdown = new Map<string, string>();
+      for (const id of Object.keys(sources).sort(comparePy)) {
+        const text = sources[id];
+        if (text == null && id.toLowerCase().endsWith(".md"))
+          throw new ValidationError(`incomplete wiki link index: no text for ${maskUri(id)}`, { field: "links" });
+        if (text == null || id.toLowerCase().endsWith(".txt")) continue;
+        const value = ids.normalizeSourceText(text);
+        if (pyStrip(value)) markdown.set(id, rules ? rules.mask(value)[0] : value);
+      }
+      await this.graph.ensureReady();
+      return notes(markdown, folder, active ?? this.graph.schema);
+    };
+    const vault = await indexNotes();
     const extractor = this.extractorFor(
       asInput(ExtractionInstructions, textOptions.instructions, "instructions"),
       asInput(ExtractionPrompts, textOptions.prompts, "prompts"),
@@ -1577,6 +1574,7 @@ export class Insert {
     const settings = fingerprint(extractor, tier, chunking, sizes);
     const synced: SyncedSource[] = [];
     const warnings: InsertWarning[] = [];
+    for (const note of vault.values()) warnings.push(...note.warnings);
     const changed: string[] = [];
     let stop: SelfGraphError | null = null;
     const given = Object.keys(sources)

@@ -867,6 +867,10 @@ A failed extraction call is also logged at WARNING on the `selfgraph` logger.
 A relation or decision step used a reserved type, so it was dropped. Use another
 relation type.
 
+#### `front_matter_ignored`
+
+Use a single entity type and a matching `type:name` ID in front matter.
+
 #### `prompts_ignored`
 
 `instructions` and `prompts` were ignored, because extraction ran without an

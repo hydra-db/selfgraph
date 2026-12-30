@@ -8,7 +8,7 @@ import { loads } from "../internal/json.js";
 import { MARK_CLASS } from "../internal/marks.js";
 import { cpLen, PY_WS_CLASS, pyStrip, utf8 } from "../internal/py.js";
 import { ALNUM_CLASS, lower, upper, WORD_CLASS } from "../internal/unicode.js";
-import { EntityInput, type EvidenceInput, Extraction, type ParsedExtraction, parseOrThrow } from "../models.js";
+import * as m from "../models.js";
 import * as ops from "../ops.js";
 import { canonicalEntityRef, canonicalEntityType, type ParsedSchema } from "../schema.js";
 
@@ -18,7 +18,7 @@ const DEEP = new RegExp(`^ {4,}${FENCE.source.slice(1)}`);
 const QUOTE = /^ {0,3}> ?/;
 const ITEM = new RegExp(`${QUOTE.source}|^ *${LIST.source.slice(1)}(?: {1,4}(?=[^ ])| |$)`);
 const LINK = /(?<![\\`])(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|(?<![\\!])\[\[([^[\]\n]+)\]\]/g;
-const MARKER = new RegExp(`${LINK.source}|(?<!\\\\)(<!--|%%)`, "g");
+const MARKER = new RegExp(`${LINK.source}|(?<!\\\\)(?:<!--.*?-->|%%.*?%%|(<!--|%%).*$)`, "gs");
 const LEAD = new RegExp(`^[${PY_WS_CLASS}]+`, "u");
 const TRAIL = new RegExp(`(?<![${PY_WS_CLASS}])[${PY_WS_CLASS}]+$`, "u");
 const BOUNDARY = new RegExp(`(?<=[.!?])(?<!(?<![${WORD_CLASS}])(?:Dr|Mr|Ms|Mrs|Prof)\\.)[${PY_WS_CLASS}]+`, "giu");
@@ -31,35 +31,58 @@ function scalar(value: string): string {
   return value.startsWith("'") && value.endsWith("'") ? value.slice(1, -1).replaceAll("''", "'") : value;
 }
 
-/** Read note metadata. @param rows (string[]): front matter. @return (Record): strings by field. */
-function fields(rows: string[]): Record<string, string[]> {
-  const result: Record<string, string[]> = Object.create(null);
+/** Read note metadata. @param rows (string[]): front matter. @param schema (ParsedSchema | null): names. @param source (string): path. @return (object): fields and warnings. */
+function fields(rows: string[], schema: ParsedSchema | null, source: string) {
+  const data: Record<string, string[]> = Object.create(null);
   let key = "";
   for (const row of rows) {
     const item = pyStrip(row);
     if (!item || item.startsWith("#")) continue;
     if (item.startsWith("- ") && ["aliases", "tags"].includes(key)) {
-      result[key]!.push(scalar(pyStrip(item.slice(2))));
+      data[key]!.push(scalar(pyStrip(item.slice(2))));
       continue;
     }
     if (LEAD.test(row)) continue;
-    const [field, ...rest] = row.split(":");
-    key = field!;
-    const value = pyStrip(rest.join(":"));
+    key = row.split(":", 1)[0]!;
+    const value = pyStrip(row.slice(key.length + 1));
     if (["aliases", "tags"].includes(key) && value.startsWith("[")) {
       if (!value.endsWith("]")) throw new ValidationError(`unclosed ${key} list in front matter`, { field: "links" });
-      const items = value.slice(1, -1).match(VALUE) ?? [];
-      const values = items.map((item) => pyStrip(item)).filter(Boolean);
-      result[key] = values.map(scalar);
+      const items = (value.slice(1, -1).match(VALUE) ?? []).map((v) => pyStrip(v));
+      data[key] = items.filter(Boolean).map(scalar);
     } else if (["type", "id", "aliases", "tags"].includes(key)) {
-      result[key] = value ? [scalar(value)] : [];
+      data[key] = value ? [scalar(value)] : [];
     }
   }
-  return result;
+  const warnings: m.InsertWarning[] = [];
+  let type = canonicalEntityType("Note", schema),
+    given = "";
+  ["type", "id"].forEach((key) => {
+    if (!data[key]) return;
+    const value = data[key][0] ?? "";
+    try {
+      if (key === "type") {
+        const candidate = canonicalEntityType(value, schema);
+        ops.validateEntityIdentity(entityId(candidate, "note"), candidate, "note");
+        type = candidate;
+      } else {
+        const id = canonicalEntityId(canonicalEntityRef(value, type, schema));
+        if (!id.startsWith("decision:")) {
+          ops.placeholderIdentity(id);
+          if (!data.type) ops.requireIdMatchesType(id, type);
+        }
+        given = id;
+      }
+    } catch (err) {
+      if (!(err instanceof ValidationError)) throw err;
+      delete data[key];
+      warnings.push({ ...m.insertWarning("front_matter_ignored", `ignored front matter ${key}`), source_id: source });
+    }
+  });
+  return { data, type, given, warnings };
 }
 
-/** Mask comments and code, keeping the width and bullet of serialized list items. @param row (string): line. @param end (string): closer. @param section (string): export section. @return (tuple): line and closer. */
-function visible(row: string, end: string, section: string | false): [string, string] {
+/** Mask comments and code, keeping the width and bullet of serialized list items. @param row (string): line. @param end (string): open comment. @param section (string): export section. @return (tuple): line and open comment. */
+function visible(row: string, end: string, section: string): [string, string] {
   if (!end && section === "## Properties" && row.startsWith("- ")) {
     for (const m of row.matchAll(/: /g))
       if (loads(row.slice(m.index + 2), undefined) !== undefined) return ["- ".padEnd(cpLen(row), "."), ""];
@@ -69,38 +92,16 @@ function visible(row: string, end: string, section: string | false): [string, st
     if (bare && loads(bare[1]!, undefined) !== undefined) return ["- ".padEnd(cpLen(row), "."), ""];
     if (row.includes("]] ") && loads(row.slice(row.indexOf("]] ") + 3), undefined) !== undefined) return [row, ""];
   }
-  return !end && !row.includes("<!--") && !row.includes("%%") ? [row, ""] : maskComments(row, end);
-}
-
-/** Skip comment bodies literally. @param row (string): line. @param end (string): closer. @return (tuple): line and closer. */
-function maskComments(row: string, end: string): [string, string] {
-  const parts: string[] = [];
-  let start = 0;
-  while (start < row.length) {
-    let pos = start;
-    if (!end) {
-      MARKER.lastIndex = start;
-      let token = MARKER.exec(row);
-      while (token && !token[3]) token = MARKER.exec(row);
-      if (!token) break;
-      parts.push(row.slice(start, token.index));
-      start = token.index;
-      pos = MARKER.lastIndex;
-      end = token[3] === "<!--" ? "-->" : "%%";
-    }
-    const close = row.indexOf(end, pos);
-    if (close < 0) break;
-    pos = close + end.length;
-    parts.push(" ".repeat(cpLen(row.slice(start, pos))));
-    start = pos;
-    end = "";
-  }
-  parts.push(end ? " ".repeat(cpLen(row.slice(start))) : row.slice(start));
-  return [parts.join(""), end];
+  let open = "";
+  const masked = (end + row).replace(MARKER, (token, code, link, marker) => {
+    open = marker ?? "";
+    return code || link ? token : " ".repeat(cpLen(token));
+  });
+  return [masked.slice(end.length), open];
 }
 
 type FenceState = [marker: string, code: boolean, paragraph: boolean];
-/** Match outer lists and quotes before opening new ones. @param row (string): line. @param stack (string[]): list padding or empty for quotes. @param next (string): next line. @param open (string): marker. @param prose (boolean): prose open. @param end (string): comment closer. @return (tuple): marker, skip flag and prose state. */
+/** Match outer lists and quotes before opening new ones. @param row (string): line. @param stack (string[]): list padding or empty for quotes. @param next (string): next line. @param open (string): marker. @param prose (boolean): prose open. @param end (string): open comment. @return (tuple): marker, skip flag and prose state. */
 function scanLine(row: string, next: string, stack: string[], open: string, prose: boolean, end: string): FenceState {
   let line = row.split("\t").reduce((s, part) => s + " ".repeat(4 - (s.length % 4)) + part);
   let depth = 0;
@@ -135,9 +136,7 @@ function scanLine(row: string, next: string, stack: string[], open: string, pros
 /** Group blocks. Deep fences own their padding. Indented code ends only on dedent. @param rows (string[]): lines. @param first (number): body index. @param exported (boolean): sections. @return (array): blocks. */
 function blocks(rows: string[], first: number, exported: boolean): [number, string][] {
   const parents: string[] = [];
-  let fence = "",
-    comment = "",
-    section: string | false = "";
+  let [fence, comment, section]: [string, string, string] = ["", "", ""];
   const body: [number, string][] = [],
     block: [number, string][] = [];
   let offset = rows.slice(0, first).reduce((n, r) => n + cpLen(r) + 1, 0),
@@ -159,7 +158,7 @@ function blocks(rows: string[], first: number, exported: boolean): [number, stri
       block.length = 0;
     }
     if (heading) {
-      section = exported && row;
+      section = exported ? row : "";
       body.push([here, row]);
     } else if (!fence && (block.length || pyStrip(row))) {
       block.push([here, row]);
@@ -173,8 +172,8 @@ function* quotes(body: [number, string][], exported: boolean): Generator<[number
   let section = "";
   for (const [offset, block] of body) {
     if (exported && HEADING.test(block)) section = block;
-    if (section === "## Decisions" && /^- \[\[decisions\/[^\]]+\]\]$/.test(block.replace(TRAIL, ""))) continue;
     if (!block.includes("[[")) continue;
+    if (section === "## Decisions" && /^- \[\[decisions\/[^\]]+\]\]$/.test(block.replace(TRAIL, ""))) continue;
     const row = block.replace(LEAD, "");
     let start = offset + cpLen(block) - cpLen(row),
       cursor = 0;
@@ -212,42 +211,43 @@ function references(body: [number, string][], exported: boolean): Reference[] {
   return refs;
 }
 
-export interface Note extends Pick<ParsedExtraction["entities"][number], "name" | "type" | "aliases"> {
+export interface Note extends Pick<m.ParsedExtraction["entities"][number], "name" | "type" | "aliases"> {
   id: string;
   tags: string[];
   refs: Reference[];
+  warnings: m.InsertWarning[];
 }
 
-/** Join facts. @param note (Note): parsed note. @param source (string): ID. @param prose (ParsedExtraction): facts. @return (ParsedExtraction): both. */
-export function noteFacts(note: Note, source: string, prose?: ParsedExtraction): ParsedExtraction {
+/** Join facts. @param note (Note): parsed note. @param source (string): ID. @param prose (m.ParsedExtraction): facts. @return (m.ParsedExtraction): both. */
+export function noteFacts(note: Note, source: string, prose?: m.ParsedExtraction): m.ParsedExtraction {
   const { id, name, type, aliases } = note;
-  if (id.startsWith("decision:")) return prose ?? parseOrThrow(Extraction, {}, "facts");
-  const entities: EntityInput[] = [{ id, name, type, aliases }];
-  const edges = new Map<string, { from_entity: string; type: string; to_entity: string; evidence: EvidenceInput[] }>();
+  if (id.startsWith("decision:")) return prose ?? m.parseOrThrow(m.Extraction, {}, "facts");
+  const entities: m.EntityInput[] = [{ id, name, type, aliases }];
+  type Edge = m.RelationInput & { evidence: m.EvidenceInput[] };
+  const edges = new Map<string, Edge>();
   for (const tag of note.tags) {
     const eid = entityId("Tag", tag);
-    const key = `TAGGED:${eid}`;
-    if (!edges.has(key)) {
-      entities.push({ id: eid, name: tag, type: "Tag" });
-      edges.set(key, { from_entity: id, type: "TAGGED", to_entity: eid, evidence: [] });
-    }
+    if (edges.has(`TAGGED:${eid}`)) continue;
+    entities.push({ id: eid, name: tag, type: "Tag" });
+    edges.set(`TAGGED:${eid}`, { from_entity: id, type: "TAGGED", to_entity: eid, evidence: [] });
   }
   for (const [kind, target, quote, start_offset] of note.refs) {
     const key = `${kind}:${target}`;
-    const edge = edges.get(key) ?? { from_entity: id, type: kind, to_entity: target, evidence: [] as EvidenceInput[] };
+    const edge: Edge = edges.get(key) ?? { from_entity: id, type: kind, to_entity: target, evidence: [] };
     edge.evidence.push({ source_id: source, quote, start_offset });
     edges.set(key, edge);
   }
   const relations = [...edges.values(), ...(prose?.relations ?? [])];
-  return parseOrThrow(Extraction, { ...prose, entities: entities.concat(prose?.entities ?? []), relations }, "facts");
+  const facts = { ...prose, entities: entities.concat(prose?.entities ?? []), relations };
+  return m.parseOrThrow(m.Extraction, facts, "facts");
 }
 
-/** Read a note. @param text (string): Markdown. @param stem (string): filename. @param schema (ParsedSchema | null): names. @return (tuple): note and derived flag. */
-function parseNote(text: string, stem: string, schema: ParsedSchema | null): [Note, boolean] {
+/** Read a note. @param text (string): Markdown. @param stem (string): filename. @param schema (ParsedSchema | null): names. @param source (string): path. @return (tuple): note and derived flag. */
+function parseNote(text: string, stem: string, schema: ParsedSchema | null, source: string): [Note, boolean] {
   const rows = text.split("\n");
   const end = rows[0] === "---" ? rows.findIndex((r, i) => i > 0 && (r === "---" || r === "...")) : 0;
-  const data = fields(rows.slice(1, Math.max(0, end)));
-  const exported = !!(data.id?.length && data.type?.length);
+  const { data, type, given, warnings } = fields(rows.slice(1, Math.max(0, end)), schema, source);
+  const exported = !!(given && data.type);
   let first = end > 0 ? end + 1 : 0;
   while (first < rows.length && !pyStrip(rows[first]!)) first++;
   let title = "";
@@ -265,13 +265,10 @@ function parseNote(text: string, stem: string, schema: ParsedSchema | null): [No
   if (!title) title = body.map(([, r]) => HEADING.exec(r)).find((m) => m?.[1] === "#" && m[2])?.[2] ?? "";
   const name = pyStrip(exported ? title : withoutClosing(title)) || stem;
   const { aliases = [], tags = [] } = data;
-  const declared = data.type?.[0] ?? "Note";
-  const given = data.id?.length ? canonicalEntityId(data.id[0]) : "";
-  if (declared === "Note" && given.startsWith("decision:"))
-    return [{ id: given, name, type: declared, aliases, tags, refs: [] }, false];
-  const type = canonicalEntityType(declared, schema);
-  const id = given ? canonicalEntityRef(given, type, schema) : entityId(type, name);
-  parseOrThrow(EntityInput, { id, type, name, aliases }, "entity");
+  if ((data.type?.[0] ?? "Note") === "Note" && given.startsWith("decision:"))
+    return [{ id: given, name, type: "Note", aliases, tags, refs: [], warnings }, false];
+  const id = given || entityId(type, name);
+  m.parseOrThrow(m.EntityInput, { id, type, name, aliases }, "entity");
   ops.requireIdMatchesType(id, type);
   for (const tag of tags) ops.validateEntityIdentity(entityId("Tag", tag), "Tag", tag);
   const refs = references(body, exported);
@@ -279,28 +276,24 @@ function parseNote(text: string, stem: string, schema: ParsedSchema | null): [No
     const chars = Array.from(text);
     for (const ref of refs) ref[2] = chars.slice(ref[3], ref[3] + cpLen(ref[2])).join("");
   }
-  return [{ id, name, type, aliases, tags, refs }, !given];
+  return [{ id, name, type, aliases, tags, refs, warnings }, !given];
 }
 
 /** Resolve paths before file names, headings and aliases. @param sources (Map): Markdown by path. @param folder (string | null): root. @param schema (ParsedSchema | null): names. @return (Map): notes by source. */
 export function notes(sources: Map<string, string>, folder: string | null, schema: ParsedSchema | null) {
   const result = new Map<string, Note>();
-  const exact = new Map<string, Set<string>>(),
-    files = new Map<string, Set<string>>(),
-    names = new Map<string, Set<string>>();
+  const index = () => new Map<string, Set<string>>();
+  const [exact, files, names, generated, missing] = [index(), index(), index(), index(), index()];
   /** Index a key. @param index (Map): lookup. @param key (string): key. @param id (string): member. @return (void): nothing. */
   function add(index: Map<string, Set<string>>, key: string, id: string) {
     index.set(key, (index.get(key) ?? new Set<string>()).add(id));
   }
-  const paths = new Map<string, string>(),
-    generated = new Map<string, Set<string>>(),
-    explicit = new Map<string, string>();
-  for (const [source, text] of sources) {
-    let path = source.replace(/\.md$/i, "");
-    if (folder && path.startsWith(`${folder}/`)) path = path.slice(folder.length + 1);
-    const stem = path.split("/").at(-1)!;
+  const [paths, explicit] = [new Map<string, string>(), new Map<string, string>()];
+  const prefix = folder ? `${folder}/` : "";
+  sources.forEach((text, source) => {
+    const path = (source.startsWith(prefix) ? source.slice(prefix.length) : source).replace(/\.md$/i, "");
     try {
-      const [note, derived] = parseNote(text, stem, schema);
+      const [note, derived] = parseNote(text, path.split("/").at(-1)!, schema, source);
       result.set(source, note);
       paths.set(source, path);
       if (derived) add(generated, note.id, source);
@@ -309,16 +302,17 @@ export function notes(sources: Map<string, string>, folder: string | null, schem
       if (err instanceof ValidationError) throw new ValidationError(`${maskUri(source)}: ${err.message}`, err);
       throw err;
     }
-  }
+  });
   const claimed = new Map(explicit);
   for (const [id, group] of generated) {
     for (const source of group) {
       const note = result.get(source)!;
       if (group.size > 1 || explicit.has(id)) note.id = entityId(note.type, paths.get(source)!);
-      if (claimed.has(note.id))
-        throw new ValidationError(`conflicting note IDs for ${maskUri(claimed.get(note.id)!)} and ${maskUri(source)}`, {
-          field: "links",
-        });
+      const owner = claimed.get(note.id);
+      if (owner !== undefined) {
+        const message = `conflicting note IDs for ${maskUri(owner)} and ${maskUri(source)}`;
+        throw new ValidationError(message, { field: "links" });
+      }
       claimed.set(note.id, source);
     }
   }
@@ -329,7 +323,6 @@ export function notes(sources: Map<string, string>, folder: string | null, schem
     for (const key of [name, ...aliases]) add(names, casefold(normalizeText(key)), id);
   }
   const noteType = canonicalEntityType("Note", schema);
-  const missing = new Map<string, Set<string>>();
   /** Find a note. @param target (string): link. @param source (string): path. @return (tuple): ID and unresolved key. */
   function resolve(target: string, source: string): [string, string] {
     const relative = target.startsWith("./") || target.startsWith("../");
@@ -348,9 +341,7 @@ export function notes(sources: Map<string, string>, folder: string | null, schem
     return [id, stem];
   }
   const targets = new Map<Reference, [string, string]>();
-  result.forEach((note, source) => {
-    for (const ref of note.refs) targets.set(ref, resolve(ref[1], source));
-  });
+  for (const [source, note] of result) for (const ref of note.refs) targets.set(ref, resolve(ref[1], source));
   result.forEach((note, source) => {
     if (note.type === "Note" && note.id.startsWith("decision:")) return;
     try {

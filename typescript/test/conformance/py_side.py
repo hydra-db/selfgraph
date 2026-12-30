@@ -5791,7 +5791,8 @@ async def write(graph):
     await seed.entities.create("Seed", "Company")
     linked = SelfGraph(store=graph.store, namespace=seed.namespace)
     vault = json.loads((Path(__file__).parents[3] / "tests/fixtures/wiki_links.json").read_text(encoding="utf-8"))
-    await linked.insert.sync(vault, links=True)
+    synced = await linked.insert.sync(vault, links=True)
+    out["ignored_fields"] = [w.source_id for w in synced.warnings if w.code == "front_matter_ignored"]
     out["wiki_links"] = to_jsonable(await linked.export_facts())
     out["export_facts"] = await export_round_trip(graph)
     out["snapshot"] = await snapshot_case(graph)

@@ -358,6 +358,7 @@ class Insert:
         facts, missed = check_quotes(facts, source_id, text, chunking, sizes)
         drain = getattr(extractor, "pop_warnings", None)
         warnings = [
+            *(note.warnings if links and note else []),
             *(drain() if callable(drain) else []),
             *redacted_warning(secrets + found, private + hidden, percent),
             *missed,
@@ -620,6 +621,7 @@ class Insert:
                 if text.strip() and not sid.lower().endswith(".txt")
             }
             vault = notes(markdown, folder, active or self._c.schema) if markdown else {}
+            warnings.extend(w for note in vault.values() for w in note.warnings)
 
             def fresh(source_id: str, stored: Mapping[str, Any]) -> bool:
                 """Tell whether a stored version has this sync's settings, and the event time and metadata given.
@@ -629,9 +631,8 @@ class Insert:
                 @return (bool): True when the text need not be extracted again.
                 """
                 note = vault.get(source_id)
-                settings = (
-                    _fingerprint(extractor, self._tier(extractor, note), chunking, sizes, note) if note else fingerprint
-                )
+                tier = self._tier(extractor, note)
+                settings = _fingerprint(extractor, tier, chunking, sizes, note) if note else fingerprint
                 fields, applied = version_fields(extras.get(source_id), times.get(source_id)), applied_fields(stored)
                 return _fresh(stored, settings) and all(
                     source_id not in given_for or fields[key] == applied[key]

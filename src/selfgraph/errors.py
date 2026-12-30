@@ -384,6 +384,7 @@ WarningCode = Literal[
     "rows_folded",
     "extraction_partial_failure",
     "dropped_reserved_relation",
+    "front_matter_ignored",
     "prompts_ignored",
     "basic_extraction",
     "ner_extraction",
@@ -514,6 +515,7 @@ WARNING_HINTS: dict[str, str] = {
     "dropped_reserved_relation": (
         "A relation or decision step used a reserved type, so it was dropped. Use another relation type."
     ),
+    "front_matter_ignored": "Use a single entity type and a matching `type:name` ID in front matter.",
     "prompts_ignored": (
         "`instructions` and `prompts` were ignored, because extraction ran without an LLM. Configure an LLM "
         "for them to apply."
