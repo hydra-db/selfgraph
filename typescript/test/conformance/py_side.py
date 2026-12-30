@@ -3664,6 +3664,10 @@ async def sources_erase(graph):
     wiki = {"entities": people[1:2], "relations": [{**works, "properties": {"since": "2019"}}]}
     await g.insert.facts(wiki, source_id="wiki")
     await g.insert.facts({"entities": people[1:2], "relations": [{**works, "properties": {"note": "x"}}]})
+    origin = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_origin")
+    await origin.entities.create("Ann", "Person")
+    await origin.maintenance.migrate_attributes("Person", "default", key="nickname", dry_run=False)
+    await g.insert.facts(await origin.export_facts(), source_id="import")
     stored = await g.store.match_nodes(g.namespace, "Evidence")
     values = sorted(row.get("values_json") or "" for row in stored)
     by_hand = sorted([row["id"], row["target_id"]] for row in stored if not row["source_id"])
@@ -3671,6 +3675,7 @@ async def sources_erase(graph):
     def counts(r):
         return [r.dry_run, r.erased, r.source_versions, r.passages, r.evidence, r.deleted_entities]
 
+    await g.sources.erase("import")
     plan = await g.sources.erase("crm", dry_run=True)
     done = await g.sources.erase("crm")
     errors = []
@@ -4339,7 +4344,21 @@ async def choice_errors(graph):
     dec = ids.decision_id("person:jane-doe", "Pick HydraDB")
     return {
         "cypher_query_length": await error_of(graph.run_cypher("RETURN 1 // " + "é" * 32_768)),
-        "cypher_keyword_boundary": {"blocked": mcp_server._is_blocked_query("RETURN 42SET")},
+        "mcp_cypher_refusals": [
+            mcp_server._query_refusal(q, surface)
+            for q in (
+                "RETURN 42SET",
+                "MATCH (n) detach DELETE n",
+                "RETURN '\\u0027' AS x",
+                "RETURN \\x",
+                "RETURN 1; VACUUM graph",
+                "(n) RETURN n",
+                "RETURN 'a",
+                "été 1",
+                "RETURN 1",
+            )
+            for surface in ("run_cypher", "query")
+        ],
         "cypher_lexical_problems": [
             lexical_problem(q)
             for q in ("RETURN 1 /***/", "RETURN 1 //\u2028", "RETURN @'a'", "RETURN 'a", "RETURN 's'")
@@ -8236,14 +8255,21 @@ async def retrieval_entity_ids(graph):
     entity_ids: list[str] = ["Thing:Auth", "thing:auth"]
 
     def shown(result):
-        return {"query": result.query, "seeds": result.seeds, "tiers": result.tiers, "context": result.context}
+        return {
+            "query": result.query,
+            "seeds": result.seeds,
+            "tiers": result.tiers,
+            "context": result.context,
+            "reason": result.reason,
+        }
 
     return to_jsonable(
         {
             "results": [
                 shown(await g.retrieve(entity_ids=entity_ids, depth=1)),
                 shown(await g.retrieve(entity_ids=["thing:h1", "thing:core"], k=1, strategy="ppr")),
-                shown(await g.retrieve(entity_ids=["thing:db"], as_of="2025-01-01")),
+                shown(await g.retrieve(entity_ids=["thing:h1", "thing:db"], as_of="2025-01-01")),
+                shown(await g.retrieve(entity_ids=["thing:db"], known_at="2025-01-01")),
             ],
             "errors": [
                 await error_of(g.retrieve()),
@@ -8447,6 +8473,7 @@ async def export_round_trip(graph):
     )
     await g.insert.facts(EXPORT_FACTS, source_id="hr", placeholders=True)
     await g.insert.facts(EXPORT_LATER)
+    await g.maintenance.migrate_attributes("Person", "default", key="nickname", dry_run=False)
     first = await g.export_facts()
     await back.insert.facts(first, placeholders=True)
     second = await back.export_facts()

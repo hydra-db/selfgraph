@@ -337,6 +337,7 @@ class PassageRow(NamedTuple):
 
 class PassageRows(dict[int, PassageRow]):
     corpus: _Corpus | None = None
+    others: bool = False
 
 
 class _Corpus(NamedTuple):
@@ -4063,19 +4064,26 @@ def first_number(numbered: bool | float) -> int:
     return first
 
 
-async def _id_seeds(graph: SelfGraph, ns: str, entity_ids: list[str]) -> list[tuple[Entity, float]]:
+async def _id_seeds(
+    graph: SelfGraph, ns: str, entity_ids: list[str], asked: AsOf | None, valid: list[Preference] | None
+) -> list[tuple[Entity, float]]:
     """Read the entities a retrieve starts from by id, each a seed at full score.
 
     @param graph (SelfGraph): the open graph.
     @param ns (str): the namespace to read.
     @param entity_ids (list[str]): the canonical entity ids, in the order to keep them.
-    @return (list[tuple[Entity, float]]): each entity with score 1.0; raises NotFoundError for the first missing id.
+    @param asked (AsOf | None): the requested time, or None for a default read.
+    @param valid (list[Preference] | None): the preference versions valid at asked.
+    @return (list[tuple[Entity, float]]): visible entities at score 1.0; raises NotFoundError for the first missing id.
     """
     known: dict[str, Entity] = {}
     await _load(graph, ns, known, entity_ids)
     for eid in entity_ids:
         if eid not in known:
             raise await _ops.missing_entity(graph.store, ns, eid)
+    if asked is not None:
+        visible = await _visible_at(graph, ns, known.values(), asked, valid or [])
+        entity_ids = [eid for eid in entity_ids if eid in visible]
     return [(known[eid], 1.0) for eid in entity_ids]
 
 
@@ -4296,7 +4304,7 @@ async def retrieve(
     typed = _type_keep(graph, types)
     sourced = None if source_ids is None else await _sourced(graph, ns, source_ids, as_of)
     if query is None:
-        seeds_scored = await _id_seeds(graph, ns, entity_ids or [])
+        seeds_scored = await _id_seeds(graph, ns, entity_ids or [], asked, valid)
         topic = " ".join(n for e, _ in seeds_scored for n in (e.name, *e.aliases))
         query_tokens = _tokens(topic)
         seed_tier = "entity_ids"
@@ -4468,10 +4476,12 @@ async def retrieve(
     )
     reason = None
     if not records:
-        if not seeds_scored:
-            reason = await _empty_reason(graph.store, ns, await _unseeded(graph, ns, query or "", seeds, asked))
-        else:
+        if seeds_scored:
             reason = "no_visible_context"
+        elif query is None:
+            reason = "stored_later"
+        else:
+            reason = await _empty_reason(graph.store, ns, await _unseeded(graph, ns, query, seeds, asked))
     similar = _ops.similar_namespaces(ns, await _ops.list_namespaces(graph.store)) if reason == "empty_graph" else []
     nodes = [e for e in entities if not e.placeholder]
     return RetrievalResult(

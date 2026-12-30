@@ -145,9 +145,9 @@ import {
   FACTS_SCHEMA,
   httpOptions,
   httpRefusal,
-  isBlockedQuery,
   maintenanceSchedule,
   outputSchema,
+  queryRefusal,
   servedTools,
   TOOLS,
   unknownTool,
@@ -4921,6 +4921,10 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   const wiki = { entities: people.slice(1, 2), relations: [{ ...works, properties: { since: "2019" } }] };
   await g.insert.facts(wiki, { source_id: "wiki" });
   await g.insert.facts({ entities: people.slice(1, 2), relations: [{ ...works, properties: { note: "x" } }] });
+  const origin = new SelfGraph(graph.store, { namespace: `${graph.namespace}_erase_origin` });
+  await origin.entities.create("Ann", "Person");
+  await origin.maintenance.migrateAttributes("Person", "default", { key: "nickname", dry_run: false });
+  await g.insert.facts(await origin.exportFacts(), { source_id: "import" });
   const stored = await g.store.matchNodes(g.namespace, "Evidence");
   const values = stored.map((row) => (row.values_json as string | undefined) ?? "").sort(comparePy);
   const byHand = stored
@@ -4935,6 +4939,7 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
     r.evidence,
     r.deleted_entities,
   ];
+  await g.sources.erase("import");
   const plan = await g.sources.erase("crm", { dry_run: true });
   const done = await g.sources.erase("crm");
   const errors: unknown[] = [];
@@ -5400,7 +5405,17 @@ async function choiceErrors(graph: SelfGraph): Promise<Record<string, object | s
   const bad = new Opaque() as never;
   return {
     cypher_query_length: await errorOf(() => graph.runCypher(`RETURN 1 // ${"é".repeat(32_768)}`)),
-    cypher_keyword_boundary: { blocked: isBlockedQuery("RETURN 42SET") },
+    mcp_cypher_refusals: [
+      "RETURN 42SET",
+      "MATCH (n) detach DELETE n",
+      "RETURN '\\u0027' AS x",
+      "RETURN \\x",
+      "RETURN 1; VACUUM graph",
+      "(n) RETURN n",
+      "RETURN 'a",
+      "été 1",
+      "RETURN 1",
+    ].flatMap((q) => [queryRefusal(q), queryRefusal(q, "query")]),
     cypher_lexical_problems: ["RETURN 1 /***/", "RETURN 1 //\u2028", "RETURN @'a'", "RETURN 'a", "RETURN 's'"].map(
       lexicalProblem,
     ),
@@ -8220,12 +8235,14 @@ async function retrievalEntityIds(graph: SelfGraph): Promise<unknown> {
     seeds: result.seeds,
     tiers: result.tiers,
     context: result.context,
+    reason: result.reason,
   });
   return toJsonable({
     results: [
       shown(await g.retrieve(null, { entity_ids: entityIds, depth: 1 })),
       shown(await g.retrieve(null, { entity_ids: ["thing:h1", "thing:core"], k: 1, strategy: "ppr" })),
-      shown(await g.retrieve(null, { entity_ids: ["thing:db"], as_of: "2025-01-01" })),
+      shown(await g.retrieve(null, { entity_ids: ["thing:h1", "thing:db"], as_of: "2025-01-01" })),
+      shown(await g.retrieve(null, { entity_ids: ["thing:db"], known_at: "2025-01-01" })),
     ],
     errors: [
       await errorOf(() => g.retrieve()),
@@ -9016,6 +9033,7 @@ async function exportRoundTrip(graph: SelfGraph): Promise<{ first: Extraction; s
   const back = new SelfGraph(graph.store, { namespace: `${graph.namespace}_export_back`, ...options });
   await g.insert.facts(EXPORT_FACTS, { source_id: "hr", placeholders: true });
   await g.insert.facts(EXPORT_LATER);
+  await g.maintenance.migrateAttributes("Person", "default", { key: "nickname", dry_run: false });
   const first = await g.exportFacts();
   await back.insert.facts(first, { placeholders: true });
   const second = await back.exportFacts();
