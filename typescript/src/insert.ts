@@ -585,6 +585,8 @@ export interface Provenance {
   held_facts?: HeldFact[];
   sizes?: [number, number] | null;
   progress?: ((done: number, total: number) => unknown) | null;
+  /** Given by code.index: whether an earlier run stopped while writing this source. Its versions are marked unfinished while written, and their evidence goes out before the facts, so the next run finds what a stopped one left, retires what the file no longer states, and counts again. */
+  stopped?: boolean;
 }
 
 /**
@@ -683,16 +685,15 @@ async function finishSourceReplacement(
 }
 
 /**
- * Read what an insert has to know about the source it replaces: whether the graph never held it, so there is nothing to replace, and which facts it states again after dropping them.
+ * Read what an insert has to know about the source it replaces: whether the graph never held it, so there is nothing to replace, which facts it states again after dropping them, and whether to mark its version unfinished while written. What a stopped code.index left is counted again.
  *
  * @param tx (GraphPrimitives): the active write runner.
  * @param ns (string): the namespace.
  * @param source (Provenance): the source and provenance fields.
  * @param facts (ParsedExtraction): the resolved facts.
  * @param resolution (Resolution | null): the resolution the insert planned.
- * @param prior (ReadonlySet<string>): the ids the source's current versions support.
- * @param check ({ judged: boolean; caps: ReadonlyMap<string, unknown> }): the contradiction check, which reads what the insert writes.
- * @return (Promise<[boolean, Set<string>]>): true for a source first stated by this insert, and what ops.returnedTargets lists.
+ * @param check ({ judged: boolean; caps: ReadonlyMap<string, unknown>; given: ParsedExtraction }): the contradiction check, which reads what the insert writes, and the facts as given.
+ * @return (Promise<[Set<string>, boolean, Set<string>, boolean]>): the ids the source's current versions support, true for a source first stated by this insert, what ops.returnedTargets lists, and whether to mark the version, which a store that holds a new source's writes to commit them whole does not need.
  */
 async function sourceState(
   tx: GraphPrimitives,
@@ -700,15 +701,44 @@ async function sourceState(
   source: Provenance,
   facts: ParsedExtraction,
   resolution: Resolution | null,
-  prior: ReadonlySet<string>,
-  check: { judged: boolean; caps: ReadonlyMap<string, unknown> },
-): Promise<[boolean, Set<string>]> {
+  check: { judged: boolean; caps: ReadonlyMap<string, unknown>; given: ParsedExtraction },
+): Promise<[Set<string>, boolean, Set<string>, boolean]> {
   const replaced = source.replace_source ? source.source_id : null;
+  const prior = replaced === null ? new Set<string>() : await ops.sourceTargets(tx, ns, replaced);
+  if (source.stopped) await ops.recountSources(tx, ns, [...prior].sort(comparePy));
+  const tracked = source.stopped !== undefined;
   const plain = source.restated && source.fingerprint == null && !check.judged && !check.caps.size && !prior.size;
   if (plain && !(resolution && changedFacts(resolution))) {
-    if (await ops.firstStatement(tx, ns, replaced, facts, source.warnings)) return [true, new Set()];
+    if (await ops.firstStatement(tx, ns, replaced, facts, source.warnings))
+      return [prior, true, new Set(), tracked && !tx.holdWrites];
   }
-  return [false, await ops.returnedTargets(tx, ns, replaced, prior, facts)];
+  const returned = await ops.returnedTargets(tx, ns, replaced, source.stopped ? new Set() : prior, facts);
+  const id = source.source_id;
+  if (!source.replace_source && id !== null) {
+    const version = await insertVersion(tx, ns, id, source.parsed_text, source.sizes ?? null, check.given, false);
+    for (const resaved of await ops.resavedTargets(tx, ns, id, version, facts)) returned.add(resaved);
+  }
+  return [prior, false, returned, tracked];
+}
+
+/**
+ * Revive the version of a text that was saved again without replace_source after it was replaced.
+ *
+ * @param runner (GraphPrimitives): the graph runner.
+ * @param ns (string): the namespace.
+ * @param source (object): the source of the insert.
+ * @param version (string | null): the recorded version, or null without a source.
+ * @param createdAt (Date): the timestamp of the insert.
+ */
+async function reviveResaved(
+  runner: GraphPrimitives,
+  ns: string,
+  source: { source_id: string | null; replace_source?: boolean; default_event_time?: Date | null },
+  version: string | null,
+  createdAt: Date,
+): Promise<void> {
+  if (source.replace_source || source.source_id === null || version === null) return;
+  await ops.reviveVersion(runner, ns, source.source_id, version, source.default_event_time ?? createdAt, createdAt);
 }
 
 export class Insert {
@@ -874,9 +904,8 @@ export class Insert {
         await ops.requireMaxCount(tx, ns, caps, resolved.relations, start, createdAt);
       await ops.requireRelationIdentities(tx, ns, resolved.relations);
       await ops.requirePreferenceIdentities(tx, ns, resolved.preferences);
-      const replaced = source.replace_source ? source.source_id : null;
-      const prior = replaced === null ? new Set<string>() : await ops.sourceTargets(tx, ns, replaced);
-      const [fresh, returned] = await sourceState(tx, ns, source, resolved, resolution, prior, { judged, caps });
+      const check = { judged, caps, given: facts };
+      const [prior, fresh, returned, tracked] = await sourceState(tx, ns, source, resolved, resolution, check);
       let judgment: ((at: Date) => Promise<InsertWarning[]>) | null = null;
       if (judged && llm !== null) {
         const planned = await ops.upsertRelations(
@@ -914,6 +943,7 @@ export class Insert {
           created_at: createdAt,
           event_time: source.default_event_time,
           incomplete,
+          unfinished: tracked,
         });
       }
 
@@ -942,6 +972,7 @@ export class Insert {
         await candidateMarks(tx, ns, source.source_id, resolution),
         source.source_id !== null,
         facts.exported_at,
+        tracked,
       );
       report(0);
       if (missing?.length) {
@@ -957,6 +988,7 @@ export class Insert {
         caps,
         warnings: found,
         returned,
+        evidence_first: tracked,
         ...(via ? { via } : {}),
       });
       if (judgment !== null) found.push(...(await judgment(createdAt)));
@@ -1061,6 +1093,7 @@ export class Insert {
         if (source.replace_source) diff = restatedDiff;
         found.splice(0, found.length, ...(await ops.recheckValueChanges(tx, ns, preferences, found)), ...notes);
       }
+      await reviveResaved(tx, ns, source, sourceVersion, createdAt);
       const left = conflicts === "off" ? "off" : "warn";
       const bridges = resolution?.bridges ?? [];
       const bridged = await mergeBridges(tx, ns, bridges, activeSchema, source.source_id, left, caps);

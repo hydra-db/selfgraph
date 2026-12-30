@@ -1246,8 +1246,8 @@ def _add_values(held: Mapping[str, Any], more: Mapping[str, Any], at: str | None
     preference are all kept, oldest first, a repeated one only when the preference was written since.
 
     A value that lost to a later one is kept under earlier, since the target's history still holds it, and ended has
-    the time each of those lost, or None. again has the time a source last stated a property's value over another
-    write's, and moved marks values from another target.
+    when each was stated, None for the record's first, and when it lost, or None. again has the time a source last
+    stated a property's value over another write's, and moved marks values from another target.
 
     @param held (Mapping[str, Any]): the values held.
     @param more (Mapping[str, Any]): the values added.
@@ -1264,7 +1264,8 @@ def _add_values(held: Mapping[str, Any], more: Mapping[str, Any], at: str | None
         if lost:
             earlier[key] = list(lost.values())
             ends = {**_ended(more, key), **_ended(held, key)}
-            ended[key] = [ends.get(index, at) for index in lost]
+            begun = _OPEN if None in ends.values() else held.get("again", {}).get(key)
+            ended[key] = [ends.get(index, [begun, at] if at else None) for index in lost]
     out = {**held, **more, "properties": properties, "aliases": aliases, "earlier": earlier, "ended": ended}
     out["again"] = {**held.get("again", {}), **more.get("again", {})}
     out["moved"] = held.get("moved") or more.get("moved")
@@ -1290,12 +1291,12 @@ def _json_key(value: Any) -> Hashable:
     return (bool, value) if isinstance(value, bool) else value
 
 
-def _ended(values: Mapping[str, Any], key: str) -> dict[Hashable, str | None]:
-    """When a source changed each earlier value of a property.
+def _ended(values: Mapping[str, Any], key: str) -> dict[Hashable, list[Any] | None]:
+    """When a source stated and changed each earlier value of a property.
 
     @param values (Mapping[str, Any]): the values, as _add_values returns them.
     @param key (str): the property key.
-    @return (dict[Hashable, str | None]): the times, or None where not known, each under its value's _json_key.
+    @return (dict[Hashable, list[Any] | None]): both times, or None where not known, each under its value's _json_key.
     """
     earlier = values.get("earlier", {}).get(key, [])
     return dict(zip(map(_json_key, earlier), values.get("ended", {}).get(key) or [None] * len(earlier), strict=True))
@@ -1854,7 +1855,7 @@ async def record_evidence(
 
 
 async def _write_hand(
-    runner: GraphPrimitives, ns: str, records: list[tuple[str, dict]], known: datetime
+    runner: GraphPrimitives, ns: str, records: list[tuple[str, dict]], known: datetime, every: bool = False
 ) -> list[tuple[str, dict]]:
     """Write the records of hand writes, before the source counts that would hide them from a retry.
 
@@ -1862,9 +1863,13 @@ async def _write_hand(
     @param ns (str): namespace.
     @param records (list[tuple[str, dict]]): the evidence ids and properties to write.
     @param known (datetime): the write's timestamp.
+    @param every (bool): write the other records too, right after.
     @return (list[tuple[str, dict]]): the other records, to write last.
     """
     await _write_evidence(runner, ns, [r for r in records if is_hand(r[1])], known)
+    if every:
+        await _write_evidence(runner, ns, [r for r in records if not is_hand(r[1])], known)
+        return []
     return [r for r in records if not is_hand(r[1])]
 
 
@@ -2741,6 +2746,7 @@ async def upsert_entities(
     marks: Mapping[str, Mapping[str, Any]] | None = None,
     sourced: bool | None = None,
     first: bool = False,
+    evidence_first: bool = False,
     exported_at: datetime | None = None,
 ) -> list[Entity]:
     """Insert-semantics upsert of many entities: keep stored names, record new surface forms as aliases, merge the rest.
@@ -2763,6 +2769,7 @@ async def upsert_entities(
         write by hand, which takes the marks off the aliases it gives, and None leaves them.
     @param first (bool): the evidence is from a source with none stored, so it is not looked for, and the caller reads
         no returned entity, so none is decoded.
+    @param evidence_first (bool): write the evidence before the entities (see upsert_relations).
     @param exported_at (datetime | None): when the facts were exported, or None for ordinary property updates.
     @return (list[Entity]): each input's stored entity, in input order, or none when first.
     """
@@ -2892,7 +2899,7 @@ async def upsert_entities(
     for eid, props in writes.items():
         if eid in stored and props["type"] != stored[eid].type:
             await runner.remove_node_label(ns, L_ENTITY, eid, stored[eid].type)
-    records = await _write_hand(runner, ns, records, created_at)
+    records = await _write_hand(runner, ns, records, created_at, evidence_first)
     by_type: dict[str, list[tuple[str, dict]]] = {}
     for eid, props in writes.items():
         by_type.setdefault(props["type"], []).append((eid, props))
@@ -3815,15 +3822,16 @@ def _stated_in_turn(rows: Iterable[dict]) -> list[tuple[str, dict[Hashable, Any]
     @return (list[tuple[str, dict[Hashable, Any], dict[Hashable, str]]]): property keys with some values, as
         _values_by_key gives them, and when their source changed each, or _OPEN, those stated last at the end.
     """
-    said: dict[tuple[str, Any], list[tuple[str, str, dict[Hashable, Any], dict[Hashable, str | None]]]] = {}
+    said: dict[tuple[str, Any], list[tuple[str, str, dict[Hashable, Any], dict[Hashable, tuple[str, str]]]]] = {}
     apart = set()
     for row in sorted(rows, key=_evidence_order):
         values = evidence_values(row)
         for key, stated in _values_by_key(values).items():
             first = row.get("created_at") or ""
             at = values.get("again", {}).get(key) or first
-            record = (at, at if len(stated) > 1 else first, stated, _ended(values, key))
-            said.setdefault((key, row.get("source_id")), []).append(record)
+            spans = {i: (s[0] or first, s[1]) if s else (_OPEN, _OPEN) for i, s in _ended(values, key).items()}
+            spans[next(reversed(stated))] = at, _OPEN
+            said.setdefault((key, row.get("source_id")), []).append((at, first, stated, spans))
             if values.get("moved"):
                 apart.add((key, row.get("source_id")))
     out: list[tuple[str, str, dict[Hashable, Any], dict[Hashable, str]]] = []
@@ -3834,14 +3842,15 @@ def _stated_in_turn(rows: Iterable[dict]) -> list[tuple[str, dict[Hashable, Any]
         turns: dict[Hashable, Any] = {}
         ends: dict[Hashable, str] = {}
         records.sort(key=lambda record: record[0])
-        times = [(t, next(reversed(stated))) for at, first, stated, _ in records for t in (first, at)]
-        for at, _, stated, ended in records:
-            newest = next(reversed(stated))
-            ended = {**ended, newest: min((t for t, index in times if t > at and index != newest), default=None)}
+        times = [(begun, index) for *_, spans in records for index, (begun, _) in spans.items()]
+        times += [(first, index) for _, first, stated, _ in records if len(stated) == 1 for index in stated]
+        for *_, stated, spans in records:
             for index, value in stated.items():
                 turns.pop(index, None)
                 turns[index] = value
-                ends[index] = max(ends.get(index, ""), ended[index] or _OPEN)
+                begun, end = spans[index]
+                end = min([end, *(t for t, other in times if t > begun and other != index)])
+                ends[index] = max(ends.get(index, ""), end)
         out.append((records[-1][0], key, turns, ends))
     return [one[1:] for one in sorted(out, key=lambda one: one[0])]
 
@@ -5960,6 +5969,7 @@ async def upsert_relations(
     replaces: Mapping[str, str | None] | None = None,
     moving: bool = False,
     first: bool = False,
+    evidence_first: bool = False,
 ) -> list[Relation]:
     """Insert-semantics upsert of many relations: merge properties, versioning on change, recording evidence.
 
@@ -5999,6 +6009,8 @@ async def upsert_relations(
         id it moves to, or None when nothing replaces it. One counts toward max_count only when it joins a relation
         that was already current, so the endpoint keeps the place it held.
     @param moving (bool): the evidence moves from other relations (see _plan_evidence).
+    @param evidence_first (bool): write the evidence before the relations, for a caller that recounts what a stopped
+        write left (see SelfGraph._apply_facts).
     @param first (bool): the evidence is from a source with none stored, so it is not looked for, and the caller reads
         no returned relation, so none is decoded.
     @return (list[Relation]): each input's stored version, in input order, or none when first.
@@ -6167,7 +6179,7 @@ async def upsert_relations(
     await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
     if not dry_run:
         await schedule(runner, ns, [{"event_time": to_iso(default_event_time)}, *(props for *_, props in rows)])
-        records = await _write_hand(runner, ns, records, created_at)
+        records = await _write_hand(runner, ns, records, created_at, evidence_first)
         if rows:
             await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
         await _write_evidence(runner, ns, records, created_at)
@@ -8195,7 +8207,8 @@ async def _versions(runner: GraphPrimitives, ns: str, source_id: str) -> list[di
 
 
 async def source_targets(runner: GraphPrimitives, ns: str, source_id: str, only: str | None = None) -> set[str]:
-    """List the entities and relations that have evidence from any unreplaced version of a source.
+    """List the entities and relations that have evidence from any version of a source not replaced, or left
+    unfinished by a stopped code.index.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -8203,7 +8216,7 @@ async def source_targets(runner: GraphPrimitives, ns: str, source_id: str, only:
     @param only (str | None): a version of the source, to list only the targets no other unreplaced version supports.
     @return (set[str]): the evidence target ids.
     """
-    replaced = {row["id"] for row in await _versions(runner, ns, source_id) if row.get("replaced_by") is not None}
+    replaced = {row["id"] for row in await _versions(runner, ns, source_id) if not retirable(row)}
     fetch = partial(runner.match_nodes, ns, L_EVIDENCE, equals={"source_id": source_id})
     rows = [row for row in await _paged(fetch, page=_BATCH) if row.get("source_version") not in replaced]
     if only is None:
@@ -8238,6 +8251,25 @@ async def returned_targets(
     stated |= {p.id or _ids.preference_id(p.subject_entity, p.stance, p.key, p.value_entity) for p in facts.preferences}
     rows = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", sorted(stated.difference(prior)))
     return {row["target_id"] for row in rows if row["source_id"] == source_id}
+
+
+async def resaved_targets(
+    runner: GraphPrimitives, ns: str, source_id: str | None, version: str | None, facts: Extraction
+) -> set[str]:
+    """List the facts that come back when a replaced version of a source is saved again.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_id (str | None): the source that saves the text, or None for none.
+    @param version (str | None): the recorded version of the text, or None without a source.
+    @param facts (Extraction): the facts the text states.
+    @return (set[str]): what returned_targets lists, or nothing when the version is not a replaced one.
+    """
+    row = None if version is None else await runner.get_node(ns, L_SOURCE_VERSION, version)
+    if source_id is None or row is None or row.get("replaced_by") is None:
+        return set()
+    prior = await source_targets(runner, ns, source_id)
+    return await returned_targets(runner, ns, source_id, prior, facts)
 
 
 async def first_statement(
@@ -8275,6 +8307,21 @@ async def _version_nodes(runner: GraphPrimitives, ns: str, source_id: str) -> li
     """
     fetch = partial(runner.match_nodes, ns, L_SOURCE_VERSION, equals={"source_id": source_id})
     return await _paged(fetch, page=_BATCH)
+
+
+def retirable(row: Mapping[str, Any]) -> bool:
+    """Report whether a source version still has facts to retire: none replaced it, or a stopped code.index left it
+    unfinished.
+
+    @param row (Mapping[str, Any]): the version row.
+    @return (bool): True when it does.
+    """
+    return row.get("replaced_by") is None or bool(row.get("unfinished"))
+
+
+def finished(row: dict) -> dict:
+    """Take the mark of a stopped code.index off a version row. @return (dict): the row, unchanged without the mark."""
+    return {**row, "unfinished": None} if row.get("unfinished") else row
 
 
 def _unreplaced(rows: list[dict]) -> list[str]:
@@ -8521,6 +8568,36 @@ async def replace_source(
     if stored is not None and stored.get("replaced_by") is None:
         at = _source_version_start(stored, _stored_json(stored, "replacements_json", [], list))
     return await _supersede_source(runner, ns, source_id, version, version, stale, at, known, restated, was_current)
+
+
+async def revive_version(
+    runner: GraphPrimitives, ns: str, source_id: str, version: str, at: datetime, known: datetime
+) -> None:
+    """Make a replaced version of a source current again, when its content is saved again without replace_source.
+
+    The source's other versions stay as they are.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_id (str): the source id.
+    @param version (str): the replaced version that was saved again.
+    @param at (datetime): the insert's effective time, when the version counts again.
+    @param known (datetime): the timestamp of the write.
+    @return (None): nothing.
+    """
+    row = await runner.get_node(ns, L_SOURCE_VERSION, version)
+    if row is None or row.get("replaced_by") is None:
+        return
+    history = _stored_json(row, "replacements_json", [], list)
+    if history:
+        history[-1].update(until=to_iso(known), valid_until=to_iso(at))
+    mark = {**row, "replaced_at": None, "replaced_by": None, "replacements_json": _dumps(history)}
+    targets = await _version_targets(runner, ns, source_id, version)
+    await _drop_witnesses(runner, ns, targets)
+    support = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", targets)
+    live = await _live_sources(runner, ns, support, {version: mark})
+    await _write_source_counts(runner, ns, {target: len(live.get(target, ())) for target in targets})
+    await runner.upsert_node(ns, L_SOURCE_VERSION, version, mark)
 
 
 async def restated_by_held(runner: GraphPrimitives, ns: str, ids: Iterable[str], facts: Sequence[HeldFact]) -> set[str]:
@@ -8800,6 +8877,7 @@ async def remove_source(
     caps: Mapping[str, RelationCap] | None = None,
     values: bool = True,
     erased: Collection[str] = (),
+    resumes: bool = False,
 ) -> tuple[list[str], list[InsertWarning]] | None:
     """Retire a source that is gone, as replace_source retires what a new version no longer states: every current
     version, linked or not, is marked replaced by the newest of them, which each retired relation stores as
@@ -8816,13 +8894,17 @@ async def remove_source(
     @param values (bool): take back the property values and aliases only the source stated (see withdraw_values).
     @param erased (Collection[str]): the ids of the preferences about to be deleted for good, which no longer count as
         having held until they were retired.
+    @param resumes (bool): mark the versions unfinished first, for code.index, whose next run finishes a stopped one.
     @return (tuple[list[str], list[InsertWarning]] | None): the retired relation ids and one warning per decision, or
         None when no version of the source is current.
     """
     await lock_keys(runner, ns, [_ids.source_node_id(source_id)])
-    current = _unreplaced(await _version_nodes(runner, ns, source_id))
-    if not current:
+    rows = [row for row in await _version_nodes(runner, ns, source_id) if retirable(row)]
+    if not rows:
         return None
+    current = _unreplaced(rows) or [row["id"] for row in rows]
+    if resumes:
+        await runner.upsert_nodes(ns, L_SOURCE_VERSION, [(row["id"], {**row, "unfinished": True}) for row in rows])
     stale = await source_targets(runner, ns, source_id)
     retired, warnings, marks = await _supersede_source(
         runner, ns, source_id, None, current[-1], stale, at, known, erased=erased
@@ -10178,7 +10260,9 @@ async def _supersede_source(
         elif row["id"] != keep and row.get("replaced_by") is None:
             history.append({"at": to_iso(at), "by": by, "known_at": known_at, "until": None})
             mark = {"replaced_at": to_iso(at), "replaced_by": by, "replacements_json": _dumps(history)}
-            marks.append((row["id"], {**row, **mark}))
+            marks.append((row["id"], {**finished(row), **mark}))
+        elif row["id"] != keep and row.get("unfinished"):
+            marks.append((row["id"], finished(row)))
     held = (await _source_support(runner, ns, source_id, head, candidates))[1] if restated else active
     counts = {
         rid: len({r["source_id"] for r in support.get(rid, []) if held(r) and not is_hand(r)}) for rid in candidates

@@ -17,6 +17,7 @@ under Unreleased here.
 
 ### Changed
 
+- `search` with `kinds=["passage"]` raises passages that share a rare name with one of the best three. Such a hit has `via`, its `matched` can be empty, and `explain` splits its score with a new `link` part ([linked passages](docs/retrieval.md#linked-passages)) (#2249).
 - A graph that extracts with an LLM and disables all four extraction passes in `llm_tasks` fails with `invalid_setting`. `decisions.create` and `decisions.update` refuse an outcome that is also an alternative. `entity_merged` warns only for a new merge. `selfgraph diff` prints times with `Z`, and `--timeline` adds a relation's endpoints and type (#1997).
 - On Neo4j and Memgraph, a node or edge row over 8 MiB fails with `write_too_large`, and so does a transaction the server has no memory for. A connection lost during a commit fails once with `connection_lost` and is not run again. A server that refuses the constraint statement gives `wrong_engine` (#2016).
 - `entity find`, `relation versions`, `preference versions`, and `maintenance duplicate-entities` print `{"items": [...], "next_cursor": null}` instead of a bare list, and `diff --timeline --json` always prints the object with `events`. `readiness` gives `counts` as null instead of `{}` when the store could not be read (#2013).
@@ -67,6 +68,7 @@ under Unreleased here.
 - `sources.erase` also takes the source's values out of the versions kept by tombstones, the earlier values of an entity or relation the source changed, and what an undone merge left. Tombstones, undone merges, and changed values stored before this release do not name their source and stay as they are (#2128).
 - `check_citations` reads a number with a superscript, subscript, or fraction as one number: `10²` is held by `10²`, and not by `102` or by a `10` and a `2` apart, and `1½` not by `11/2` (#1864).
 - `code.index` finishes a file whose earlier run was stopped part way, instead of reporting it `unchanged` or skipping it as `source_taken`. On Kuzu a new file is committed in one transaction, so a stopped run leaves it complete or absent (#2136).
+- A `code.index` stopped part way no longer leaves facts current that the file does not state, or a restored file without its relations, when the file changes before the next run (#2257).
 - `retrieve` quotes different passages: the best three for the query, then the next best mixed with passages that share a rare name with one of the best. After the best three, each source is quoted once before any is quoted again. `max_passages` is 20 by default instead of 6, within the same share of `budget_tokens` (#2053).
 - In `retrieve`, passages also take the part of `budget_tokens` that facts do not need. A `RELATED_TO` relation with no properties no longer counts as one and comes after them, with `rerank` too (#2090).
 - With `rerank="embeddings"`, `retrieve` uses the embedder to choose the passages and not only to reorder the chosen ones, and keeps the three that match the words best first. It embeds up to about 100 passages for each query (#2165).
