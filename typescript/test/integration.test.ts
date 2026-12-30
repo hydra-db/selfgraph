@@ -2167,7 +2167,8 @@ function suite(spec: StoreSpec) {
       const g = fresh({ extractor: annExtractor });
       await g.insert.text("Ann\n\n[][]", { source_id: "layout" });
       counter(fallback);
-      expect((await g.retrieve("Ann", { budget_tokens: 12 })).context).toBe("GRAPH | Ann [Person]");
+      expect((await g.retrieve("Ann", { budget_tokens: 7 })).context).toBe("GRAPH | Ann [Person]");
+      expect((await g.retrieve("Ann", { budget_tokens: 12 })).context).toBe("SOURCE | Ann\nSOURCE | \nSOURCE | [][]");
       await g.insert.text("Ann ".repeat(100), { source_id: "too-long" });
       expect((await g.retrieve("Ann", { budget_tokens: 5 })).context).toBe("GRAPH | Ann [Person]");
       const h = fresh();
@@ -2182,6 +2183,26 @@ function suite(spec: StoreSpec) {
       expect(context).not.toContain("GRAPH | A [P]");
       expect(context).not.toContain("GRAPH | B [P]");
       expect(fallback(context)).toBeLessThanOrEqual(7);
+    });
+
+    it.each([
+      [false, 13],
+      [true, 12],
+    ])("passages leave a fact the space it needs, numbered %s", async (numbered, most) => {
+      counter(fallback);
+      const head = (numbered ? "SOURCE #1 | " : "SOURCE | ").length;
+      for (const tokens of [most, most + 1]) {
+        const g = fresh();
+        const facts = {
+          entities: ["Ann", "Bo"].map((name) => ({ type: "P", name })),
+          relations: [{ from_entity: "p:ann", type: "KNOWS", to_entity: "p:bo" }],
+        };
+        await g.insert.text(`Ann ${"x".repeat(tokens * 4 - head - 4)}`, { source_id: "note", facts });
+        const { context_records: records } = await g.retrieve("Ann", { budget_tokens: 20, numbered });
+        expect(records.map((r) => r.kind).filter((kind) => kind !== "entity")).toEqual(
+          tokens > most ? ["relation"] : ["passage", "relation"],
+        );
+      }
     });
 
     it("does not pay fallback rounding for each real-tokenizer record", async ({ skip }) => {
@@ -2513,7 +2534,7 @@ function suite(spec: StoreSpec) {
       const reads = overlapReads(g.store, "matchNodes");
       const updated = await g.entities.update("company:acme", { aliases: ["Acme Widgets"], properties: { hq: "SF" } });
       expect(reads.peak).toBe(2);
-      expect(reads.calls.map(([, args]) => args[1])).toEqual(["Entity", L_MERGE]);
+      expect(reads.calls.map(([, args]) => args[1])).toEqual(["Entity", L_MERGE, "Evidence"]);
       expect([updated.aliases, updated.properties]).toEqual([["Acme Widgets"], { hq: "SF" }]);
       const [merge] = (await g.entities.merges("company:acme")).items;
       await g.entities.unmerge(merge!.id);
@@ -2901,6 +2922,15 @@ describe("store setup errors", () => {
       }),
     );
     expect(() => new HydraDBStore("http://127.0.0.1:1")).toThrow(/is not a Bolt URI; use bolt:\/\/host:port$/);
+    expect(() => openDriver("localhost:7687", null, {})).toThrow(
+      new StoreError("'localhost:7687' has no scheme; add bolt://, as in bolt://host:port", {
+        code: "invalid_setting",
+        field: "uri",
+      }),
+    );
+    expect(() => openDriver("bolt://u:secret@localhost:99999", null, {})).toThrow(
+      "port 99999 in 'bolt://***@localhost:99999' is outside 1 to 65535",
+    );
     const tokens = Array.from({ length: 80 }, (_, i) => `'T${i}'`).join(", ");
     const syntax = err(
       "Memgraph.ClientError.MemgraphError.MemgraphError",

@@ -192,8 +192,11 @@ only the fields the message lists. Reshape the plan, or use `neighbors`,
 
 #### `read_only_query`
 
-`run_cypher` runs a single read. Write through the typed tools instead. Do not
-reword the query to get a write past the guard.
+`run_cypher` and `query --read-only` run a single read. Write through the typed
+tools or commands instead. Do not reword the query to get a write past the guard.
+
+The message names the keyword, escape, or opening word that was refused.
+[`run_cypher`](mcp.md#run_cypher) lists every blocked keyword.
 
 #### `remote_code_disabled`
 
@@ -295,7 +298,11 @@ namespace a closer id elsewhere can be missed.
 
 #### `already_exists`
 
-An object with this id already exists. Update it, or insert it, which upserts. When a retype or rename lands on a taken id, merge the two entities, or pick another type or name.
+An object with this id already exists, or a property rename's new key is already
+set on an entity. Update the object, or insert it, which upserts; for a
+property, pick a key no entity of the type has, or drop that key first. When a
+retype or rename lands on a taken id, merge the two entities, or pick another
+type or name.
 
 #### `immutable_identity`
 

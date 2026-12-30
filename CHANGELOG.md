@@ -36,6 +36,7 @@ under Unreleased here.
 - With `SELFGRAPH_READ_ONLY` on, `selfgraph query` runs only a single read on every store and fails with `read_only_query` otherwise. `--output json` makes `diff` print JSON, and `--output text` prints text for `neighbors`, `path`, `retrieve`, `namespaces`, and the evidence commands (#2012).
 - TypeScript `insert.upsert_text` and `insert.upsert_facts` are renamed to `upsertText` and `upsertFacts`. Input types refuse calls that fail at run time, such as an entity with neither `type` nor `id`, or a `Date` in fact properties, and `Schema` is read-only (#2024).
 - `code index` gives new ids to methods of an object literal, to Rust use lists, and to the second of two files whose paths differ only in case. It skips a file with merge conflict markers. `sync` skips a link to a file it also syncs (#2011).
+- New namespaces must be in Unicode NFC form, hold no invisible character, and stay within 1024 bytes, and a new `source_id` stays within 1024 bytes too; stored ones keep working. `namespace` is read-only on both Python clients. `selfgraph migrate --to` refuses a Kuzu target, and `maintenance.rename_type` refuses an alias of the same entity type. **TypeScript**: a store path starting with `~user` fails with `invalid_setting` (#2017).
 - The Ossie export uses the keys of the published schema: `concepts` instead of `ontology`, and each concept's `name` instead of `concept` (#1942).
 - **TypeScript**: `LogLevel` includes `"debug"`, and a function passed to `setLogger` also receives debug messages and a third `fields` argument with the warning code and namespace (#2029).
 - Derived ids drop seven more invisible characters, such as the Hangul filler U+3164, so a name holding one gets a new id. Stored names and aliases drop invisible characters too, and fuzzy matching no longer pairs words that only start alike, such as Austria and Australia (#1913).
@@ -46,6 +47,7 @@ under Unreleased here.
 - With a schema that uses `parent`, the type filters of `entities.list`, `entities.iterate`, `entities.find`, and `search`, and `--type` on `export mermaid` and `export dot`, now also return the subtypes of the type you name (#1901).
 - With a schema that lists relation types, the relations prompt asks only for relationships the text states, in the direction it states them, and for a type of the model's own when no listed type fits. With an LLM and such a schema, the next insert or `sync` of a stored source extracts it again, and types outside your schema appear more often; `schema_mode="strict"` drops those (#1975).
 - `check_answerable` counts a term as covered when a string property value holds it, so its verdict can change (#1956).
+- The MCP `run_cypher` tool returns 50 rows by default and sets `truncated` when the query returned more; pass `limit` for up to 10,000. A refused query names what was refused. `merge_entities` and `retype_entity` send `destructiveHint: true`, so a client may ask before it runs them (#2019).
 - `export_facts` records `exported_at`, and inserting those facts keeps any record written or retired since, with a `stored_kept` warning. Remove `exported_at` to go back to the exported values; 0.4.0 and older reject the field (#1905).
 - On an MCP server with the default `core` tool profile, `insert_facts` and `insert_text` no longer change a value of a stored decision, such as its `status`. Start the server with `--tools write` to allow it (#1905).
 - The JSON of `selfgraph sync` and MCP `sync_folder` counts unchanged sources instead of listing them, and gives each source's diff once. `insert.sync` gives one `fact_retired_by_source` warning per source. `sync --watch` prints a start line (#2007).
@@ -53,10 +55,19 @@ under Unreleased here.
 - A list `Page` has a length and iterates over its items, so in Python an empty page is falsy. The `catalog` method of the SQLite, Kuzu, and Cypher stores returns counts by type instead of lists of type names (#2022).
 - The MCP `maintenance_decay` tool returns at most the 50 lowest entity and relation scores, with `counts` and `truncated`; `full_result: true` returns every score. The MCP tools refuse `globs: []` on `sync_folder` and `tables: []` on `draft_schema_from_tables`. **Python**: the MCP server no longer answers `prompts/*`, `resources/*`, or `subscriptions/*`, which it never served anything for (#2020).
 - `search -`, `retrieve -`, and `query -` read the query from stdin instead of using `-` as the query (#2014).
+- `install claude` in a project fails with `invalid_argument` when a skill file is a symlink to another file, instead of writing through it and overwriting that file (#2146).
+- `CodeIndexState` is a reserved label, so it cannot be used as an entity type (#2137).
 
 ### Fixed
 
+- A relation, preference, or decision also written without a source stays when a source that states it is edited, retired, or erased, whichever of the two came first; `sources.erase` also keeps the entities and the values that write gave (#1843).
 - `check_citations` reads a number with a superscript, subscript, or fraction as one number: `10²` is held by `10²`, and not by `102` or by a `10` and a `2` apart, and `1½` not by `11/2` (#1864).
+- `code.index` finishes a file whose earlier run was stopped part way, instead of reporting it `unchanged` or skipping it as `source_taken`. (#2136).
+- `retrieve` quotes different passages: the best three for the query, then the next best mixed with passages that share a rare name with one of the best. After the best three, each source is quoted once before any is quoted again. `max_passages` is 20 by default instead of 6, within the same share of `budget_tokens` (#2053).
+- In `retrieve`, passages also take the part of `budget_tokens` that facts do not need. A `RELATED_TO` relation with no properties no longer counts as one and comes after them, with `rerank` too (#2090).
+- With `rerank="embeddings"`, `retrieve` uses the embedder to choose the passages and not only to reorder the chosen ones, and keeps the three that match the words best first. It embeds up to about 100 passages for each query (#2165).
+- `search` and `retrieve` rank a passage that is about the subject of a query above one that only names it: a repeated word counts more, and scores of passages change (#2167).
+- `retrieve` quotes later passages as extracts, so more sources fit: after the first 30% of `budget_tokens`, a long passage is cut to its best run of whole sentences. The `text`, `start_offset`, and `end_offset` of its record cover only the extract. `max_passages` is 40 by default, and a `reranker=` gets as many. Filler words of a question count less when passages are scored (#2183).
 
 ## 0.4.0
 

@@ -36,6 +36,16 @@ async function codeOf(call: () => Promise<unknown>): Promise<string> {
   throw new Error("no error");
 }
 
+it("refuses a uri that is not postgresql:// as connect does", () => {
+  expect(() => new PgHydraDBStore("http://h/db", { graph: "g" })).toThrow(
+    expect.objectContaining({
+      message: "invalid Postgres address: the 'postgres' store expects a postgresql:// URI",
+      code: "invalid_setting",
+      field: "uri",
+    }),
+  );
+});
+
 it("a password in the uri query stays out of errors", () => {
   const store = new PgHydraDBStore("postgresql://127.0.0.1:1/app?user=reader&password=s3cr%23et", { graph: "work" });
   const refused = store.error(Object.assign(new Error("refused"), { code: "ECONNREFUSED", errno: -111 }));

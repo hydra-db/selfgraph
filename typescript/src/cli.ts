@@ -95,6 +95,7 @@ import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStrip, shellQuote } fr
 import { setEntrypoint } from "./internal/telemetry.js";
 import { jsonIso, sleep } from "./internal/time.js";
 import { flushSpans, traced } from "./internal/tracing.js";
+import { L_SCHEMA } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
 import {
   boundedCodeIndex,
@@ -231,8 +232,8 @@ const AT_COMMIT = "read the code graph as indexed at this git commit, or at its 
 const MERMAID_EDGES = 500;
 const NO_SCHEMA = "no schema set; pass --schema FILE or SELFGRAPH_SCHEMA";
 const STDIO_NOTE =
-  "selfgraph mcp: serving MCP over stdio, waiting for a client on stdin; run `selfgraph install` to set up an agent " +
-  "that starts it";
+  `selfgraph mcp: serving MCP over stdio, waiting for a client on stdin; run \`${selfgraphCommand()} install\` to set ` +
+  "up an agent that starts it";
 const USAGE_CODES: ReadonlySet<string> = new Set([
   "invalid_argument",
   "unknown_key",
@@ -276,30 +277,30 @@ let holdLogged = false;
 const QUERY_EXAMPLES = `
 examples, scoped to one namespace (stored property names differ per backend):
   Neo4j, Memgraph, FalkorDB:
-    selfgraph query 'MATCH (n:Entity {ns: $ns}) RETURN n.id, n.name LIMIT 5' --param ns=default
+    ${selfgraphCommand()} query 'MATCH (n:Entity {ns: $ns}) RETURN n.id, n.name LIMIT 5' --param ns=default
   HydraDB (the SelfGraph id is n.sid):
-    selfgraph query 'MATCH (n:Entity {ns: $ns}) RETURN n.sid, n.name LIMIT 5' --param ns=default
+    ${selfgraphCommand()} query 'MATCH (n:Entity {ns: $ns}) RETURN n.sid, n.name LIMIT 5' --param ns=default
   Kuzu (one node table N, the record as JSON in doc):
-    selfgraph query "MATCH (n:N {label: 'Entity', ns: \\$ns}) RETURN n.id, n.doc LIMIT 5" --param ns=default`;
+    ${selfgraphCommand()} query "MATCH (n:N {label: 'Entity', ns: \\$ns}) RETURN n.id, n.doc LIMIT 5" --param ns=default`;
 const EXAMPLES = `
 examples:
-  selfgraph --store sqlite --uri graph.db init
-  selfgraph upsert text "Ada Lovelace works at Acme." --source-id notes
-  selfgraph retrieve who works at Acme --context-only
-  selfgraph entity list --type Person`;
+  ${selfgraphCommand()} --store sqlite --uri graph.db init
+  ${selfgraphCommand()} upsert text "Ada Lovelace works at Acme." --source-id notes
+  ${selfgraphCommand()} retrieve who works at Acme --context-only
+  ${selfgraphCommand()} entity list --type Person`;
 const TEXT_EXAMPLES = `
 examples:
-  selfgraph upsert text "Ada Lovelace joined Acme in 2021." --source-id ada.md
-  cat notes.md | selfgraph upsert text - --source-id notes.md`;
+  ${selfgraphCommand()} upsert text "Ada Lovelace joined Acme in 2021." --source-id ada.md
+  cat notes.md | ${selfgraphCommand()} upsert text - --source-id notes.md`;
 const FACTS_EXAMPLES = `
 examples:
-  selfgraph upsert facts graph.json --source-id crm
-  echo '{"entities": [{"name": "Ada", "type": "Person"}]}' | selfgraph upsert facts -`;
+  ${selfgraphCommand()} upsert facts graph.json --source-id crm
+  echo '{"entities": [{"name": "Ada", "type": "Person"}]}' | ${selfgraphCommand()} upsert facts -`;
 const RETRIEVE_EXAMPLES = `
 examples:
-  selfgraph retrieve who works at Acme
-  selfgraph retrieve --entity person:ada --depth 2 --context-only
-  selfgraph retrieve billing outage --as-of 2026-01-01 --context-format markdown`;
+  ${selfgraphCommand()} retrieve who works at Acme
+  ${selfgraphCommand()} retrieve --entity person:ada --depth 2 --context-only
+  ${selfgraphCommand()} retrieve billing outage --as-of 2026-01-01 --context-format markdown`;
 const SECOND_UNITS: Record<string, number> = { s: 1, m: 60, h: 3600 };
 const SHELLS = ["bash", "zsh", "fish"] as const;
 const BASH_COMPLETION = (cases: string) => `_selfgraph_words() {
@@ -1174,7 +1175,7 @@ async function dropNamespace(
   if (result.nodes === 0) {
     note(
       cmd,
-      `namespace ${pyRepr(result.namespace)} holds nothing; selfgraph namespaces lists the ones that hold data`,
+      `namespace ${pyRepr(result.namespace)} holds nothing; ${selfgraphCommand()} namespaces lists the ones that hold data`,
     );
   }
   return result;
@@ -1277,8 +1278,8 @@ async function migrateGraph(
     const address = settings.uri ?? (store as { uri?: string }).uri;
     const uri = file || (address ? maskUri(address) : `bolt://127.0.0.1:${(store as LocalHydraDBStore).port}`);
     const hint =
-      "drop each there with selfgraph drop-namespace --yes and the same --store and --namespace, copy into another " +
-      "store, or copy one into a new namespace with selfgraph export snapshot and import snapshot";
+      `drop each there with ${selfgraphCommand()} drop-namespace --yes and the same --store and --namespace, copy into ` +
+      `another store, or copy one into a new namespace with ${selfgraphCommand()} export snapshot and import snapshot`;
     return { from: source, to: uri, namespaces: await copyGraph(reader, store, uri, hint, only, true, options) };
   }
   const ladybug = toStore === "ladybug";
@@ -1302,7 +1303,7 @@ async function migrateGraph(
       reader,
       local,
       uri,
-      "drop each with selfgraph --store hydradb --namespace NAME drop-namespace --yes, or pass --to with a new SQLite file",
+      `drop each with ${selfgraphCommand()} --store hydradb --namespace NAME drop-namespace --yes, or pass --to with a new SQLite file`,
       undefined,
       false,
       options,
@@ -1311,10 +1312,17 @@ async function migrateGraph(
     return { from: source, to: `bolt://127.0.0.1:${local.port}`, namespaces: copied };
   }
   const target = databasePath(to);
+  const suffix = extname(target).toLowerCase();
+  if ((suffix === ".kuzu" || suffix === ".ladybug") && suffix !== `.${toStore}`) {
+    throw new ValidationError(
+      `cannot migrate into ${pyRepr(target)}: migrate writes a SQLite file, or a LadybugDB file with --to-store ladybug, not Kuzu; pass --to with a .sqlite file, or add --to-store ladybug for a .ladybug file`,
+      { field: "to" },
+    );
+  }
   if (existsSync(target)) {
     const existing = new SelfGraph(open(target), options);
     try {
-      if ((await existing.namespaces()).length) {
+      if ((await existing.namespaces()).length || (await existing.store.countNodesByNs(L_SCHEMA)).size) {
         throw new ValidationError(
           `cannot migrate into ${pyRepr(target)}: it already holds data; pass --to with a new file`,
           { field: "to" },
@@ -1812,7 +1820,7 @@ async function applyInstall(
   if (left.length)
     process.stderr.write(
       `warning: ${left.join(", ")} still run code index in the background; ` +
-        "remove them with selfgraph code hook install --remove\n",
+        `remove them with ${selfgraphCommand()} code hook install --remove\n`,
     );
 }
 
@@ -1935,7 +1943,7 @@ async function analyze(cmd: { optsWithGlobals(): GlobalOptions }, agents: string
   );
   const query = top === null ? ["namespaces"] : ["code", "impact", top, "--depth", "1"];
   const folder = cwd === null ? "" : `cd ${shellQuote(databasePath(cwd))} && `;
-  lines.push(`next: ${folder}${["selfgraph", ...flags, ...query].map(shellQuote).join(" ")}`);
+  lines.push(`next: ${folder}${[selfgraphCommand(), ...[...flags, ...query].map(shellQuote)].join(" ")}`);
   await writeOut(`${lines.join("\n")}\n`);
 }
 
@@ -2541,7 +2549,7 @@ function sourceCommands(program: Command<[], GlobalOptions>): void {
     .action((id, o, cmd) => emit(cmd, (g) => g.sources.retire(id, { at: o.at })));
   src
     .command("erase")
-    .description("erase a source, its passages, and the facts no other source backs, for good")
+    .description("erase a source, its passages, and the facts only it wrote, for good")
     .argument("<id>", "the source id")
     .option("--yes", "confirm the erase, which cannot be undone")
     .option("--dry-run", "list what the erase would delete and write nothing")
@@ -3060,6 +3068,11 @@ export function buildParser(): Command<[], GlobalOptions> {
         } & MaintenanceOptions,
         cmd,
       ) => {
+        const unused = (["host", "port"] as const).filter((key) => o[key] !== undefined).map((key) => `--${key}`);
+        if (o.transport !== "http" && unused.length) {
+          const verb = unused.length === 1 ? "is" : "are";
+          process.stderr.write(`warning: ${unused.join(" and ")} ${verb} ignored without --transport http\n`);
+        }
         if (o.transport !== "http") {
           if (process.stdin.isTTY) process.stderr.write(`${STDIO_NOTE}\n`);
           return runStdio(connectSettings(cmd), o);
@@ -3098,7 +3111,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--force", "overwrite skill files edited since install wrote them")
     .option(
       "--session-hook",
-      "claude only: add a SessionStart hook to .claude/settings.json that runs selfgraph code index in the background",
+      `claude only: add a SessionStart hook to .claude/settings.json that runs ${selfgraphCommand()} code index in the background`,
     )
     .option(
       "--url <url>",
@@ -3511,15 +3524,32 @@ export function buildParser(): Command<[], GlobalOptions> {
     .argument("<file>", "the snapshot JSONL file, or '-' for stdin")
     .action((file: string, o, cmd) =>
       emit(cmd, async (g) => {
-        const rows = readText(file)
+        const lines = readText(file)
           .split("\n")
           .map((line, i) => [line, i + 1] as const)
-          .filter(([line]) => line.trim())
-          .map(([line, n]) => parseJson(line, ` in ${pyRepr(file)} line ${n}`, "file"));
-        return {
-          file,
-          ...(await g.importSnapshot(rows as Record<string, unknown>[], { replace: o.replace === true })),
-        };
+          .filter(([line]) => line.trim());
+        const rows = lines.map(([line, n]) => parseJson(line, ` in ${pyRepr(file)} line ${n}`, "file"));
+        let counts: Awaited<ReturnType<typeof g.importSnapshot>>;
+        try {
+          counts = await g.importSnapshot(rows as Record<string, unknown>[], { replace: o.replace === true });
+        } catch (exc) {
+          const row = exc instanceof ValidationError ? /^snapshot row ([0-9]+) /.exec(exc.message) : null;
+          if (row === null || Number(row[1]) >= lines.length) throw exc;
+          const line = lines[Number(row[1])]![1];
+          const error = exc as ValidationError;
+          throw new ValidationError(`${error.message} (line ${line} of ${pyRepr(file)})`, {
+            code: error.code,
+            field: error.field ?? undefined,
+          });
+        }
+        const head = rows[0] as Record<string, unknown> | undefined;
+        if (typeof head?.namespace === "string" && head.namespace !== g.namespace) {
+          note(
+            cmd,
+            `the snapshot was exported from namespace ${pyRepr(head.namespace)} and is now in ${pyRepr(g.namespace)}`,
+          );
+        }
+        return { file, namespace: g.namespace, ...counts };
       }),
     );
   maintenanceCommands(program);
@@ -4568,7 +4598,8 @@ if (invokedDirectly()) {
   process.stderr.on("error", () => {});
   process.stdout.on("error", (err: NodeJS.ErrnoException) => {
     if (err.code === "EPIPE") process.exit(141);
-    throw err;
+    process.stderr.write(`error: cannot write the output to stdout (${err.code ?? err.message})\n`);
+    process.exit(1);
   });
   main().then(async (code) => {
     await flushSpans();

@@ -45,6 +45,7 @@ await forEachStore("maintenance.migrateAttributes", (spec) => {
     ).rejects.toMatchObject({
       name: ConflictError.name,
       message: "cannot rename property 'old' to 'new': entity 'person:b' already has 'new'",
+      hint: expect.stringContaining("for a property, pick a key no entity of the type has"),
     });
     expect(await g.entities.get("person:a")).toEqual(before);
     expect((await g.entities.get("person:b"))!.properties).toEqual({ old: 1, new: false });
@@ -94,7 +95,7 @@ await forEachStore("maintenance.migrateAttributes", (spec) => {
     expect((await g.maintenance.migrateAttributes("person", "drop", { key: "missing" })).warnings).toEqual([]);
     const typed = open({ schema: { entities: [{ name: "Person" }] }, schema_mode: "warn" });
     await expect(typed.maintenance.migrateAttributes("Persn", "drop", { key: "old" })).rejects.toMatchObject({
-      message: "entity type 'persn' is not in the schema; did you mean 'Person'?",
+      message: "entity type 'Persn' is not in the schema; did you mean 'Person'?",
       code: "schema_violation",
     });
   });

@@ -811,6 +811,37 @@ def test_a_subcommand_parse_error_names_the_full_command(capsys):
     err = capsys.readouterr().err
     assert "command: selfgraph entity list" in err
     assert "--limit expects an integer, got 'x'" in err
+    assert main(["--store", "kuzu", "--uri", ":memory:", "entity", "get", "t:a", "--as-of", "now"]) == 2
+    assert "command: selfgraph entity get\n" in capsys.readouterr().err
+
+
+def _selfgraph(args, tmp_path, unbuffered="", **kwargs):
+    source = str(pathlib.Path(selfgraph.__file__).parents[1])
+    env = {**os.environ, "HOME": str(tmp_path), "SELFGRAPH_TELEMETRY": "false", "PYTHONPATH": source}
+    env["PYTHONUNBUFFERED"] = unbuffered
+    command = [sys.executable, "-m", "selfgraph", *args]
+    streams = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, **kwargs}
+    return subprocess.run(command, env=env, stdin=subprocess.DEVNULL, text=True, **streams)
+
+
+def test_mcp_warns_that_host_and_port_need_the_http_transport(tmp_path):
+    done = _selfgraph(["--store", "sqlite", "--uri", str(tmp_path / "g.sqlite"), "mcp", "--port", "9999"], tmp_path)
+    assert "warning: --port is ignored without --transport http\n" in done.stderr
+
+
+@pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full")
+def test_an_unwritable_stdout_or_a_missing_file_ends_with_one_error_line(tmp_path, capsys, monkeypatch):
+    for unbuffered in ("", "1"):
+        with open("/dev/full", "w") as full:
+            done = _selfgraph(["version"], tmp_path, stdout=full, unbuffered=unbuffered)
+        assert (done.returncode, done.stderr) == (1, "error: cannot write the output to stdout (ENOSPC)\n")
+
+    def missing(args, settings):
+        raise FileNotFoundError(2, "No such file or directory", "x.pem")
+
+    monkeypatch.setattr("selfgraph.cli._run_with_diagnostics", missing)
+    assert main(["version"]) == 2
+    assert capsys.readouterr().err == "error: [Errno 2] No such file or directory: 'x.pem'\n"
 
 
 def test_an_empty_relation_type_filter_is_rejected_instead_of_listing_every_relation(capsys):
@@ -1590,7 +1621,15 @@ def test_cli_flag_aliases_units_read_only_query_and_json_diff(capsys, tmp_path):
     assert main([*store, "diff", "--since", "1d"]) == 0
     assert "entities_created" in json.loads(capsys.readouterr().out)
     assert main([*store, "query", "MATCH (n) DETACH DELETE n", "--read-only"]) == 2
-    assert capsys.readouterr().err.startswith("error[read_only_query]: query is read-only: it runs a single read")
+    assert capsys.readouterr().err.startswith(
+        "error[read_only_query]: query is read-only and refused DETACH; to write, run it without --read-only "
+        "(or SELFGRAPH_READ_ONLY), and backtick-quote a name that is only an alias. "
+    )
+    assert main([*store, "query", "RETURN 'open", "--read-only"]) == 2
+    assert capsys.readouterr().err.startswith(
+        "error[read_only_query]: query is read-only and refuses a query that engines can read in different ways: close "
+        "the string, backtick name, or block comment that has no end\n"
+    )
     seconds = build_parser().parse_args(["sync", "d", "--watch", "--watch-interval", "1m"]).watch_interval
     assert (seconds, build_parser().parse_args(["sync", "d", "--watch-interval", "5"]).watch_interval) == (60, 5)
 

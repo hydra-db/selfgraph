@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 
 import type { GraphAccess } from "./access.js";
 import { type Chunking, chunkSizes, requireChunking } from "./chunking.js";
-import { currentVersions, retiredNotes } from "./code/index.js";
+import { heldSources, retiredNotes } from "./code/index.js";
 import { judgeContradictions } from "./contradiction.js";
 import { ExtractionError, errorMessage, maskUri, SelfGraphError, ValidationError } from "./errors.js";
 import { NERExtractor, NoExtractor } from "./extraction/basic.js";
@@ -59,6 +59,7 @@ import {
 } from "./provenance.js";
 import { type Redact, type Redactor, redactedWarning, redactor } from "./redact.js";
 import {
+  candidateMarks,
   type EntityResolver,
   foldBridges,
   mergeBridges,
@@ -249,6 +250,7 @@ export interface SyncOptions {
   metadata?: Record<string, JsonObject> | null | undefined;
 }
 
+const SYNC_PAGE = 100;
 const STOPS_SYNC = new Set(["llm_auth_failed", "llm_model_not_found", "missing_package"]);
 const SYNC_KEYS = keysOf<SyncOptions>({
   links: true,
@@ -640,6 +642,7 @@ async function finishSourceReplacement(
       : new Set<string>();
   for (const id of await ops.restatedByHeld(tx, ns, args.prior, args.held_facts)) held.add(id);
   const { source_id, source_version, base_evidence, created_at } = args;
+  const spared = new Set(held);
   const kept = await ops.keepHeld(tx, ns, source_id, source_version, held, new Set(stale), base_evidence, created_at);
   const [retired, notes, marks] =
     withheld || (args.incomplete && args.held === null)
@@ -664,6 +667,11 @@ async function finishSourceReplacement(
     const inserted = new Set(args.entities.map((e) => e.id));
     const loose = stale.filter((id) => !kept.has(id) && !inserted.has(id));
     await ops.dropStandIns(tx, ns, args.source_id, loose, FALLBACK_TYPE);
+  }
+  if (args.replace) {
+    const touched = [...args.prior, ...written.map((e) => e.id)];
+    const lost = await ops.dropWithdrawnAliases(tx, ns, touched, created_at, marks, spared);
+    written = written.map((e) => lost.get(e.id) ?? e);
   }
   if (args.replace && marks.length) {
     const [trimmed, revised, certified] = await ops.withdrawValues(tx, ns, args.source_id, marks, args.created_at);
@@ -901,24 +909,31 @@ export class Insert {
             ] as const,
         ),
       );
+      const stating = baseEvidence.length ? [...baseEvidence] : [ops.HAND];
       let entities = await ops.upsertEntities(
         tx,
         ns,
         resolved.entities,
-        [...baseEvidence],
+        stating,
         createdAt,
         new Set(activeSchema?.entities.map((t) => t.name) ?? []),
         resolution?.entity_via
-          ? new Map([...resolution.entity_via].map(([eid, s]) => [eid, baseEvidence.map(() => s)]))
+          ? new Map([...resolution.entity_via].map(([eid, s]) => [eid, stating.map(() => s)]))
           : null,
+        null,
+        false,
+        await candidateMarks(tx, ns, source.source_id, resolution),
+        source.source_id !== null,
+        facts.exported_at,
       );
       report(0);
       if (missing?.length) {
         found.push(...(await ops.upsertPlaceholders(tx, ns, missing, createdAt)).map(ops.placeholderWarning));
       }
-      const items = resolved.relations.map(
-        (rel) => [rel, ops.relationEvidence(rel.evidence, baseEvidence, source.source_id, sourceVersion)] as const,
-      );
+      const items = resolved.relations.map((rel) => {
+        const evidence = ops.relationEvidence(rel.evidence, baseEvidence, source.source_id, sourceVersion);
+        return [rel, evidence.length ? evidence : [ops.HAND]] as const;
+      });
       const via = resolution && items.map(([rel, ev]) => ev.map(() => statementsOf(resolution, rel)));
       let relations = await ops.upsertRelations(tx, ns, items, start, createdAt, {
         contradiction: conflicts,
@@ -983,7 +998,7 @@ export class Insert {
 
       report(3);
       const stated = new Set([...preferences.map((p) => p.id), ...decisions.map((d) => d.id)]);
-      if (baseEvidence.length) await ops.recordEvidence(tx, ns, stated, baseEvidence, createdAt);
+      await ops.recordEvidence(tx, ns, stated, baseEvidence, createdAt);
 
       const merges =
         resolution === null
@@ -1247,6 +1262,7 @@ export class Insert {
       throw new ValidationError("text cannot contain NUL or unpaired surrogate characters");
     }
     requireOptionalText("source_id", options.source_id);
+    if (options.source_id != null) ids.requireIdSize("source", options.source_id);
     const replaceSource = options.replace_source ?? false;
     requireBool("replace_source", replaceSource);
     const force = options.force ?? false;
@@ -1435,6 +1451,25 @@ export class Insert {
     );
   }
 
+  /** Parse the schema override and index any Markdown before extraction.
+   * @param sources (Record): files. @param options (SyncOptions): sync settings. @param rules (Redactor | null): masks.
+   * @return (object): the schema override and the notes by source. */
+  private async syncNotes(sources: Record<string, string | null>, options: SyncOptions, rules: Redactor | null) {
+    const active = asSchema(options.schema);
+    if (!options.links) return { active, vault: new Map<string, Note>() };
+    const markdown = new Map<string, string>();
+    for (const id of Object.keys(sources).sort(comparePy)) {
+      const text = sources[id];
+      if (text == null && id.toLowerCase().endsWith(".md"))
+        throw new ValidationError(`incomplete wiki link index: no text for ${maskUri(id)}`, { field: "links" });
+      if (text == null || id.toLowerCase().endsWith(".txt")) continue;
+      const value = ids.normalizeSourceText(text);
+      if (pyStrip(value)) markdown.set(id, rules ? rules.mask(value)[0] : value);
+    }
+    await this.graph.ensureReady();
+    return { active, vault: notes(markdown, options.folder ?? null, active ?? this.graph.schema) };
+  }
+
   /**
    * Sync the sources, as insert.sync does inside its span.
    *
@@ -1475,16 +1510,11 @@ export class Insert {
     const rules = this.rules(textOptions.redact);
     for (const [sourceId, text] of Object.entries(sources)) {
       requireStr("source_id", sourceId);
-      if (links && text == null && sourceId.toLowerCase().endsWith(".md"))
-        throw new ValidationError(`incomplete wiki link index: no text for ${maskUri(sourceId)}`, {
-          field: "links",
-        });
       if (text != null && (typeof text !== "string" || isUnstorable(text))) {
         throw new ValidationError(`sources[${pyRepr(sourceId)}] must be text without NUL characters`);
       }
     }
-    const active = asSchema(textOptions.schema);
-    if (links) await this.graph.ensureReady();
+    const { active, vault } = await this.syncNotes(sources, options, rules);
     const extractor = this.extractorFor(
       asInput(ExtractionInstructions, textOptions.instructions, "instructions"),
       asInput(ExtractionPrompts, textOptions.prompts, "prompts"),
@@ -1503,12 +1533,6 @@ export class Insert {
     const given = Object.keys(sources)
       .filter((sourceId) => sources[sourceId] != null)
       .sort(comparePy);
-    const markdown = new Map<string, string>();
-    for (const id of links ? given : []) {
-      const value = ids.normalizeSourceText(sources[id]!);
-      if (pyStrip(value) && !id.toLowerCase().endsWith(".txt")) markdown.set(id, rules ? rules.mask(value)[0] : value);
-    }
-    const vault = links ? notes(markdown, folder, active ?? this.graph.schema) : new Map<string, Note>();
     const unchanged = (sourceId: string, stored: Props | null): boolean => {
       const note = vault.get(sourceId);
       const expected = note ? fingerprint(extractor, this.tierOf(extractor, note), chunking, sizes, note) : settings;
@@ -1534,11 +1558,23 @@ export class Insert {
         moved_from: from,
       });
     const blank = given.filter((sourceId) => !pyStrip(ids.normalizeSourceText(sources[sourceId]!)));
-    const held = blank.length ? await this.graph.read((store, ns) => currentVersions(store, ns, blank)) : new Map();
+    const held = blank.length ? await this.graph.read((store, ns) => heldSources(store, ns, blank)) : new Set();
+    let digests = new Map<string, string>();
+    let single = new Map<string, Props>();
     for (const [index, sourceId] of given.entries()) {
+      if (index % SYNC_PAGE === 0) {
+        digests = new Map();
+        for (const id of given.slice(index, index + SYNC_PAGE)) {
+          const page = ids.normalizeSourceText(sources[id]!);
+          if (pyStrip(page)) digests.set(id, ids.textDigest(rules === null ? page : rules.mask(page)[0], sizes));
+        }
+        const listed = [...digests.keys()];
+        if (!force) single = await this.graph.read((store, ns) => ops.onlyCurrentVersions(store, ns, listed));
+      }
       const text = ids.normalizeSourceText(sources[sourceId]!);
       if (!pyStrip(text)) {
         if (held.has(sourceId)) {
+          single = new Map();
           await this.removeSynced(sourceId, synced, warnings, active, textOptions.contradiction, dryRun);
         } else {
           warnings.push({
@@ -1548,11 +1584,13 @@ export class Insert {
         }
         continue;
       }
-      const digest = ids.textDigest(rules === null ? text : rules.mask(text)[0], sizes);
+      const digest = digests.get(sourceId)!;
       const version = ids.sourceVersionId(sourceId, digest);
-      const [current, stored] = await this.storedVersion(sourceId, version);
-      const same = current.length === 1 && current[0] === version;
       const old = moves.get(sourceId) ?? null;
+      const only = single.get(sourceId) ?? null;
+      const [current, stored]: [string[], Props | null] =
+        only?.id === version ? [[version], only] : await this.storedVersion(sourceId, version);
+      const same = current.length === 1 && current[0] === version;
       if (old === null && same && !force && unchanged(sourceId, stored)) {
         entry(sourceId, "unchanged", version);
         continue;
@@ -1561,6 +1599,7 @@ export class Insert {
         entry(sourceId, current.length ? "updated" : "added", version);
         continue;
       }
+      single = new Map();
       let result: InsertResult;
       try {
         if (
@@ -1616,8 +1655,8 @@ export class Insert {
     const kept = synced.filter((s) => s.status !== "removed").map((s) => s.source_id);
     let stale = await this.graph.read((store, ns) => ops.unsyncedSources(store, ns, kept, key, path));
     if (!stale.length && (await this.graph.read((store) => this.graph.schemaPending(store)))) stale = kept.slice(0, 1);
-    for (const sourceId of dryRun ? [] : stale)
-      await this.graph.write((tx, ns) => ops.markSynced(tx, ns, sourceId, key, path));
+    for (const batch of dryRun ? [] : ops.batches(stale))
+      await this.graph.write((tx, ns) => ops.markSynced(tx, ns, batch, key, path));
     if (stop !== null) throw stop;
     if (removeMissing && !synced.some((s) => s.status === "failed")) {
       const stored = await this.graph.read((store, ns) => ops.syncedSources(store, ns, key));
@@ -1631,8 +1670,7 @@ export class Insert {
         const message = `remove_missing retired nothing: folder ${pyRepr(key)} was synced from ${other}, which still exists, not from ${path}`;
         warnings.push(insertWarning("folder_conflict", message));
       }
-      const live =
-        other === null ? await this.graph.read((store, ns) => currentVersions(store, ns, missing)) : new Map();
+      const live = other === null ? await this.graph.read((store, ns) => heldSources(store, ns, missing)) : new Set();
       for (const sourceId of missing.filter((id) => live.has(id))) {
         await this.removeSynced(sourceId, synced, warnings, active, textOptions.contradiction, dryRun);
       }

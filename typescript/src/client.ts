@@ -20,7 +20,7 @@ import { EmbeddingCache } from "./internal/embeddingCache.js";
 import { log } from "./internal/log.js";
 import { cpLen, isPlainObject, pyRepr, pyStrip } from "./internal/py.js";
 import { countMethods, telemetryOwners, usageReporter } from "./internal/telemetry.js";
-import { epochMicros, now } from "./internal/time.js";
+import { epochMicros, jsonIso, now } from "./internal/time.js";
 import {
   neighborsAttributes,
   pathAttributes,
@@ -647,6 +647,9 @@ export class SelfGraph {
     const cursor = decodeDiffCursor(options.cursor, isRelativeTime(since) ? null : start, given, eid);
     const from = cursor?.since ?? start;
     const end = cursor?.until ?? given ?? at;
+    if (epochMicros(end) < epochMicros(from) && until == null && cursor === null) {
+      throw new ValidationError(`since ${jsonIso(from)} is in the future; pass a time before now`, { field: "since" });
+    }
     if (epochMicros(end) < epochMicros(from)) throw new ValidationError("until must be at or after since");
     const result = await this.graph.read((runner, ns) => graphDiff(runner, ns, from, end));
     if (eid !== null) aboutEntity(result, eid);
@@ -908,6 +911,7 @@ export class SelfGraph {
     return this.graph.read(async (store, ns) => {
       const evidence = new Map<string, Evidence[]>();
       for (const row of await ops.scan(ops.nodeListing(store, ns, L_EVIDENCE, {}))) {
+        if (ops.isHand(row)) continue;
         const records = evidence.get(row.target_id as string) ?? [];
         records.push(decodeEvidence(row));
         evidence.set(row.target_id as string, records);

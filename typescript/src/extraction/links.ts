@@ -339,10 +339,8 @@ export function notes(sources: Map<string, string>, folder: string | null, schem
     for (const index of relative ? [exact] : [exact, files, names]) {
       const matches = index.get(key) ?? index.get(stem);
       if (!matches) continue;
-      if (matches.size > 1) {
-        const message = `ambiguous wiki link in ${maskUri(source)}, use a path`;
-        throw new ValidationError(message, { field: "links" });
-      }
+      if (matches.size > 1)
+        throw new ValidationError(`ambiguous wiki link in ${maskUri(source)}, use a path`, { field: "links" });
       return [matches.values().next().value!, ""];
     }
     const id = entityId(noteType, stem);

@@ -166,7 +166,7 @@ balanced ceiling, even when a per-call option asks for its model-backed tier.
 | `resolution` | At most three per candidate by default, only for unresolved matches in the similarity band. An explicit resolver can set `max_questions`. |
 | `contradiction` | At most one per new or changed relation with eligible rivals, and zero for unchanged relations. |
 | `seeds` | One query embedding plus batches of up to 64 entity texts with no stored vector for the current text and model per scanned page. |
-| `rerank` | One query embedding plus batches of up to 64 candidate context records whenever embedding reranking runs. |
+| `rerank` | One query embedding plus batches of up to 64 texts, the candidate passages (up to about 100) and the graph records, whenever embedding reranking runs. |
 
 These counts apply per SDK attempt. An LLM call that gets a 408, 409, 429 or
 5xx response is retried up to `max_retries` times, and the underlying libraries

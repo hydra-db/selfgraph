@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import posixpath
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from .. import _ops, _serde
@@ -268,13 +268,6 @@ def _parse_note(text: str, stem: str, schema: Schema | None) -> tuple[Note, bool
     if exported or "<!--" in text or "%%" in text:
         refs = [(k, t, text[i : i + len(q)], i) for k, t, q, i in refs]
     return Note(eid, name, kind, aliases, tags, refs), not given
-
-
-def require_complete(sources: Mapping[str, str | None]) -> None:
-    """Reject unread notes. @param sources (Mapping): files to index."""
-    for source, text in sources.items():
-        if text is None and source.lower().endswith(".md"):
-            raise ValidationError(f"incomplete wiki link index: no text for {mask_uri(source)}", field="links")
 
 
 def notes(sources: dict[str, str], folder: str | None = None, schema: Schema | None = None) -> dict[str, Note]:

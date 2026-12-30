@@ -11,6 +11,7 @@ import {
   readFileSync,
   readSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
 import { isIPv4, isIPv6 } from "node:net";
 import { homedir } from "node:os";
@@ -92,7 +93,7 @@ import { CLOUD_URI, HydraDBCloudStore } from "./stores/hydradbCloud.js";
 import { databasePath, KuzuStore, openHere } from "./stores/kuzu.js";
 import { LadybugStore } from "./stores/ladybug.js";
 import { LocalHydraDBStore } from "./stores/localHydradb.js";
-import { PgHydraDBStore } from "./stores/pgHydradb.js";
+import { PgHydraDBStore, requirePostgresUri } from "./stores/pgHydradb.js";
 import { holdsNodes, SQLiteStore } from "./stores/sqlite.js";
 import { clamp, type Level, PRESETS, requireLevel, requireTier } from "./tiers.js";
 import {
@@ -721,6 +722,15 @@ export async function maintain(graph: SelfGraph, prune: PruneOptions): Promise<s
   return result.note === null ? line : `${line}; ${result.note}`;
 }
 
+const CASELESS_ENV: readonly string[] = [
+  "level",
+  "max_tier",
+  "schema_mode",
+  "resolver",
+  "contradiction",
+  "namespace_from",
+];
+
 /**
  * Read GraphSettings from SELFGRAPH_* environment variables; overrides win when set, a given LLM key skips both key vars, and an empty variable other than SELFGRAPH_URI and SELFGRAPH_NAMESPACE counts as unset.
  *
@@ -736,9 +746,12 @@ export function settingsFromEnv(
   const keyed = KEY_SETTINGS.filter((pair) => pair.some((key) => overrides[key] != null)).flat();
   const out: GraphSettings = { ...DEFAULT_SETTINGS };
   for (const key of SETTING_KEYS as Array<keyof GraphSettings>) {
-    const fromEnv = keyed.includes(key) ? null : env[`SELFGRAPH_${key.toUpperCase()}`];
-    const value = overrides[key] ?? (fromEnv === "" && key !== "uri" && key !== "namespace" ? null : fromEnv);
-    if (value != null) Object.assign(out, { [key]: value });
+    const fromEnv = overrides[key] == null && !keyed.includes(key);
+    const read = fromEnv ? env[`SELFGRAPH_${key.toUpperCase()}`] : overrides[key];
+    const value = fromEnv && read === "" && key !== "uri" && key !== "namespace" ? null : read;
+    if (value != null) {
+      Object.assign(out, { [key]: fromEnv && CASELESS_ENV.includes(key) ? (value as string).toLowerCase() : value });
+    }
   }
   return out;
 }
@@ -794,7 +807,8 @@ export function namingVariable<T>(given: object, run: () => T, key?: string, pre
     if (key !== undefined && exc.field === undefined) Object.assign(exc, { field: key });
     const at = key ?? exc.field ?? "";
     const [name, value] = [`SELFGRAPH_${prefix}${at.toUpperCase()}`, (given as Record<string, unknown>)[at]];
-    if (typeof value === "string" && process.env[name] === value && !exc.message.includes(name)) {
+    const read = process.env[name];
+    if (read !== undefined && (value === read || value === read.toLowerCase()) && !exc.message.includes(name)) {
       exc.message = `${exc.message} (from ${name})`;
     }
     throw exc;
@@ -1249,12 +1263,7 @@ const SERVER_STORES: Record<string, { address: string; build: (uri: string, sett
  * @param database (string | null): the configured graph name.
  */
 function requirePostgres(uri: string, database: string | null): void {
-  if (!["postgres", "postgresql"].includes(splitScheme(uri)[0].toLowerCase())) {
-    throw new ValidationError("invalid Postgres address: the 'postgres' store expects a postgresql:// URI", {
-      code: "invalid_setting",
-      field: "uri",
-    });
-  }
+  requirePostgresUri(uri);
   if (!database) {
     throw new ValidationError(`the 'postgres' store needs the pg_hydradb graph name; pass ${settingHint("database")}`, {
       code: "invalid_setting",
@@ -1443,6 +1452,59 @@ export function defaultStorePath(kind = "kuzu"): string {
 }
 
 /**
+ * The origin remote URL a work tree's .git/config names.
+ *
+ * @param root (string): the work tree.
+ * @return (string | null): the URL, or null when .git is no folder or names no origin.
+ */
+function repoOrigin(root: string): string | null {
+  let text: string;
+  try {
+    text = readFileSync(join(root, ".git", "config"), "utf8");
+  } catch {
+    return null;
+  }
+  const section = /^\s*\[remote "origin"\]([^\n]*(?:\n(?!\s*\[)[^\n]*)*)/m.exec(text);
+  const url = section ? /^\s*url\s*=\s*(.+?)\s*$/m.exec(section[1]!) : null;
+  return url ? url[1]! : null;
+}
+
+/**
+ * Warn when this project's default store was made for another repository at the same path, else record this one.
+ *
+ * @param store (string): the default store path, for the warning.
+ * @param readOnly (boolean): whether the store opens read-only, which records nothing.
+ * @param fresh (boolean): whether the store is only now created, so no other repository made it. It takes over a record that no other default store here is left for.
+ */
+function noteOtherRepo(store: string, readOnly: boolean, fresh: boolean): void {
+  const root = workTree();
+  const origin = root ? repoOrigin(root) : null;
+  if (origin === null) return;
+  const marker = defaultStorePath("origin");
+  const digest = createHash("sha256").update(origin).digest("hex");
+  const kept = [...FILE_STORES, "hydradb"].map(defaultStorePath);
+  let recorded: string | null = null;
+  try {
+    if (!fresh || kept.some((path) => path !== store && existsSync(path))) {
+      recorded = pyStrip(readFileSync(marker, "utf8"));
+    }
+  } catch (exc) {
+    if ((exc as NodeJS.ErrnoException).code !== "ENOENT") return;
+  }
+  if (recorded === null) {
+    if (readOnly) return;
+    try {
+      writeFileSync(marker, `${digest}\n`);
+    } catch {}
+  } else if (recorded !== digest && !fresh) {
+    log(
+      `the default store ${pyRepr(store)} was made for another repository at this path; set the uri to a new file to ` +
+        `keep the two graphs apart, or delete ${pyRepr(marker)} to keep using it`,
+    );
+  }
+}
+
+/**
  * This project's Kuzu file, else ~/.selfgraph/default.kuzu, which every project shared in earlier releases.
  *
  * @return (string): the project's Kuzu file, or the shared one when only that exists.
@@ -1616,7 +1678,9 @@ function openStore(given: GraphSettings): GraphStore {
       );
     }
     requireStoreFile(path, readOnly);
+    const fresh = !existsSync(path);
     if (!settings.uri && !readOnly) newDefault(path, kind);
+    if (!settings.uri) noteOtherRepo(path, readOnly, fresh);
     const busy = { busyTimeout: busyTimeout(settings.kuzu_busy_timeout, "kuzu_busy_timeout", 0) };
     return readOnly && path !== ":memory:" && !openHere(path)
       ? new Embedded(path, { read_only: true, ...busy })
@@ -1625,7 +1689,9 @@ function openStore(given: GraphSettings): GraphStore {
   if (kind === "sqlite") {
     const path = settings.uri || defaultStorePath(kind);
     requireStoreFile(path, readOnly);
+    const fresh = !existsSync(path);
     if (!settings.uri && !readOnly) newDefault(path, kind);
+    if (!settings.uri) noteOtherRepo(path, readOnly, fresh);
     return new SQLiteStore(path, { read_only: readOnly, busyTimeout: busyTimeout(settings.sqlite_busy_timeout) });
   }
   if (kind === "hydradb" && !settings.uri) return localStore(settings, readOnly);
@@ -1713,8 +1779,10 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
   }
   const folder = defaultStorePath("hydradb");
   requireStoreFile(folder, readOnly);
+  const fresh = !existsSync(folder);
   if (!readOnly) newDefault(folder, "hydradb");
   const start = startLocalSetting(settings.start_local);
+  noteOtherRepo(folder, readOnly, fresh);
   const local = new LocalHydraDBStore(
     folder,
     settings.database,
@@ -2048,7 +2116,7 @@ export function reporting(settings: GraphSettings): Reporting {
  *
  * @param source (GraphStore): the store to copy from.
  * @param target (GraphStore): the store to copy into; a namespace it already holds data in fails before anything is written.
- * @return (Promise<Record<string, unknown>[]>): the namespace and the nodes and edges written, for each namespace copied.
+ * @return (Promise<Record<string, unknown>[]>): the namespace, the nodes and edges written, and the entities and relations held, for each namespace copied.
  */
 export async function migrate(source: GraphStore, target: GraphStore): Promise<Record<string, unknown>[]> {
   const { copyGraph } = await import("./copyGraph.js");

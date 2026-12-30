@@ -2857,6 +2857,27 @@ async def sqlite_files(ts_path, py_path):
     }
 
 
+async def sqlite_turns(path):
+    """Take turns with the TypeScript SDK on one SQLite file: apply each step read from stdin, then answer.
+
+    @param path (str): the database file, kept open from the first step to the last.
+    @return (None): a line per step on stdout, the hits and contexts of each query.
+    """
+    async with SelfGraph(store=SQLiteStore(path), namespace="turns", extraction="off") as g:
+        while line := await asyncio.to_thread(sys.stdin.readline):
+            op, source, text, queries = json.loads(line)
+            if op == "write":
+                await g.insert.text(text, source_id=source, replace_source=True)
+            elif op != "read":
+                await getattr(g.sources, op)(source)
+            out = []
+            for query in queries:
+                hits = (await g.search(query, kinds=["passage"], k=20)).hits
+                context = (await g.retrieve(query, budget_tokens=600)).context
+                out.append([[[h.id, h.score, h.matched] for h in hits], context])
+            print(json.dumps(out), flush=True)
+
+
 SUPERSEDE_SCHEMA = {
     "entities": [{"name": "Person"}, {"name": "Company"}],
     "relations": [
@@ -3362,14 +3383,18 @@ async def sources_retire(graph):
     """List two sources written as facts, retire one, and read it again, as the TypeScript side does.
 
     @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
-    @return (dict): each listed source's id, versions, and counts, the retire result, the retired source, and the error.
+    @return (dict): each listed source's id, versions, and counts, the retire result, the retired source, the aliases
+        left with the values the evidence keeps, and the error.
     """
     g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_sources")
     people = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]
+    ann = {**people[0], "aliases": ["Annie", "Bob"]}
     works = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}
     knows = {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "company:acme"}
-    await g.insert.facts({"entities": people, "relations": [works, knows]}, source_id="crm")
-    await g.insert.facts({"entities": people, "relations": [works]}, source_id="wiki")
+    await g.insert.facts({"entities": [ann, people[1]], "relations": [works, knows]}, source_id="crm")
+    await g.insert.facts(
+        {"entities": [{**ann, "aliases": ["annie"]}, people[1]], "relations": [works]}, source_id="wiki"
+    )
 
     def info(s):
         return [s.id, s.source_id, s.source_version, len(s.versions), s.entities, s.relations, s.retired_at is None]
@@ -3530,6 +3555,8 @@ async def sources_retire(graph):
         "retired": result.source_diff.retired,
         "warnings": [[w.code, w.source_id, w.message] for w in result.warnings],
         "after": info(await g.sources.get("crm")),
+        "aliases": (await g.entities.get("person:ann")).aliases,
+        "stated": sorted(row.get("values_json") or "" for row in await g.store.match_nodes(g.namespace, "Evidence")),
         "error": error,
     }
 
@@ -3622,7 +3649,7 @@ async def sources_erase(graph):
 
     @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
     @return (dict): the dry run and erase counts, the sources left, the shared relation's count, the created entity's
-        count, the values the evidence keeps, what the shared facts keep, the errors, and the erase of a source that
+        count, the values the evidence keeps, the hand write records, what the shared facts keep, the errors, and the erase of a source that
         superseded a capped relation with that relation's versions after it.
     """
     g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase")
@@ -3636,11 +3663,19 @@ async def sources_erase(graph):
     await g.insert.text("Ann works at Acme and knows Bo.", source_id="crm", facts=facts)
     wiki = {"entities": people[1:2], "relations": [{**works, "properties": {"since": "2019"}}]}
     await g.insert.facts(wiki, source_id="wiki")
-    values = sorted(row.get("values_json") or "" for row in await g.store.match_nodes(g.namespace, "Evidence"))
+    await g.insert.facts({"entities": people[1:2], "relations": [{**works, "properties": {"note": "x"}}]})
+    origin = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_origin")
+    await origin.entities.create("Ann", "Person")
+    await origin.maintenance.migrate_attributes("Person", "default", key="nickname", dry_run=False)
+    await g.insert.facts(await origin.export_facts(), source_id="import")
+    stored = await g.store.match_nodes(g.namespace, "Evidence")
+    values = sorted(row.get("values_json") or "" for row in stored)
+    by_hand = sorted([row["id"], row["target_id"]] for row in stored if not row["source_id"])
 
     def counts(r):
         return [r.dry_run, r.erased, r.source_versions, r.passages, r.evidence, r.deleted_entities]
 
+    await g.sources.erase("import")
     plan = await g.sources.erase("crm", dry_run=True)
     done = await g.sources.erase("crm")
     errors = []
@@ -3666,6 +3701,7 @@ async def sources_erase(graph):
         "shared": (await g.relations.get(ids.relation_id(**works))).source_count,
         "created": (await g.entities.get("company:bo")).source_count,
         "values": values,
+        "by_hand": by_hand,
         "kept": (await g.entities.get("person:ann")).model_dump(include={"aliases", "properties"}),
         "works": (await g.relations.get(ids.relation_id(**works))).properties,
         "errors": errors,
@@ -4283,7 +4319,21 @@ async def choice_errors(graph):
     dec = ids.decision_id("person:jane-doe", "Pick HydraDB")
     return {
         "cypher_query_length": await error_of(graph.run_cypher("RETURN 1 // " + "é" * 32_768)),
-        "cypher_keyword_boundary": {"blocked": mcp_server._is_blocked_query("RETURN 42SET")},
+        "mcp_cypher_refusals": [
+            mcp_server._query_refusal(q, surface)
+            for q in (
+                "RETURN 42SET",
+                "MATCH (n) detach DELETE n",
+                "RETURN '\\u0027' AS x",
+                "RETURN \\x",
+                "RETURN 1; VACUUM graph",
+                "(n) RETURN n",
+                "RETURN 'a",
+                "été 1",
+                "RETURN 1",
+            )
+            for surface in ("run_cypher", "query")
+        ],
         "cypher_lexical_problems": [
             lexical_problem(q)
             for q in ("RETURN 1 /***/", "RETURN 1 //\u2028", "RETURN @'a'", "RETURN 'a", "RETURN 's'")
@@ -5643,23 +5693,7 @@ async def write(graph):
     seed = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_links", schema=link_schema)
     await seed.entities.create("Seed", "Company")
     linked = SelfGraph(store=graph.store, namespace=seed.namespace)
-    vault = {
-        "Acme.md": "---\ntype: Org\nid: company:acme\n---\n# Acme",
-        "Quoted.md": "- Example\n\t> ~~~\n\t> - USES [[Fake]]\n\t> ~~~\n\n- Parent\n  > ~~~\n  > code\n  > ~~~\n    See [[Real]].",
-        "Lists.md": "- Storage\n\n\tUses [[DB]].\n\n<!-- a ` b --> [[Shown]] `x`\n[[Second]]",
-        "Hand.md": '---\nid: "note:hand"\ntype: "Note"\ntags: [dev]\n---\n# Project [[B]]\n\n- Parent\n\t- Child\n\t~~~\n\t- USES [[Fake]]\n\t~~~\n\n[[Real]]\n\n- Parent\n    - Child\n        ~~~\n        code\n        ~~~\n    See [[Real]].\n\n## Properties\n- Owner: [[Alice]]',
-        "Report.md": "<!--\n[[Draft]]\n\n- [[Other]]\n-->\n%% [[Private]] %%\n\n    [[Code]]\n\n~~~md\n> ~~~\n~~~\n\n[[Visible]].\n- Example\n\t~~~\n\t- USES [[InCode]]\n\t\t~~~\n\t~~~\n\tSee [[Real]].\n\t~~~\n\t- [[Fake]]\n\t~~~\n\n[[After]].\n- ~~~js\n\t- [[Fake]]\n\t~~~\n\n📘 Skirta žmonėms. [[B]] veikia.\n\n`%%` \\# [[Real]]",
-        "Data.md": '---\nid: "note:data"\ntype: "Note"\naliases: ["Alt"]\ntags: [dev]\n---\n# Data\n\n## Properties\n- memo: "[[Hidden]]"\n\n## Links\n- USES [[B]] {"hint":"\u2028[[Ghost]]"}\n\n## Decisions\n- [[decisions/Join]]\n',
-        "Missing.md": "[[archive/DB]] [[Archive DB]] [[archive/db.md]] [[a b]] [[a-b]]",
-        "Guide.md": "---\ntags: [ops, 'on call']\n---\nSee [[DB#Setup|setup]]. More.\n- USES [[Dr. Lee]]",
-        "DB.md": "---\nid: database:db\ntype: Database\naliases:\n  - Dr. Lee\n---\n# Server",
-        "Cafe\u0301/DB.md": "---\ntype: Database\naliases: [O'Brien, 'A, L']\n---\n# DB",
-        "Guide.md.md": "# Literal",
-        "A.md": "- Storage\n\t- USES [[DB]]\n    - USES [[Guide.md]]\n- 連結 [[Café/DB]]\n\n| [[DB\\|Data]] |",
-        "Archive DB.md": "# Archive DB",
-        "team/R.md": "📚 ``[[literal]]``. Ask Dr. [[../DB]]. Ask Dr. [[../DB]].\n- USES [[./A]]\n- See [[archive/DB]]",
-        "team/A.md": "# A local",
-    }
+    vault = json.loads((Path(__file__).parents[3] / "tests/fixtures/wiki_links.json").read_text(encoding="utf-8"))
     await linked.insert.sync(vault, links=True)
     out["wiki_links"] = to_jsonable(await linked.export_facts())
     out["export_facts"] = await export_round_trip(graph)
@@ -7182,6 +7216,81 @@ async def superseded_context(graph):
     return out
 
 
+async def cut_passages(graph):
+    """Retrieve passages cut to extracts: with an emoji, CJK text, a title line, a section, and a continued table.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (dict): each record's source, text, and offsets, and whether the offsets give the quoted text.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_cut", extraction="off")
+    room = "The team met in the large room \U0001f3e2 and wrote down the plans. " * 16
+    hall = "会议室很大。" * 40
+    answer = "The billing service keeps invoices \U0001f680 for years."
+    docs = {
+        **{f"first-{i}": f"{answer} Note {i}. " * 40 for i in range(3)},
+        "emoji": f"\n {room}{answer} \U0001f600 {room}",
+        "cjk": f"{hall}{answer} 计费服务保存发票三年。{hall}",
+        "wrapped": f"{room}\nThe billing service \U0001f680\U0001f680\U0001f680 keeps invoice\nitems here and the billing service keeps \U0001f680\n`for` years\n```\ncode\n```\nMara\n{room}",
+        "title": f"# Dr. Fox? \U0001f98a No. 7\n\n{room}{answer} {room}",
+        "section": f"# Money\n\n## Bills\n\n{room}{answer} {room}",
+        "table": "| Name | Meaning |\n| --- | --- |\n"
+        + "".join(f"| invoice-{i} | The billing service \U0001f680 keeps number {i}. |\n" for i in range(60)),
+    }
+    for source, text in docs.items():
+        mode = "markdown" if source in ("section", "table") else "tokens"
+        size = 300 if source == "table" else 1200
+        await g.insert.text(text, source_id=source, chunking=mode, chunk_size=size, chunk_overlap=0)
+    out = {}
+    for query in ("how do i find how long the billing service keeps invoices", "计费服务 invoices", "invoice-59", "费"):
+        found = (await g.retrieve(query, budget_tokens=4000)).context_records
+        out[query] = [
+            [
+                r.source_id,
+                r.text,
+                r.start_offset,
+                r.end_offset,
+                docs[r.source_id][r.start_offset : r.end_offset] in r.text,
+            ]
+            for r in found
+        ]
+    return out
+
+
+async def early_drop(graph):
+    """Rank more passages than a search scores in full, with repeated texts, equal scores, and phrases among them.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (dict): each query's best hits, whether they lead the full ranking, and its context.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_drop", extraction="off")
+    words = ["ledger", "quota", "budget audit", "refund", "Mara Acme", "note", "note", "plan"]
+    for i in range(70):
+        n = i - 5 if i % 5 == 0 and i else i
+        text = " ".join(words[(n * 3 + j * (1 + n % 7)) % len(words)] for j in range(3 + n % 11))
+        await g.insert.text(f"# {words[i % 3]}\n\n{text}.", source_id=f"d{i}", chunking="markdown")
+    for i in range(16):
+        text = f"# {words[i % 5]}\n\n{'x y z ' * 40}\n\n## Notes\n\nQuinn Vale wrote the {words[i % 2]} refund."
+        await g.insert.text(text, source_id=f"n{i}", chunking="markdown", chunk_size=130, chunk_overlap=0)
+        taxes = ["税", "消費税を払う。", "税金の申告 ", "東京都税", "会議 "]
+        text = "".join(taxes[(i + j * (1 + i % 3)) % 5] for j in range(1 + i % 6))
+        await g.insert.text(f"{text} refund {i}", source_id=f"t{i}")
+    out = {}
+    queries = (
+        "ledger quota",
+        "budget audit refund",
+        "audit budget",
+        "Mara Acme ledger plan",
+        "refund",
+        "税",
+        "税 refund",
+    )
+    for query in queries:
+        full = [[h.id, h.score, h.matched] for h in (await g.search(query, kinds=["passage"], k=200)).hits]
+        best = [[h.id, h.score, h.matched] for h in (await g.search(query, kinds=["passage"], k=6)).hits]
+        out[query] = [best, best == full[:6], (await g.retrieve(query, budget_tokens=900)).context]
+    return out
+
+
 async def rerank_tiers(graph):
     """Retrieve with each reranking tier and a custom reranker, in full and under a tight budget, and the tier errors.
 
@@ -7222,6 +7331,13 @@ async def rerank_tiers(graph):
         for tier in ("off", "lexical", "embeddings")
         for weight, b in ((0.3, 3000), (0.7, 3000), (1, 40))
     }
+    pool = SelfGraph(store=graph.store, namespace=f"{ns}_pool", extractor=Extractor(), embedder=Embedder())
+    for i in range(30):
+        await pool.insert.text(f"Ann wrote note {i}. " + "Paris. " * (i % 7), source_id=f"note-{i}")
+    chosen = await pool.retrieve("Ann note", rerank="embeddings")
+    out["chosen"] = [[r.text, r.score] for r in chosen.context_records]
+    out["cut"] = await cut_passages(graph)
+    out["drop"] = await early_drop(graph)
     embedder = await error_of(custom.retrieve("Ann", rerank="embeddings"))
     out["errors"] = [
         {**embedder, "error": surface_hint(embedder["error"])},
@@ -8121,14 +8237,21 @@ async def retrieval_entity_ids(graph):
     entity_ids: list[str] = ["Thing:Auth", "thing:auth"]
 
     def shown(result):
-        return {"query": result.query, "seeds": result.seeds, "tiers": result.tiers, "context": result.context}
+        return {
+            "query": result.query,
+            "seeds": result.seeds,
+            "tiers": result.tiers,
+            "context": result.context,
+            "reason": result.reason,
+        }
 
     return to_jsonable(
         {
             "results": [
                 shown(await g.retrieve(entity_ids=entity_ids, depth=1)),
                 shown(await g.retrieve(entity_ids=["thing:h1", "thing:core"], k=1, strategy="ppr")),
-                shown(await g.retrieve(entity_ids=["thing:db"], as_of="2025-01-01")),
+                shown(await g.retrieve(entity_ids=["thing:h1", "thing:db"], as_of="2025-01-01")),
+                shown(await g.retrieve(entity_ids=["thing:db"], known_at="2025-01-01")),
             ],
             "errors": [
                 await error_of(g.retrieve()),
@@ -8332,6 +8455,7 @@ async def export_round_trip(graph):
     )
     await g.insert.facts(EXPORT_FACTS, source_id="hr", placeholders=True)
     await g.insert.facts(EXPORT_LATER)
+    await g.maintenance.migrate_attributes("Person", "default", key="nickname", dry_run=False)
     first = await g.export_facts()
     await back.insert.facts(first, placeholders=True)
     second = await back.export_facts()
@@ -9569,6 +9693,9 @@ async def main():
         return
     if cmd == "sqlite_files":
         json.dump(await sqlite_files(sys.argv[2], sys.argv[3]), sys.stdout, ensure_ascii=False)
+        return
+    if cmd == "sqlite_turns":
+        await sqlite_turns(sys.argv[2])
         return
     if cmd == "sqlite_busy_timeout":
         json.dump(await sqlite_busy_timeout(sys.argv[2]), sys.stdout, ensure_ascii=False)

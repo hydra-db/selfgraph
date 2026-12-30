@@ -17,12 +17,13 @@ from ._redact import Redact, Redactor, redacted_warning, redactor
 from ._serde import L_SOURCE_VERSION, now
 from ._telemetry import counted
 from ._tracing import insert_attributes, sync_attributes, traced_method
-from .code._index import _current_versions, _retired
-from .errors import ExtractionError, SelfGraphError, ValidationError
+from .code._index import _held_sources, _retired
+from .errors import ExtractionError, SelfGraphError, ValidationError, mask_uri
 from .extraction.chunking import Chunking, chunk_sizes, require_chunking
 from .extraction.extractor import LLMExtractor
-from .extraction.links import Note, notes, require_complete
+from .extraction.links import Note, notes
 from .ids import (
+    _require_id_size,
     _require_str,
     _unstorable,
     content_hash,
@@ -47,6 +48,7 @@ from .models import (
     _NoOptions,
     as_input,
     check_options,
+    tool_signatures,
 )
 from .provenance import applied_fields, check_quotes, find_moves, move_source, version_fields
 from .resolution import EntityResolver, ResolverMode
@@ -59,9 +61,11 @@ if TYPE_CHECKING:
 __all__ = ["Insert"]
 
 _log = logging.getLogger(__name__)
+_SYNC_PAGE = 100
 _STOPS_SYNC = frozenset({"llm_auth_failed", "llm_model_not_found", "missing_package"})
 
 
+@tool_signatures
 class Insert:
     def __init__(self, client: SelfGraph) -> None:
         self._c = client
@@ -248,6 +252,8 @@ class Insert:
         if _unstorable(text):
             raise ValidationError("text cannot contain NUL or unpaired surrogate characters")
         _require_optional_text("source_id", source_id)
+        if source_id is not None:
+            _require_id_size("source", source_id)
         _require_bool("replace_source", replace_source)
         _require_bool("force", force)
         _require_bool("restate", restate)
@@ -402,13 +408,34 @@ class Insert:
         facts = await self._extract(extractor, ParsedDocument(text=text, media_type="text/plain", metadata={}))
         return facts, extractor.pop_warnings(), extractor.held_facts
 
-    async def _version(self, source_id: str, version: str) -> tuple[list[str], dict[str, Any]]:
+    async def _sync_page(
+        self, page: list[tuple[str, str]], rules: Redactor | None, force: bool
+    ) -> tuple[dict[str, str], dict[str, dict]]:
+        """Mask the texts of some sources and read all their current versions at once.
+
+        @param page (list[tuple[str, str]]): the source ids and texts.
+        @param rules (Redactor | None): the rules that mask a text, or None to keep it.
+        @param force (bool): whether every source is extracted again, so no version is read.
+        @return (tuple[dict[str, str], dict[str, dict]]): the masked text of each source that is not blank, and the
+            version node of each that has exactly one current version.
+        """
+        masked = {k: text if rules is None else rules.mask(text)[0] for k, text in page if text.strip()}
+        if force:
+            return masked, {}
+        return masked, await _ops.only_current_versions(await self._c._reader(), self._c.namespace, list(masked))
+
+    async def _version(
+        self, source_id: str, version: str, only: dict[str, Any] | None = None
+    ) -> tuple[list[str], dict[str, Any]]:
         """Read a source's current versions and one stored version of it.
 
         @param source_id (str): the source id.
         @param version (str): the version id to read.
+        @param only (dict[str, Any] | None): the source's only current version when just read, or None.
         @return (tuple[list[str], dict[str, Any]]): the current version ids, and the stored version, empty when absent.
         """
+        if only is not None and only["id"] == version:
+            return [version], only
         reader = await self._c._reader()
         current = await _ops.current_versions(reader, self._c.namespace, source_id)
         return current, await reader.get_node(self._c.namespace, L_SOURCE_VERSION, version) or {}
@@ -437,6 +464,16 @@ class Insert:
         if note and not isinstance(extractor, LLMExtractor):
             return "links"
         return "llm" if isinstance(extractor, LLMExtractor) else getattr(extractor, "tier", "custom")
+
+    async def _prepare_links(self, sources: Mapping[str, str | None], links: bool) -> None:
+        """Check for unread notes before loading the stored schema.
+        @param sources (Mapping): files to index. @param links (bool): whether to index notes."""
+        if not links:
+            return
+        for source, text in sources.items():
+            if text is None and source.lower().endswith(".md"):
+                raise ValidationError(f"incomplete wiki link index: no text for {mask_uri(source)}", field="links")
+        await self._c._ensure_ready()
 
     @traced_method("selfgraph.insert.sync", sync_attributes)
     async def sync(
@@ -559,9 +596,7 @@ class Insert:
         prompts = as_input(ExtractionPrompts, prompts, "prompts")
         active = as_schema(schema)
         async with self._c._writing(checks=True):
-            if links:
-                require_complete(sources)
-                await self._c._ensure_ready()
+            await self._prepare_links(sources, links)
             extractor = await self._c._build_extractor(
                 instructions, prompts, schema=active, chunking=chunking, sizes=sizes, extraction=extraction
             )
@@ -605,20 +640,26 @@ class Insert:
             if remove_missing and not force:
                 moves = await self._moves(given, sources, folder or "", path, sizes, rules, fresh)
             blank = [source_id for source_id, text in given if not text.strip()]
-            held = await _current_versions(await self._c._reader(), ns, blank) if blank else {}
+            held = await _held_sources(await self._c._reader(), ns, blank) if blank else set()
+            masked_texts: dict[str, str] = {}
+            single: dict[str, dict] = {}
             for position, (source_id, text) in enumerate(given, 1):
+                if position % _SYNC_PAGE == 1:
+                    page = given[position - 1 : position - 1 + _SYNC_PAGE]
+                    masked_texts, single = await self._sync_page(page, rules, force)
                 if not text.strip():
                     if source_id in held:
+                        single.clear()
                         await self._remove(source_id, synced, warnings, active, contradiction, dry_run)
                     else:
                         message = f"{source_id} was skipped: it is empty"
                         warnings.append(InsertWarning(code="source_skipped", message=message, source_id=source_id))
                     continue
-                masked = text if rules is None else rules.mask(text)[0]
+                masked = masked_texts[source_id]
                 version = text_version_id(source_id, masked, sizes)
-                current, stored = await self._version(source_id, version)
-                same = current == [version]
                 old = moves.get(source_id)
+                current, stored = await self._version(source_id, version, single.get(source_id))
+                same = current == [version]
                 if old is None and same and not force and fresh(source_id, stored):
                     synced.append(SyncedSource(source_id=source_id, status="unchanged", source_version=version))
                     continue
@@ -626,6 +667,7 @@ class Insert:
                     status = "updated" if current else "added"
                     synced.append(SyncedSource(source_id=source_id, status=status, source_version=version))
                     continue
+                single.clear()
                 try:
                     if old is not None and (dry_run or await self._move(old, source_id, text_digest(masked, sizes))):
                         synced.append(
@@ -685,8 +727,8 @@ class Insert:
             stale = await _ops.unsynced_sources(reader, ns, kept, key, path)
             if not stale and await self._c._schema_pending(reader):
                 stale = kept[:1]
-            for source_id in () if dry_run else stale:
-                await self._c._in_tx(partial(_ops.mark_synced, ns=ns, source_id=source_id, folder=key, path=path))
+            for batch in [] if dry_run else _ops._batches(stale):
+                await self._c._in_tx(partial(_ops.mark_synced, ns=ns, source_ids=batch, folder=key, path=path))
             if stop is not None:
                 raise stop
             if remove_missing and not any(s.status == "failed" for s in synced):
@@ -701,7 +743,7 @@ class Insert:
                         f"not from {path}"
                     )
                     warnings.append(InsertWarning(code="folder_conflict", message=message))
-                live = await _current_versions(reader, ns, missing) if other is None else {}
+                live = await _held_sources(reader, ns, missing) if other is None else set()
                 for source_id in (source_id for source_id in missing if source_id in live):
                     await self._remove(source_id, synced, warnings, active, contradiction, dry_run)
             return SyncResult(sources=sorted(synced, key=lambda s: s.source_id), warnings=warnings)

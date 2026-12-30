@@ -14,6 +14,7 @@ from .._execution import _running, _store_call
 from .._serde import aware, json_iso, to_iso
 from .._serde import now as _now
 from .._tracing import trace_methods
+from .._unicode import lower
 from ..errors import DECAY_HINT, ValidationError
 from ..ids import normalize_rel_type
 from ..models import (
@@ -626,6 +627,7 @@ class Maintenance(Resource):
         _ops._require_bool("dry_run", dry_run)
         await self._c._ensure_ready()
         schema = self._c.schema
+        given = _ops._clean_text(new)
         if kind == "entity":
             new = canonical_entity_type(_ops._clean_text(new), schema)
             _ops._validate_entity_identity(_ids.entity_id(new, new), new, new)
@@ -636,6 +638,12 @@ class Maintenance(Resource):
             _ops._reject_reserved_rel_type(new, new)
             declared = schema is None or new in _relation_index(schema)
             rename = _m.rename_relation_type
+        same = canonical_entity_type(_ops._clean_text(old), schema) if kind == "entity" else None
+        if same is not None and lower(given) != lower(new) and lower(same) == lower(new):
+            raise ValidationError(
+                f"new type {given!r} is an alias of {new!r} in the schema, so renaming {old!r} to it changes nothing",
+                field="new",
+            )
         warnings = self._type_warnings(kind, new, declared, "new", old)
         if dry_run:
             result = await rename(await self._c._reader(), self._c.namespace, old, new, False)
@@ -689,13 +697,13 @@ class Maintenance(Resource):
             value = cast(dict, _ops._require_json_mapping("properties", {name: value}))[name]
         await self._c._ensure_ready()
         canonical = partial(canonical_entity_type, schema=self._c.schema)
-        asked, type = _ops._clean_text(type), _ops.entity_type_key(type, canonical=canonical)
+        given, asked, type = type, _ops._clean_text(type), _ops.entity_type_key(type, canonical=canonical)
         if self._c.schema is not None:
             names = {_ops.entity_type_key(t.name): t.name for t in self._c.schema.entities}
             if type not in names:
                 close = suggest_key(type, sorted(names))
                 raise ValidationError(
-                    f"entity type {type!r} is not in the schema{did_you_mean(close and names[close])}",
+                    f"entity type {given!r} is not in the schema{did_you_mean(close and names[close])}",
                     code="schema_violation",
                     field="type",
                 )

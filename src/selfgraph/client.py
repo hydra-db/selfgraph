@@ -31,8 +31,16 @@ from ._export import facts_document, obsidian_vault
 from ._maintenance import index_lint, inspect, namespace_lint, scan_entities, scan_relations
 from ._plan import resolve_plan
 from ._redact import Redact, redactor
-from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, now
-from ._snapshot import check_snapshot, drop_rows, restore_rows, snapshot_rows, snapshot_schema
+from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, json_iso, now
+from ._snapshot import (
+    check_snapshot,
+    drop_rows,
+    holds_rows,
+    migration_receipt,
+    restore_rows,
+    snapshot_rows,
+    snapshot_schema,
+)
 from ._telemetry import UsageReporter, counted, telemetry_enabled
 from ._telemetry import telemetry_url as check_telemetry_url
 from ._tracing import neighbors_attributes, path_attributes, retrieve_attributes, search_attributes, span, traced_method
@@ -61,6 +69,7 @@ from .ids import (
     canonical_entity_id,
     decision_id,
     entity_id,
+    namespace_problem,
     source_node_id,
     type_name,
 )
@@ -99,6 +108,7 @@ from .models import (
     _NoOptions,
     as_input,
     check_options,
+    tool_signatures,
 )
 from .protocols import STORE_METHODS, Extractor, GraphPrimitives, GraphStore, Provider, Reranker
 from .provenance import insert_version, link_version, record_source, version_fields
@@ -107,6 +117,7 @@ from .resolution import (
     Resolution,
     ResolverMode,
     as_resolver,
+    candidate_marks,
     fold_bridges,
     merge_bridges,
     merge_warnings,
@@ -470,6 +481,7 @@ def _report(progress: Callable[[int, int], object] | None, kinds: tuple[Sequence
         progress(sum(map(len, kinds[: kind + 1])), sum(map(len, kinds)))
 
 
+@tool_signatures
 class SelfGraph:
     """Build and query a knowledge graph in one namespace.
 
@@ -585,7 +597,7 @@ class SelfGraph:
         destination = check_telemetry_url(telemetry_enabled(telemetry), telemetry_url)
         self._telemetry = UsageReporter(destination) if destination is not None else None
         self.store = store
-        self.namespace = namespace
+        self._namespace = namespace
         if provider is not None:
             if not all(callable(getattr(provider, method, None)) for method in ("generate", "embed", "rerank")):
                 raise ValidationError("provider must have generate, embed, and rerank methods", field="provider")
@@ -710,6 +722,14 @@ class SelfGraph:
 
     def _task_tier(self, name: str, requested: str) -> str:
         return task_tier(name, requested, self._llm_tasks.get(name, {}).get("enabled"), self._max_tier)
+
+    @property
+    def namespace(self) -> str:
+        """The namespace this graph reads and writes, read-only; open another graph for another one.
+
+        @return (str): the namespace.
+        """
+        return self._namespace
 
     @property
     def schema(self) -> Schema | None:
@@ -850,6 +870,14 @@ class SelfGraph:
         """
         await self.store.initialize()
         _warn_unisolated(self.store)
+        problem = namespace_problem(self.namespace)
+        if (
+            problem is not None
+            and migration_receipt.get() is None
+            and not await holds_rows(self.store, self.namespace)
+            and await _ops.stored_schema(self.store, self.namespace) is None
+        ):
+            raise ValidationError(problem, field="namespace")
         await self._load_schema()
         require_schema_for_mode(self._schema_mode, self._schema or incoming)
 
@@ -1124,7 +1152,7 @@ class SelfGraph:
         diversity: float = 0.0,
         context_format: ContextFormat | ContextRenderer = "prompt",
         explain: bool = False,
-        max_passages: int = 6,
+        max_passages: int = 40,
         types: list[str] | None = None,
         relation_types: list[str] | None = None,
         source_ids: list[str] | None = None,
@@ -1586,6 +1614,8 @@ class SelfGraph:
         )
         after = decode_diff_cursor(cursor, None if _ops.is_relative_time(since) else start, end, eid)
         start, end = (start, at if end is None else end) if after is None else after[:2]
+        if end < start and until is None and after is None:
+            raise ValidationError(f"since {json_iso(start)} is in the future; pass a time before now", field="since")
         if end < start:
             raise ValidationError("until must be at or after since")
         result = await graph_diff(await self._reader(), self.namespace, start, end)
@@ -1728,7 +1758,8 @@ class SelfGraph:
         ns = self.namespace
         evidence: dict[str, list] = {}
         for row in [r async for chunk in _ops.scan_nodes(reader, ns, L_EVIDENCE) for r in chunk]:
-            evidence.setdefault(row["target_id"], []).append(decode_evidence(row))
+            if not _ops.is_hand(row):
+                evidence.setdefault(row["target_id"], []).append(decode_evidence(row))
         return facts_document(
             await scan_entities(reader, ns),
             await scan_relations(reader, ns),
@@ -1864,6 +1895,8 @@ class SelfGraph:
         @return (_T): the write's result.
         """
         bump = bump and getattr(self.store, "seed_candidates", None) is None
+        held = _ops._GEN_TRACK.get() if bump else None
+        track = held if held is not None and held[3] is self else None
         attempt = 0
         while True:
             try:
@@ -1871,12 +1904,20 @@ class SelfGraph:
                     with span("selfgraph.write.lock"):
                         tx = await stack.enter_async_context(self.store.transaction())
                     await stack.enter_async_context(_ops.claim_scope())
+                    expected = track[0] if track else None
+                    ok = bool(track and track[1] and await _ops.write_generation(tx, self.namespace) == expected)
                     if bump and getattr(self.store, "lock_refreshes_reads", True) is False:
-                        await _ops.bump_write_generation(tx, self.namespace)
+                        slot, tok = await _ops.bump_write_generation(tx, self.namespace)
+                        expected = _ops._apply_gen(expected, slot, tok) if track else expected
                     await self._save_schema(tx)
                     result = await fn(tx)
                     if bump:
-                        await _ops.bump_write_generation(tx, self.namespace)
+                        if track and ok:
+                            ok = await _ops.write_generation(tx, self.namespace) == expected
+                        slot, tok = await _ops.bump_write_generation(tx, self.namespace)
+                        expected = _ops._apply_gen(expected, slot, tok) if track else expected
+                if track is not None:
+                    track[0], track[1], track[2] = expected, ok, True
                 self._schema_unsaved = False
                 return result
             except TransientError as exc:
@@ -2264,16 +2305,20 @@ class SelfGraph:
                     for ent in canonical.entities
                 ],
             )
+            stating = list(base_evidence) or [_ops.HAND]
             entities = await _ops.upsert_entities(
                 tx,
                 ns,
                 list(resolved.entities),
-                evidence=list(base_evidence),
+                evidence=stating,
                 created_at=created_at,
                 schema_types=frozenset(t.name for t in active_schema.entities) if active_schema is not None else (),
                 via=None
                 if resolution is None
-                else {eid: [list(s)] * len(base_evidence) for eid, s in resolution.entity_via.items()},
+                else {eid: [list(s)] * len(stating) for eid, s in resolution.entity_via.items()},
+                marks=await candidate_marks(tx, ns, resolution) if resolution and source_id is not None else None,
+                sourced=source_id is not None,
+                exported_at=facts.exported_at,
             )
             report(0)
             if missing:
@@ -2283,7 +2328,8 @@ class SelfGraph:
                     rel,
                     _ops.relation_evidence(
                         rel.evidence, base_evidence, source_id=source_id, source_version=source_version
-                    ),
+                    )
+                    or [_ops.HAND],
                 )
                 for rel in resolved.relations
             ]
@@ -2356,8 +2402,7 @@ class SelfGraph:
 
             report(3)
             stated = {*(p.id for p in preferences), *(d.id for d in decisions)}
-            if base_evidence:
-                await _ops.record_evidence(tx, ns, stated, base_evidence, created_at)
+            await _ops.record_evidence(tx, ns, stated, base_evidence, created_at)
 
             merges = []
             if resolution is not None:
@@ -2387,6 +2432,7 @@ class SelfGraph:
                     else set()
                 )
                 kept |= await _ops.restated_by_held(tx, ns, prior, held_facts)
+                spared = kept
                 kept = await _ops.keep_held(tx, ns, source_id, source_version, kept, stale, base_evidence, created_at)
                 retired, notes, marks = (
                     ([], [], [])
@@ -2410,6 +2456,9 @@ class SelfGraph:
                 loose = stale - kept - {e.id for e in entities} if retried else set()
                 await _ops.drop_stand_ins(tx, ns, source_id, loose, _FALLBACK_TYPE)
                 if replace_source:
+                    touched = [*prior, *(e.id for e in entities)]
+                    trimmed = await _ops.drop_withdrawn_aliases(tx, ns, touched, created_at, marks, spared)
+                    entities = [trimmed.get(e.id, e) for e in entities]
                     if marks:
                         changed, notes = await _ops.withdraw_values(tx, ns, source_id, marks, created_at)
                         entities = [changed.get(e.id, e) for e in entities]

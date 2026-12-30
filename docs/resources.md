@@ -143,6 +143,9 @@ When setting an id by hand, `{"id": "person:jane", "name": "Jane"}` derives
 `type="person"` from its prefix. If you also supply `type`, the agreement check
 still applies. An id without a non-empty prefix and slug is rejected.
 
+Ids are scoped to the namespace: the same id in two namespaces names two
+separate objects, each with its own versions and history.
+
 A derived entity id slugs both the type and name:
 
 - format characters dropped from the name, such as zero-width spaces, the BOM,
@@ -282,7 +285,7 @@ are reserved in any case and raise `ValidationError`:
 
 - entity types `Entity`, `Profile`, `DecisionTrace`, `DecisionStep`, `Source`,
   `SourceVersion`, `Chunk`, `Evidence`, `EntityMerge`, `EntityMergeEntry`,
-  `Tombstone`, `EntityEmbedding`, `EdgeKey`, and `EntityKey`;
+  `Tombstone`, `EntityEmbedding`, `EdgeKey`, `EntityKey`, and `CodeIndexState`;
 - entity id prefixes `relation:`, `preference:`, `decision:`, `decisionstep:`, `profile:`,
   `source:`, `sv:`, `evidence:`, `entitymerge:`, `tombstone:`, and `entityembedding:`.
 
@@ -710,7 +713,7 @@ await graph.decisions.create("Picked the backend", {
   `"completed"`, and so is one without a `status` that was `reversed` only
   because its [source stopped stating it](inserting.md#replacing-a-source).
   `DecisionTraceInput.status` is therefore `None` until the insert fills it. To clear a field, use `decisions.update(clear=[...])`.
-- An insert with a `source_id` does not change a decision that was first written by
+- An insert with a `source_id` does not change a decision that was also written by
   hand, with `create` or an insert without a source. It keeps every stored field,
   empty ones too, and a [`stored_kept`](errors.md#stored_kept) warning names the
   decision and the fields the source gives other values. The source still counts as
@@ -784,7 +787,9 @@ await graph.sources.erase("crm-export-2024");
 - `retire` does what `insert.sync` does for a removed file (see
   [Replacing a source](inserting.md#replacing-a-source)): a relation or
   preference only this source states is retired, a decision is marked reversed,
-  and shared facts drop it from `source_count` and lose the property values only it stated. Nothing is deleted, so `as_of`
+  one also written without a source stays current,
+  and shared facts drop it from `source_count` and lose the property values only it stated.
+  Entities lose the aliases only it added. No fact is deleted, so `as_of`
   before `at` still reads them. `at` defaults to now and may not be in the
   future. The result's `source_diff.retired` lists the retired relations and
   `warnings` carries one `fact_retired_by_source` per retired fact. Retiring a
@@ -792,12 +797,14 @@ await graph.sources.erase("crm-export-2024");
   `source_id` raises `NotFoundError`.
 - `erase` removes a source for good. It retires the source first, so shared
   facts drop it from `source_count`, then deletes every relation, preference,
-  and decision whose evidence all comes from this source, with all their
-  versions, and every entity whose evidence all comes from it and that no kept
-  relation, preference, or decision references. A decision that uses a deleted
-  relation as a step goes with it, as in `relations.delete`, and is listed in
-  `erased`. A relation that a deleted one had superseded under `max_count`, or
-  that the [LLM judge](schema.md#llm-judged-contradictions) retired for it,
+  and decision that only this source wrote, with all their versions, and every
+  entity that only it wrote and that no kept relation, preference, or decision
+  references. A fact or entity also written without a source stays, with
+  `source_count` 0, and so do the values that write gave, whichever of the two
+  came first. A decision that uses a deleted relation as a step goes with it, as
+  in `relations.delete`, and is listed in `erased`. A relation that a deleted one
+  had superseded under `max_count`, or that the
+  [LLM judge](schema.md#llm-judged-contradictions) retired for it,
   comes back from its own start, as in `relations.delete`, and counts in
   `restored_relations`. An entity made with `entities.create` is never deleted, even when
   this source was its only mention: erase removes only what the source wrote,
