@@ -4876,13 +4876,25 @@ function firstNumber(numbered: unknown): number {
  * @param store (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace to read.
  * @param entityIds (string[]): the canonical entity ids, in the order to keep them.
- * @return ([Entity, number][]): each entity with score 1; throws NotFoundError for the first missing id.
+ * @param asked (ops.AsOf | null): the requested time, or null for a default read.
+ * @param valid (Preference[] | null): the preference versions valid at asked.
+ * @return ([Entity, number][]): each visible entity with score 1; throws NotFoundError for the first missing id.
  */
-async function idSeeds(store: GraphPrimitives, ns: string, entityIds: readonly string[]): Promise<[Entity, number][]> {
+async function idSeeds(
+  store: GraphPrimitives,
+  ns: string,
+  entityIds: readonly string[],
+  asked: ops.AsOf | null,
+  valid: Preference[] | null,
+): Promise<[Entity, number][]> {
   const known = new Map<string, Entity>();
   await load(store, ns, known, entityIds);
   const missing = entityIds.find((eid) => !known.has(eid));
   if (missing !== undefined) throw await ops.missingEntity(store, ns, missing);
+  if (asked !== null) {
+    const visible = await visibleAt(store, ns, known.values(), asked, valid ?? []);
+    entityIds = entityIds.filter((eid) => visible.has(eid));
+  }
   return entityIds.map((eid) => [known.get(eid) as Entity, 1]);
 }
 
@@ -4920,7 +4932,7 @@ async function run(
   const ranked = new Map<string, Map<string, number>>();
   let seedTokens = new Set<string>();
   if (query === null) {
-    seedsScored = await idSeeds(store, ns, entityIds ?? []);
+    seedsScored = await idSeeds(store, ns, entityIds ?? [], asked, valid);
     topic = seedsScored.flatMap(([e]) => [e.name, ...e.aliases]).join(" ");
     queryTokens = tokens(topic);
     seeded = "entity_ids";
@@ -5109,9 +5121,11 @@ async function run(
   );
   const reason: RetrievalReason | null = records.length
     ? null
-    : !seedsScored.length
-      ? await emptyReason(store, ns, await unseeded(graph, store, ns, query ?? "", seeds, asked))
-      : "no_visible_context";
+    : seedsScored.length
+      ? "no_visible_context"
+      : query === null
+        ? "stored_later"
+        : await emptyReason(store, ns, await unseeded(graph, store, ns, query, seeds, asked));
   const similar = reason === "empty_graph" ? ops.similarNamespaces(ns, await ops.listNamespaces(store)) : [];
   return {
     reason,
