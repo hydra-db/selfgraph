@@ -466,24 +466,21 @@ function suite(spec: StoreSpec): void {
     for (const id of ["person:ann", "person:bob"]) expect((await g.entities.get(id))!.properties).toEqual({});
   });
 
-  it.each(["two inserts", "one insert", "by hand"])(
-    "takes back a value its source gave another through an alias, %s (#2128)",
-    async (how) => {
-      const g = open();
-      const first = person("Ann", { properties: { ssn: "none" } });
-      await g.insert.facts(first, how === "by hand" ? {} : { source_id: "wiki" });
-      const ann = person("Ann", { properties: { ssn: SSN } });
-      const annie = person("Annie", { aliases: ["Ann"], properties: { ssn: "none" } });
-      const both = { entities: [...ann.entities, ...annie.entities] };
-      for (const facts of how === "one insert" ? [both] : [ann, annie]) {
-        await g.insert.facts(facts, { source_id: "crm" });
-      }
-      expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: SSN });
-      await g.sources.erase("crm");
-      expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: "none" });
-      expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
-    },
-  );
+  it.each(["twice", "at once", "by hand"])("takes back a value changed through an alias, %s (#2128)", async (how) => {
+    const g = open();
+    const first = person("Ann", { properties: { ssn: "none" } });
+    await g.insert.facts(first, how === "by hand" ? {} : { source_id: "wiki" });
+    const ann = person("Ann", { properties: { ssn: SSN } });
+    const annie = person("Annie", { aliases: ["Ann"], properties: { ssn: "none" } });
+    const both = { entities: [...ann.entities, ...annie.entities] };
+    for (const facts of how === "at once" ? [both] : [ann, annie]) {
+      await g.insert.facts(facts, { source_id: "crm" });
+    }
+    expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: SSN });
+    await g.sources.erase("crm");
+    expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: "none" });
+    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
+  });
 
   it("takes back a changed value a dedupe or a merge moved (#2128)", async () => {
     const g = open();
