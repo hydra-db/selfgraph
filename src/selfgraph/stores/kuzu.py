@@ -490,8 +490,7 @@ def _readable(rows: Iterable[dict]) -> list[tuple[str, dict]]:
     return out
 
 
-def _jv(value: object) -> str:
-    return json.dumps(value, ensure_ascii=False, default=str)
+_jv = json.JSONEncoder(ensure_ascii=False, default=str).encode
 
 
 _BY_SID = "MATCH (a:N {pk:$src})-[r:R]->(b:N) WHERE r.ns = $ns AND r.sid = $sid"

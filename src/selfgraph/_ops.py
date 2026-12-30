@@ -6,11 +6,12 @@ import math
 import re
 import secrets
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Hashable, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
-from functools import partial
+from functools import lru_cache, partial
 from typing import Any, NamedTuple, TypeGuard, TypeVar, cast, get_args
 
 from pydantic import BaseModel
@@ -157,6 +158,7 @@ DECISION_CLEARABLE = (
 _SKEW = timedelta(minutes=1)
 _PAGE = 500
 _BATCH = 1000
+_JSON_ATOMS = frozenset({str, int, bool, type(None)})
 _MAX_PAGE = 8000
 _TYPE_PREFIXES = 64
 _RELATION_ID_BATCH = 256
@@ -182,6 +184,16 @@ def _require_id_matches_type(eid: str, type: str) -> None:
         raise ValidationError(f"id {eid!r} does not match type {type!r} (expected prefix '{expected}:')")
 
 
+@lru_cache(maxsize=1024)
+def _is_plain_type(type: str) -> bool:
+    """Tell whether an entity type is unreserved ASCII letters and digits, which passes every check on a type.
+
+    @param type (str): the entity type.
+    @return (bool): True for such a type.
+    """
+    return type.isascii() and type.isalnum() and lower(type) not in _RESERVED_LABELS
+
+
 def _validate_entity_identity(eid: str, type: str, name: str) -> None:
     """Validate an entity's type, name, and resolved id before writing.
 
@@ -197,14 +209,16 @@ def _validate_entity_identity(eid: str, type: str, name: str) -> None:
             "entity type and name cannot be empty; an entity needs both, e.g. type='Person', name='Jane Doe'",
             field="type" if not isinstance(type, str) or not type.strip() else "name",
         )
-    if lower(type.strip()) in _RESERVED_LABELS:
-        raise ValidationError(f"entity type {type!r} is reserved for internal use; choose another type")
-    if "`" in type:
-        raise ValidationError("entity type cannot contain a backtick")
-    _ids._reject_type_colon(type)
+    plain = _is_plain_type(type)
+    if not plain:
+        if lower(type.strip()) in _RESERVED_LABELS:
+            raise ValidationError(f"entity type {type!r} is reserved for internal use; choose another type")
+        if "`" in type:
+            raise ValidationError("entity type cannot contain a backtick")
+        _ids._reject_type_colon(type)
     if _has_control(name) or _has_control(type):
         raise ValidationError("entity type and name cannot contain control or surrogate characters")
-    if not all(_ALNUM.match(ch) or ch in " _-." or _ids._is_mark(ch) for ch in type):
+    if not plain and not all(_ALNUM.match(ch) or ch in " _-." or _ids._is_mark(ch) for ch in type):
         raise ValidationError(f"entity type {type!r} can only contain letters, digits, spaces, '_', '-', and '.'")
     if _has_control(eid):
         raise ValidationError("entity id cannot contain control or surrogate characters")
@@ -494,6 +508,8 @@ def _whole_floats_as_ints(value: object, *, limit: float = _ids.MAX_SAFE_INTEGER
     @param limit (float): the exclusive magnitude bound below which a whole float becomes an int.
     @return (object): the value with those floats as ints.
     """
+    if type(value) in _JSON_ATOMS:
+        return value
     if isinstance(value, float):
         whole = value.is_integer() and abs(value) < limit and not (value == 0 and math.copysign(1, value) < 0)
         return int(value) if whole else value
@@ -502,6 +518,15 @@ def _whole_floats_as_ints(value: object, *, limit: float = _ids.MAX_SAFE_INTEGER
     if isinstance(value, list | tuple):
         return [_whole_floats_as_ints(v, limit=limit) for v in value]
     return value
+
+
+def _plain_json(value: object) -> bool:
+    """Tell whether a clean JSON value is a string, integer, boolean, null, or a list of those, which always serialize.
+
+    @param value (object): the value.
+    @return (bool): True for such a value.
+    """
+    return type(value) in _JSON_ATOMS or (type(value) is list and all(type(item) in _JSON_ATOMS for item in value))
 
 
 def _require_json_mapping(
@@ -523,8 +548,25 @@ def _require_json_mapping(
     _require_mapping(name, value, safe_ints=safe_ints)
     if any(not key.strip() for key in value):
         raise ValidationError(f"{name} keys cannot be empty or whitespace")
-    _dumps(dict(value))
+    if not all(map(_plain_json, value.values())):
+        _dumps(dict(value))
     return cast(dict[str, Any], _whole_floats_as_ints(value))
+
+
+def _json_copy(value: Any) -> Any:
+    """Copy a value as a round trip through its stored JSON text returns it, without writing the text for plain values.
+
+    @param value (Any): the value.
+    @return (Any): the copy, with tuples as lists and keys sorted; raises ValidationError when it has no JSON form.
+    """
+    kind = type(value)
+    if kind in _JSON_ATOMS or (kind is float and math.isfinite(value)):
+        return value
+    if kind is dict and all(type(key) is str for key in value):
+        return {key: _json_copy(value[key]) for key in sorted(value)}
+    if kind is list or kind is tuple:
+        return [_json_copy(item) for item in value]
+    return _loads(_dumps(value), None)
 
 
 def _canon_props(props: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -539,7 +581,7 @@ def _canon_props(props: Mapping[str, Any] | None) -> dict[str, Any]:
     """
     if not props:
         return {}
-    return _loads(_dumps(dict(props)), {})
+    return _json_copy(dict(props))
 
 
 def _json_equal(left: object, right: object) -> bool:
@@ -641,12 +683,14 @@ def evidence_from_inputs(
     *,
     source_id: str | None = None,
     source_version: str | None = None,
+    checked: bool = False,
 ) -> list[Evidence]:
     """Turn caller-supplied EvidenceInput, or plain mappings of its fields, into stored Evidence.
 
     @param inputs (list[EvidenceInput] | tuple[EvidenceInput, ...]): evidence to convert.
     @param source_id (str | None): the source being inserted; only evidence citing it takes source_version.
     @param source_version (str | None): the inserted source's version; other evidence gets "<source_id>:manual".
+    @param checked (bool): validate_facts already checked the evidence.
     @return (list[Evidence]): the stored evidence.
     """
     if not isinstance(inputs, list | tuple):
@@ -659,7 +703,8 @@ def evidence_from_inputs(
             raise ValidationError(
                 f"evidence must be EvidenceInput objects (selfgraph.EvidenceInput(...)), got a {type_name(ev)}"
             )
-        _require_clean_evidence(ev)
+        if not checked:
+            _require_clean_evidence(ev)
         sv = source_version if source_version and ev.source_id == source_id else f"{ev.source_id}:manual"
         out.append(
             Evidence(
@@ -679,7 +724,7 @@ def evidence_from_inputs(
 def relation_evidence(
     inputs: list[EvidenceInput], base: list[Evidence], *, source_id: str | None, source_version: str | None
 ) -> list[Evidence]:
-    """The evidence an inserted relation records: its own, plus the source-level one unless it cites that version.
+    """The evidence a validated relation records: its own, plus the source-level one unless it cites that version.
 
     @param inputs (list[EvidenceInput]): the relation's explicit evidence.
     @param base (list[Evidence]): the insert's source-level evidence, empty without a source.
@@ -687,7 +732,7 @@ def relation_evidence(
     @param source_version (str | None): the inserted source's version, if any.
     @return (list[Evidence]): the evidence to record for the relation.
     """
-    own = evidence_from_inputs(inputs, source_id=source_id, source_version=source_version)
+    own = evidence_from_inputs(inputs, source_id=source_id, source_version=source_version, checked=True)
     cited = source_version is not None and any(ev.source_version == source_version for ev in own)
     return own if cited else [*base, *own]
 
@@ -1978,6 +2023,8 @@ async def validate_facts(
             and (_unchecked(rel.from_entity, entities) or _unchecked(rel.to_entity, entities))
         ):
             window, probe = await _prefetch_endpoints(probe, ns, facts.relations, at, entities)
+        if all(isinstance(eid, str) and eid in entities for eid in (rel.from_entity, rel.to_entity)):
+            continue
         await check(f"relations[{at}].from_entity", rel.from_entity)
         await check(f"relations[{at}].to_entity", rel.to_entity)
 
@@ -2664,6 +2711,19 @@ def fold_warning(kind: str, key: str, count: int) -> InsertWarning:
     )
 
 
+def dated(facts: Extraction, at: datetime | None) -> Extraction:
+    """Give the relations that name no event time the insert's.
+
+    @param facts (Extraction): the facts.
+    @param at (datetime | None): the insert's event time, or None for none.
+    @return (Extraction): the facts, or a copy with the time set.
+    """
+    if at is None:
+        return facts
+    relations = [r if r.event_time is not None else r.model_copy(update={"event_time": at}) for r in facts.relations]
+    return facts.model_copy(update={"relations": relations})
+
+
 def folded_warnings(facts: Extraction) -> list[InsertWarning]:
     """The insert warnings that report differing entity or relation rows of one call that share an id.
 
@@ -2679,9 +2739,11 @@ def folded_warnings(facts: Extraction) -> list[InsertWarning]:
             [(rel.id or _ids.relation_id(rel.from_entity, rel.type, rel.to_entity), rel) for rel in facts.relations],
         ),
     ):
+        shared = {key for key, n in Counter(key for key, _ in keyed).items() if n > 1}
         groups: dict[str, list[Any]] = {}
         for key, row in keyed:
-            groups.setdefault(key, []).append({**row.model_dump(exclude={"evidence"}), "id": key})
+            if key in shared:
+                groups.setdefault(key, []).append({**row.model_dump(exclude={"evidence"}), "id": key})
         warnings.extend(
             fold_warning(kind, key, len(rows))
             for key, rows in groups.items()
@@ -5645,7 +5707,7 @@ async def upsert_relations(
     current: dict[str, dict] = dict(stored)
     writes: dict[tuple[str, int], dict] = {}
     retires: dict[tuple[str, int], dict] = {}
-    out: list[tuple[str, int, Relation]] = []
+    out: list[tuple[str, int, Relation | None]] = []
     moved: dict[str, None] = {}
     starts = {rid: default_event_time if rel.event_time is None else rel.event_time for rid, _, rel, _ in keyed}
     starts.update(await _corrected_relations(runner, ns, stored, starts))
@@ -5744,7 +5806,7 @@ async def upsert_relations(
         if write:
             writes[(rid, props["revision"])] = props
         current[rid] = edge
-        out.append((rid, props["revision"], _relation_of(edge)))
+        out.append((rid, props["revision"], None if write else _relation_of(edge)))
     ended, found = tracker.settle() if tracker is not None else ({}, [])
     if warnings is not None:
         warnings.extend(found)
@@ -5774,9 +5836,12 @@ async def upsert_relations(
         return [_relation_of(stored[rid]) for rid, *_ in inputs]
     final = {**writes, **retires}
     result = {}
-    for rid, revision, rel in out:
+    for rid, revision, unwritten in out:
         props = final.get((rid, revision))
-        result[rid] = rel if props is None else _relation_of({**current[rid], "props": props})
+        if props is not None:
+            result[rid] = _relation_of({**current[rid], "props": props})
+        elif unwritten is not None:
+            result[rid] = unwritten
     return [result[rid] for rid, *_ in inputs]
 
 
