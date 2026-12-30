@@ -77,6 +77,15 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     }
     for (let i = 0; i < 3; i++) await g.insert.text("The invoice retry policy is shared.", { source_id: `same${i}` });
   };
+  const pending = (name: string): Map<unknown, unknown[]> => {
+    const db = new sqlite!.DatabaseSync(join(dir, name));
+    const rows = db
+      .prepare("SELECT id, length, words, counts, stems, identity, quoted, body FROM passage_counts_v2")
+      .all();
+    db.close();
+    const hex = (value: unknown): unknown => (value instanceof Uint8Array ? Buffer.from(value).toString("hex") : value);
+    return new Map(rows.map(({ id, ...row }) => [id, Object.values(row).map(hex)]));
+  };
   const reads = (store: SQLiteStore): string[] => {
     const inner = store as unknown as { rows(sql: string, params?: unknown): unknown };
     const rows = inner.rows.bind(store);
@@ -705,16 +714,6 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     expect(marked).toEqual([0, 1, 1]);
     await g.close();
   });
-
-  const pending = (name: string): Map<unknown, unknown[]> => {
-    const db = new sqlite!.DatabaseSync(join(dir, name));
-    const rows = db
-      .prepare("SELECT id, length, words, counts, stems, identity, quoted, body FROM passage_counts_v2")
-      .all();
-    db.close();
-    const hex = (value: unknown): unknown => (value instanceof Uint8Array ? Buffer.from(value).toString("hex") : value);
-    return new Map(rows.map(({ id, ...row }) => [id, Object.values(row).map(hex)]));
-  };
 
   it("stores the counts of an insert's chunks until they are indexed", async () => {
     const [g, store] = open("counts.sqlite");

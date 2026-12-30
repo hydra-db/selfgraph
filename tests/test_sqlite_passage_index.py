@@ -601,8 +601,9 @@ def test_each_passage_is_indexed_once(tmp_path, monkeypatch):
     real = retrieval._count_passage
     monkeypatch.setattr(retrieval, "_count_passage", lambda *a: counted.append(a) or real(*a))
     load(g)
-    run(g.search("invoice", kinds=["passage"]))
     chunks = len(run(g.store.match_nodes("words", "Chunk")))
+    assert len(counted) == chunks
+    run(g.search("invoice", kinds=["passage"]))
     assert len(counted) == chunks
     run(g.search("retry", kinds=["passage"]))
     run(g.retrieve("Who owns the invoice?"))
