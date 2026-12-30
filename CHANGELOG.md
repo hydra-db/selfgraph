@@ -79,6 +79,7 @@ under Unreleased here.
 - A preference that comes back after `sources.erase` deletes the opposite stance that superseded it starts from its own start again, not from the time of the erase, so `as_of` reads have no gap (#1978).
 - `export obsidian` in TypeScript refuses a note whose link leads out of the vault through another link, as Python does (#2239).
 - `sources.erase` takes the erased source's `strength`, `about_entity`, and properties off a preference that another source also states. Evidence written before this release does not record these values, so erase leaves them (#1976).
+- The MCP `index_code` tool refuses a `file:` repository whose `objects` folder has a link, or an `info/alternates` line, that leads outside the working directory (#2152).
 
 ## 0.4.0
 

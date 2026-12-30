@@ -1,5 +1,15 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, resolve, sep } from "node:path";
@@ -108,6 +118,38 @@ function commonDir(gitDir: string): string {
   return realpathSync(resolve(gitDir, target));
 }
 
+/**
+ * Report whether every object git can read from an objects directory is under the working directory.
+ *
+ * This follows each link in the directory and each line of its info/alternates file, which names another objects
+ * directory to read from. Git resolves ".." in a line before it follows links. A quoted line counts as outside.
+ *
+ * @param objects (string): the objects directory.
+ * @param base (string): the real working directory.
+ * @return (boolean): true when none of them leads outside base.
+ */
+function objectsInside(objects: string, base: string): boolean {
+  const pending = [objects];
+  const seen = new Set<string>();
+  while (pending.length) {
+    const path = realpathSync(pending.pop()!);
+    if (!inside(path, base)) return false;
+    if (seen.has(path) || !statSync(path).isDirectory()) continue;
+    seen.add(path);
+    for (const entry of readdirSync(path, { withFileTypes: true })) {
+      if (entry.isSymbolicLink() || entry.isDirectory()) pending.push(join(path, entry.name));
+    }
+    const alternates = join(path, "info", "alternates");
+    if (!statSync(alternates, { throwIfNoEntry: false })?.isFile()) continue;
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(alternates));
+    for (const line of text.split("\n")) {
+      if (line.startsWith('"')) return false;
+      if (line && !line.startsWith("#")) pending.push(resolve(path, line));
+    }
+  }
+  return true;
+}
+
 /** Convert a file URL pathname to a local path, decoding percent escapes first. @param pathname (string): the still-encoded pathname from the URL. @param windows (boolean): apply the Windows drive-letter rule. @return (string): the local path. */
 export function fileUrlPath(pathname: string, windows: boolean = process.platform === "win32"): string {
   const decoded = decodeURIComponent(pathname);
@@ -127,7 +169,10 @@ export function checkedSource(root: string): string {
     const base = realpathSync(process.cwd());
     if (source !== base && !inside(source, base)) throw new Error();
     const gitDir = localGitDir(source);
-    if (!inside(gitDir, base) || !inside(commonDir(gitDir), base)) throw new Error();
+    const common = commonDir(gitDir);
+    if (!inside(gitDir, base) || !inside(common, base)) throw new Error();
+    const objects = join(common, "objects");
+    if (lstatSync(objects, { throwIfNoEntry: false }) && !objectsInside(objects, base)) throw new Error();
     return pathToFileURL(source).href;
   } catch {
     throw new ValidationError("local code repository must resolve inside the working directory", { field: "roots" });
