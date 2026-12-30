@@ -265,8 +265,8 @@ same ids and records as every other store.
   could match instead of every entity. Opening a file made before the table
   existed fills it once; a read-only file without it reads every entity. An
   entity another writer changed is re-keyed by the same notes as
-  `entity_terms_v5` below before the next lookup.
-- An `entity_terms_v5` table holds the folded names, word stems, and multi-word
+  `entity_terms_v6` below before the next lookup.
+- An `entity_terms_v6` table holds the folded names, word stems, and multi-word
   phrases of each entity's name and aliases, and the first two characters of a
   name in Chinese, Japanese, Thai, Lao, Khmer, or Burmese, so a question word
   that runs a name into other words still finds it. `check_answerable` without
@@ -280,8 +280,8 @@ same ids and records as every other store.
   node table note each entity any writer adds, changes, or deletes, older
   releases included, and the next `check_answerable` updates their rows first.
   A read-only file with such notes pending reads every entity.
-- A word index (`passage_chunks_v2`, `passage_words_v2`, `passage_orders_v2`,
-  `passage_vocabulary_v2`) holds the word stems of each chunk, so `search` and
+- A word index (`passage_chunks_v3`, `passage_words_v3`, `passage_orders_v3`,
+  `passage_vocabulary_v3`) holds the word stems of each chunk, so `search` and
   `retrieve` without `as_of` read only the words a question uses instead of
   every chunk. The ranking is the same as a full read. Each stem is kept as a
   salted number, not as a readable word. Triggers note each chunk any writer

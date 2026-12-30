@@ -20,7 +20,7 @@ it.skipIf(!sqlite)("writes and keys many entities in blocks", async () => {
   await g.insert.facts({ entities });
   expect(execute.mock.calls.filter(([sql]) => /^(INSERT|DELETE)/.test(sql)).length).toBeLessThan(60);
   const count = (table: string) => internal.execute(`SELECT count(DISTINCT id) AS n FROM ${table}`) as { n: number }[];
-  const counts = ["entity_keys", "entity_terms_v5", "entity_terms_v5_dirty"].map((table) => count(table)[0]!.n);
+  const counts = ["entity_keys", "entity_terms_v6", "entity_terms_v6_dirty"].map((table) => count(table)[0]!.n);
   expect(counts).toEqual([600, 600, 0]);
   expect((await g.entities.find("Company 299", { limit: 1 })).map((m) => m.entity.id)).toEqual(["company:company-299"]);
 });

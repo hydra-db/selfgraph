@@ -50,7 +50,7 @@ def snapshot(g):
 def drop_index(path):
     conn = sqlite3.connect(path)
     names = conn.execute(
-        "SELECT type, name FROM sqlite_master WHERE name GLOB 'passage_*_v2*' AND type <> 'index'"
+        "SELECT type, name FROM sqlite_master WHERE name GLOB 'passage_*_v3*' AND type <> 'index'"
     ).fetchall()
     for kind, name in sorted(names, reverse=True):
         conn.execute(f"DROP {kind} IF EXISTS {name}")
@@ -81,11 +81,11 @@ def assert_same_as_scan(g):
 def words_in(path, *words):
     conn = sqlite3.connect(path)
     try:
-        ((salt,),) = conn.execute("SELECT salt FROM passage_salt_v2")
+        ((salt,),) = conn.execute("SELECT salt FROM passage_salt_v3")
         keys = {int.from_bytes(hashlib.sha256(salt + w.encode()).digest()[:6], "big"): w for w in words}
         held = (
-            "SELECT v.word FROM passage_words_v2 w LEFT JOIN passage_vocabulary_v2 v ON v.no = w.word "
-            "UNION SELECT word FROM passage_vocabulary_v2"
+            "SELECT v.word FROM passage_words_v3 w LEFT JOIN passage_vocabulary_v3 v ON v.no = w.word "
+            "UNION SELECT word FROM passage_vocabulary_v3"
         )
         return {keys.get(k, k) for (k,) in conn.execute(held)}
     finally:
@@ -96,7 +96,7 @@ def index_bytes(path):
     conn = sqlite3.connect(path)
     try:
         tables = ("chunks", "words", "orders", "vocabulary")
-        rows = [r for t in tables for r in conn.execute(f"SELECT * FROM passage_{t}_v2")]
+        rows = [r for t in tables for r in conn.execute(f"SELECT * FROM passage_{t}_v3")]
         return repr(rows)
     finally:
         conn.close()
@@ -295,7 +295,7 @@ def test_a_word_gets_the_same_number_in_both_sdks(tmp_path):
     run(g.store.initialize())
     conn = sqlite3.connect(path)
     with conn:
-        conn.execute("UPDATE passage_salt_v2 SET salt = ?", (bytes(range(16)),))
+        conn.execute("UPDATE passage_salt_v3 SET salt = ?", (bytes(range(16)),))
     conn.close()
     assert g.store._word_keys(["invoice", "日本"]) == {"invoice": 4592393271973, "日本": 15707920101857}
     run(g.close())
@@ -321,7 +321,7 @@ def test_a_node_that_stops_or_starts_being_a_chunk_is_indexed_so(tmp_path):
     for label in ("Chunk", "Other", "Chunk"):
         with conn:
             conn.execute("UPDATE nodes SET label = ? WHERE id = ?", (label, *before))
-        marked.append(conn.execute("SELECT count(*) FROM passage_chunks_v2_dirty").fetchone()[0])
+        marked.append(conn.execute("SELECT count(*) FROM passage_chunks_v3_dirty").fetchone()[0])
         assert snapshot(g) == (before if label == "Chunk" else {})
     conn.close()
     assert marked == [0, 1, 1]
@@ -349,7 +349,7 @@ def test_erasing_one_source_reads_only_its_own_words(tmp_path):
     run(g.store.passage_index("words", ["invoice"]))
     run(g.close())
     conn = sqlite3.connect(path)
-    (trigger,) = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'passage_chunks_v2_delete'").fetchone()
+    (trigger,) = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'passage_chunks_v3_delete'").fetchone()
     steps = trigger.partition("BEGIN ")[2].removesuffix("; END").split("; ")
     plans = [
         row[3]
@@ -375,7 +375,7 @@ def test_the_passage_index_reads_only_the_words_of_its_own_current_passages(tmp_
     execute, read = g.store._execute, []
 
     def counted(sql, params=()):
-        if "FROM passage_words_v2" in sql:
+        if "FROM passage_words_v3" in sql:
             read.extend(execute(sql, params))
         return execute(sql, params)
 
@@ -525,9 +525,9 @@ def add_index(path, version, alone):
         drop_index(path)
     conn = sqlite3.connect(path)
     if alone:
-        conn.execute("DROP INDEX passage_versions_v2")
+        conn.execute("DROP INDEX passage_versions_v3")
     for stmt in sqlite._WORDS:
-        conn.execute(stmt.replace("_v2", version))
+        conn.execute(stmt.replace("_v3", version))
     conn.execute(
         f"INSERT INTO passage_chunks{version}(ns, id, version, identity, quoted, body, length) SELECT ns, id, "
         "substr(id, 1, instr(id, ':chunk:') - 1), zeroblob(32), zeroblob(32), randomblob(32), 1 FROM nodes "
@@ -543,7 +543,7 @@ def index_versions(path):
     names = " ".join(n for (n,) in conn.execute("SELECT name FROM sqlite_master WHERE name NOT GLOB 'sqlite_*'"))
     held = {
         v: conn.execute(f"SELECT count(*) FROM passage_chunks_v{v}").fetchone()[0]
-        for v in range(1, 4)
+        for v in range(1, 5)
         if f"passage_chunks_v{v}" in names
     }
     conn.close()
@@ -566,10 +566,10 @@ def test_a_file_with_an_older_index_is_read_in_full_and_then_indexed_anew(tmp_pa
     assert_same_as_scan(g)
     run(g.sources.erase("s3"))
     run(g.close())
-    assert index_versions(path).keys() == {2}
+    assert index_versions(path).keys() == {3}
 
 
-@pytest.mark.parametrize("version", [1, 3])
+@pytest.mark.parametrize("version", [1, 4])
 def test_an_older_and_a_newer_release_each_keep_their_own_index(tmp_path, monkeypatch, version):
     path = tmp_path / "g.sqlite"
     g = open_graph(path)
@@ -578,7 +578,7 @@ def test_an_older_and_a_newer_release_each_keep_their_own_index(tmp_path, monkey
     run(g.close())
     add_index(path, f"_v{version}", alone=False)
     held = index_versions(path)
-    assert held.keys() == {2, version} and len(set(held.values())) == 1
+    assert held.keys() == {3, version} and len(set(held.values())) == 1
     indexed, write = [], SQLiteStore._write_words
     monkeypatch.setattr(SQLiteStore, "_write_words", lambda *a: indexed.extend(a[2]) or write(*a))
     for _ in range(3):
@@ -627,8 +627,8 @@ def test_a_newer_release_removes_an_older_index_only_when_it_builds_its_own(tmp_
         run(store.initialize())
         run(store.close())
         seen.append(sorted(index_versions(path)))
-    assert seen == [[3], [2, 3], [2, 3], [2, 3], [2, 3]]
-    assert built == [["passage_words_v3"], ["passage_words_v2"], [], [], []]
+    assert seen == [[4], [3, 4], [3, 4], [3, 4], [3, 4]]
+    assert built == [["passage_words_v4"], ["passage_words_v3"], [], [], []]
     g = open_graph(path)
     assert answers(g) == before
     run(g.close())
@@ -642,7 +642,7 @@ def test_a_graph_that_stays_open_reads_in_full_after_a_newer_release_removed_its
     newer = NewerStore(str(path))
     run(newer.initialize())
     run(newer.close())
-    assert index_versions(path).keys() == {3}
+    assert index_versions(path).keys() == {4}
     assert answers(g) == before
     run(g.insert.text("the quokka policy", source_id="late"))
     assert [h.passage.text for h in run(g.search("quokka", kinds=["passage"])).hits] == ["the quokka policy"]
@@ -652,7 +652,7 @@ def test_a_graph_that_stays_open_reads_in_full_after_a_newer_release_removed_its
     g = open_graph(path)
     assert_same_as_scan(g)
     run(g.close())
-    assert index_versions(path).keys() == {2, 3}
+    assert index_versions(path).keys() == {3, 4}
 
 
 class Counts:
@@ -680,7 +680,7 @@ def test_an_index_removed_in_the_middle_of_a_question_does_not_change_the_answer
             newer = NewerStore(str(path))
             await newer.initialize()
             await newer.close()
-            removed.append(index_versions(path).keys() == {3})
+            removed.append(index_versions(path).keys() == {4})
         return index
 
     g.store.passage_index = removed_after
@@ -706,7 +706,7 @@ def test_an_index_removed_after_the_question_was_embedded_does_not_change_the_an
             newer = NewerStore(str(path))
             await newer.initialize()
             await newer.close()
-            removed.append(index_versions(path).keys() == {3})
+            removed.append(index_versions(path).keys() == {4})
         return await embed(texts)
 
     counts.embed = removed_first
@@ -730,15 +730,15 @@ def test_a_number_that_another_process_freed_never_finds_another_word_or_passage
         conn = sqlite3.connect(path)
         with conn:
             conn.execute("DELETE FROM nodes WHERE label = 'Chunk' AND id = ?", (rows[old].id,))
-            word = conn.execute("INSERT INTO passage_vocabulary_v2(word) VALUES (77)").lastrowid
+            word = conn.execute("INSERT INTO passage_vocabulary_v3(word) VALUES (77)").lastrowid
             new.append(
                 conn.execute(
-                    "INSERT INTO passage_chunks_v2(ns, id, version, identity, quoted, body, length) "
-                    "SELECT ns, 'quokka', version, identity, quoted, body, length FROM passage_chunks_v2"
+                    "INSERT INTO passage_chunks_v3(ns, id, version, identity, quoted, body, length) "
+                    "SELECT ns, 'quokka', version, identity, quoted, body, length FROM passage_chunks_v3"
                 ).lastrowid
             )
-            conn.execute("INSERT INTO passage_words_v2 VALUES (?, ?, 1, 0)", (word, new[0]))
-            conn.execute("INSERT INTO passage_orders_v2 VALUES (?, ?, ?)", (new[0], str(word), b"\0\0"))
+            conn.execute("INSERT INTO passage_words_v3 VALUES (?, ?, 1, 0)", (word, new[0]))
+            conn.execute("INSERT INTO passage_orders_v3 VALUES (?, ?, ?)", (new[0], str(word), b"\0\0"))
         conn.close()
         return found
 
@@ -779,7 +779,7 @@ def test_an_erased_passage_leaves_no_word_number_behind(tmp_path):
 
     def numbered():
         conn = sqlite3.connect(path)
-        rows = conn.execute("SELECT no, word FROM passage_vocabulary_v2 ORDER BY no").fetchall()
+        rows = conn.execute("SELECT no, word FROM passage_vocabulary_v3 ORDER BY no").fetchall()
         conn.close()
         return rows
 
@@ -885,8 +885,8 @@ def test_many_edits_that_leave_high_numbers_keep_the_short_way_to_the_words(tmp_
     execute, asked = g.store._execute, []
 
     def spied(sql, params=()):
-        assert not ("count(*)" in sql and "FROM passage_chunks_v2" in sql.replace("_v2_dirty", ""))
-        if "FROM passage_words_v2 WHERE word = ?" in sql:
+        assert not ("count(*)" in sql and "FROM passage_chunks_v3" in sql.replace("_v3_dirty", ""))
+        if "FROM passage_words_v3 WHERE word = ?" in sql:
             asked.append(sql)
         return execute(sql, params)
 

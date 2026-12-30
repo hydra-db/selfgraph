@@ -65,7 +65,7 @@ describe.skipIf(!PY || !live.get("sqlite"))("the word index of a file both SDKs 
       await g.initialize();
       await g.close();
       const db = new DatabaseSync(path);
-      db.prepare("UPDATE passage_salt_v2 SET salt = ?").run(new Uint8Array(16).fill(7));
+      db.prepare("UPDATE passage_salt_v3 SET salt = ?").run(new Uint8Array(16).fill(7));
       db.close();
     }
     const g = open(tsPath);

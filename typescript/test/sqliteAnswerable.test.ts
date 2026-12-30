@@ -21,7 +21,7 @@ it.skipIf(sqlite === undefined)("reads the answer-key index for the full scan's 
     delete store.answerCandidates;
     await g.close();
     const db = new sqlite.DatabaseSync(path);
-    db.exec("DROP TABLE entity_terms_v5");
+    db.exec("DROP TABLE entity_terms_v6");
     db.close();
     const reopened = new SelfGraph(new SQLiteStore(path), { namespace: "ans", schema: g.schema ?? undefined });
     expect(await answerReports(reopened, random(trial + 100))).toEqual(indexed);
@@ -113,16 +113,16 @@ it.skipIf(sqlite === undefined)("sees on checkAnswerable the entities an older S
   expect((await sameAsFullScan(path, true)).slice(0, 3)).toEqual(["answerable", "answerable", "answerable"]);
   expect((await sameAsFullScan(path)).slice(0, 3)).toEqual(["answerable", "answerable", "answerable"]);
   const db = new sqlite.DatabaseSync(path);
-  expect(db.prepare("SELECT count(*) AS n FROM entity_terms_v5_dirty").get()!.n).toBe(0);
-  expect(db.prepare("SELECT count(*) AS n FROM entity_terms_v5 WHERE id = 'person:zorblax'").get()!.n).toBeGreaterThan(
+  expect(db.prepare("SELECT count(*) AS n FROM entity_terms_v6_dirty").get()!.n).toBe(0);
+  expect(db.prepare("SELECT count(*) AS n FROM entity_terms_v6 WHERE id = 'person:zorblax'").get()!.n).toBeGreaterThan(
     0,
   );
   db.close();
   oldWriter(path, "Plimby", [
-    "entity_terms_v5_insert",
-    "entity_terms_v5_update",
-    "entity_terms_v5_delete",
-    "entity_terms_v5_dirty",
+    "entity_terms_v6_insert",
+    "entity_terms_v6_update",
+    "entity_terms_v6_delete",
+    "entity_terms_v6_dirty",
   ]);
   expect((await sameAsFullScan(path)).slice(3)).toEqual([
     "answerable",
@@ -161,16 +161,16 @@ it.skipIf(sqlite === undefined)("splits unspaced questions at names on checkAnsw
   expect(first.map((r) => r.terms.map((t) => t.term))).toEqual(expected);
   expect(first.map((r) => r.verdict)).toEqual(["partial", "partial", "partial"]);
   let db = new sqlite.DatabaseSync(path);
-  db.exec("DELETE FROM entity_terms_v5 WHERE key LIKE 'head:%'");
-  db.exec("ALTER TABLE entity_terms_v5 RENAME TO entity_terms");
-  db.exec("ALTER TABLE entity_terms_v5_dirty RENAME TO entity_terms_dirty");
+  db.exec("DELETE FROM entity_terms_v6 WHERE key LIKE 'head:%'");
+  db.exec("ALTER TABLE entity_terms_v6 RENAME TO entity_terms");
+  db.exec("ALTER TABLE entity_terms_v6_dirty RENAME TO entity_terms_dirty");
   db.close();
   expect((await unspacedReports(path)).map((r) => r.terms.map((t) => t.term))).toEqual(expected);
   db = new sqlite.DatabaseSync(path);
   const names = db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'entity_terms%'").all();
   db.close();
   expect(new Set(names.map((r) => r.name))).toEqual(
-    new Set(["", "_id", "_dirty", "_insert", "_update", "_delete"].map((part) => `entity_terms_v5${part}`)),
+    new Set(["", "_id", "_dirty", "_insert", "_update", "_delete"].map((part) => `entity_terms_v6${part}`)),
   );
 });
 
@@ -182,9 +182,9 @@ it.skipIf(sqlite === undefined)("rebuilds answer keys written before irregular p
   expect((await g.checkAnswerable("x", { terms: asked })).missing).toEqual([]);
   await g.close();
   let db = new sqlite.DatabaseSync(path);
-  db.exec("UPDATE entity_terms_v5 SET key = REPLACE(key, 'word:child', 'word:children')");
-  db.exec("UPDATE entity_terms_v5 SET key = REPLACE(key, 'word:matrix', 'word:matrice')");
-  db.exec("ALTER TABLE entity_terms_v5 RENAME TO entity_terms_v4");
+  db.exec("UPDATE entity_terms_v6 SET key = REPLACE(key, 'word:child', 'word:children')");
+  db.exec("UPDATE entity_terms_v6 SET key = REPLACE(key, 'word:matrix', 'word:matrice')");
+  db.exec("ALTER TABLE entity_terms_v6 RENAME TO entity_terms_v4");
   db.close();
   g = new SelfGraph(new SQLiteStore(path), { namespace: "ans" });
   expect((await g.checkAnswerable("x", { terms: asked })).missing).toEqual([]);
@@ -193,6 +193,20 @@ it.skipIf(sqlite === undefined)("rebuilds answer keys written before irregular p
   const old = db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name LIKE 'entity_terms_v4%'").get()!.n;
   db.close();
   expect(old).toBe(0);
+});
+
+it.skipIf(sqlite === undefined)("rebuilds answer keys written before -ches plurals", async () => {
+  const path = join(dir, "coaches.sqlite");
+  let g = new SelfGraph(new SQLiteStore(path), { namespace: "ans" });
+  await g.insert.facts({ entities: [{ name: "Coaches Guild", type: "Program" }] });
+  await g.close();
+  const db = new sqlite.DatabaseSync(path);
+  db.exec("UPDATE entity_terms_v6 SET key = REPLACE(key, 'word:coach', 'word:coache')");
+  db.exec("ALTER TABLE entity_terms_v6 RENAME TO entity_terms_v5");
+  db.close();
+  g = new SelfGraph(new SQLiteStore(path), { namespace: "ans" });
+  expect((await g.checkAnswerable("x", { terms: ["Coaches Guild", "coach guild"] })).missing).toEqual([]);
+  await g.close();
 });
 
 it.skipIf(sqlite === undefined)(
@@ -220,8 +234,8 @@ it.skipIf(sqlite === undefined)(
     }
     await g.close();
     const db = new sqlite.DatabaseSync(path);
-    db.exec("UPDATE entity_terms_v5 SET key = REPLACE(REPLACE(key, 'hydra', 'ｈｙｄｒａ'), 'labs', 'ｌａｂｓ')");
-    db.exec("ALTER TABLE entity_terms_v5 RENAME TO entity_terms_v3");
+    db.exec("UPDATE entity_terms_v6 SET key = REPLACE(REPLACE(key, 'hydra', 'ｈｙｄｒａ'), 'labs', 'ｌａｂｓ')");
+    db.exec("ALTER TABLE entity_terms_v6 RENAME TO entity_terms_v3");
     db.close();
     g = new SelfGraph(new SQLiteStore(path), { namespace: "ans" });
     const report = await g.checkAnswerable("who works at Hydra Labs", { terms: ["Hydra Labs"] });
