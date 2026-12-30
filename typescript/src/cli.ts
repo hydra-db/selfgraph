@@ -135,6 +135,7 @@ import {
   type Tombstone,
 } from "./models.js";
 import { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
+import { fromOgs, toOgs } from "./ogs.js";
 import { DECISION_CLEARABLE, missingEntity, PREFERENCE_CLEARABLE, requireChanges, VALID_MODES } from "./ops.js";
 import {
   COLORS,
@@ -3202,13 +3203,13 @@ export function buildParser(): Command<[], GlobalOptions> {
     });
   const schema = program
     .command("schema")
-    .summary("print the active schema, or import or export a Neo4j or Ossie one")
+    .summary("print the active schema, or import or export a Neo4j, Ossie, or OGS one")
     .description(
       "schema: print the active schema (--schema FILE, else the one stored in the namespace), or null\n" +
-        "schema import [--from neo4j|ossie] FILE: convert a Neo4j graph schema or an Apache Ossie ontology\n" +
+        "schema import [--from neo4j|ossie|ogs] FILE: convert a Neo4j graph schema, an Apache Ossie ontology, or an OGS document\n" +
         "schema codegen FILE [--check FILE]: generate TypeScript models from schema JSON, or check a generated file\n" +
         "schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection\n" +
-        "schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology\n" +
+        "schema export [--to neo4j|ossie|ogs]: print the active schema as a Neo4j, Apache Ossie, or OGS document\n" +
         "schema suggest [--extend] [--min-count N] [--format selfgraph|neo4j]: suggest a schema from the stored types",
     )
     .action((_o, cmd) =>
@@ -3241,19 +3242,19 @@ export function buildParser(): Command<[], GlobalOptions> {
     });
   schema
     .command("import")
-    .description("convert a Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin, and print it")
-    .argument("<path>", "the Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin")
+    .description("convert a Neo4j graph schema, Ossie ontology, or OGS JSON file, or '-' for stdin, and print it")
+    .argument("<path>", "the Neo4j graph schema, Ossie ontology, or OGS JSON file, or '-' for stdin")
     .addOption(
       new Option("--from <format>", "the source format")
-        .choices(["neo4j", "ossie"])
-        .argParser(choiceArg("--from", ["neo4j", "ossie"]))
+        .choices(["neo4j", "ossie", "ogs"])
+        .argParser(choiceArg("--from", ["neo4j", "ossie", "ogs"]))
         .default("neo4j"),
     )
     .action((path, o, cmd) =>
       emit(cmd, async () => {
         const data = readJson(path);
-        if (o.from === "ossie") {
-          const { schema: converted, warnings } = fromOssie(data);
+        if (o.from !== "neo4j") {
+          const { schema: converted, warnings } = o.from === "ossie" ? fromOssie(data) : fromOgs(data);
           for (const warning of warnings) log(`schema import: ${warning}`);
           return converted;
         }
@@ -3271,11 +3272,11 @@ export function buildParser(): Command<[], GlobalOptions> {
     );
   schema
     .command("export")
-    .description("print the active schema (--schema) as a Neo4j graph schema or Ossie ontology")
+    .description("print the active schema (--schema) as a Neo4j graph schema, Ossie ontology, or OGS document")
     .addOption(
       new Option("--to <format>", "the target format")
-        .choices(["neo4j", "ossie"])
-        .argParser(choiceArg("--to", ["neo4j", "ossie"]))
+        .choices(["neo4j", "ossie", "ogs"])
+        .argParser(choiceArg("--to", ["neo4j", "ossie", "ogs"]))
         .default("neo4j"),
     )
     .action((o, cmd) =>
@@ -3283,6 +3284,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         if (g.schema === null) await g.initialize();
         if (g.schema === null)
           throw new ValidationError(`no schema to export; ${NO_SCHEMA}`, { code: "schema_required" });
+        if (o.to === "ogs") return toOgs(g.schema);
         return o.to === "ossie" ? toOssie(g.schema) : toNeo4jOntology(g.schema);
       }),
     );

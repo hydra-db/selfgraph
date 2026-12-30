@@ -1029,6 +1029,19 @@ def ossie_export():
     return {"doc": to_jsonable(doc), "warnings": warnings, "imported": to_jsonable(imported)}
 
 
+def ogs_export():
+    """Export a schema to OGS, then import it and a foreign document.
+
+    @return (dict): the OGS document, the logged warning lines, and each imported schema.
+    """
+    fixture = json.loads((Path(__file__).parents[3] / "tests" / "fixtures" / "ogs.json").read_text())
+    doc, warnings = captured_logs(lambda: Schema.model_validate(fixture["round_trip"]).to_ogs())
+    imported = [
+        Schema.from_ogs(source)._asdict() for source in (doc, fixture["document"], fixture["joins"], fixture["v1"])
+    ]
+    return {"doc": to_jsonable(doc), "warnings": warnings, "imported": to_jsonable(imported)}
+
+
 JSON_INPUTS = ["NaN", "Infinity", "-Infinity", "1.5", "[1]", "nope"]
 
 
@@ -1512,6 +1525,7 @@ def schema_warnings():
         ],
         "neo4j_dropped": neo4j_export_warnings(),
         "ossie": ossie_export(),
+        "ogs": ogs_export(),
         "json_constants": json_constants(),
         "terms": [
             sorted(expand_tokens(_tokens(q), terms, _tokens))

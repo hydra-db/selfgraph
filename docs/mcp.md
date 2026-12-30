@@ -679,7 +679,7 @@ default 50) and `[cursor]`.
 |------|-----------|
 | `check_readiness` | none ([readiness](trust.md#readiness)) |
 | `check_answerable` | `question`, `[terms]`, `[as_of]`, `[known_at]`, `[depth]` ([check_answerable](trust.md#check_answerable)) |
-| `get_schema` | `[format]` (`selfgraph`, `neo4j`, or `ossie`) |
+| `get_schema` | `[format]` (`selfgraph`, `neo4j`, `ossie`, or `ogs`) |
 | `draft_schema_from_tables` | `tables` (table metadata list), `[name]` (schema name); read-only, reads no rows and opens no connection |
 | `suggest_schema` | `[extend]`, `[min_count]` (default 1), `[counts]`, `[format]` (`selfgraph` or `neo4j`) ([suggesting a schema](schema.md#suggesting-a-schema-from-the-graph)) |
 | `list_namespaces` | none ([several graphs](#several-graphs)) |
@@ -1171,7 +1171,7 @@ code.
 - Arguments that do not match a tool's schema fail as the result above, a
   `ValidationError` with code `invalid_argument` (`unknown_key` for an unknown
   argument), `field`, and one `path: message` line per problem
-  (`invalid arguments: format: expected 'selfgraph', 'neo4j' or 'ossie'`). Python and TypeScript give the
+  (`invalid arguments: format: expected 'selfgraph', 'neo4j', 'ossie' or 'ogs'`). Python and TypeScript give the
   same text and `field` for the same bad argument: a count below its minimum reads
   `invalid arguments: budget_tokens: must be >= 1`, and a number in a message has no
   `.0` when it is whole (`evidence confidence must be between 0 and 1, got 2`).

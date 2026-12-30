@@ -61,10 +61,14 @@ def _lineage(name: str, extends: Mapping[str, list[str]]) -> set[str]:
     @param extends (Mapping[str, list[str]]): what each concept extends.
     @return (set[str]): the names.
     """
-    line = [name]
-    for current in line:
-        line.extend(base for base in extends.get(current, []) if base not in line)
-    return set(line)
+    line = {name}
+    queue = [name]
+    for current in queue:
+        for base in extends.get(current, []):
+            if base not in line:
+                line.add(base)
+                queue.append(base)
+    return line
 
 
 def _relations(links: dict[str, list[_Link]], lines: list[set[str]], warnings: list[str]) -> list[dict[str, Any]]:

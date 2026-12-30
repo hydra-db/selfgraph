@@ -208,6 +208,7 @@ export {
   type UnusedResult,
 } from "./models.js";
 export { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
+export { fromOgs, toOgs } from "./ogs.js";
 export { dumps, toJsonable } from "./output.js";
 export type {
   CountEdgesOptions,

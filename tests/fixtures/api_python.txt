@@ -1269,11 +1269,13 @@ selfgraph.Schema: class(TopInputModel)
   .__init__(self, /, **data: object) -> None
   .entities: list[EntityType] = factory
   .from_neo4j_ontology(data: Mapping[str, Any]) -> Schema
+  .from_ogs(data: Mapping[str, Any]) -> SchemaImport
   .from_ossie(data: Mapping[str, Any]) -> SchemaImport
   .from_tables(tables: Sequence[Mapping[str, Any]], *, name: str | None = None) -> Schema
   .name: str | None = None
   .relations: list[RelationType] = factory
   .to_neo4j_ontology(self) -> dict[str, Any]
+  .to_ogs(self) -> dict[str, Any]
   .to_ossie(self) -> dict[str, Any]
   .version: str | None = None
 selfgraph.SchemaCounts: class(BaseModel)

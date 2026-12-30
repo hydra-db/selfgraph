@@ -61,7 +61,7 @@ exported name appears on no page, or when a mark here is wrong.
 | `SchemaViolation` | One entry of `violations` on a strict mode error, as `{code, message, item, property, value}` ([modes](../schema.md#modes)). |
 | `SchemaSuggestion`, `SchemaCounts`, `EntityTypeCount`, `RelationTypeCount` | The result of `suggest_schema` with `counts`, and its counts by type ([suggesting a schema](../schema.md#suggesting-a-schema-from-the-graph)). |
 | `SuggestSchemaOptions`, `SuggestSchemaCountsOptions` (TypeScript) | The options of those calls. |
-| `SchemaImport` | An imported schema and its warnings ([Apache Ossie export and import](../schema.md#apache-ossie-export-and-import)). |
+| `SchemaImport` | An imported schema and its warnings ([Apache Ossie export and import](../schema.md#apache-ossie-export-and-import), [OGS export and import](../schema.md#ogs-export-and-import)). |
 | `FromTablesOptions` (TypeScript) | The options of `fromTables` ([a draft from table metadata](../ontology.md#a-draft-from-table-metadata)). |
 | `checkGeneratedProperties` (TypeScript) | The property check that generated models call ([generating typed models](../schema.md#generating-typed-models)). |
 

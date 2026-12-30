@@ -79,6 +79,7 @@ import {
   DefaultResolver,
   FalkorDBStore,
   fromNeo4jOntology,
+  fromOgs,
   fromOssie,
   fromTables,
   HydraDBStore,
@@ -94,6 +95,7 @@ import {
   SQLiteStore,
   toJsonable,
   toNeo4jOntology,
+  toOgs,
   toOssie,
   ValidationError,
 } from "../../src/index.js";
@@ -1105,6 +1107,18 @@ export function ossieExport(): { doc: unknown; warnings: string; imported: unkno
   return { doc: result, warnings: logs, imported: toJsonable(imported) };
 }
 
+/**
+ * Export a schema to OGS, then import it and a foreign document.
+ *
+ * @return ({ doc: unknown; warnings: string; imported: unknown }): the OGS document, the logged warning lines, and each imported schema.
+ */
+export function ogsExport(): { doc: unknown; warnings: string; imported: unknown } {
+  const fixture = JSON.parse(readFileSync(new URL("../../../tests/fixtures/ogs.json", import.meta.url), "utf8"));
+  const { result, logs } = capturedLogs(() => toJsonable(toOgs(Schema.parse(fixture.round_trip))));
+  const imported = [result, fixture.document, fixture.joins, fixture.v1].map((source) => fromOgs(source));
+  return { doc: result, warnings: logs, imported: toJsonable(imported) };
+}
+
 const JSON_INPUTS = ["NaN", "Infinity", "-Infinity", "1.5", "[1]", "nope"];
 
 /**
@@ -1461,6 +1475,7 @@ export function schemaWarnings(): {
   terms_subtypes: unknown[];
   neo4j_dropped: string;
   ossie: { doc: unknown; warnings: string; imported: unknown };
+  ogs: { doc: unknown; warnings: string; imported: unknown };
   json_constants: { flags: unknown[]; documents: unknown[] };
   lenient_event_times: Array<string | null>;
   repeated_extracted_relations: { extraction: unknown; warnings: unknown };
@@ -1706,6 +1721,7 @@ export function schemaWarnings(): {
     ),
     neo4j_dropped: neo4jExportWarnings(),
     ossie: ossieExport(),
+    ogs: ogsExport(),
     json_constants: jsonConstants(),
     term_forms: Object.fromEntries(
       Object.entries(schemaForms(terms)).map(([kind, named]) => [kind, Object.fromEntries(named)]),
