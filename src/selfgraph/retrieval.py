@@ -2130,65 +2130,16 @@ def _effective_date(version: Relation | Preference | DecisionTrace) -> str:
     return _ops.effective_time(version).astimezone(timezone.utc).date().isoformat()
 
 
-def _dated_relations(relations: Iterable[Relation], conflicted: Collection[str]) -> set[str]:
-    """Find relations that should show their effective date: conflicted ones, or rivals from the same source.
-
-    @param relations (Iterable[Relation]): the collected relations.
-    @param conflicted (Collection[str]): relation ids marked conflict by a schema max_count.
-    @return (set[str]): relation ids whose prompt line includes their effective date.
-    """
-    groups: dict[tuple[str, str], list[Relation]] = {}
-    for r in relations:
-        groups.setdefault((r.from_entity, r.type), []).append(r)
-    dated = set(conflicted)
-    for held in groups.values():
-        if len({r.to_entity for r in held}) > 1 and len({_ops.effective_time(r) for r in held}) > 1:
-            dated.update(r.id for r in held)
-    return dated
-
-
-def _dated_decisions(
-    decisions: Iterable[DecisionTrace],
-    relations: Iterable[Relation] = (),
-    dated_relations: Collection[str] = (),
-) -> set[str]:
-    """Find non-reversed decisions competing on outcomes, alternatives, or steps through rival relations.
+def _dated_decisions(decisions: Iterable[DecisionTrace]) -> set[str]:
+    """Find current decisions to date when more than one current decision is shown.
 
     @param decisions (Iterable[DecisionTrace]): the collected decisions.
-    @param relations (Iterable[Relation]): the collected relations, for matching decision steps.
-    @param dated_relations (Collection[str]): relation ids marked as dated rivals or conflicts.
     @return (set[str]): decision ids whose prompt line includes their effective date.
     """
     active = [d for d in decisions if d.status != "reversed"]
     if len(active) < 2:
         return set()
-    by_actor: dict[str, list[DecisionTrace]] = {}
-    by_outcome: dict[str, list[str]] = {}
-    for d in active:
-        if d.actor_entity is not None and d.outcome_entity is not None:
-            by_actor.setdefault(d.actor_entity, []).append(d)
-        if d.outcome_entity is not None:
-            by_outcome.setdefault(d.outcome_entity, []).append(d.id)
-    dated: set[str] = set()
-    for group in by_actor.values():
-        if len({d.outcome_entity for d in group}) > 1:
-            dated.update(d.id for d in group)
-    for d in active:
-        for alt in d.alternative_entities:
-            if alt != d.outcome_entity and alt in by_outcome:
-                dated.add(d.id)
-                dated.update(by_outcome[alt])
-    if dated_relations:
-        rel_group = {r.id: (r.from_entity, r.type) for r in relations if r.id in dated_relations}
-        by_step_group: dict[tuple[str, str], list[tuple[str, str]]] = {}
-        for d in active:
-            for step in d.steps:
-                if (group := rel_group.get(step.relation_id)) is not None:
-                    by_step_group.setdefault(group, []).append((d.id, step.relation_id))
-        for hits in by_step_group.values():
-            if len({did for did, _ in hits}) > 1 and len({rid for _, rid in hits}) > 1:
-                dated.update(did for did, _ in hits)
-    return dated
+    return {d.id for d in active}
 
 
 def _decision_line(d: DecisionTrace, names: dict[str, str], dated: Collection[str]) -> str:
@@ -3064,7 +3015,7 @@ async def _assemble(
     seed_rank = {eid: i for i, eid in enumerate(seed_ids)}
     unseeded = len(seed_rank)
 
-    dated_relations = _dated_relations(relations, conflicted)
+    dated_relations = conflicted
 
     def rel_rank(r: Relation) -> tuple[int, int, int, bool, bool, bool, float]:
         a, b = dist.get(r.from_entity, far), dist.get(r.to_entity, far)
@@ -3127,7 +3078,7 @@ async def _assemble(
             )
         )
 
-    dated_decisions = _dated_decisions(decisions, relations, dated_relations)
+    dated_decisions = _dated_decisions(decisions)
 
     def decision_rank(d: DecisionTrace) -> tuple[int, bool, bool, float]:
         marked = d.id in dated_decisions

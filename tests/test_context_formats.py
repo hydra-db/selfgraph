@@ -308,7 +308,7 @@ def test_records_with_no_evidence_are_marked_unsourced():
     assert [labels for _, labels, _ in marks(run(graph.retrieve("cache leak")))] == [[], [], [], []]
 
 
-def test_rivals_without_a_schema_and_related_decisions_show_their_dates_newest_first():
+def test_schemaless_rivals_stay_undated_and_current_decisions_date_newest_first():
     graph = fresh_graph("context-dated-rivals")
     entities = [
         {"type": "Service", "name": "Billing"},
@@ -323,7 +323,6 @@ def test_rivals_without_a_schema_and_related_decisions_show_their_dates_newest_f
         graph.decisions.create(
             "Use Postgres",
             id="decision:old",
-            actor_entity="team:platform",
             outcome_entity="database:postgres",
             event_time="2026-11-01T00:00:00Z",
         )
@@ -332,9 +331,7 @@ def test_rivals_without_a_schema_and_related_decisions_show_their_dates_newest_f
         graph.decisions.create(
             "Move to CockroachDB",
             id="decision:new",
-            actor_entity="team:platform",
             outcome_entity="database:cockroachdb",
-            alternative_entities=["database:postgres"],
             event_time="2026-12-01T00:00:00Z",
         )
     )
@@ -342,13 +339,13 @@ def test_rivals_without_a_schema_and_related_decisions_show_their_dates_newest_f
     assert res.conflicts == []
     rel_lines = [r.text for r in res.context_records if r.kind == "relation"]
     assert rel_lines == [
-        "Billing -[RUNS_ON]-> CockroachDB (since 2026-12-01)",
-        "Billing -[RUNS_ON]-> Postgres (since 2026-11-01)",
+        "Billing -[RUNS_ON]-> CockroachDB",
+        "Billing -[RUNS_ON]-> Postgres",
     ]
     assert all("conflict" not in r.labels for r in res.context_records if r.kind == "relation")
     dec_lines = [r.text for r in res.context_records if r.kind == "decision"]
     assert dec_lines == [
-        "Decision: Move to CockroachDB; outcome CockroachDB; alternatives Postgres; since 2026-12-01",
+        "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01",
         "Decision: Use Postgres; outcome Postgres; since 2026-11-01",
     ]
     before = run(graph.retrieve("what database does Billing run on", as_of="2026-11-15T00:00:00Z"))

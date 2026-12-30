@@ -344,7 +344,7 @@ await forEachStore("context formats", (spec) => {
     expect(found.evidence!.find((e) => e.kind === "passage")!.metadata).toEqual(url);
   });
 
-  it("shows dates newest first on schemaless rival relations and related current decisions", async () => {
+  it("leaves schemaless rivals undated and dates current decisions newest first", async () => {
     const graph = open();
     await graph.insert.facts({
       entities: [
@@ -362,28 +362,25 @@ await forEachStore("context formats", (spec) => {
     });
     await graph.decisions.create("Use Postgres", {
       id: "decision:old",
-      actor_entity: "team:platform",
       outcome_entity: "database:postgres",
       event_time: "2026-11-01T00:00:00Z",
     });
     await graph.decisions.create("Move to CockroachDB", {
       id: "decision:new",
-      actor_entity: "team:platform",
       outcome_entity: "database:cockroachdb",
-      alternative_entities: ["database:postgres"],
       event_time: "2026-12-01T00:00:00Z",
     });
     const res = await graph.retrieve("what database does Billing run on");
     expect(res.conflicts).toEqual([]);
     expect(res.context_records.filter((r) => r.kind === "relation").map((r) => r.text)).toEqual([
-      "Billing -[RUNS_ON]-> CockroachDB (since 2026-12-01)",
-      "Billing -[RUNS_ON]-> Postgres (since 2026-11-01)",
+      "Billing -[RUNS_ON]-> CockroachDB",
+      "Billing -[RUNS_ON]-> Postgres",
     ]);
     expect(res.context_records.filter((r) => r.kind === "relation").every((r) => !r.labels.includes("conflict"))).toBe(
       true,
     );
     expect(res.context_records.filter((r) => r.kind === "decision").map((r) => r.text)).toEqual([
-      "Decision: Move to CockroachDB; outcome CockroachDB; alternatives Postgres; since 2026-12-01",
+      "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01",
       "Decision: Use Postgres; outcome Postgres; since 2026-11-01",
     ]);
     const before = await graph.retrieve("what database does Billing run on", { as_of: "2026-11-15T00:00:00Z" });

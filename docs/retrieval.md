@@ -238,14 +238,11 @@ GRAPH [conflict] | Ana prefers pnpm (package_manager, since 2026-11-01)
 A preference with an `about_entity` names it after the key, such as
 `Ana prefers bun (package_manager, about Atlas)`.
 
-Even without a schema `max_count`, collected relations with the same
-`from_entity` and type, different targets, and different effective times show
-`(since YYYY-MM-DD)` and sort newest first by effective time, without adding
-`[conflict]`. Conflicted relations always show `(since YYYY-MM-DD)`. Current
-(non-reversed) decisions with the same actor and different outcomes, where
-one decision's outcome is another's alternative, or whose steps follow
-different rival or conflicted relations sharing the same source and type, also
-show `; since YYYY-MM-DD` and sort newest first by effective time.
+Conflicted relations, those at an endpoint over a schema `max_count`, show
+`(since YYYY-MM-DD)`. Schemaless rival relations stay undated. When more than
+one current (non-reversed) decision is shown, every current decision shows
+`; since YYYY-MM-DD` and sorts newest first by effective time. Reversed
+decisions stay undated.
 
 `conflicts` is sorted by endpoint, type, then side, and each `relations` list
 by id. Nothing is stored, so a later `supersede` write, a delete, or a source
