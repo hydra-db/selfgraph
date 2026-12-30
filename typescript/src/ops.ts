@@ -68,6 +68,7 @@ import {
   type InsertWarning,
   insertWarning,
   type JsonObject,
+  type MergeRewrite,
   type NamespaceInfo,
   type Outcome,
   type ParsedDecisionTraceInput,
@@ -9727,70 +9728,47 @@ async function mergedInto(runner: Runner, ns: string, eids: readonly string[]): 
 }
 
 /**
- * The values some evidence rows state of preferences, a removal left out.
+ * The id a fact had before a merge rewrote it.
  *
- * @param rows (readonly Props[]): the evidence rows.
- * @return (Map<string, Map<string, unknown[]>>): the values by target and key.
+ * @param rw (Pick<MergeRewrite, "kind" | "original">): the recorded rewrite.
+ * @return (string): the id.
  */
-function saidValues(rows: readonly Props[]): Map<string, Map<string, unknown[]>> {
-  const out = new Map<string, Map<string, unknown[]>>();
-  for (const row of rows) {
-    const target = row.target_id as string;
-    for (const [key, said] of Object.entries(evidenceValues(row).said ?? {})) {
-      const keys = out.get(target) ?? new Map<string, unknown[]>();
-      const values = said.map(([v]) => v).filter((v) => v !== null);
-      out.set(target, keys.set(key, [...(keys.get(key) ?? []), ...values]));
-    }
-  }
-  return out;
+export function originalId({ kind, original }: Pick<MergeRewrite, "kind" | "original">): string {
+  const old = original as Record<string, string>;
+  if (old.id) return old.id;
+  if (kind === "relation") return ids.relationId(old.from_entity!, old.type!, old.to_entity!);
+  if (kind === "decision") return ids.decisionId(old.actor_entity, old.title!);
+  return ids.preferenceId(old.subject_entity!, old.stance!, old.key!, old.value_entity!);
 }
 
 /**
- * Find the merges whose record keeps a value that only an erased source stated of a preference it rewrote.
+ * Find the merges whose record keeps a fact a source backs, followed through later merges, or its evidence of a
+ * relation the merge dropped.
  *
- * @param runner (Runner): graph runner.
- * @param ns (string): namespace.
- * @param erased (readonly Props[]): the erased source's evidence rows.
- * @param others (readonly Props[]): the other evidence rows of the targets it backs.
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the source id.
+ * @param targets (readonly string[]): the ids the source's evidence backs.
  * @return (Promise<string[]>): the merge ids.
  */
 async function mergesKeeping(
   runner: Runner,
   ns: string,
-  erased: readonly Props[],
-  others: readonly Props[],
+  sourceId: string,
+  targets: readonly string[],
 ): Promise<string[]> {
-  const [gone, kept] = [saidValues(erased), saidValues(others)];
-  if (!gone.size) return [];
   const rows = await scan(nodeListing(runner, ns, L_MERGE_ENTRY, { equals: { kind: "rewrite" } }), BATCH);
-  const facts = rows.flatMap((row) => {
-    const rw = loadsStored<Props>(row, "value_json", {}, "object");
-    if (!((rw.kind as string) in FACT_FIELDS)) return [];
-    const sides = [rw.original, rw.rewritten] as Props[];
-    const from = (sides[0]!.id as string | null | undefined) || (rw.id as string);
-    return [{ merge: row.merge_id as string, kind: rw.kind as FactKind, from, to: rw.id as string, sides }];
+  const held = new Set(targets);
+  const came = new Map<string, string[]>();
+  const moves = rows.map((row) => {
+    const rw = loadsStored<Props>(row, "value_json", {}, "object") as unknown as MergeRewrite;
+    const from = originalId(rw);
+    came.set(rw.id, [...(came.get(rw.id) ?? []), from]);
+    if (rw.evidence.some((ev) => ev.source_id === sourceId)) held.add(from);
+    return { merge: row.merge_id as string, from };
   });
-  const became = new Map<string, string[]>();
-  for (const { from, to } of facts) became.set(from, [...(became.get(from) ?? []), to]);
-  const said = [...gone.values(), ...kept.values()];
-  const refs = [
-    ...facts.flatMap(({ sides }) => sides.flatMap((side) => REF_FIELDS.map((k) => side[k]))),
-    ...said.flatMap((keys) => REF_FIELDS.flatMap((k) => keys.get(k) ?? [])),
-  ];
-  const nowAt = await mergedInto(runner, ns, dedupList(refs.filter((ref) => (ref ?? null) !== null) as string[]));
-  const states = (values: readonly unknown[] | undefined, key: string, value: unknown): boolean => {
-    const at = (v: unknown): unknown => (REF_FIELDS.includes(key) ? (nowAt.get(v as string) ?? v) : v);
-    return (values ?? []).some((v) => sameValue(key, at(value), at(v)));
-  };
-  const keeps = facts.filter(({ kind, from, to, sides }) => {
-    const reached = new Set([from, to]);
-    for (const fact of reached) for (const next of became.get(fact) ?? []) reached.add(next);
-    const held = sides.flatMap((side) => Object.entries(factValues(kind, side)));
-    return [...reached].some((fact) =>
-      held.some(([k, v]) => states(gone.get(fact)?.get(k), k, v) && !states(kept.get(fact)?.get(k), k, v)),
-    );
-  });
-  return dedupList(keeps.map(({ merge }) => merge));
+  for (const fact of held) for (const from of came.get(fact) ?? []) held.add(from);
+  return dedupList(moves.filter(({ from }) => held.has(from)).map(({ merge }) => merge));
 }
 
 /**
@@ -9884,13 +9862,13 @@ async function unstateFacts(
 }
 
 /**
- * Erase a stored source for good: retire it, delete the facts only it wrote and the merges that moved its
- * evidence, settle the max_count endpoints and what the LLM judge retired only after those deletes so a fact they
- * displaced comes back from its own start, take the values only it stated off the facts that stay, then delete its
- * evidence, passages, versions, and node. A fact or entity also written without a source is kept, and so is an entity
- * that a kept fact still references, marked KEPT so the next source is not taken for a second writer. Who first wrote
- * a preference or decision that stays is recorded, as HAND or in the sourced_from of its other evidence, since erasing
- * the source takes the proof away.
+ * Erase a stored source for good: retire it, delete the facts only it wrote and the merges that moved its evidence or
+ * keep a fact it stated, settle the max_count endpoints and what the LLM judge retired only after those deletes so a
+ * fact they displaced comes back from its own start, take the values only it stated off the facts that stay, then
+ * delete its evidence, passages, versions, and node. A fact or entity also written without a source is kept, and so
+ * is an entity that a kept fact still references, marked KEPT so the next source is not taken for a second writer.
+ * Who first wrote a preference or decision that stays is recorded, as HAND or in the sourced_from of its other
+ * evidence, since erasing the source takes the proof away.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -9939,7 +9917,7 @@ export async function eraseSource(
   const entities = kinds.get("entity")!.filter((eid) => !held.has(eid));
   const merges = dedupList([
     ...rows.flatMap((row) => evidenceVia(row).flatMap((entry) => entry.split(" ").filter(Boolean))),
-    ...(await mergesKeeping(runner, ns, rows, others)),
+    ...(await mergesKeeping(runner, ns, sourceId, targets)),
   ]);
   const versions = (await versionNodes(runner, ns, sourceId)).map(idOf);
   const chunks = await edgesAt(

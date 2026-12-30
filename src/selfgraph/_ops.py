@@ -8940,61 +8940,48 @@ async def _merged_into(runner: GraphPrimitives, ns: str, eids: Iterable[str]) ->
     return {eid: to for eid, to in found.items() if to in stored}
 
 
-async def _merges_keeping(runner: GraphPrimitives, ns: str, erased: list[dict], others: list[dict]) -> list[str]:
-    """Find the merges whose record keeps a value that only an erased source stated of a preference it rewrote.
+def original_id(kind: str, original: Mapping[str, Any]) -> str:
+    """The id a fact had before a merge rewrote it.
+
+    @param kind (str): relation, preference, or decision.
+    @param original (Mapping[str, Any]): the fact before the merge, as the rewrite records it.
+    @return (str): the id.
+    """
+    if original.get("id"):
+        return original["id"]
+    if kind == "relation":
+        return _ids.relation_id(original["from_entity"], original["type"], original["to_entity"])
+    if kind == "decision":
+        return _ids.decision_id(original.get("actor_entity"), original["title"])
+    subject, value = original["subject_entity"], original["value_entity"]
+    return _ids.preference_id(subject, original["stance"], original["key"], value)
+
+
+async def _merges_keeping(runner: GraphPrimitives, ns: str, source_id: str, targets: Iterable[str]) -> list[str]:
+    """Find the merges whose record keeps a fact a source backs, followed through later merges, or its evidence of a
+    relation the merge dropped.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
-    @param erased (list[dict]): the erased source's evidence rows.
-    @param others (list[dict]): the other evidence rows of the targets it backs.
+    @param source_id (str): the source id.
+    @param targets (Iterable[str]): the ids the source's evidence backs.
     @return (list[str]): the merge ids.
     """
-    gone: dict[str, dict[str, list[Any]]] = {}
-    kept: dict[str, dict[str, list[Any]]] = {}
-    for held, rows in ((gone, erased), (kept, others)):
-        for row in rows:
-            for key, said in evidence_values(row).get("said", {}).items():
-                values = held.setdefault(row["target_id"], {}).setdefault(key, [])
-                values.extend(v for v, *_ in said if v is not None)
-    if not gone:
-        return []
     fetch = partial(runner.match_nodes, ns, L_MERGE_ENTRY, equals={"kind": "rewrite"})
-    entries = [(row["merge_id"], _stored_json(row, "value_json", {}, dict)) for row in await _paged(fetch, page=_BATCH)]
-    facts = [(merge, rw) for merge, rw in entries if rw["kind"] in _FACT_FIELDS]
-    became: dict[str, set[str]] = {}
-    for _, rw in facts:
-        became.setdefault(rw["original"].get("id") or rw["id"], set()).add(rw["id"])
-    refs = {rw[side].get(k) for _, rw in facts for side in ("original", "rewritten") for k in _REF_FIELDS}
-    refs |= {v for held in (gone, kept) for keys in held.values() for k in _REF_FIELDS for v in keys.get(k, [])}
-    now_at = await _merged_into(runner, ns, refs - {None})
-
-    def same(key: str, left: Any, right: Any) -> bool:
-        """Compare two values, an entity id as the entity it now stands for.
-
-        @param key (str): the key, as _fact_values gives it.
-        @param left (Any): the first value.
-        @param right (Any): the second value.
-        @return (bool): whether they are the same value.
-        """
-        if key in _REF_FIELDS:
-            left, right = now_at.get(left, left), now_at.get(right, right)
-        return _same_value(key, left, right)
-
-    found = []
-    for merge, rw in facts:
-        reached = pending = {rw["original"].get("id") or rw["id"], rw["id"]}
-        while pending:
-            pending = {to for fact in pending for to in became.get(fact, ())} - reached
-            reached = reached | pending
-        held = [kv for side in ("original", "rewritten") for kv in _fact_values(rw["kind"], rw[side]).items()]
-        if any(
-            any(same(key, value, v) for v in gone[fact].get(key, []))
-            and not any(same(key, value, v) for v in kept.get(fact, {}).get(key, []))
-            for fact in reached & gone.keys()
-            for key, value in held
-        ):
-            found.append(merge)
-    return _dedup_list(found)
+    held, moves = set(targets), []
+    came: dict[str, set[str]] = {}
+    for row in await _paged(fetch, page=_BATCH):
+        rw = _stored_json(row, "value_json", {}, dict)
+        origin = original_id(rw["kind"], rw["original"])
+        came.setdefault(rw["id"], set()).add(origin)
+        moves.append((row["merge_id"], origin))
+        if any(ev["source_id"] == source_id for ev in rw["evidence"]):
+            held.add(origin)
+    pending = held
+    while pending:
+        pending = {origin for fact in pending for origin in came.get(fact, ())} - held
+        held = held | pending
+    return _dedup_list(merge for merge, origin in moves if origin in held)
 
 
 async def _unstate_facts(
@@ -9085,11 +9072,11 @@ async def erase_source(
     caps: Mapping[str, RelationCap] | None = None,
     dry_run: bool = False,
 ) -> dict[str, Any]:
-    """Erase a stored source for good: retire it, delete the facts only it wrote and the merges that moved
-    its evidence, settle the max_count endpoints and what the LLM judge retired only after those deletes so a fact
-    they displaced comes back from its own start, take the values only it stated off the facts that stay, then delete
-    its evidence, passages, versions, and node. A fact or entity also written without a source is kept, and so is an
-    entity that a kept fact still references, marked KEPT so the next source is not taken for a second writer. Who
+    """Erase a stored source for good: retire it, delete the facts only it wrote and the merges that moved its evidence
+    or keep a fact it stated, settle the max_count endpoints and what the LLM judge retired only after those deletes so
+    a fact they displaced comes back from its own start, take the values only it stated off the facts that stay, then
+    delete its evidence, passages, versions, and node. A fact or entity also written without a source is kept, and so is
+    an entity that a kept fact still references, marked KEPT so the next source is not taken for a second writer. Who
     first wrote a preference or decision that stays is recorded, as HAND or in the sourced_from of its other evidence,
     since erasing the source takes the proof away.
 
@@ -9125,7 +9112,7 @@ async def erase_source(
     held = await _entities_held(runner, ns, kinds["entity"], gone, refs)
     kinds["entity"] = [eid for eid in kinds["entity"] if eid not in held]
     merges = _dedup_list(m for row in rows for entry in evidence_via(row) for m in entry.split())
-    merges = _dedup_list([*merges, *await _merges_keeping(runner, ns, rows, others)])
+    merges = _dedup_list([*merges, *await _merges_keeping(runner, ns, source_id, targets)])
     versions = [row["id"] for row in await _version_nodes(runner, ns, source_id)]
     chunks = await _edges_into(runner, ns, L_SOURCE_VERSION, L_CHUNK, "from_in", versions, type=R_HAS_CHUNK)
     counts: dict[str, Any] = {

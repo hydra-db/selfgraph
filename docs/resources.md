@@ -825,9 +825,10 @@ await graph.sources.erase("crm-export-2024");
   this source was its only mention: erase removes only what the source wrote,
   so the entity stays with `source_count` 0. Merging a created entity into
   another keeps the survivor the same way. Every merge record that moved this
-  source's evidence, or that keeps a value only it stated of a preference, is
-  deleted too, so a later `unmerge` of it raises `NotFoundError` instead of
-  bringing back what the source wrote; the merge stays in place. An entity or relation that stays loses the property values
+  source's evidence, or that keeps a relation, preference, or decision it
+  stated, is deleted too, also when another source states the same fact, so a
+  later `unmerge` of it raises `NotFoundError` instead of bringing back what the
+  source wrote; the merge stays in place. An entity or relation that stays loses the property values
   and aliases only this source stated, in every version and in the entity's
   earlier property sets: a property goes back to the newest value another
   source states for it, or is dropped when none does, and a value written
