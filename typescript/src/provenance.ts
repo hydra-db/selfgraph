@@ -87,7 +87,7 @@ export async function insertVersion(
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
- * @param args ({ source_id: string; parsed_text: string | null; media_type: string; metadata: JsonObject | null; created_at: Date; event_time?: Date | null; chunking?: Chunking; incomplete?: boolean; sizes?: [number, number] | null; version?: string | null }): the source id, parsed text, or null for insert.facts, media type, metadata, insert timestamp (content stored before keeps every field of its first insert), the time the content took effect, "markdown" chunking to split on headings and store each chunk's section, whether a chunk failed extraction, which marks the version incomplete until linkVersion, the chunk size and overlap from chunkSizes, or null for the defaults, and the version id from insertVersion, or null for the one of the text.
+ * @param args ({ source_id: string; parsed_text: string | null; media_type: string; metadata: JsonObject | null; created_at: Date; event_time?: Date | null; chunking?: Chunking; incomplete?: boolean; sizes?: [number, number] | null; version?: string | null; unfinished?: boolean }): the source id, parsed text, or null for insert.facts, media type, metadata, insert timestamp (content stored before keeps every field of its first insert), the time the content took effect, "markdown" chunking to split on headings and store each chunk's section, whether a chunk failed extraction, which marks the version incomplete until linkVersion, the chunk size and overlap from chunkSizes, or null for the defaults, the version id from insertVersion, or null for the one of the text, and whether to mark the version unfinished until linkVersion, so code.index resumes a stopped write.
  * @return ([string, Evidence[]]): the source version id and the base evidence.
  */
 export async function recordSource(
@@ -104,6 +104,7 @@ export async function recordSource(
     incomplete?: boolean;
     sizes?: [number, number] | null;
     version?: string | null;
+    unfinished?: boolean;
   },
 ): Promise<[string, Evidence[]]> {
   const sourceId = args.source_id;
@@ -113,7 +114,10 @@ export async function recordSource(
   const sourceNode = ids.sourceNodeId(sourceId);
 
   await runner.upsertNode(ns, L_SOURCE, sourceNode, { id: sourceNode, ns, source_id: sourceId });
-  const incomplete = args.incomplete ?? false;
+  const marks = {
+    ...(args.incomplete && { incomplete: true }),
+    ...(args.unfinished && { unfinished: true }),
+  };
   const stored = await runner.getNode(ns, L_SOURCE_VERSION, sv);
   if (stored === null) {
     await runner.upsertNode(ns, L_SOURCE_VERSION, sv, {
@@ -123,10 +127,10 @@ export async function recordSource(
       media_type: args.media_type,
       created_at: toIso(args.created_at),
       ...versionFields(args.metadata, args.event_time),
-      ...(incomplete ? { incomplete: true } : {}),
+      ...marks,
     });
-  } else if (incomplete && !stored.incomplete) {
-    await runner.upsertNode(ns, L_SOURCE_VERSION, sv, { ...stored, incomplete: true });
+  } else if (Object.keys(marks).some((mark) => !stored[mark])) {
+    await runner.upsertNode(ns, L_SOURCE_VERSION, sv, { ...stored, ...marks });
   }
 
   await loadTokenizer();
@@ -205,6 +209,7 @@ export async function linkVersion(
       ? {}
       : { extraction_fingerprint: fingerprint }),
     ...(stored?.incomplete && !incomplete ? { incomplete: null } : {}),
+    ...(stored?.unfinished ? { unfinished: null } : {}),
     ...(fields === null || deepEqual(fields, appliedFields(stored))
       ? {}
       : { applied_json: pyJsonDumps(fields, { sortKeys: true }) }),
@@ -421,7 +426,7 @@ export async function moveSource(
   const sourceId = ids.sourceVersionId(old, digest);
   const targetId = ids.sourceVersionId(next, digest);
   const rows = await versionsBySource(runner, ns, [old, next]);
-  const [held, taken] = [rows.get(old) ?? [], rows.get(next) ?? []];
+  const [held, taken] = [old, next].map((id) => (rows.get(id) ?? []).map(ops.finished)) as [Props[], Props[]];
   const source = held.find((r) => r.id === sourceId);
   const target = taken.find((r) => r.id === targetId) ?? null;
   if (source === undefined) return false;

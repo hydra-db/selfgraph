@@ -61,6 +61,7 @@ import type {
   RetrievalResult,
   ScoreParts,
   SearchHit,
+  SearchLink,
   SearchPassage,
   SearchResult,
   Subgraph,
@@ -264,6 +265,7 @@ const LINK_REPEAT = 0.5;
 const LINK_STEP = 0.8;
 const LINK_START = 0.5;
 const LINK_TURNS = 2;
+const LINK_SCORE = 0.7;
 const WHOLE_PERCENT = 30;
 const CUT_TOKENS = 80;
 const FILLER_WEIGHT = 0.25;
@@ -1664,6 +1666,7 @@ function seedParts(
     words: null,
     substring: null,
     phrase: null,
+    link: null,
     embedding: ranked.get("embedding")?.get(entity.id) ?? null,
     rerank: null,
   };
@@ -3279,7 +3282,7 @@ async function scoreRows(
       next = true;
     }
     scores.set(no, next ? roundScore(score + bonus) : score);
-    parts?.set(no, { words: score, substring: 0, phrase: bonus, embedding: null, rerank: null });
+    parts?.set(no, { words: score, substring: 0, phrase: bonus, link: 0, embedding: null, rerank: null });
   }
   return scores;
 }
@@ -3372,20 +3375,20 @@ function bestSections([rows]: PassageIndex, scores: Map<number, number>, k: numb
  * @param source (PassageSource): what the index was read from.
  * @param ns (string): the namespace.
  * @param index (PassageIndex): the namespace's chunks and the query stems each holds.
- * @param names (Map<number, string[][]>): the chunks to start from and the stems of each name in them.
+ * @param names (Map<number, PassageName[]>): the chunks to start from and the names in them.
  * @param terms (Set<string>): the query stems.
  * @param scored (IndexScores): what indexedScores returned for the index.
- * @return (number[]): the chunks of the best links, each start before what it leads to.
+ * @return (Array<[number, PassageRow, PassageRow, string]>): the best links, best first: the value, the chunk it starts from, the one it leads to, and the rarest name both hold.
  */
-async function linkedRows(
+async function passageLinks(
   source: PassageSource,
   ns: string,
   [rows, held]: PassageIndex,
-  names: Map<number, string[][]>,
+  names: Map<number, PassageName[]>,
   terms: Set<string>,
   [scores, idf, avgdl]: IndexScores,
-): Promise<number[]> {
-  const distinct = [...new Map([...names.values()].flat().map((name) => [name.join(" "), name])).entries()];
+): Promise<Array<[number, PassageRow, PassageRow, string]>> {
+  const distinct = [...new Map([...names.values()].flat().map(({ stems }) => [stems.join(" "), stems])).entries()];
   if (!distinct.length) return [];
   const holders = await source.passageHolders(
     ns,
@@ -3396,19 +3399,21 @@ async function linkedRows(
   let best = 0;
   for (const score of scores.values()) best = Math.max(best, score);
   best ||= 1;
-  const links: Array<[number, PassageRow, PassageRow]> = [];
+  const links: Array<[number, PassageRow, PassageRow, string]> = [];
   for (const [start, found] of names) {
     const covered = wordsIn(held, start);
     const rest = new Map([...idf].map(([t, weight]) => [t, weight * (covered.has(t) ? LINK_REPEAT : 1)]));
     const shared = new Map<number, number>();
-    for (const name of found) {
-      const both = [...holding.get(name.join(" "))!].filter((no) => rows.has(no));
+    const rarest = new Map<number, [number, string]>();
+    for (const { stems, name } of found) {
+      const both = [...holding.get(stems.join(" "))!].filter((no) => rows.has(no));
       if (both.length < 2 || both.length > LINK_SHARED) continue;
       const rarity = naturalLog(1 + rows.size / both.length) / naturalLog(1 + rows.size / 2);
       for (const other of both) {
         if (other === start) continue;
         const had = shared.get(other) ?? 0;
         shared.set(other, Math.max(had, rarity) + 0.15 * Math.min(had, rarity));
+        if (rarity > (rarest.get(other)?.[0] ?? 0)) rarest.set(other, [rarity, name]);
       }
     }
     for (const [other, weight] of shared) {
@@ -3416,27 +3421,104 @@ async function linkedRows(
       const counts = new Map(Array.from(wordsIn(held, other), ([word, [, n]]) => [word, n]));
       const own = bm25Counts(terms, rest, [row.length, counts], avgdl, PASSAGE_BM25) / best;
       const score = (LINK_START * (scores.get(start) ?? 0)) / best + LINK_STEP * (own + LINK_WEIGHT * weight);
-      links.push([roundScore(score), rows.get(start)!, row]);
+      links.push([roundScore(score), rows.get(start)!, row, rarest.get(other)![1]]);
     }
   }
   links.sort((a, b) => b[0] - a[0] || comparePy(a[1].id, b[1].id) || comparePy(a[2].id, b[2].id));
-  return [...new Set(links.slice(0, LINK_PATHS).flatMap(([, start, other]) => [start.no, other.no]))];
+  return links.slice(0, LINK_PATHS);
+}
+
+/** A name in a passage: its stems, sorted, and its text. */
+interface PassageName {
+  stems: string[];
+  name: string;
 }
 
 /**
- * List the stems of each name in a passage that says more than the query.
+ * List the names in some passages that say more than the query.
  *
- * @param found (string[]): the passage's names, from capitalizedNames.
+ * @param chunks (ReadonlyMap<string, Props>): the chunks read, by id.
+ * @param starts (PassageRow[]): the passages; one that is not read is left out.
  * @param terms (Set<string>): the query stems.
- * @return (string[][]): the first LINK_NAMES names' stems, in text order.
+ * @return (Promise<Map<number, PassageName[]>>): the first LINK_NAMES names of each by chunk number, in text order, each as the passage first writes it.
  */
-function nameStems(found: string[], terms: Set<string>): string[][] {
-  const names = new Map<string, string[]>();
-  for (const name of found) {
-    const stems = [...stemSet(tokens(name))].sort(comparePy);
-    if (stems.some((t) => !terms.has(t))) names.set(stems.join(" "), names.get(stems.join(" ")) ?? stems);
+async function namesIn(
+  chunks: ReadonlyMap<string, Props>,
+  starts: PassageRow[],
+  terms: Set<string>,
+): Promise<Map<number, PassageName[]>> {
+  const { capitalizedNames } = await import("./extraction/basic.js");
+  const found = new Map<number, PassageName[]>();
+  for (const { no, id } of starts) {
+    const chunk = chunks.get(id);
+    if (!chunk) continue;
+    const names = new Map<string, PassageName>();
+    for (const name of capitalizedNames((chunk.text as string) ?? "")) {
+      const stems = [...stemSet(tokens(name))].sort(comparePy);
+      const key = stems.join(" ");
+      if (!names.has(key) && stems.some((t) => !terms.has(t))) names.set(key, { stems, name });
+    }
+    found.set(no, [...names.values()].slice(0, LINK_NAMES));
   }
-  return [...names.values()].slice(0, LINK_NAMES);
+  return found;
+}
+
+/**
+ * Raise the score of the passages a name links to the best ones, never lowering any.
+ *
+ * @param store (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace.
+ * @param source (PassageSource): what the index was read from.
+ * @param index (PassageIndex): the chunks and the query stems each holds.
+ * @param terms (Set<string>): the query stems.
+ * @param pairs (Array<[string, string]>): the query's adjacent stem pairs, from queryPairs.
+ * @param scored (IndexScores): what indexedScores returned; the scores of the linked chunks are added and raised here.
+ * @param parts (Map<number, ScoreParts>): the parts of each score, updated with them.
+ * @return (Promise<Map<number, SearchLink>>): the link behind each raised score, by chunk number.
+ */
+async function raiseLinked(
+  store: GraphPrimitives,
+  ns: string,
+  source: PassageSource,
+  index: PassageIndex,
+  terms: Set<string>,
+  pairs: Array<[string, string]>,
+  scored: IndexScores,
+  parts: Map<number, ScoreParts>,
+): Promise<Map<number, SearchLink>> {
+  const [rows] = index;
+  const [scores, idf, avgdl] = scored;
+  const via = new Map<number, SearchLink>();
+  const starts = bestRows(index, scores, LINK_KEEP).map((no) => rows.get(no)!);
+  if (!starts.length) return via;
+  const best = scores.get(starts[0]!.no)!;
+  const ids = starts.map((row) => row.id);
+  const names = await namesIn(await ops.nodesById(store, ns, L_CHUNK, ids), starts, terms);
+  const found = await passageLinks(source, ns, index, names, terms, scored);
+  const links = found.filter(([, start, other]) => start.body !== other.body);
+  const { twins } = passageCorpus(rows, (row) => row.identity);
+  const fresh = links
+    .map(([, , other]) => twins.get(other.no) ?? [other.no])
+    .filter((group) => !group.some((no) => scores.has(no)));
+  const plainScores = await scoreRows(source, index, terms, pairs, idf, avgdl, [...new Set(fresh.flat())], parts);
+  for (const group of fresh) {
+    const holding = group.filter((no) => plainScores.has(no));
+    for (const no of holding.length ? holding : group) {
+      scores.set(no, plainScores.get(no) ?? 0);
+      if (!parts.has(no)) parts.set(no, { words: 0, substring: 0, phrase: 0, link: 0, embedding: null, rerank: null });
+    }
+  }
+  const shown = new Map(bestRows(index, scores, scores.size).map((no) => [rows.get(no)!.body, no]));
+  for (const [value, start, other, name] of links) {
+    const no = shown.get(other.body)!;
+    const plain = scores.get(no)!;
+    const score = roundScore(LINK_SCORE * best * value);
+    if (score <= plain) continue;
+    parts.set(no, { ...parts.get(no)!, link: roundScore(score - plain) });
+    scores.set(no, score);
+    via.set(no, { id: start.id, name });
+  }
+  return via;
 }
 
 /**
@@ -3509,15 +3591,11 @@ async function choosePassages(
   const scored = await indexedScores(source, index, terms, pairs, (row) => row.identity, null, PASSAGE_POOL);
   for (const [t, weight] of scored[1]) idf.set(t, weight);
   let order = bestSections(index, scored[0], PASSAGE_POOL, "body");
-  const { capitalizedNames } = await import("./extraction/basic.js");
   const starts = order.slice(0, LINK_FROM);
   for (const [cid, chunk] of await ops.nodesById(store, ns, L_CHUNK, starts.map(idOf))) chunks.set(cid, chunk);
-  const names = new Map(
-    starts
-      .filter((no) => chunks.has(idOf(no)))
-      .map((no) => [no, nameStems(capitalizedNames((chunks.get(idOf(no))!.text as string) ?? ""), terms)]),
-  );
-  const linked = await linkedRows(source, ns, index, names, terms, scored);
+  const startRows = starts.map((no) => rows.get(no)!);
+  const links = await passageLinks(source, ns, index, await namesIn(chunks, startRows, terms), terms, scored);
+  const linked = [...new Set(links.flatMap(([, start, other]) => [start.no, other.no]))];
   const kept = new Map<string, number>();
   const keep = (nos: number[]): void => {
     for (const no of nos) if (!kept.has(rows.get(no)!.body)) kept.set(rows.get(no)!.body, no);
@@ -3719,7 +3797,8 @@ export function cutPassage(
  * @param queryTokens (Set<string>): the query tokens.
  * @param k (number): the most passages to keep.
  * @param pairs (Array<[string, string]>): the query's adjacent stem pairs, from queryPairs, for the phrase bonus.
- * @param explain (boolean): give each hit the BM25 and phrase parts of its score.
+ * @param explain (boolean): give each hit the parts of its score.
+ * @param linked (PassageSource | null): what the index was read from, to raise the passages that names link to the best ones, or null to rank by the query alone.
  * @return (SearchHit[]): the best k passage hits, ties by chunk id.
  */
 async function indexedHits(
@@ -3730,18 +3809,16 @@ async function indexedHits(
   k: number,
   pairs: Array<[string, string]>,
   explain: boolean,
+  linked: PassageSource | null = null,
 ): Promise<SearchHit[]> {
   const [rows, held] = index;
   const parts = new Map<number, ScoreParts>();
-  const [scores] = await indexedScores(
-    store as PassageSource,
-    index,
-    stemSet(queryTokens),
-    pairs,
-    (row) => row.identity,
-    parts,
-    k,
-  );
+  const source = linked ?? (store as PassageSource);
+  const terms = stemSet(queryTokens);
+  const wanted = linked ? Math.max(k, LINK_KEEP) : k;
+  const scored = await indexedScores(source, index, terms, pairs, (row) => row.identity, parts, wanted);
+  const [scores] = scored;
+  const via = linked ? await raiseLinked(store, ns, source, index, terms, pairs, scored, parts) : null;
   const top = bestRows(index, scores, k).map((no) => rows.get(no)!);
   const read = await ops.nodesById(
     store,
@@ -3771,6 +3848,8 @@ async function indexedHits(
       passage,
     };
     if (explain) hit.parts = parts.get(row.no)!;
+    const link = via?.get(row.no);
+    if (link) hit.via = link;
     return [hit];
   });
 }
@@ -5454,6 +5533,7 @@ function loneDoc(lone: string[], section: string, text: string): PassageDoc {
  * @param pairs (Array<[string, string]>): the query's adjacent stem pairs, from queryPairs, for the phrase bonus.
  * @param explain (boolean): give each hit the BM25 and phrase parts of its score.
  * @param sources (ReadonlySet<string> | null): read only the versions of these sources, or null for all.
+ * @param link (boolean): raise the passages that names link to the best ones.
  * @return (SearchHit[]): the best k passage hits, ties by chunk id.
  */
 async function passageHits(
@@ -5465,8 +5545,15 @@ async function passageHits(
   pairs: Array<[string, string]> = [],
   explain = false,
   sources: ReadonlySet<string> | null = null,
+  link = false,
 ): Promise<SearchHit[]> {
   const terms = stemSet(queryTokens);
+  if (link) {
+    return lookAgain(async () => {
+      const [source, index] = await passageSource(store, ns, terms, asOf, sources);
+      return indexedHits(store, ns, index, queryTokens, k, pairs, explain, source);
+    });
+  }
   const lone = loneTerms(terms);
   const ranked = await lookAgain(async () => {
     const index = lone.length || sources !== null ? null : await passageIndex(store, ns, terms, asOf);
@@ -5510,7 +5597,7 @@ async function passageHits(
       entity: null,
       passage,
     };
-    if (explain) hit.parts = { words, substring: 0, phrase, embedding: null, rerank: null };
+    if (explain) hit.parts = { words, substring: 0, phrase, link: 0, embedding: null, rerank: null };
     return hit;
   });
   return hits.sort((a, b) => b.score - a.score || comparePy(a.id, b.id)).slice(0, k);
@@ -5522,7 +5609,7 @@ async function passageHits(
  * @param graph (GraphAccess): the graph to read.
  * @param query (string): the query.
  * @param options (SearchOptions): types (keep only these entity types; a schema alias matches its type, and a type its subtypes), kinds ("entity", "passage", or both by default), k (the most hits, 20 by default), seeds and rerank (the graph's tiers when null), as_of, known_at, valid_from, valid_to, and valid_mode, read as retrieve reads them, and explain, to give each hit the parts of its score, the rerank score among them.
- * @return (SearchResult): the hits as {kind, id, score, matched, entity, passage}, best first, ties by id, and the tiers that ran.
+ * @return (SearchResult): the hits as {kind, id, score, matched, entity, passage}, with via on a passage raised by a linked name, best first, ties by id, and the tiers that ran.
  */
 export async function search(graph: GraphAccess, query: string, options: SearchOptions = {}): Promise<SearchResult> {
   checkOptions("search", options, SEARCH_KEYS);
@@ -5586,7 +5673,8 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
       const words = searchTokens(codeWords(query));
       const pairs = queryPairs(query, stemSet(words));
       const quotedFrom = sourceIds && new Set(sourceIds);
-      hits.push(...(await passageHits(store, ns, words, k, asOf, pairs, explain, quotedFrom)));
+      const alone = !wanted.includes("entity");
+      hits.push(...(await passageHits(store, ns, words, k, asOf, pairs, explain, quotedFrom, alone)));
     }
     if (rerank !== "off" && hits.length) {
       const texts = hits.map((h) => (h.entity ? entityText(h.entity) : h.passage!.text));

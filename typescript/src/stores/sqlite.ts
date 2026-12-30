@@ -1036,10 +1036,16 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     const read = (): Array<Set<number>> => {
       const kept = this.passages?.state === this.state(ns) ? this.passages.rows : null;
       const numbers = this.wordNumbers(names.flat());
-      const held = new Map(Array.from(numbers, ([word, no]) => [word, this.rows(counted, [no])[0]!.n as number]));
+      const paired = new Set(names.filter((name) => name.length > 1).flat());
+      const held = new Map(
+        Array.from(paired, (word) => {
+          const no = numbers.get(word);
+          return [word, no === undefined ? 0 : (this.rows(counted, [no])[0]!.n as number)];
+        }),
+      );
       return names.map((name) => {
         if (!name.every((word) => numbers.has(word))) return new Set();
-        const words = [...name].sort((a, b) => held.get(a)! - held.get(b)! || comparePy(a, b));
+        const words = [...name].sort((a, b) => (held.get(a) ?? 0) - (held.get(b) ?? 0) || comparePy(a, b));
         const wanted = words.map((word) => numbers.get(word)!);
         return this.holding(ns, wanted, most, kept);
       });

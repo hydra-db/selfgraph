@@ -111,6 +111,7 @@ async def record_source(
     incomplete: bool = False,
     sizes: tuple[int, int] | None = None,
     version: str | None = None,
+    unfinished: bool = False,
 ) -> tuple[str, list[Evidence]]:
     """Write the source, content-addressed version, and chunks, leaving the version unlinked until link_version.
 
@@ -126,6 +127,7 @@ async def record_source(
     @param incomplete (bool): a chunk failed extraction, so the version is marked incomplete until link_version.
     @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
     @param version (str | None): the version id from insert_version, or None for the one of the text.
+    @param unfinished (bool): mark the version unfinished until link_version, so code.index resumes a stopped write.
     @return (tuple[str, list[Evidence]]): the source version id and one source-level evidence (chunk_id None).
     """
     _ids._require_id_size("source", source_id)
@@ -134,6 +136,7 @@ async def record_source(
 
     await runner.upsert_node(ns, L_SOURCE, source_node, {"id": source_node, "ns": ns, "source_id": source_id})
     stored = await runner.get_node(ns, L_SOURCE_VERSION, sv)
+    marks = {k: True for k, held in (("incomplete", incomplete), ("unfinished", unfinished)) if held}
     if stored is None:
         await runner.upsert_node(
             ns,
@@ -146,11 +149,11 @@ async def record_source(
                 "media_type": media_type,
                 "created_at": to_iso(created_at),
                 **version_fields(metadata, event_time),
-                **({"incomplete": True} if incomplete else {}),
+                **marks,
             },
         )
-    elif incomplete and not stored.get("incomplete"):
-        await runner.upsert_node(ns, L_SOURCE_VERSION, sv, {**stored, "incomplete": True})
+    elif any(not stored.get(mark) for mark in marks):
+        await runner.upsert_node(ns, L_SOURCE_VERSION, sv, {**stored, **marks})
 
     chunks = []
     for chunk in chunk_by(parsed_text, chunking, sizes):
@@ -219,6 +222,7 @@ async def link_version(
             else {"extraction_fingerprint": fingerprint}
         ),
         **({"incomplete": None} if stored.get("incomplete") and not incomplete else {}),
+        **({"unfinished": None} if stored.get("unfinished") else {}),
         **({} if fields in (None, applied_fields(stored)) else {"applied_json": json.dumps(fields, sort_keys=True)}),
     }
     if stored and changes:
@@ -397,6 +401,7 @@ async def move_source(runner: GraphPrimitives, ns: str, old: str, new: str, dige
         return False
     if await _holds_more(runner, ns, old, source_id, target):
         return False
+    source, target = _ops.finished(source), None if target is None else _ops.finished(target)
     evidence = await _version_evidence(runner, ns, old, source_id)
     if target is None or target.get("replaced_by"):
         since = await _copy_version(runner, ns, source, target, new, target_id, evidence)

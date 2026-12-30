@@ -1291,6 +1291,7 @@ selfgraph.SchemaViolation: class(BaseModel)
   .value: JsonValue = None
 selfgraph.ScoreParts: class(BaseModel)
   .embedding: float | None = None
+  .link: float | None = None
   .phrase: float | None = None
   .rerank: float | None = None
   .substring: float | None = None
@@ -1303,6 +1304,10 @@ selfgraph.SearchHit: class(BaseModel)
   .parts: ScoreParts | None = None
   .passage: SearchPassage | None = None
   .score: float
+  .via: SearchLink | None = None
+selfgraph.SearchLink: class(BaseModel)
+  .id: str
+  .name: str
 selfgraph.SearchPassage: class(BaseModel)
   .section: str = ''
   .source_id: str
