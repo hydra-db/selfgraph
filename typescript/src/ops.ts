@@ -8940,6 +8940,67 @@ export async function firstStatement(
 }
 
 /**
+ * Tell whether a stored source version still waits for its facts.
+ *
+ * The mark counts only with the incomplete mark, which every insert of the text clears, so facts that an older version
+ * of SelfGraph wrote end the wait too.
+ *
+ * @param row (Props | null | undefined): the version row, or null when absent.
+ * @return (boolean): true for a version saved with facts "later" that nothing has written the facts of, or whose extraction failed.
+ */
+export function waits(row: Props | null | undefined): boolean {
+  return (row?.facts_state ?? null) !== null && Boolean(row?.incomplete);
+}
+
+/**
+ * Tell whether a part of the last extraction of a stored source version failed, so the next one finishes it.
+ *
+ * @param row (Props | null): the version row, or null when absent.
+ * @return (boolean): false for a complete version, and for one that only waits for its first extraction.
+ */
+export function failedInPart(row: Props | null): boolean {
+  if (row === null || !row.incomplete) return false;
+  return row.facts_state !== "waiting" || Boolean(loadsStored<{ partial?: boolean }>(row, "facts_json", {}).partial);
+}
+
+/**
+ * Take the waiting mark off source versions, leaving no key of it behind.
+ *
+ * A null removes a property from a store that merges what it is given, and leaving the key out removes it from one
+ * that replaces the whole node, so each version is written both ways.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param rows (Props[]): the version rows.
+ */
+export async function clearMarks(runner: Runner, ns: string, rows: Props[]): Promise<void> {
+  const keys = ["incomplete", "facts_state", "facts_since", "facts_json"];
+  const write = (marked: (row: Props) => Props) =>
+    runner.upsertNodes(
+      ns,
+      L_SOURCE_VERSION,
+      rows.map((row) => [row.id as string, marked(row)]),
+    );
+  await write((row) => ({ ...row, ...Object.fromEntries(keys.map((key) => [key, null])) }));
+  await write((row) => Object.fromEntries(Object.entries(row).filter(([key]) => !keys.includes(key))));
+}
+
+/**
+ * List the current source versions saved without their facts, whose facts still wait or failed, oldest save first.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @return (Props[]): the version rows, by save time and then id.
+ */
+export async function waitingVersions(runner: Runner, ns: string): Promise<Props[]> {
+  const any_of = { facts_state: ["waiting", "failed"] };
+  const listed = await scan(nodeListing(runner, ns, L_SOURCE_VERSION, { any_of }), BATCH);
+  const rows = listed.filter((row) => waits(row) && (row.replaced_by ?? null) === null);
+  const key = (row: Props) => [row.facts_since as string, row.id as string] as const;
+  return rows.sort((a, b) => comparePy(key(a)[0], key(b)[0]) || comparePy(key(a)[1], key(b)[1]));
+}
+
+/**
  * List the linked versions of a source that no other version replaced, oldest first.
  *
  * @param runner (Runner): the graph runner.

@@ -227,10 +227,10 @@ _SOURCE_EXTENSIONS = frozenset({".astro", ".clj", ".erl", ".groovy", ".hs", ".ip
 _LOGGED_WARNINGS = ("basic_extraction", "ner_extraction", "caseless_script", "extraction_partial_failure")
 _HOLD_LOGGED: ContextVar[bool] = ContextVar("selfgraph_hold_logged", default=False)
 _SCHEMA_HELP = """schema: print the active schema (--schema FILE, else the one stored in the namespace), or null
-schema import [--from neo4j|ossie] FILE: convert a Neo4j graph schema or an Apache Ossie ontology
+schema import [--from neo4j|ossie|ogs] FILE: convert a Neo4j graph schema, an Apache Ossie ontology, or an OGS document
 schema codegen FILE [--check FILE]: generate Python models from schema JSON, or check a generated file
 schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection
-schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology
+schema export [--to neo4j|ossie|ogs]: print the active schema as a Neo4j, Apache Ossie, or OGS document
 schema suggest [--extend] [--min-count N] [--format selfgraph|neo4j]: suggest a schema from the stored types"""
 _USAGE_CODES = frozenset(
     {
@@ -1105,8 +1105,9 @@ async def _schema_from_tables(graph, args):
 
 async def _schema_import(graph, args):
     data = read_json(args.path, "path")
-    if args.source == "ossie":
-        schema, warnings = Schema.from_ossie(cast(dict[str, Any], data))
+    if args.source != "neo4j":
+        read = Schema.from_ossie if args.source == "ossie" else Schema.from_ogs
+        schema, warnings = read(cast(dict[str, Any], data))
         for warning in warnings:
             logging.getLogger("selfgraph").warning("schema import: %s", warning)
         return schema
@@ -1122,6 +1123,8 @@ async def _schema_export(graph, args):
         await graph.initialize()
     if graph.schema is None:
         raise ValidationError(f"no schema to export; {_NO_SCHEMA}", code="schema_required")
+    if args.target == "ogs":
+        return graph.schema.to_ogs()
     return graph.schema.to_ossie() if args.target == "ossie" else graph.schema.to_neo4j_ontology()
 
 
@@ -2302,7 +2305,7 @@ def build_parser() -> argparse.ArgumentParser:
     enable.set_defaults(func=None)
     sc = sub.add_parser(
         "schema",
-        help="print the active schema, or import or export a Neo4j or Ossie one",
+        help="print the active schema, or import or export a Neo4j, Ossie, or OGS one",
         description=_SCHEMA_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -2316,16 +2319,26 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("path", help="the table metadata JSON file, or '-' for stdin")
     st.set_defaults(func=_schema_from_tables)
     si = sca.add_parser(
-        "import", help="convert a Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin, and print it"
+        "import", help="convert a Neo4j graph schema, Ossie ontology, or OGS JSON file, or '-' for stdin, and print it"
     )
-    si.add_argument("path", help="the Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin")
+    si.add_argument("path", help="the Neo4j graph schema, Ossie ontology, or OGS JSON file, or '-' for stdin")
     si.add_argument(
-        "--from", dest="source", choices=["neo4j", "ossie"], default="neo4j", help="the source format (default neo4j)"
+        "--from",
+        dest="source",
+        choices=["neo4j", "ossie", "ogs"],
+        default="neo4j",
+        help="the source format (default neo4j)",
     )
     si.set_defaults(func=_schema_import)
-    se = sca.add_parser("export", help="print the active schema (--schema) as a Neo4j graph schema or Ossie ontology")
+    se = sca.add_parser(
+        "export", help="print the active schema (--schema) as a Neo4j graph schema, Ossie ontology, or OGS document"
+    )
     se.add_argument(
-        "--to", dest="target", choices=["neo4j", "ossie"], default="neo4j", help="the target format (default neo4j)"
+        "--to",
+        dest="target",
+        choices=["neo4j", "ossie", "ogs"],
+        default="neo4j",
+        help="the target format (default neo4j)",
     )
     se.set_defaults(func=_schema_export)
     ss = sca.add_parser("suggest", help="suggest a schema from the types, properties, and endpoints stored")

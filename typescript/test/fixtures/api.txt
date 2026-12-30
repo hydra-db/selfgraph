@@ -108,6 +108,7 @@ src/index.ts diffTimeline(diff: GraphDiff): TimelineEvent[]
 src/index.ts dumps(obj: unknown): string
 src/index.ts entityId(type: string, name: string): string
 src/index.ts fromNeo4jOntology(data: unknown): ParsedSchema
+src/index.ts fromOgs(document: unknown): SchemaImport
 src/index.ts fromOssie(document: unknown): SchemaImport
 src/index.ts fromTables(tables: readonly object[], options?: FromTablesOptions): ParsedSchema
 src/index.ts generateSchemaTypes(schema: Schema): string
@@ -171,6 +172,7 @@ src/index.ts setTokenizer(custom: Encoder | null): void
 src/index.ts settingsFromEnv(overrides?: Given<GraphSettings>, env?: Record<string, string | undefined>): GraphSettings
 src/index.ts toJsonable(obj: unknown): unknown
 src/index.ts toNeo4jOntology(raw: ParsedSchema | Schema): Obj
+src/index.ts toOgs(raw: ParsedSchema | Schema): Obj
 src/index.ts toOssie(raw: ParsedSchema | Schema): Obj
 src/index.ts version: string
 src/mcp.ts DUPLICATE_SCAN_PAIRS: 1000000
@@ -212,6 +214,7 @@ type unexported Given<T> = { [K in keyof T]?: T[K] | undefined; }
 type unexported GraphOp<T> = (store: GraphPrimitives, ns: string) => Promise<T>
 type unexported JsonSchema = { [x: string]: unknown; }
 type unexported Kind = "relation" | "entity"
+type unexported Obj = { [x: string]: unknown; }
 type unexported Obj = { [x: string]: unknown; }
 type unexported Obj = { [x: string]: unknown; }
 type unexported ObjectType = "decisions" | "entities" | "relations" | "preferences"

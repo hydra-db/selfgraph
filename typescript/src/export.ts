@@ -181,7 +181,7 @@ function stem(text: string): string {
  * @param taken (Set<string>): the casefolded names already used, updated in place.
  * @return (string): the chosen file name.
  */
-function claim(options: string[], taken: Set<string>): string {
+export function claim(options: string[], taken: Set<string>): string {
   let chosen = options.find((s) => s && !taken.has(casefold(s)));
   for (let n = 2; chosen === undefined; n++) {
     const candidate = `${options[options.length - 1] || "note"} ${n}`;
