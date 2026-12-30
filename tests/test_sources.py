@@ -2092,3 +2092,45 @@ def test_saving_a_retired_dated_source_again_brings_its_relation_back():
     run(g.insert.text(note, source_id="note", facts=facts))
 
     assert [r.id for r in run(g.relations.list()).items] == [relation_id(**WORKS)]
+
+
+@pytest.mark.parametrize(
+    "case", ["bare preference", "survivor's relation", "self-loop", "two merges", "moved self-loop"]
+)
+def test_2148_erase_drops_every_merge_whose_record_keeps_a_fact_of_the_source(case):
+    g = fresh_graph("src")
+    for name in ("Rob", "Bob", "Bobby", "Ann", "Anna"):
+        run(g.entities.create(name, "Person"))
+    run(g.entities.create("Acme", "Company"))
+    works = {"from_entity": "person:bob", "type": "WORKS_AT", "to_entity": "company:acme"}
+    noted = {"properties": {"note": "SECRET"}}
+    likes = {"subject_entity": "person:bobby", "key": "firm", "value_entity": "company:acme"}
+    erased = {
+        "bare preference": {"preferences": [likes]},
+        "survivor's relation": {"relations": [{**works, **noted}]},
+        "self-loop": {"relations": [{**works, **noted, "to_entity": "person:bobby"}]},
+        "two merges": {"decisions": [{"title": "Fire Cy", "actor_entity": "person:bobby", "rationale": "SECRET"}]},
+        "moved self-loop": {
+            "relations": [{**works, **noted, "from_entity": "person:bobby", "to_entity": "person:rob"}]
+        },
+    }
+    run(g.insert.facts(erased[case], source_id="hr"))
+    kept = {"relations": [{**works, "from_entity": "person:anna"}]}
+    if case == "survivor's relation":
+        kept["relations"].append({**works, "from_entity": "person:bobby"})
+    run(g.insert.facts(kept, source_id="crm"))
+    [other] = run(g.entities.merge("person:ann", "person:anna")).merges
+    pairs = [("person:bob", "person:bobby"), ("person:rob", "person:bob")]
+    merges = [
+        run(g.entities.merge(*pair)).merges[0]
+        for pair in pairs[: 2 if case in ("two merges", "moved self-loop") else 1]
+    ]
+
+    run(g.sources.erase("hr"))
+    assert "SECRET" not in str(run(g.export_snapshot()))
+    for merge in reversed(merges):
+        with pytest.raises(NotFoundError):
+            run(g.entities.unmerge(merge.id))
+    run(g.entities.unmerge(other.id))
+    assert relation_id("person:anna", "WORKS_AT", "company:acme") in {r.id for r in run(g.relations.list()).items}
+    assert run(g.preferences.list()).items == run(g.decisions.list()).items == []

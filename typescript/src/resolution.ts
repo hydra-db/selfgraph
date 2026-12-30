@@ -2377,11 +2377,7 @@ async function writeMerges(
  * @return (string): its deduplication key.
  */
 function rewriteKey(rw: MergeRewrite): string {
-  let original: string;
-  if (rw.kind === "relation") original = ridOf(parseOrThrow(RelationInput, rw.original, "relation"));
-  else if (rw.kind === "preference") original = pidOf(parseOrThrow(PreferenceInput, rw.original, "preference"));
-  else original = tidOf(parseOrThrow(DecisionTraceInput, rw.original, "decision"));
-  return dumps([rw.kind, rw.id, original]);
+  return dumps([rw.kind, rw.id, ops.originalId(rw)]);
 }
 
 /**

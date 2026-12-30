@@ -2136,15 +2136,7 @@ def _rewrite_key(rw: MergeRewrite) -> tuple[Any, ...]:
     @param rw (MergeRewrite): the recorded rewrite.
     @return (tuple[Any, ...]): its deduplication key.
     """
-    if rw.kind == "relation":
-        original: str = _rid_of(RelationInput.model_validate(rw.original))
-    elif rw.kind == "preference":
-        pref = PreferenceInput.model_validate(rw.original)
-        original = pref.id or _ids.preference_id(pref.subject_entity, pref.stance, pref.key, pref.value_entity)
-    else:
-        dec = DecisionTraceInput.model_validate(rw.original)
-        original = dec.id or _ids.decision_id(dec.actor_entity, dec.title)
-    return (rw.kind, rw.id, original)
+    return (rw.kind, rw.id, _ops.original_id(rw.kind, rw.original))
 
 
 def _fold_rewrites(prev: list[MergeRewrite], fresh: list[MergeRewrite]) -> list[MergeRewrite]:
