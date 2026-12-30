@@ -12,6 +12,20 @@ async function quotedSources(g: SelfGraph, query: string, options: RetrieveOptio
   return records.filter((r) => r.kind === "passage").map((r) => sources.get(r.id.split(":chunk:")[0]!));
 }
 
+const PEOPLE = [
+  "Ilse Brandt",
+  "Omar Keita",
+  "Lena Voss",
+  "Ravi Menon",
+  "Nora Lind",
+  "Ivo Marsh",
+  "Ada Brook",
+  "Tom Reyes",
+  "Mia Castor",
+  "Leo Hahn",
+  "Uma Patel",
+  "Kai Lund",
+];
 const QUESTION = "Who made the film Night Harbor?";
 
 async function library(g: SelfGraph, scan: boolean): Promise<SelfGraph> {
@@ -91,6 +105,35 @@ await forEachStore("linked passages", (spec) => {
       const second = hits.find((h) => h.passage!.source_id === "second")!;
       expect([second.matched.length > 0, second.via?.name]).toEqual([true, "Ilse Brandt"]);
       expect(Math.min(second.parts!.words!, second.parts!.link!)).toBeGreaterThan(0);
+    });
+
+    it("a link to a repeated text keeps the copy that matched", async () => {
+      const g = open();
+      if (scan) Object.defineProperty(g.store, "passageIndex", { value: undefined });
+      await g.insert.text(`The film Night Harbor was made by ${PEOPLE.join(", ")}.`, { source_id: "film" });
+      for (const name of PEOPLE) {
+        const text = `# Notes\n\n## Life\n\n${name} grew up here.\n\n# Film\n\n## Life\n\n${name} grew up here.`;
+        await g.insert.text(text, { source_id: name, chunking: "markdown" });
+      }
+      const both = (await g.search("Night Harbor film", { k: 100 })).hits.filter((h) => h.kind === "passage");
+      const { hits } = await g.search("Night Harbor film", { kinds: ["passage"], k: 100 });
+      const linked = new Map(hits.map((h) => [h.id, h]));
+      expect([both.length, linked.size, hits.filter((h) => h.via).length]).toEqual([13, 13, 12]);
+      for (const h of both) {
+        expect(linked.get(h.id)!.score).toBeGreaterThanOrEqual(h.score);
+        expect(linked.get(h.id)!.matched).toEqual(h.matched);
+      }
+    });
+
+    it("a text that two sources repeat does not raise itself", async () => {
+      const g = open();
+      if (scan) Object.defineProperty(g.store, "passageIndex", { value: undefined });
+      for (const source_id of ["first", "second"])
+        await g.insert.text(`A harbor film by ${PEOPLE.join(", ")}.`, { source_id });
+      for (let i = 0; i < 12; i++)
+        await g.insert.text(`A film about topic ${i} was shown. ${FILLER}`, { source_id: `film-${i}` });
+      const { hits } = await g.search("harbor", { kinds: ["passage"], explain: true });
+      expect(hits.map((h) => [h.via, h.parts!.link])).toEqual([[undefined, 0]]);
     });
 
     it("a superseded passage a name leads to comes last", async () => {

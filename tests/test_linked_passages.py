@@ -113,6 +113,46 @@ def test_a_linked_text_in_two_sections_is_one_hit():
     run(g.close())
 
 
+PEOPLE = [
+    "Ilse Brandt",
+    "Omar Keita",
+    "Lena Voss",
+    "Ravi Menon",
+    "Nora Lind",
+    "Ivo Marsh",
+    "Ada Brook",
+    "Tom Reyes",
+    "Mia Castor",
+    "Leo Hahn",
+    "Uma Patel",
+    "Kai Lund",
+]
+
+
+def test_a_link_to_a_repeated_text_keeps_the_copy_that_matched():
+    g = fresh_graph("linked-copies")
+    run(g.insert.text(f"The film Night Harbor was made by {', '.join(PEOPLE)}.", source_id="film"))
+    for name in PEOPLE:
+        text = f"# Notes\n\n## Life\n\n{name} grew up here.\n\n# Film\n\n## Life\n\n{name} grew up here."
+        run(g.insert.text(text, source_id=name, chunking="markdown"))
+    both = [h for h in run(g.search("Night Harbor film", k=100)).hits if h.kind == "passage"]
+    linked = {h.id: h for h in run(g.search("Night Harbor film", kinds=["passage"], k=100)).hits}
+    assert len(both) == len(linked) == 13 and sum(h.via is not None for h in linked.values()) == 12
+    assert all(linked[h.id].score >= h.score and linked[h.id].matched == h.matched for h in both)
+    run(g.close())
+
+
+def test_a_text_that_two_sources_repeat_does_not_raise_itself():
+    g = fresh_graph("linked-self")
+    for source in ("first", "second"):
+        run(g.insert.text(f"A harbor film by {', '.join(PEOPLE)}.", source_id=source))
+    for i in range(12):
+        run(g.insert.text(f"A film about topic {i} was shown. {FILLER}", source_id=f"film-{i}"))
+    hits = run(g.search("harbor", kinds=["passage"], explain=True)).hits
+    assert [(h.via, h.parts.link) for h in hits] == [(None, 0)]
+    run(g.close())
+
+
 def test_a_name_many_passages_share_links_nothing():
     g = fresh_graph("common")
     run(g.insert.text("The film Night Harbor was shown by Acme and Ilse Brandt.", source_id="film"))

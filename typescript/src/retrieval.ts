@@ -3494,15 +3494,19 @@ async function raiseLinked(
   const best = scores.get(starts[0]!.no)!;
   const ids = starts.map((row) => row.id);
   const names = await namesIn(await ops.nodesById(store, ns, L_CHUNK, ids), starts, terms);
-  const links = await passageLinks(source, ns, index, names, terms, scored);
+  const found = await passageLinks(source, ns, index, names, terms, scored);
+  const links = found.filter(([, start, other]) => start.body !== other.body);
   const { twins } = passageCorpus(rows, (row) => row.identity);
-  const fresh = links.flatMap(([, , other]) => twins.get(other.no) ?? [other.no]).filter((no) => !scores.has(no));
-  for (const no of fresh) {
-    scores.set(no, 0);
-    parts.set(no, { words: 0, substring: 0, phrase: 0, link: 0, embedding: null, rerank: null });
-  }
-  for (const [no, score] of await scoreRows(source, index, terms, pairs, idf, avgdl, fresh, parts)) {
-    scores.set(no, score);
+  const fresh = links
+    .map(([, , other]) => twins.get(other.no) ?? [other.no])
+    .filter((group) => !group.some((no) => scores.has(no)));
+  const plainScores = await scoreRows(source, index, terms, pairs, idf, avgdl, [...new Set(fresh.flat())], parts);
+  for (const group of fresh) {
+    const holding = group.filter((no) => plainScores.has(no));
+    for (const no of holding.length ? holding : group) {
+      scores.set(no, plainScores.get(no) ?? 0);
+      if (!parts.has(no)) parts.set(no, { words: 0, substring: 0, phrase: 0, link: 0, embedding: null, rerank: null });
+    }
   }
   const shown = new Map(bestRows(index, scores, scores.size).map((no) => [rows.get(no)!.body, no]));
   for (const [value, start, other, name] of links) {

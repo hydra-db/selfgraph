@@ -3438,12 +3438,15 @@ async def _raise_linked(
     chunks = await _ops._nodes_by_id(graph.store, ns, L_CHUNK, [rows[no].id for no in starts])
     names = {no: _names_in(chunks[rows[no].id].get("text") or "", terms) for no in starts if rows[no].id in chunks}
     best = scores[starts[0]]
-    links = await _links(source, ns, index, names, terms, scored)
+    found = await _links(source, ns, index, names, terms, scored)
+    links = [link for link in found if rows[link[1]].body != rows[link[2]].body]
     twins = _corpus(rows, lambda row: row.identity).twins
-    fresh = [no for group in _groups([link[2] for link in links], twins) for no in group if no not in scores]
-    parts.update((no, ScoreParts(words=0.0, substring=0.0, phrase=0.0, link=0.0)) for no in fresh)
-    scores.update(dict.fromkeys(fresh, 0.0))
-    scores.update(await _score_rows(source, index, terms, pairs, scored[1:], fresh, parts))
+    fresh = [group for group in _groups([link[2] for link in links], twins) if scores.keys().isdisjoint(group)]
+    plain = await _score_rows(source, index, terms, pairs, scored[1:], [no for group in fresh for no in group], parts)
+    for group in fresh:
+        for no in [no for no in group if no in plain] or group:
+            scores[no] = plain.get(no, 0.0)
+            parts.setdefault(no, ScoreParts(words=0.0, substring=0.0, phrase=0.0, link=0.0))
     shown = {rows[no].body: no for no in _best_rows(index, scores, len(scores))}
     via: dict[int, SearchLink] = {}
     for value, start, other, name in links:
