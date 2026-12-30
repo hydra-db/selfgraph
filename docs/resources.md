@@ -637,6 +637,13 @@ changed mind is a new preference. When a preference is created or upserted:
   source or a hand write still states it (see [replacing a
   source](inserting.md#replacing-a-source)). If nothing did when the other stance
   was deleted, the next insert that states it makes it current.
+- Opposite stances in one insert also rank by effective time, whichever is
+  listed first. A stored preference that the insert moves to another time
+  ranks by the new one. When the times differ, `InsertResult.preferences`
+  includes both stances in input order. When the times are equal or both are
+  missing, the last stance listed wins, and only that one is written and
+  returned, without a warning, unless the insert moves the other one from a
+  later stored time.
 - Current preferences with the same stance and key but another value stay
   current, and the new one carries a `preference_value_changed` warning naming
   them. `retrieve` marks them as a [conflict](retrieval.md#conflicting-facts).
