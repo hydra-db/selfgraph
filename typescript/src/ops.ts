@@ -393,7 +393,7 @@ export function canonProps(props: Props | null | undefined): JsonObject {
  * @param values (Props | null | undefined): the supplied properties.
  * @return (JsonObject): the combined properties in their stored form.
  */
-function overlayProps(base: JsonObject | null, values: Props | null | undefined): JsonObject {
+export function overlayProps(base: JsonObject | null, values: Props | null | undefined): JsonObject {
   return { ...base, ...canonProps(values) };
 }
 

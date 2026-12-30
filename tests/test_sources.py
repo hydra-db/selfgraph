@@ -524,6 +524,21 @@ def test_2128_sources_erase_keeps_a_value_changed_by_hand_in_the_versions_that_h
     assert [v.properties["desk"] for v in run(g.relations.versions(KNOWS_ID))] == ["3", "1"]
 
 
+def test_2128_sources_erase_takes_back_a_null_from_an_export_that_also_resolved_an_entity():
+    g = fresh_graph("sources-null")
+    for name in ("Ann", "Bob"):
+        run(g.entities.create(name, "Person"))
+    people = [
+        *_person("Annie", aliases=["Ann"])["entities"],
+        *_person("Bob", properties={"nickname": None})["entities"],
+    ]
+    facts = {"entities": people, "exported_at": datetime.now(timezone.utc).isoformat()}
+    assert run(g.insert.facts(facts, source_id="crm")).merges
+    assert run(g.entities.get("person:bob")).properties == {"nickname": None}
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:bob")).properties == {}
+
+
 def test_2128_sources_erase_takes_back_a_changed_value_from_a_deduped_relation():
     g = fresh_graph("sources-erase-dedupe-changed")
     for rid in ("relation:one", "relation:two"):
