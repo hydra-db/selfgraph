@@ -9146,6 +9146,34 @@ async function snapshotCase(graph: SelfGraph): Promise<Record<string, unknown>> 
       { kind: "end", nodes: 1, edges: 0 },
     ],
   ];
+  const merge = { survivor_id: "a", absorbed_id: "b", created_at: "2024-01-01" };
+  const fields: [string, Record<string, unknown>][] = [
+    ["Chunk", { index: 0, text: 123 }],
+    ["Chunk", { index: "x", text: "a" }],
+    ["Chunk", { index: 0, text: "a", start_offset: "0" }],
+    ["EntityEmbedding", { vector: ["a"] }],
+    ["DecisionStep", { order: 0 }],
+    ["Source", { source_id: null }],
+    ["SourceVersion", { replaced_at: "soon" }],
+    ["Entity", { aliases: "Ann" }],
+    ["Entity", { external_ids_json: '{"crm": 5}' }],
+    ["Entity", { history_json: "[NaN]" }],
+    ["SourceVersion", { applied_json: '{"a": NaN}', replacements_json: "[5]" }],
+    ["SourceVersion", { replacements_json: "[5]" }],
+    ["EntityMerge", { ...merge, confidence: "0.5", note: 5 }],
+    ["EntityMerge", { ...merge, confidence: "high" }],
+    ["EntityMerge", { ...merge, undo_json: '{"a": NaN}' }],
+    ["EntityMergeEntry", { merge_id: "m", kind: "source", seq: 0, value_json: "{}" }],
+    ["EntityMergeEntry", { merge_id: "m", kind: "rewrite", seq: 0, value_json: "{}" }],
+    ["EntityMergeEntry", { merge_id: "m", kind: "other", seq: 0, value_json: "{}" }],
+    ["GraphSchedule", { m202701: 0 }],
+    ["GraphSchedule", { ids: "{}", m202701: 2 ** 53 }],
+    ["EntityMerge", { ...merge, rewrite_entries: 2 ** 53 }],
+    ["Entity", { relevance: Number.NaN }],
+  ];
+  for (const [label, props] of fields) {
+    bad.push([rows[0], { kind: "node", label, props: { id: "n", ...props } }, { kind: "end", nodes: 1, edges: 0 }]);
+  }
   const errors = [];
   for (const given of bad) errors.push(await errorOf(() => empty.importSnapshot(given as never)));
   const { namespace: _ns, ...drop } = await exported.dropNamespace({ dry_run: true });

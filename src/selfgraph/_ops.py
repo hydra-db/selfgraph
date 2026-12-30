@@ -1194,26 +1194,30 @@ def stated_values(properties: Mapping[str, Any] | None = None, aliases: Iterable
     return _add_values({}, {"properties": kept, "aliases": list(aliases)})
 
 
-def _add_values(held: Mapping[str, Any], more: Mapping[str, Any]) -> dict[str, Any]:
+def _add_values(held: Mapping[str, Any], more: Mapping[str, Any], at: str | None = None) -> dict[str, Any]:
     """Add one statement's values to those an evidence record holds, a later property value winning.
 
-    A value that lost to a later one is kept under earlier, since the target's history still holds it. again has the
-    time a source last stated a property's value over another write's, and moved marks values from another target.
+    A value that lost to a later one is kept under earlier, since the target's history still holds it, and ended has
+    the time each of those lost, or None. again has the time a source last stated a property's value over another
+    write's, and moved marks values from another target.
 
     @param held (Mapping[str, Any]): the values held.
     @param more (Mapping[str, Any]): the values added.
-    @return (dict[str, Any]): properties, aliases, earlier, again, and moved, each left out when empty.
+    @param at (str | None): when the source stated the values added, if the target took them then.
+    @return (dict[str, Any]): properties, aliases, earlier, ended, again, and moved, each left out when empty.
     """
     properties = {**held.get("properties", {}), **more.get("properties", {})}
     aliases = _dedup_list([*held.get("aliases", []), *more.get("aliases", [])])
     said, added = _values_by_key(held), _values_by_key(more)
-    earlier = {}
+    earlier, ended = {}, {}
     for key, value in properties.items():
         lost = {**said.get(key, {}), **added.get(key, {})}
         del lost[_json_key(value)]
         if lost:
             earlier[key] = list(lost.values())
-    out = {**held, **more, "properties": properties, "aliases": aliases, "earlier": earlier}
+            ends = {**_ended(more, key), **_ended(held, key)}
+            ended[key] = [ends.get(index, at) for index in lost]
+    out = {**held, **more, "properties": properties, "aliases": aliases, "earlier": earlier, "ended": ended}
     out["again"] = {**held.get("again", {}), **more.get("again", {})}
     out["moved"] = held.get("moved") or more.get("moved")
     return {k: v for k, v in out.items() if v}
@@ -1230,6 +1234,17 @@ def _json_key(value: Any) -> Hashable:
     if isinstance(value, list):
         return list, *map(_json_key, value)
     return (bool, value) if isinstance(value, bool) else value
+
+
+def _ended(values: Mapping[str, Any], key: str) -> dict[Hashable, str | None]:
+    """When a source changed each earlier value of a property.
+
+    @param values (Mapping[str, Any]): the values, as _add_values returns them.
+    @param key (str): the property key.
+    @return (dict[Hashable, str | None]): the times, or None where not known, each under its value's _json_key.
+    """
+    earlier = values.get("earlier", {}).get(key, [])
+    return dict(zip(map(_json_key, earlier), values.get("ended", {}).get(key) or [None] * len(earlier), strict=True))
 
 
 def _values_by_key(values: Mapping[str, Any]) -> dict[str, dict[Hashable, Any]]:
@@ -1509,14 +1524,15 @@ async def _plan_evidence(
             held_via = evidence_via(stored[evid])
             new_via = [s for s in statements if s not in held_via]
             had = evidence_values(stored[evid])
-            given = gave.get(evid, {})
-            if at is not None and not moving and (holds := (current or {}).get(target)):
+            given, holds = gave.get(evid, {}), None if moving else (current or {}).get(target)
+            taken = to_iso(at) if holds else None
+            if holds and taken:
                 since = to_iso(holds.updated_at if isinstance(holds, Entity) else holds.created_at) or ""
                 last, first, old = had.get("again", {}), stored[evid].get("created_at") or "", holds.properties
                 more = given.get("properties", {}).items()
                 anew = [k for k, v in more if last.get(k, first) < since or not _json_equal(old.get(k), v)]
-                given = _add_values(given, {"again": dict.fromkeys(anew, to_iso(at))})
-            more = _add_values(given, had) if moving else _add_values(had, given)
+                given = _add_values(given, {"again": dict.fromkeys(anew, taken)})
+            more = _add_values(given, had) if moving else _add_values(had, given, taken)
             if new_via or not _json_equal(more, had):
                 grown: dict[str, Any] = {"via": [*held_via, *new_via]} if new_via else {}
                 if DIRECT in new_via and is_hand(stored[evid]):
@@ -3494,64 +3510,84 @@ async def _interrupted(runner: GraphPrimitives, ns: str, kind: str, written: Map
 
 
 Until = tuple[dict[Hashable, float], Any]
+_OPEN = "~"
 
 
-def _stated_in_turn(rows: Iterable[dict]) -> list[tuple[str, dict[Hashable, Any]]]:
+def _stated_in_turn(rows: Iterable[dict]) -> list[tuple[str, dict[Hashable, Any], dict[Hashable, str]]]:
     """The values each source stated of one target, by property key, a source's records taken as one.
 
     Records that a merge or a dedupe moved have no known order, so with one of those they stay apart.
 
     @param rows (Iterable[dict]): the target's evidence rows.
-    @return (list[tuple[str, dict[Hashable, Any]]]): property keys with some values, as _values_by_key gives them, those
-        stated last at the end.
+    @return (list[tuple[str, dict[Hashable, Any], dict[Hashable, str]]]): property keys with some values, as
+        _values_by_key gives them, and when their source changed each, or _OPEN, those stated last at the end.
     """
-    said: dict[tuple[str, Any], list[tuple[str, dict[Hashable, Any]]]] = {}
+    said: dict[tuple[str, Any], list[tuple[str, str, dict[Hashable, Any], dict[Hashable, str | None]]]] = {}
     apart = set()
     for row in sorted(rows, key=_evidence_order):
         values = evidence_values(row)
         for key, stated in _values_by_key(values).items():
-            at = values.get("again", {}).get(key) or row.get("created_at") or ""
-            said.setdefault((key, row.get("source_id")), []).append((at, stated))
+            first = row.get("created_at") or ""
+            at = values.get("again", {}).get(key) or first
+            record = (at, at if len(stated) > 1 else first, stated, _ended(values, key))
+            said.setdefault((key, row.get("source_id")), []).append(record)
             if values.get("moved"):
                 apart.add((key, row.get("source_id")))
-    out: list[tuple[str, str, dict[Hashable, Any]]] = []
+    out: list[tuple[str, str, dict[Hashable, Any], dict[Hashable, str]]] = []
     for (key, source), records in said.items():
         if (key, source) in apart:
-            out += [(at, key, stated) for at, stated in records]
+            out += [(at, key, stated, {}) for at, _, stated, _ in records]
             continue
         turns: dict[Hashable, Any] = {}
+        ends: dict[Hashable, str] = {}
         records.sort(key=lambda record: record[0])
-        for _, stated in records:
+        times = [(t, next(reversed(stated))) for at, first, stated, _ in records for t in (first, at)]
+        for at, _, stated, ended in records:
+            newest = next(reversed(stated))
+            ended = {**ended, newest: min((t for t, index in times if t > at and index != newest), default=None)}
             for index, value in stated.items():
                 turns.pop(index, None)
                 turns[index] = value
-        out.append((records[-1][0], key, turns))
-    return [(key, stated) for _, key, stated in sorted(out, key=lambda one: one[0])]
+                ends[index] = max(ends.get(index, ""), ended[index] or _OPEN)
+        out.append((records[-1][0], key, turns, ends))
+    return [one[1:] for one in sorted(out, key=lambda one: one[0])]
 
 
-def _stated_until(rows: Iterable[dict], sets: Iterable[Mapping[str, Any]]) -> dict[str, Until]:
+def _stated_until(rows: Iterable[dict], sets: Sequence[Mapping[str, Any]], starts: Sequence[str]) -> dict[str, Until]:
     """How long the values some evidence rows state of one target count as theirs, over the property sets it held.
 
     A value a source changed was stated before the target last held the source's newest one, so a later set with the
-    changed value got it from someone else. An erased source and one that stays count alike, so that erasing both leaves
-    no value of theirs.
+    changed value got it from someone else, as did a set that took it back after the source changed it. An erased source
+    and one that stays count alike, so that erasing both leaves no value of theirs.
 
     @param rows (Iterable[dict]): the target's evidence rows.
-    @param sets (Iterable[Mapping[str, Any]]): the property sets the target held, oldest first.
+    @param sets (Sequence[Mapping[str, Any]]): the property sets the target held, oldest first.
+    @param starts (Sequence[str]): when the target took each set.
     @return (dict[str, Until]): by property key, the last set each value counts in, under its _json_key, and the newest
         value of the record whose newest value the target held last.
     """
     said = _stated_in_turn(rows)
-    keys = {key for key, _ in said}
-    held = {(k, _json_key(v)): at for at, properties in enumerate(sets) for k, v in properties.items() if k in keys}
+    keys = {key for key, *_ in said}
+    runs: dict[tuple[str, Hashable], list[list[int]]] = {}
+    for at, properties in enumerate(sets):
+        for key in keys & properties.keys():
+            found = runs.setdefault((key, _json_key(properties[key])), [])
+            if found and found[-1][1] == at - 1:
+                found[-1][1] = at
+            else:
+                found.append([at, at])
     out: dict[str, Until] = {}
     backs: dict[str, int] = {}
-    for key, stated in said:
+    for key, stated, ends in said:
         newest, value = next(reversed(stated.items()))
-        last = held.get((key, newest))
+        last = runs[key, newest][-1][1] if (key, newest) in runs else None
         until, back = out.get(key, ({}, None))
         for index in stated:
-            until[index] = max(until.get(index, 0), math.inf if last is None or index == newest else last)
+            end = math.inf if last is None or index == newest else last
+            if index != newest and (left := ends.get(index, _OPEN)) != _OPEN:
+                own = [end for start, end in runs.get((key, index), []) if starts[start] <= left]
+                end = min(end, max(own, default=0))
+            until[index] = max(until.get(index, 0), end)
         at = -1 if last is None else last
         if at >= backs.get(key, -1):
             backs[key], back = at, value
@@ -8493,7 +8529,8 @@ async def _unstate(
     for rid, edges in (await _relation_versions(runner, ns, rids)).items():
         edges = sorted(edges, key=_revision)
         sets = [_stored_json(edge["props"], "properties_json", {}, dict) for edge in edges]
-        values, also = _stated_until(gone[rid], sets), _stated_until(kept.get(rid, []), sets)
+        starts = [edge["props"]["created_at"] for edge in edges]
+        values, also = _stated_until(gone[rid], sets, starts), _stated_until(kept.get(rid, []), sets, starts)
         for at, (edge, old) in enumerate(zip(edges, sets, strict=True)):
             new = _unstated(old, at, values, also, True)
             if not _json_equal(new, old):
@@ -8508,7 +8545,8 @@ async def _unstate(
         old = _stored_json(node, "properties_json", {}, dict)
         history = _stored_json(node, "history_json", [], list)
         sets = [*(h["properties"] for h in history), old]
-        values, also = _stated_until(gone[eid], sets), _stated_until(kept.get(eid, []), sets)
+        starts = ["", *(h["until"] for h in history)]
+        values, also = _stated_until(gone[eid], sets, starts), _stated_until(kept.get(eid, []), sets, starts)
         props = {
             **node,
             "aliases": [a for a in node.get("aliases") or [] if casefold(_clean_text(a)) not in dropped],
@@ -8543,8 +8581,9 @@ async def _unstate_deleted(runner: GraphPrimitives, ns: str, source_id: str) -> 
                 continue
             versions = _stored_json(row, "versions_json", [], list)
             sets = [_loads(v["properties_json"], {}) for v in versions]
-            gone = _stated_until((r for r in stated if r["source_id"] == source_id), sets)
-            kept = _stated_until(others, sets)
+            starts = [v["created_at"] for v in versions]
+            gone = _stated_until((r for r in stated if r["source_id"] == source_id), sets, starts)
+            kept = _stated_until(others, sets, starts)
             versions = [
                 {**v, "properties_json": _dumps(_unstated(old, i, gone, kept, True))}
                 for i, (v, old) in enumerate(zip(versions, sets, strict=True))

@@ -617,6 +617,8 @@ def test_2128_sources_erase_goes_back_to_a_value_its_source_stated_again_last():
 
 CHANGED = {
     "hand": ([("crm", "1"), ("crm", "2"), (None, "1")], [None, None, None, "1"]),
+    "between": ([("crm", "1"), ("crm", "2"), (None, "1"), ("crm", "2")], [None, None, None, "1", None]),
+    "moved-on": ([("crm", "1"), ("crm", "2"), (None, "1"), ("crm", "3")], [None, None, None, "1", None]),
     "restated": ([("wiki", "1"), ("wiki", "2"), ("crm", "1")], [None, "1", "2", "2"]),
     "boolean": ([("wiki", True), ("wiki", 1), ("crm", True)], [None, True, 1, 1]),
     "again": ([("wiki", "3"), ("crm", "1"), ("crm", "2"), ("crm", "1")], [None, "3", "3", "3", "3"]),
@@ -641,7 +643,7 @@ def test_2128_sources_erase_tells_an_earlier_value_from_the_same_one_written_lat
     run(g.sources.erase("crm"))
     found = [v.properties.get("desk") for v in run(g.relations.versions(KNOWS_ID))]
     assert json.dumps(found[::-1]) == json.dumps(left)
-    assert run(g.entities.get("person:ann")).properties["desk"] == left[-1]
+    assert run(g.entities.get("person:ann")).properties.get("desk") == left[-1]
     g = fresh_graph(f"sources-erase-later-{case}-deleted")
     run(g.import_snapshot(written))
     run(g.relations.delete(KNOWS_ID))
