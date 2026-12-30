@@ -1065,6 +1065,10 @@ Run `graph.code.index` again after an edit and only what changed is written:
   because a file it uses changed or was deleted, is `updated` too, and the edges
   it no longer states are retired.
 - A new file is `added`.
+- A run that is stopped part way leaves the files before that point indexed, and
+  the next run finishes the rest. SQLite and Kuzu commit each new file as a whole.
+  On a store that commits every statement on its own, the file being written can
+  be stored in part until the next run completes it.
 - With `remove_missing` (the default), a file indexed before that this run did
   not index, because it was deleted, renamed, ignored, or skipped as
   `too_large`, `binary`, `not_utf8`, or `unparsable`, is
