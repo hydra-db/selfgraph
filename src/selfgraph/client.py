@@ -7,7 +7,7 @@ import warnings
 import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from concurrent.futures import Future
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from datetime import date, datetime, timezone
 from functools import cache, partial
 from typing import Any, Literal, TypedDict, TypeVar, overload
@@ -35,10 +35,10 @@ from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, deco
 from ._snapshot import (
     check_snapshot,
     drop_rows,
+    export_rows,
     holds_rows,
     migration_receipt,
     restore_rows,
-    snapshot_rows,
     snapshot_schema,
 )
 from ._telemetry import UsageReporter, counted, telemetry_enabled
@@ -1074,7 +1074,8 @@ class SelfGraph:
         backend's physical storage, including internal fields, and what it accepts differs per
         backend; see docs/backends.md. A query that runs past `timeout` or returns more than
         `max_rows` rows raises StoreError with code cypher_run_limit. A query that writes stores a new
-        write token for this graph's namespace, so other graphs on the store drop what they cached.
+        write token for this graph's namespace, so other graphs on the store drop what they cached. On a store that
+        runs one write at a time, it waits for its turn like any other write.
 
         Args:
             query: the Cypher statement.
@@ -1099,7 +1100,9 @@ class SelfGraph:
         await self._ensure_ready()
         writes = cypher_writes(query)
         try:
-            result = await self.store.run_cypher(query, params, timeout=timeout, max_rows=max_rows)
+            serial = writes and getattr(self.store, "lock_refreshes_reads", True) is False
+            async with self.store.transaction() if serial else nullcontext():
+                result = await self.store.run_cypher(query, params, timeout=timeout, max_rows=max_rows)
             writes = writes or bool(result.counters)
         finally:
             self._seed_index.clear()
@@ -1799,16 +1802,24 @@ class SelfGraph:
 
     @_store_call
     @counted("export_snapshot")
-    async def export_snapshot(self) -> list[SnapshotRow]:
+    async def export_snapshot(
+        self, *, allow_inconsistent: bool = False, **options: Unpack[_NoOptions]
+    ) -> list[SnapshotRow]:
         """Export every stored row of the namespace, for a backup that import_snapshot restores in full.
 
         Unlike export_facts, the snapshot keeps retired relation versions, sources with their versions and passages,
         evidence, merge records, profiles, and decisions, each with its stored timestamps, so a restored graph
-        answers as_of, known_at, and passage search as the original did.
+        answers as_of, known_at, and passage search as the original did. Every row comes from one committed state:
+        SQLite reads in one transaction, and Kuzu, LadybugDB, HydraDB, and FalkorDB keep SelfGraph's writers waiting
+        until the rows are read. Any other store raises StoreError with code inconsistent_snapshot before it reads.
 
+        @param allow_inconsistent (bool): export from any store without waiting or holding writers, so a write during
+            the export can leave an old row beside a new one.
         @return (list[SnapshotRow]): the header row, node and edge rows, then the end row with their counts.
         """
-        return await snapshot_rows(await self._reader(), self.namespace)
+        check_options("export_snapshot", options, ["allow_inconsistent"])
+        _ops._require_bool("allow_inconsistent", allow_inconsistent)
+        return await export_rows(await self._reader(), self.namespace, allow_inconsistent)
 
     @_store_call
     @counted("import_snapshot")

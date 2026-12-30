@@ -9342,8 +9342,10 @@ function sourceEvidenceCase(): SnapshotRow[] {
  */
 async function snapshotCase(graph: SelfGraph): Promise<Record<string, unknown>> {
   const exported = new SelfGraph(graph.store, { namespace: `${graph.namespace}_export` });
-  const rows = await exported.exportSnapshot();
+  const rows = await exported.exportSnapshot({ allow_inconsistent: true });
   const empty = new SelfGraph(graph.store, { namespace: `${graph.namespace}_snapshot` });
+  class PlainStore extends SQLiteStore {}
+  const refusing = new SelfGraph(Object.assign(new PlainStore(":memory:"), { readSnapshot: undefined }));
   const entity = rows.find((r) => r.kind === "node" && r.label === "Entity") as SnapshotNode;
   const bad = [
     {},
@@ -9395,6 +9397,11 @@ async function snapshotCase(graph: SelfGraph): Promise<Record<string, unknown>> 
   for (const options of [{ dry_runn: true }, { dry_run: "yes" }, { confirm: 1 }]) {
     dropErrors.push(await errorOf(() => empty.dropNamespace(options as never)));
   }
+  const exportErrors = [
+    await errorOf(() => refusing.exportSnapshot()),
+    await errorOf(() => refusing.exportSnapshot({ allow_inconsistent: "yes" } as never)),
+    await errorOf(() => refusing.exportSnapshot({ allow_inconsistant: true } as never)),
+  ];
   return {
     rows: rows
       .slice(1)
@@ -9407,6 +9414,7 @@ async function snapshotCase(graph: SelfGraph): Promise<Record<string, unknown>> 
     errors,
     drop,
     drop_errors: dropErrors,
+    export_errors: exportErrors,
   };
 }
 
