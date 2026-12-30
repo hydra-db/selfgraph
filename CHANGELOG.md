@@ -60,8 +60,9 @@ under Unreleased here.
 
 ### Fixed
 
-- `sources.erase` also takes the source's values out of the versions kept by tombstones, the earlier values of an entity or relation the source changed, and what an undone merge left. Tombstones, undone merges, and changed values stored before this release do not name their source and stay as they are (#2128).
+- Opposite preference stances in one insert rank by effective time. When the times differ, `InsertResult.preferences` now includes the older stance too (#2151).
 - A relation, preference, or decision also written without a source stays when a source that states it is edited, retired, or erased, whichever of the two came first; `sources.erase` also keeps the entities and the values that write gave (#1843).
+- `sources.erase` also takes the source's values out of the versions kept by tombstones, the earlier values of an entity or relation the source changed, and what an undone merge left. Tombstones, undone merges, and changed values stored before this release do not name their source and stay as they are (#2128).
 - `check_citations` reads a number with a superscript, subscript, or fraction as one number: `10²` is held by `10²`, and not by `102` or by a `10` and a `2` apart, and `1½` not by `11/2` (#1864).
 - `code.index` finishes a file whose earlier run was stopped part way, instead of reporting it `unchanged` or skipping it as `source_taken`. (#2136).
 - `retrieve` quotes different passages: the best three for the query, then the next best mixed with passages that share a rare name with one of the best. After the best three, each source is quoted once before any is quoted again. `max_passages` is 20 by default instead of 6, within the same share of `budget_tokens` (#2053).

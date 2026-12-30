@@ -5980,6 +5980,40 @@ async function sourceRestoreBoundaries(graph: SelfGraph): Promise<unknown[]> {
   return result;
 }
 
+/**
+ * Insert two dated stances on the same value in each order.
+ *
+ * @param graph (SelfGraph): a graph that holds person:robert and tool:c.
+ * @return (unknown[]): the returned versions, retirements, and warning codes.
+ */
+async function batchedStances(graph: SelfGraph): Promise<unknown[]> {
+  const out: unknown[] = [];
+  for (const [key, start] of [
+    ["forward", null],
+    ["reverse", null],
+    ["moved_forward", "2025-01-01"],
+    ["moved_reverse", "2025-01-01"],
+  ] as const) {
+    const pref = { subject_entity: "person:robert", key, value_entity: "tool:c" };
+    if (start !== null) await graph.insert.facts({ preferences: [{ ...pref, event_time: start }] });
+    const liked = { ...pref, event_time: "2020-01-01" };
+    const avoided = { ...pref, stance: "disinterest" as const, event_time: "2024-06-01" };
+    const preferences = key.endsWith("forward") ? [liked, avoided] : [avoided, liked];
+    const result = await graph.insert.facts({ preferences });
+    out.push(
+      result.preferences.map((p) => [
+        p.id,
+        p.revision,
+        p.is_current,
+        p.invalidated_by,
+        p.invalidated_at ? jsonIso(p.invalidated_at) : null,
+      ]),
+    );
+    out.push(result.warnings.map((w) => w.code));
+  }
+  return out;
+}
+
 async function restatedStance(graph: SelfGraph): Promise<unknown[]> {
   const pref = { subject_entity: "person:robert", key: "shell", value_entity: "tool:c" };
   const out: unknown[] = [];
@@ -6537,6 +6571,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   const left = await joined.entities.merge("person:robert", "person:rob");
   out.merge_conflicts = left.warnings.map((w) => [w.code, w.message]);
   out.restated_stance = await restatedStance(joined);
+  out.batched_stances = await batchedStances(joined);
   const keeps = new SelfGraph(graph.store, {
     namespace: `${graph.namespace}_merge_retired`,
     resolver: "exact",

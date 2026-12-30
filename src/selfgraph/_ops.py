@@ -9816,16 +9816,28 @@ async def recheck_value_changes(
     @return (list[InsertWarning]): the warnings, each such warning naming only the other values still current, and
         dropped when none is.
     """
-    out = []
-    for w in warnings:
-        mine = [p for p in preferences if w.message.startswith(f"preference {p.id} gives ")]
-        if w.code != "preference_value_changed" or not mine:
-            out.append(w)
-            continue
-        pref = mine[0]
-        changed = _value_changed(pref, (await _key_rivals(runner, ns, [pref]))[_slot(pref)].values())
-        out.extend([changed] if changed is not None else [])
-    return out
+    mine = {p.id: p for p in preferences}
+    named = [_value_changed_in(w, mine) for w in warnings]
+    rivals = await _key_rivals(runner, ns, [pref for pref in named if pref is not None])
+    checked = [
+        w if pref is None else _value_changed(pref, rivals[_slot(pref)].values())
+        for w, pref in zip(warnings, named, strict=True)
+    ]
+    return [w for w in checked if w is not None]
+
+
+def _value_changed_in(warning: InsertWarning, preferences: Mapping[str, Preference]) -> Preference | None:
+    """Find the preference a "preference_value_changed" warning is about.
+
+    @param warning (InsertWarning): any insert warning.
+    @param preferences (Mapping[str, Preference]): the preferences to look in, by id.
+    @return (Preference | None): the preference, or None for another warning or a preference not given.
+    """
+    if warning.code != "preference_value_changed":
+        return None
+    text = warning.message.removeprefix("preference ")
+    ids = (text[: match.start()] for match in re.finditer(" gives ", text))
+    return next((preferences[pid] for pid in ids if pid in preferences), None)
 
 
 def _preference_identity(pref: Preference | PreferenceInput) -> tuple[str, str, str, str]:
@@ -9999,9 +10011,10 @@ async def upsert_preferences(
 
     Later properties overwrite earlier ones and keep their None values so a stored key is still removed, and a
     later strength, about_entity, or event time replaces an earlier one only when it is given. A repeated id writes
-    at most one new revision, and replaying the same inputs writes none. With settle, an input whose stance differs
-    from the last one given for its subject, key, and value is not written and is left out of the result, and a
-    preference that becomes current settles with its opposite stance by effective time (see _settle_preference).
+    at most one new revision, and replaying the same inputs writes none. With settle, opposite stances for the
+    same subject, key, and value rank by effective time even in one insert (see _settle_preference). When the
+    folded times match or both are absent, only the last stance listed is written and returned. Otherwise they are
+    written in two batches, so one can settle against the other (see _stance_batches).
     They are read and written in batches, except that one with a current opposite stance is written on its own, so a
     write cut off between the two leaves at most one such pair.
 
@@ -10011,8 +10024,8 @@ async def upsert_preferences(
     @param default_event_time (datetime | None): fallback event time.
     @param created_at (datetime): timestamp.
     @param warnings (list[InsertWarning] | None): receives the stance and value warnings.
-    @param settle (bool): retire the opposite stance, warn on other values, and drop inputs a later opposite stance
-        overrides; merges and unmerges turn it off.
+    @param settle (bool): settle opposite stances, break time ties by input order, and warn on other values.
+        Merges and unmerges turn it off.
     @param returned (Collection[str]): the ids the source states again after its current text dropped them, which come
         back even when unchanged (see returned_targets).
     @param source_id (str | None): the source that states them, or None without one.
@@ -10025,7 +10038,7 @@ async def upsert_preferences(
     for pref in prefs:
         pid = pref.id or _ids.preference_id(pref.subject_entity, pref.stance, pref.key, pref.value_entity)
         order.append(pid)
-        last[(pref.subject_entity, _ids.preference_key(pref.key), pref.value_entity)] = pref.stance
+        last[(pref.subject_entity, _ids.preference_key(pref.key), pref.value_entity)] = pid
         first = folded.get(pid)
         if first is None:
             folded[pid] = pref
@@ -10039,11 +10052,107 @@ async def upsert_preferences(
                 "about_entity": first.about_entity if pref.about_entity is None else pref.about_entity,
             }
         )
-    kept = {
-        pid: pref
+    final = {
+        pid: last[(pref.subject_entity, _ids.preference_key(pref.key), pref.value_entity)]
         for pid, pref in folded.items()
-        if not settle or last[(pref.subject_entity, _ids.preference_key(pref.key), pref.value_entity)] == pref.stance
     }
+    leading: dict[str, PreferenceInput] = {}
+    rest = folded
+    if settle and any(pref.stance != folded[final[pid]].stance for pid, pref in folded.items()):
+        leading, rest = await _stance_batches(runner, ns, folded, final, default_event_time)
+
+    write = partial(
+        _write_preference_batch,
+        runner,
+        ns,
+        default_event_time=default_event_time,
+        created_at=created_at,
+        warnings=warnings,
+        settle=settle,
+        returned=returned,
+        source_id=source_id,
+    )
+    if leading:
+        await write(leading)
+    stored = await write(rest)
+    if leading:
+        versions = await _relation_versions(runner, ns, list(leading), "preference")
+        for pid, edges in versions.items():
+            stored[pid] = _preference_of(max(edges, key=_revision))
+        if warnings:
+            warnings[:] = await recheck_value_changes(runner, ns, stored.values(), warnings)
+    return [stored[pid] for pid in order if pid in stored]
+
+
+async def _stance_batches(
+    runner: GraphPrimitives,
+    ns: str,
+    folded: dict[str, PreferenceInput],
+    final: Mapping[str, str],
+    default_event_time: datetime | None,
+) -> tuple[dict[str, PreferenceInput], dict[str, PreferenceInput]]:
+    """Split the folded inputs of one insert into two batches, so opposite stances settle by the times it gives them.
+
+    The stance listed earlier goes first. A stored preference the insert moves to an earlier time goes before its
+    opposite stance instead, which then settles against that time, and one moved to a later time goes after it, so the
+    opposite stance settles against the time it still had. An earlier-listed stance with the same time as the last one
+    is left out, unless it moves a stored preference to an earlier time. Every profile is locked before the read.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param folded (dict[str, PreferenceInput]): folded inputs by id.
+    @param final (Mapping[str, str]): for each id, the id listed last for the same subject, key, and value.
+    @param default_event_time (datetime | None): fallback event time.
+    @return (tuple[dict[str, PreferenceInput], dict[str, PreferenceInput]]): the inputs to write first, and the rest.
+    """
+    against = {pid for pid, pref in folded.items() if pref.stance != folded[final[pid]].stance}
+    opposed = {final[pid] for pid in against}
+    named = {pid: pref.event_time or default_event_time for pid, pref in folded.items() if final[pid] in opposed}
+    await _lock_nodes(runner, ns, L_PROFILE, sorted({_ids.profile_id(p.subject_entity) for p in folded.values()}))
+    back, onward = set(), set()
+    for pid, edges in (await _relation_versions(runner, ns, list(named), "preference")).items():
+        versions = [_preference_of(edge) for edge in edges]
+        newest = max(versions, key=lambda version: version.revision)
+        when = named[pid]
+        if when is None or not newest.is_current or _corrected_away(when, versions):
+            continue
+        if aware(when) != effective_time(newest):
+            (back if aware(when) < effective_time(newest) else onward).add(pid)
+    rivals = {pid for pid in against if pid in back or to_iso(named[pid]) != to_iso(named[final[pid]])}
+    swapped = {final[pid] for pid in rivals} & {final[pid] for pid in (back - rivals) | (onward & rivals)}
+    leading: dict[str, PreferenceInput] = {}
+    rest: dict[str, PreferenceInput] = {}
+    for pid, pref in folded.items():
+        if pid in rivals or pid not in against:
+            (rest if (pid in rivals) == (final[pid] in swapped) else leading)[pid] = pref
+    return leading, rest
+
+
+async def _write_preference_batch(
+    runner: GraphPrimitives,
+    ns: str,
+    kept: dict[str, PreferenceInput],
+    *,
+    default_event_time: datetime | None,
+    created_at: datetime,
+    warnings: list[InsertWarning] | None,
+    settle: bool,
+    returned: Collection[str],
+    source_id: str | None,
+) -> dict[str, Preference]:
+    """Write one batch of folded preferences, settling against stances already in the graph.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param kept (dict[str, PreferenceInput]): folded inputs by id.
+    @param default_event_time (datetime | None): fallback event time.
+    @param created_at (datetime): timestamp.
+    @param warnings (list[InsertWarning] | None): receives the stance and value warnings.
+    @param settle (bool): whether to settle stances and warn on other values.
+    @param returned (Collection[str]): ids the source states again.
+    @param source_id (str | None): source stating the inputs.
+    @return (dict[str, Preference]): stored versions by id.
+    """
     refs = [eid for pref in kept.values() for eid in (pref.value_entity, pref.about_entity) if eid is not None]
     known = {None, *await _existing(runner, ns, L_ENTITY, refs)}
     for pref in kept.values():
@@ -10104,7 +10213,7 @@ async def upsert_preferences(
         await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, [*retired, *rows])
         await schedule(runner, ns, [props for *_, props in rows])
         await runner.create_edges(ns, L_PROFILE, L_ENTITY, [*retired, *rows])
-    return [stored[pid] for pid in order if pid in stored]
+    return stored
 
 
 async def create_preference(

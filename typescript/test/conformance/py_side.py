@@ -4835,6 +4835,33 @@ async def _source_restore_boundaries(graph):
     return result
 
 
+async def batched_stances(graph):
+    """Insert two dated stances on the same value in each order.
+
+    @param graph (SelfGraph): a graph that holds person:robert and tool:c.
+    @return (list): the returned versions, retirements, and warning codes.
+    """
+    out = []
+    for key, start in (
+        ("forward", None),
+        ("reverse", None),
+        ("moved_forward", "2025-01-01"),
+        ("moved_reverse", "2025-01-01"),
+    ):
+        pref = {"subject_entity": "person:robert", "key": key, "value_entity": "tool:c"}
+        if start is not None:
+            await graph.insert.facts({"preferences": [{**pref, "event_time": start}]})
+        liked = {**pref, "event_time": "2020-01-01"}
+        avoided = {**pref, "stance": "disinterest", "event_time": "2024-06-01"}
+        batch = [liked, avoided] if key.endswith("forward") else [avoided, liked]
+        result = await graph.insert.facts({"preferences": batch})
+        out.append(
+            [[p.id, p.revision, p.is_current, p.invalidated_by, json_iso(p.invalidated_at)] for p in result.preferences]
+        )
+        out.append([w.code for w in result.warnings])
+    return out
+
+
 async def restated_stance(graph):
     """State a stance, its opposite, and the stance again from an old and a new source, then delete the opposite one.
 
@@ -5361,6 +5388,7 @@ async def write(graph):
     left = await joined.entities.merge("person:robert", "person:rob")
     out["merge_conflicts"] = [[w.code, w.message] for w in left.warnings]
     out["restated_stance"] = await restated_stance(joined)
+    out["batched_stances"] = await batched_stances(joined)
     keeps = SelfGraph(
         store=graph.store,
         namespace=f"{graph.namespace}_merge_retired",
