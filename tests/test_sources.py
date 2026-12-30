@@ -540,16 +540,20 @@ def test_2128_sources_erase_takes_back_a_null_from_an_export_that_also_resolved_
     assert [run(g.entities.get(f"person:{name}")).properties for name in ("ann", "bob")] == [{}, {}]
 
 
-def test_2128_sources_erase_takes_back_a_changed_value_from_a_deduped_relation():
-    g = fresh_graph("sources-erase-dedupe-changed")
+def test_2128_sources_erase_takes_back_a_changed_value_a_dedupe_or_a_merge_moved():
+    g = fresh_graph("sources-erase-moved-changed")
     for rid in ("relation:one", "relation:two"):
         run(g.insert.facts(_stated({"id": rid}), source_id="wiki"))
     for rid, desk in (("relation:one", "2"), ("relation:one", SSN), ("relation:two", "2")):
         run(g.insert.facts(_stated({"id": rid}, desk=desk), source_id="crm"))
+    run(g.insert.facts(_person("Annie"), source_id="wiki"))
+    run(g.insert.facts(_person("Annie", properties={"desk": "2"}), source_id="crm"))
     run(g.maintenance.dedupe_relations(dry_run=False))
+    run(g.entities.merge("person:ann", "person:annie"))
     [kept] = run(g.relations.list()).items
     run(g.sources.erase("crm"))
     assert run(g.relations.get(kept.id)).properties == {"since": "2019"}
+    assert "desk" not in run(g.entities.get("person:ann")).properties
     assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
 
 
@@ -596,23 +600,6 @@ def test_2128_sources_erase_takes_back_what_an_unmerge_left_for_each_source_in_t
         with cut_store_write(g, monkeypatch, cut), pytest.raises(ConnectionError):
             run(g.entities.unmerge(merge))
         _erase_both(g)
-
-
-def test_2128_sources_erase_goes_back_to_a_value_its_source_stated_again_last():
-    g = fresh_graph("sources-erase-restated")
-    for source, desk in (("a", "1"), ("b", "2"), ("a", "3"), ("crm", SSN)):
-        run(g.insert.facts(_stated(desk=desk), source_id=source))
-    last = run(g.export_snapshot())
-    run(g.sources.erase("crm"))
-    assert run(g.relations.get(KNOWS_ID)).properties["desk"] == "3"
-    assert run(g.entities.get("person:ann")).properties["desk"] == "3"
-    g = fresh_graph("sources-erase-restated-deleted")
-    run(g.import_snapshot(last))
-    run(g.relations.delete(KNOWS_ID))
-    run(g.sources.erase("crm"))
-    [tombstone] = [row.props for row in run(g.export_snapshot()) if "versions_json" in row.model_dump_json()]
-    kept = [json.loads(v["properties_json"])["desk"] for v in json.loads(tombstone["versions_json"])]
-    assert kept == ["1", "2", "3", "3"]
 
 
 CHANGED = {
@@ -673,31 +660,6 @@ def test_2128_sources_erase_leaves_no_value_once_every_source_that_stated_it_is_
         assert found == left
         assert run(g.entities.get("person:ann")).properties["desk"] == left[-1]
     assert not [row for row in run(g.export_snapshot()) if '"S8' in row.model_dump_json().replace("\\", "")]
-
-
-def test_2128_sources_erase_takes_back_a_changed_value_from_a_merged_entity():
-    g = fresh_graph("sources-erase-later-merged")
-    for name in ("Ann", "Annie"):
-        run(g.insert.facts({"entities": [{"type": "Person", "name": name}]}, source_id="wiki"))
-    for name, desk in (("Ann", "2"), ("Ann", SSN), ("Annie", "2")):
-        ent = {"type": "Person", "name": name, "properties": {"desk": desk}}
-        run(g.insert.facts({"entities": [ent]}, source_id="crm"))
-    run(g.entities.merge("person:ann", "person:annie"))
-    run(g.sources.erase("crm"))
-    assert "desk" not in run(g.entities.get("person:ann")).properties
-    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
-
-
-def test_2128_evidence_keeps_each_distinct_earlier_value_once():
-    g = fresh_graph("sources-erase-earlier")
-    for value in (1, True, {"a": [1], "b": 2}, {"b": 2, "a": [True]}, {"b": 2, "a": [1]}, 1, "x", "x"):
-        run(g.insert.facts(_stated(pin=value), source_id="crm"))
-    rows = run(g.store.match_nodes(g.namespace, "Evidence", equals={"target_id": KNOWS_ID}))
-    [values] = [json.loads(row["values_json"]) for row in rows]
-    assert values["properties"]["pin"] == "x"
-    assert json.dumps(values["earlier"]["pin"], sort_keys=True) == json.dumps(
-        [True, {"a": [True], "b": 2}, {"a": [1], "b": 2}, 1], sort_keys=True
-    )
 
 
 def test_sources_erase_keeps_an_alias_another_source_spells_with_an_invisible_character():

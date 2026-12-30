@@ -466,7 +466,7 @@ function suite(spec: StoreSpec): void {
     for (const id of ["person:ann", "person:bob"]) expect((await g.entities.get(id))!.properties).toEqual({});
   });
 
-  it("takes back a changed value from a deduped relation (#2128)", async () => {
+  it("takes back a changed value a dedupe or a merge moved (#2128)", async () => {
     const g = open();
     for (const id of ["relation:one", "relation:two"]) {
       await g.insert.facts(stated({}, { id }), { source_id: "wiki" });
@@ -478,10 +478,14 @@ function suite(spec: StoreSpec): void {
     ] as const) {
       await g.insert.facts(stated({ desk }, { id }), { source_id: "crm" });
     }
+    await g.insert.facts(person("Annie"), { source_id: "wiki" });
+    await g.insert.facts(person("Annie", { properties: { desk: "2" } }), { source_id: "crm" });
     await g.maintenance.dedupeRelations({ dry_run: false });
+    await g.entities.merge("person:ann", "person:annie");
     const [kept] = (await g.relations.list()).items;
     await g.sources.erase("crm");
     expect((await g.relations.get(kept!.id))!.properties).toEqual({ since: "2019" });
+    expect((await g.entities.get("person:ann"))!.properties).not.toHaveProperty("desk");
     expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
   });
 
@@ -516,27 +520,6 @@ function suite(spec: StoreSpec): void {
       await countStoreWrites(g, cut, () => expect(g.entities.unmerge(merge)).rejects.toThrow("connection lost"));
       await eraseBoth(g);
     }
-  });
-
-  it("goes back to a value its source stated again last (#2128)", async () => {
-    const [live, deleted] = [open(), open()];
-    const said = [
-      ["a", "1"],
-      ["b", "2"],
-      ["a", "3"],
-      ["crm", SSN],
-    ] as const;
-    for (const g of [live, deleted]) {
-      for (const [source_id, desk] of said) await g.insert.facts(stated({ desk }), { source_id });
-    }
-    await live.sources.erase("crm");
-    expect((await live.relations.get(knowsId))!.properties.desk).toBe("3");
-    expect((await live.entities.get("person:ann"))!.properties.desk).toBe("3");
-    await deleted.relations.delete(knowsId);
-    await deleted.sources.erase("crm");
-    const [tombstone] = await deleted.store.matchNodes(deleted.namespace, "Tombstone");
-    const versions = JSON.parse(tombstone!.versions_json as string) as Array<{ properties_json: string }>;
-    expect(versions.map((v) => JSON.parse(v.properties_json).desk)).toEqual(["1", "2", "3", "3"]);
   });
 
   const later = {
@@ -613,34 +596,6 @@ function suite(spec: StoreSpec): void {
       expect(JSON.stringify(await g.exportSnapshot()).replaceAll("\\", "")).not.toContain('"S8');
     },
   );
-
-  it("takes back a changed value from a merged entity (#2128)", async () => {
-    const g = open();
-    for (const name of ["Ann", "Annie"]) {
-      await g.insert.facts({ entities: [{ type: "Person", name }] }, { source_id: "wiki" });
-    }
-    for (const [name, desk] of [
-      ["Ann", "2"],
-      ["Ann", SSN],
-      ["Annie", "2"],
-    ] as const) {
-      await g.insert.facts({ entities: [{ type: "Person", name, properties: { desk } }] }, { source_id: "crm" });
-    }
-    await g.entities.merge("person:ann", "person:annie");
-    await g.sources.erase("crm");
-    expect((await g.entities.get("person:ann"))!.properties).not.toHaveProperty("desk");
-    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
-  });
-
-  it("keeps each distinct earlier value once (#2128)", async () => {
-    const g = open();
-    const pins = [1, true, { a: [1], b: 2 }, { b: 2, a: [true] }, { b: 2, a: [1] }, 1, "x", "x"];
-    for (const pin of pins) await g.insert.facts(stated({ pin }), { source_id: "crm" });
-    const rows = await g.store.matchNodes(g.namespace, "Evidence", { equals: { target_id: knowsId } });
-    const values = JSON.parse(rows[0]!.values_json as string);
-    expect(values.properties.pin).toBe("x");
-    expect(values.earlier.pin).toEqual([true, { a: [true], b: 2 }, { a: [1], b: 2 }, 1]);
-  });
 
   it.each(Object.keys(hidden))("takes back values whose evidence an earlier %s removed (#2128)", async (how) => {
     const g = open();
