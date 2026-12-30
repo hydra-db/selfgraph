@@ -73,7 +73,9 @@ JSON, since times are `datetime` objects. In TypeScript it is an `ExportFacts` o
   to restore them. A decision step whose relation is retired is left out.
 
 Inserting an export into an empty namespace, with the same settings, and
-exporting again gives the same JSON but for `exported_at`.
+exporting again gives the same JSON but for `exported_at`. This includes
+explicit null values stored by an attribute migration. In an ordinary
+property update, a null still removes the key.
 
 ## Snapshot backup and restore
 
@@ -140,6 +142,8 @@ for moving a namespace to another store.
   name on Kuzu, which the seed index checks) are not exported either; every write
   stores a new one, and `drop_namespace` deletes them. The same holds for `SourceCountWitness` nodes
   (see [evidence](resources.md)); a write that finds none counts again.
+  `CodeIndexState` nodes, the record of the last [code index](code.md#incremental-runs),
+  are left out too, so the first index after an import parses every file.
 - The stored schema travels as a `GraphSchema` node row. A namespace that
   stores only its schema counts as empty. When the importing graph has a schema,
   passed or stored, it keeps that one and skips the snapshot's; otherwise it

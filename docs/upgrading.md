@@ -188,6 +188,17 @@ real path. Symlinks to a folder are not affected.
   `--allow-remote-code` or `SELFGRAPH_ALLOW_REMOTE_CODE=1`.
 - The `run_cypher` tool rejects `SHOW` statements. `run_cypher` in the Python and
   TypeScript API still runs them.
+- The `run_cypher` tool returns 50 rows by default and sets `truncated` when the
+  query returned more. Before, it returned every row, up to 10,000. Pass `limit`
+  (at most 10,000) for more:
+
+  ```
+  before: {"query": "MATCH (n) RETURN n.id AS id"}
+  after:  {"query": "MATCH (n) RETURN n.id AS id", "limit": 1000}
+  ```
+
+  `run_cypher` in the Python and TypeScript API and `selfgraph query` still return
+  every row.
 
 ## CLI
 
