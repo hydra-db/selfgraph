@@ -255,6 +255,18 @@ function suite(spec: StoreSpec): void {
     expect((await g.relations.get(likes))!.is_current).toBe(true);
   });
 
+  it("drops the mark of a stopped code index from a moved source", async () => {
+    const g = open({ extractor: countingExtractor() });
+    const text = "ann KNOWS bob";
+    const version = (await g.insert.sync({ "a.md": text })).sources[0]!.source_version!;
+    const row = await g.store.getNode(g.namespace, "SourceVersion", version);
+    await g.store.upsertNode(g.namespace, "SourceVersion", version, { ...row, unfinished: true });
+    const moved = await g.insert.sync({ "b.md": text }, { remove_missing: true });
+    expect(statuses(moved)).toEqual({ "b.md": "moved" });
+    const rows = await g.store.matchNodes(g.namespace, "SourceVersion", { limit: 10 });
+    expect(rows.map((r) => Boolean(r.unfinished))).toEqual([false, false]);
+  });
+
   it("leaves the entities of a removed source out of search and retrieve seeding", async () => {
     const g = open({ extractor: countingExtractor() });
     const first = await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "cat LIKES tea\nbob READS tea" });

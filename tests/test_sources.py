@@ -2181,3 +2181,31 @@ def test_1976_erase_takes_a_value_off_preferences_a_merge_joined():
             with pytest.raises(NotFoundError):
                 run(g.entities.unmerge(merge.id))
         assert [(p.strength, p.properties) for p in run(g.preferences.list()).items] == [(None, {})], joined
+
+
+def test_saving_a_retired_source_again_makes_it_current():
+    g = fresh_graph("sources")
+    note = "Ann works at Acme."
+    facts = {"entities": PEOPLE[:2], "relations": [WORKS]}
+    first = run(g.insert.text(note, source_id="note", facts=facts))
+    run(g.sources.retire("note"))
+
+    again = run(g.insert.text(note, source_id="note", facts=facts))
+
+    assert again.source_version == first.source_version
+    assert run(g.sources.get("note")).retired_at is None
+    assert run(g.relations.get(relation_id(**WORKS))).source_count == 1
+    assert run(g.sources.retire("note")).source_diff.retired == [relation_id(**WORKS)]
+    assert run(g.relations.list()).items == []
+
+
+def test_saving_a_retired_dated_source_again_brings_its_relation_back():
+    g = fresh_graph("sources", contradiction="supersede")
+    note = "Ann works at Acme."
+    facts = {"entities": PEOPLE[:2], "relations": [WORKS]}
+    run(g.insert.text(note, source_id="note", facts=facts, event_time="2024-01-01"))
+    run(g.sources.retire("note"))
+
+    run(g.insert.text(note, source_id="note", facts=facts))
+
+    assert [r.id for r in run(g.relations.list()).items] == [relation_id(**WORKS)]

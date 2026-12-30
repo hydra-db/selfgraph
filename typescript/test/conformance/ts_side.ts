@@ -7851,6 +7851,23 @@ async function earlyDrop(graph: SelfGraph): Promise<Record<string, unknown[]>> {
     const leads = JSON.stringify(first) === JSON.stringify(full.slice(0, 6));
     out[query] = [first, leads, (await g.retrieve(query, { budget_tokens: 900 })).context];
   }
+  const pets = ["The quota film 🎬 was shot by Zoë O'Hara.", "Zoë O'Hara moved to Bergen.", "O'Hara, Zoë: 会議 notes."];
+  for (const [i, text] of [...pets, "Bergen has a refund office.", "The quota rose."].entries()) {
+    await g.insert.text(text, { source_id: `z${i}` });
+  }
+  const cases: SearchOptions[] = [
+    {},
+    { as_of: "2100-01-01" },
+    { source_ids: ["z0", "z1", "z2", "d1"] },
+    { rerank: "lexical" },
+  ];
+  for (const options of cases) {
+    const named = Object.keys(options).map((key) => `'${key}'`);
+    for (const query of ["who shot the quota film", "ledger plan", "税 film"]) {
+      const found = await g.search(query, { kinds: ["passage"], explain: true, ...options });
+      out[`linked ${query} [${named.join(", ")}]`] = found.hits;
+    }
+  }
   return out;
 }
 

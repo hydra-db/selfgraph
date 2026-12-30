@@ -481,6 +481,32 @@ def _report(progress: Callable[[int, int], object] | None, kinds: tuple[Sequence
         progress(sum(map(len, kinds[: kind + 1])), sum(map(len, kinds)))
 
 
+async def _resaved_targets(
+    tx: GraphPrimitives,
+    ns: str,
+    source_id: str | None,
+    parsed_text: str | None,
+    sizes: tuple[int, int] | None,
+    facts: Extraction,
+    resolved: Extraction,
+) -> set[str]:
+    """List the facts that come back when a text added to a source was replaced and is saved again.
+
+    @param tx (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_id (str | None): the source the text is added to, or None when it replaces one or has none.
+    @param parsed_text (str | None): the source text, or None for insert.facts.
+    @param sizes (tuple[int, int] | None): the chunk size and overlap, or None for the defaults.
+    @param facts (Extraction): the facts as given.
+    @param resolved (Extraction): the facts to write.
+    @return (set[str]): the ids that come back.
+    """
+    if source_id is None:
+        return set()
+    version = await insert_version(tx, ns, source_id, parsed_text, sizes, facts, False)
+    return await _ops.resaved_targets(tx, ns, source_id, version, resolved)
+
+
 @tool_signatures
 class SelfGraph:
     """Build and query a knowledge graph in one namespace.
@@ -2149,6 +2175,7 @@ class SelfGraph:
         sizes: tuple[int, int] | None = None,
         guard: Callable[[GraphPrimitives], Awaitable[None]] | None = None,
         progress: Callable[[int, int], object] | None = None,
+        stopped: bool | None = None,
     ) -> InsertResult:
         """Validate and write facts, with optional source provenance, in one store transaction.
 
@@ -2184,6 +2211,10 @@ class SelfGraph:
             replace_source replaces anything; what it raises cancels the write.
         @param progress (Callable[[int, int], object] | None): called with the facts written so far and the total after
             each kind of fact is written.
+        @param stopped (bool | None): given by code.index, whether an earlier run stopped while writing this source,
+            else None. Unless the store holds a new source's writes to commit them whole, its versions are marked
+            unfinished while written, and their evidence goes out before the facts, so the next run finds what a stopped
+            one left, retires what the file no longer states, and counts again.
         @return (InsertResult): the insert result.
         """
         await self._ensure_ready()
@@ -2238,9 +2269,16 @@ class SelfGraph:
             await _ops.require_preference_identities(tx, ns, resolved.preferences)
             replaced = source_id if replace_source else None
             prior = await _ops.source_targets(tx, ns, replaced) if replaced else set()
+            if stopped:
+                await _ops.recount_sources(tx, ns, sorted(prior))
             plain = restated and fingerprint is None and not (judged or caps or (resolution and resolution.changed))
             fresh = plain and not prior and await _ops.first_statement(tx, ns, replaced, resolved, warnings)
-            returned = set() if fresh else await _ops.returned_targets(tx, ns, replaced, prior, resolved)
+            returned = (
+                set() if fresh else await _ops.returned_targets(tx, ns, replaced, () if stopped else prior, resolved)
+            )
+            added_to = None if replace_source else source_id
+            returned |= await _resaved_targets(tx, ns, added_to, parsed_text, sizes, facts, resolved)
+            tracked = stopped is not None and not (fresh and getattr(tx, "hold_writes", None) is not None)
             judgment = None
             if judged and self._judge_llm is not None:
                 planned = await _ops.upsert_relations(
@@ -2291,6 +2329,7 @@ class SelfGraph:
                     incomplete=incomplete,
                     sizes=sizes,
                     version=version,
+                    unfinished=tracked,
                 )
 
             await _ops.preserve_entity_writes(
@@ -2322,6 +2361,7 @@ class SelfGraph:
                 marks=await candidate_marks(tx, ns, resolution) if resolution and source_id is not None else None,
                 sourced=source_id is not None,
                 first=fresh and generated,
+                evidence_first=tracked,
                 exported_at=facts.exported_at,
             )
             report(0)
@@ -2349,6 +2389,7 @@ class SelfGraph:
                 via=None if resolution is None else [[resolution.statements(rel)] * len(ev) for rel, ev in items],
                 returned=returned,
                 first=fresh and generated,
+                evidence_first=tracked,
             )
             if judgment is not None:
                 found.extend(await judgment(created_at))
@@ -2476,6 +2517,11 @@ class SelfGraph:
                         found.extend(notes)
                         await tx.upsert_nodes(ns, L_SOURCE_VERSION, marks)
                     diff = SourceDiff(kept=sorted(produced & prior), added=sorted(produced - prior), retired=retired)
+
+            if not replace_source and source_id is not None and source_version is not None:
+                await _ops.revive_version(
+                    tx, ns, source_id, source_version, aware(default_event_time or created_at), created_at
+                )
 
             left = "off" if conflicts == "off" else "warn"
             bridged = (

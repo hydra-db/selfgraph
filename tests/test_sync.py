@@ -168,6 +168,17 @@ def test_a_missing_source_is_retired_only_with_remove_missing():
     assert run(g.relations.get(likes)).is_current
 
 
+def test_a_moved_source_drops_the_mark_of_a_stopped_code_index():
+    g = fresh_graph("sync-move-mark", extractor=CountingExtractor())
+    text = "ann KNOWS bob"
+    version = run(g.insert.sync({"a.md": text})).sources[0].source_version
+    row = run(g.store.get_node(g.namespace, _ops.L_SOURCE_VERSION, version))
+    run(g.store.upsert_node(g.namespace, _ops.L_SOURCE_VERSION, version, {**row, "unfinished": True}))
+    assert statuses(run(g.insert.sync({"b.md": text}, remove_missing=True))) == {"b.md": "moved"}
+    rows = run(g.store.match_nodes(g.namespace, _ops.L_SOURCE_VERSION, limit=10))
+    assert [bool(row.get("unfinished")) for row in rows] == [False, False]
+
+
 def test_entities_of_a_removed_source_no_longer_seed_search_or_retrieve():
     g = fresh_graph("sync-orphan", extractor=CountingExtractor())
     first = run(g.insert.sync({"a.md": "ann KNOWS bob", "b.md": "cat LIKES tea\nbob READS tea"}))
