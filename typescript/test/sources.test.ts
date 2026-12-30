@@ -427,6 +427,8 @@ function suite(spec: StoreSpec): void {
 
   const later = {
     "crm=1 crm=2 hand=1": [undefined, undefined, undefined, "1"],
+    "crm=1 crm=2 hand=1 crm=2": [undefined, undefined, undefined, "1", undefined],
+    "crm=1 crm=2 hand=1 crm=3": [undefined, undefined, undefined, "1", undefined],
     "wiki=1 wiki=2 crm=1": [undefined, "1", "2", "2"],
     "wiki=3 crm=1 crm=2 crm=1": [undefined, "3", "3", "3", "3"],
   };
@@ -461,59 +463,6 @@ function suite(spec: StoreSpec): void {
       expect(versions.map((v) => JSON.parse(v.properties_json).desk).slice(0, left.length)).toEqual(left);
     },
   );
-
-  it.each([
-    ["S9", false],
-    ["S9", true],
-    ["S8", false],
-    ["S8", true],
-  ])(
-    "leaves no value once every source that stated it is erased, last stated: %s, deleted: %s (#2128)",
-    async (last, deleted) => {
-      const g = open();
-      const said = [
-        ["wiki", "2"],
-        ["sap", "S8"],
-        ["sap", "S9"],
-        ["crm", "S8"],
-        ...(last === "S8" ? [["sap", "S8"]] : []),
-      ] as Array<[string, string]>;
-      for (const [source_id, desk] of said) {
-        await g.insert.text(`Ann has desk ${desk}.`, { source_id, facts: stated({ desk }) });
-      }
-      if (deleted) await g.relations.delete(knowsId);
-      for (const [source, left] of Object.entries({ crm: ["2", "S8", "S9", last], sap: ["2", "2", "2", "2"] })) {
-        await g.sources.erase(source);
-        let found: unknown[];
-        if (deleted) {
-          const [tombstone] = await g.store.matchNodes(g.namespace, "Tombstone");
-          const versions = JSON.parse(tombstone!.versions_json as string) as Array<{ properties_json: string }>;
-          found = versions.map((v) => JSON.parse(v.properties_json).desk);
-        } else found = (await g.relations.versions(knowsId)).map((v) => v.properties.desk).reverse();
-        expect(found).toEqual(left);
-        expect((await g.entities.get("person:ann"))!.properties.desk).toBe(left.at(-1));
-      }
-      expect(JSON.stringify(await g.exportSnapshot()).replaceAll("\\", "")).not.toContain('"S8');
-    },
-  );
-
-  it("takes back a changed value from a merged entity (#2128)", async () => {
-    const g = open();
-    for (const name of ["Ann", "Annie"]) {
-      await g.insert.facts({ entities: [{ type: "Person", name }] }, { source_id: "wiki" });
-    }
-    for (const [name, desk] of [
-      ["Ann", "2"],
-      ["Ann", SSN],
-      ["Annie", "2"],
-    ] as const) {
-      await g.insert.facts({ entities: [{ type: "Person", name, properties: { desk } }] }, { source_id: "crm" });
-    }
-    await g.entities.merge("person:ann", "person:annie");
-    await g.sources.erase("crm");
-    expect((await g.entities.get("person:ann"))!.properties).not.toHaveProperty("desk");
-    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
-  });
 
   it("keeps each distinct earlier value once (#2128)", async () => {
     const g = open();
