@@ -188,6 +188,7 @@ export class GraphAccess {
   schemaUnsaved: boolean;
   readonly seedIndex = new Map<string, readonly [string | null, SeedDoc[] | null]>();
   readonly answerIndex = new Map<string, readonly [string | null, AnswerIndex]>();
+  readonly relationTypes = new Map<string, readonly [string | null, Set<string>]>();
   readonly schedule: ScheduleHeld = new Map();
   telemetry: UsageReporter | null = null;
   adds_only = false;
@@ -565,6 +566,7 @@ export class GraphAccess {
       } finally {
         this.seedIndex.clear();
         this.answerIndex.clear();
+        this.relationTypes.clear();
         this.schedule.clear();
       }
     }
