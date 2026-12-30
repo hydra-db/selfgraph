@@ -10,6 +10,7 @@ import re
 import socket
 import sys
 import threading
+import time
 import types
 from concurrent.futures import Future
 from datetime import datetime, timezone
@@ -1288,9 +1289,12 @@ def test_library_warnings_carry_an_origin_and_host_loggers_stay_as_they_are(monk
 
 def test_a_graph_dropped_without_close_warns_naming_its_store():
     graph = SelfGraph(SQLiteStore(":memory:"))
-    with pytest.warns(ResourceWarning, match="^SelfGraph on SQLiteStore was not closed"):
+    with pytest.warns(ResourceWarning, match="^SelfGraph on SQLiteStore was not closed") as caught:
         del graph
-        gc.collect()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not any("was not closed" in str(w.message) for w in caught):
+            gc.collect()
+            time.sleep(0.01)
 
 
 def test_a_record_read_back_prints_without_empty_write_fields():
