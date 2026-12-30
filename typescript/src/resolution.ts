@@ -3217,6 +3217,10 @@ export async function mergeEntities(
     );
   }
   await moveEvidence(runner, ns, moved);
+  const stated = [...moved.values(), ...stancesRetired.map(([rw]) => rw.id)];
+  if (!dryRun) {
+    await ops.renameStatedRefs(runner, ns, stated, new Map([[absorbedId, survivorId]]), merges[0]!.id);
+  }
   for (const tid of dryRun ? [] : [...tids].sort(comparePy))
     if (moved.get(tid) !== tid) await ops.deleteMovedTrace(runner, ns, tid, touching.get(tid));
   for (const pid of oldPids) if (moved.get(pid) !== pid) await runner.deleteEdges(ns, pid);
@@ -3436,7 +3440,7 @@ async function broughtBack(
 /**
  * Split a moved retired relation between what the merge carried and what was stated since.
  *
- * The evidence rows the merge tagged go back, and every other one stays. The versions the merge recorded go back with any later ones that only continue them, and the survivor keeps the versions from the first later statement on, or a copy of the newest one when the later evidence wrote no version. A version is one the merge recorded when its revision and its creation time both match, since a relation deleted and stated again starts at revision 1 again. When none of them is still stored, nothing moves back.
+ * The evidence rows the merge tagged go back, and every other one stays. The versions the merge recorded go back with any later ones that only continue them, and the survivor keeps the versions from the first later statement on, or a copy of the newest one when the later evidence wrote no version. A version is one the merge recorded when its revision and its creation time both match, since a relation deleted and stated again starts at revision 1 again. When none of them is still stored, nothing moves back. The record of hand updates goes to both, and the one that goes back keeps only those made before the versions that stay.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -3463,7 +3467,8 @@ async function partRetired(
   if (!held.size) return out;
   for (const row of await ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", [rw.id])) {
     const statements = ops.evidenceVia(row);
-    const hit = statements.filter((held) => held.split(" ").includes(mergeId));
+    const edited = row.source_version === ops.EDITED.source_version;
+    const hit = statements.filter((held) => edited || held.split(" ").includes(mergeId));
     const rest = statements.filter((held) => !hit.includes(held));
     const back = ops.dedupList(hit.map((held) => ops.viaOf(held.split(" ").filter((m) => m !== mergeId))));
     for (const [kept, rows] of [
@@ -3485,6 +3490,8 @@ async function partRetired(
   if (cut === -1 && !out.stated.length) return out;
   out.back = cut === -1 ? group : group.slice(0, cut);
   out.stay = cut === -1 ? group.slice(-1) : group.slice(cut);
+  out.stated.push(...out.carried.filter((row) => row.source_version === ops.EDITED.source_version));
+  if (cut !== -1) out.carried = ops.editsBefore(out.carried, group[cut]!.props.created_at as string);
   const last = out.back[out.back.length - 1]!;
   const newest = out.stay[out.stay.length - 1]!;
   const props: Props = { ...last.props };
@@ -4872,6 +4879,12 @@ export async function unmerge(
   const left = moved.filter(([rw]) => rw.kind !== "relation" && !rw.existed);
   const back = left.filter(([rw]) => !handed.has(JSON.stringify([rw.kind, rw.id])));
   await moveEvidence(runner, ns, new Map(back.map(([rw, to]) => [rw.id, to.id])));
+  const stated = [
+    ...rec.rewrites.filter((rw) => rw.kind === "preference").map((rw) => rw.id),
+    ...moved.map(([, to]) => to.id),
+    ...stances.map((part) => part.rw.original.id as string),
+  ];
+  await ops.renameStatedRefs(runner, ns, stated, new Map([[rec.survivor_id, absorbedId]]), rec.id, true);
   for (const [tid, found] of leftBehind) await ops.deleteMovedTrace(runner, ns, tid, found);
   const judged = await ops.retiredBy(runner, ns, gone, new Set(gone.map((edge) => edge.props.id as string)));
   const undid = await ops.retiredBy(runner, ns, undone, new Set(undone.map((edge) => edge.props.id as string)));

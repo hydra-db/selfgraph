@@ -38,7 +38,6 @@ from ..models import (
     SyncResult,
     UnusedResult,
     _NoOptions,
-    as_input,
     check_options,
     did_you_mean,
     suggest_key,
@@ -58,7 +57,7 @@ from ._commits import (
     read_commits,
     read_pull_request,
 )
-from ._facts import CALL_EDGES, assign_ids, file_facts
+from ._facts import CALL_EDGES, as_extraction, assign_ids, file_facts
 from ._files import check_limits, check_roots, walk
 from ._git import COMMIT_SOURCE, user_config, work_tree_commit
 from ._ignore import ignored, parse_rules
@@ -220,6 +219,15 @@ def _parse_all(files: list[SourceFile]) -> list[FileModel | None]:
 
     with ThreadPoolExecutor(max_workers=PARSE_WORKERS) as pool:
         return list(pool.map(run, files))
+
+
+def _header(model: FileModel) -> FileModel:
+    """Copy the source and id of a parsed file, so a run can free what the parser found once it has the facts.
+
+    @param model (FileModel): the parsed file.
+    @return (FileModel): the file with no declarations or references.
+    """
+    return FileModel(source=model.source, lines=model.lines, id=model.id)
 
 
 async def _current_versions(reader: GraphPrimitives, ns: str, source_ids: list[str]) -> dict[str, list[str]]:
@@ -476,7 +484,7 @@ class Code:
             edges.setdefault(edge.source_id, []).append(edge)
         models = [model for model in models if not model.source.context]
         notices.extend(notice for model in models for notice in model.notices)
-        facts = [(model, file_facts(model, edges.get(model.source.source_id, []))) for model in models]
+        facts = [(_header(model), file_facts(model, edges.get(model.source.source_id, []))) for model in models]
         missed = sum(r["properties"].get("unresolved", 0) for _, f in facts for r in f["relations"])
         calls = {"resolved": sum(len(m.calls) for m in models) - missed, "unresolved": missed}
         for kind, bound in (("entities", bounds.entities), ("relations", bounds.relations)):
@@ -484,22 +492,25 @@ class Code:
                 raise ValidationError(
                     f"code index exceeds {bound} {kind}; index a narrower folder or raise the {kind} limit"
                 )
+        headers = [_header(model) for model in selected_models]
+        del parsed, project, resolved, edges, models, selected_models
         files: list[CodeFile] = []
         warnings: list[InsertWarning] = []
         out = (files, warnings, skipped)
-        if remove_missing and selected_models and indexed and set(indexed.values()) <= set(gone.values()):
+        if remove_missing and headers and indexed and set(indexed.values()) <= set(gone.values()):
             message = (
                 f"every file an earlier run indexed is retired, {len(set(indexed.values()))} in all, as when a "
                 "subfolder or a file:// URL of the same code is indexed; index the earlier root to keep them"
             )
             warnings.append(InsertWarning(code="code_root_changed", message=message))
+        counts = len(found.files), len(facts)
         track: list[Any] = [gen_before, True, False, self._c]
         tok = _ops._GEN_TRACK.set(track)
         try:
             await self._write(facts, gone, out)
             if remove_missing:
                 await self._remove(list(dict.fromkeys(gone.values())), out)
-            await self._mark(selected_models, commits, patterns)
+            await self._mark(headers, commits, patterns)
         finally:
             _ops._GEN_TRACK.reset(tok)
         langs = [
@@ -527,7 +538,7 @@ class Code:
             warnings=warnings,
             totals=_totals(files, skipped, calls),
         )
-        await save_cache(self._c, (digest, track[0], track[1], track[2]), (len(found.files), len(facts)), result)
+        await save_cache(self._c, (digest, track[0], track[1], track[2]), counts, result)
         return result
 
     @counted("code.commits")
@@ -905,7 +916,8 @@ class Code:
     ) -> None:
         """Write each file whose facts or text changed, as a replacement of its source, and skip the rest.
 
-        @param facts (list[tuple[FileModel, dict[str, Any]]]): each parsed file with the facts it states.
+        @param facts (list[tuple[FileModel, dict[str, Any]]]): each parsed file with the facts it states; emptied as
+            the files are written, to free their facts.
         @param gone (dict[str, str]): by file entity id, the paths this run did not find; a file that takes over
             such an entity, as after a rename that changes only letter case, retires the old path's source.
         @param out (tuple[list[CodeFile], list[InsertWarning], list[CodeSkip]]): the run's file statuses, warnings, and
@@ -916,7 +928,9 @@ class Code:
         ns = self._c.namespace
         stored = await _ops._nodes_by_id(reader, ns, L_ENTITY, [model.id for model, _ in facts])
         versions = await _current_versions(reader, ns, [model.source.source_id for model, _ in facts])
-        for model, fact in facts:
+        facts.reverse()
+        while facts:
+            model, fact = facts.pop()
             source = model.source
             path = source.source_id
             version = source_version_id(path, content_hash(source.text.encode("utf-8")))
@@ -934,7 +948,7 @@ class Code:
                     rel["properties"].setdefault(_LAPSING[rel["type"]], None)
             try:
                 result = await self._c._apply_facts(
-                    as_input(Extraction, fact, "facts"),
+                    as_extraction(fact),
                     source_id=path,
                     parsed_text=source.text,
                     media_type="text/plain",
@@ -943,6 +957,7 @@ class Code:
                     replace_source=True,
                     placeholders=True,
                     restated=True,
+                    generated=True,
                     guard=partial(_require_own, ns, path),
                 )
             except _SourceTaken:

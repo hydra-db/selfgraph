@@ -2107,3 +2107,231 @@ def test_1978_erase_brings_a_preference_back_from_its_own_start(start, by_hand):
     assert (back.id, back.is_current, back.event_time) == (first.id, True, first.event_time or first.created_at)
     for year in (2020, 2025) if start else (2091,):
         assert run(g.preferences.get(first.id, as_of=f"{year}-01-01")) is not None, year
+
+
+_NOTHING = [None, None, None]
+_MINE = [0.2, "tool:pg", "mine"]
+_THEIRS = [1.0, "tool:kv", "SECRET"]
+
+
+def _shared_preference(values):
+    """Facts that state one preference, with the given optional values.
+
+    @param values (dict): its strength, about_entity, and properties.
+    @return (dict): the facts, with the entity it is about.
+    """
+    named = [i.title().split(":") for i in ("tool:redis", values.get("about_entity")) if i]
+    pref = {"subject_entity": "person:ann", "key": "db", "value_entity": "tool:redis", **values}
+    return {
+        "entities": [{"type": "Person", "name": "Ann"}, *({"type": t, "name": n} for t, n in named)],
+        "preferences": [pref],
+    }
+
+
+def _write_preference(g, step):
+    """Run one step: who writes (a source id, hand, or edit for an update by hand) and what (nothing, mine, theirs, a
+    strength, clear, or note:<value>, empty to remove it), or retire it with the opposite stance, or create it again.
+
+    @param g (SyncSelfGraph): the graph.
+    @param step (str): the step.
+    @return (None): nothing.
+    """
+    if step in ("retire", "create"):
+        stance = "disinterest" if step == "retire" else "preference"
+        run(g.preferences.create("person:ann", "db", "tool:redis", stance=stance))
+        return
+    who, _, what = step.partition(" ")
+    values = {}
+    if what in ("nothing", "mine", "theirs"):
+        strength, about, note = {"nothing": _NOTHING, "mine": _MINE, "theirs": _THEIRS}[what]
+        values = {"strength": strength, "about_entity": about, "properties": {"note": note} if note else {}}
+    elif what.startswith("note:"):
+        values = {"properties": {"note": what[5:] or None}}
+    elif what != "clear":
+        values = {"strength": float(what)}
+    if step == "edit clear":
+        values = {"clear": ["strength", "about_entity"], "remove_properties": ["note"]}
+    if who == "edit":
+        run(g.preferences.update(run(g.preferences.list()).items[0].id, **values))
+    else:
+        run(g.insert.facts(_shared_preference(values), source_id=None if who == "hand" else who))
+
+
+def test_1976_erase_gives_back_what_the_other_writers_said_of_a_shared_preference():
+    for steps, expected in (
+        ("a nothing, b theirs", _NOTHING),
+        ("b theirs, a nothing", _NOTHING),
+        ("a mine, b theirs", _MINE),
+        ("b theirs, a mine", _MINE),
+        ("hand mine, b theirs", _MINE),
+        ("b theirs, hand mine", _MINE),
+        ("a theirs, b theirs", _THEIRS),
+        ("a mine, b 0.5, b theirs", _MINE),
+        ("hand mine, edit 0.4, b theirs", [0.4, *_MINE[1:]]),
+        ("hand 0.2, a 0.6, edit 0.8, b theirs", [0.8, None, None]),
+        ("a 0.1, c 0.2, a 0.1, b theirs", [0.1, None, None]),
+        ("a nothing, b note:SECRET-0, b theirs", _NOTHING),
+        ("hand mine, edit clear, b theirs", _NOTHING),
+        ("a mine, edit 0.4, b theirs", [0.4, *_MINE[1:]]),
+        ("a nothing, b 0.3, b 0.6, edit 0.3", [0.3, None, None]),
+        ("a mine, edit clear, b theirs", _NOTHING),
+        ("a mine, edit 0.4, edit 0.5, a 0.6, b theirs", [0.6, *_MINE[1:]]),
+        ("a 0.2, edit 0.4, a 0.6, b 0.4", [0.6, None, None]),
+        ("a 0.2, b 0.4, edit 0.4", [0.4, None, None]),
+        ("a 0.4, c 0.2, b 0.4, a 0.4", [0.4, None, None]),
+        ("a note:mine, b note:", [None, None, "mine"]),
+        ("a note:mine, c note:, b theirs", _NOTHING),
+        ("hand note:mine, edit note:, b theirs", _NOTHING),
+        ("a mine, retire, create, b theirs", _NOTHING),
+        ("a nothing, b 0.30000000000000004", _NOTHING),
+    ):
+        g = fresh_graph("src")
+        for step in steps.split(", "):
+            _write_preference(g, step)
+        plan = run(g.sources.erase("b", dry_run=True))
+        done = run(g.sources.erase("b"))
+        [p] = run(g.preferences.list()).items
+        assert [p.strength, p.about_entity, p.properties.get("note")] == expected, steps
+        assert plan.erased == done.erased, steps
+        kept = "tool:kv" in {e.id for e in run(g.entities.list()).items}
+        assert kept == (expected is _THEIRS), steps
+        history = "".join(v.model_dump_json() for v in run(g.preferences.versions(p.id)))
+        assert expected is _THEIRS or "SECRET" not in history, steps
+
+
+def test_1976_a_hand_edit_does_not_keep_a_preference_whose_sources_are_erased():
+    g = fresh_graph("src")
+    for step in ("a mine", "edit 0.4", "b theirs"):
+        _write_preference(g, step)
+    [p] = run(g.preferences.list()).items
+    run(g.sources.erase("b"))
+    assert run(g.preferences.get(p.id)).strength == 0.4
+    assert p.id in run(g.sources.erase("a")).erased
+    assert run(g.preferences.list()).items == []
+
+
+def test_1976_an_unmerge_keeps_a_hand_edit_of_a_preference_stated_again_on_the_survivor():
+    g = fresh_graph("src")
+    run(g.entities.create("Store", "Tool"))
+
+    def state(source, name, strength):
+        tool = {"type": "Tool", "name": name}
+        pref = {"subject_entity": "person:ann", "key": "db", "value_entity": f"tool:{name.lower()}"}
+        facts = {
+            "entities": [{"type": "Person", "name": "Ann"}, tool],
+            "preferences": [{**pref, "strength": strength}],
+        }
+        run(g.insert.facts(facts, source_id=source))
+
+    state("z", "Kv", 0.1)
+    old, new = (preference_id("person:ann", "preference", "db", f"tool:{name}") for name in ("kv", "store"))
+    run(g.preferences.update(old, strength=0.15))
+    run(g.preferences.create("person:ann", "db", "tool:kv", stance="disinterest"))
+    [merge] = run(g.entities.merge("tool:store", "tool:kv")).merges
+    state("a", "Store", 0.2)
+    run(g.preferences.update(new, strength=0.4))
+    state("c", "Store", 0.8)
+    run(g.entities.unmerge(merge.id))
+    run(g.sources.erase("c"))
+    assert run(g.preferences.versions(new, newest_first=True))[0].strength == 0.4
+    assert run(g.preferences.versions(old, newest_first=True))[0].strength == 0.15
+
+
+def _move_entity(g, case):
+    """Give an entity a shared fact names another id.
+
+    @param g (SyncSelfGraph): the graph.
+    @param case (str): rename <type> for a new type, else the tool to merge into tool:store, after undo to undo that.
+    @return (None): nothing.
+    """
+    if case.startswith("rename "):
+        run(g.maintenance.rename_type(case.removeprefix("rename "), "System", dry_run=False))
+        return
+    [merge] = run(g.entities.merge("tool:store", case.removeprefix("undo "))).merges
+    if case.startswith("undo "):
+        run(g.entities.unmerge(merge.id))
+
+
+def test_1976_erase_gives_back_the_entity_another_source_named_through_a_merge_and_a_rename():
+    for case, named, expected in (
+        ("tool:kv", None, None),
+        ("undo tool:kv", None, None),
+        ("undo tool:kv", "tool:store", "tool:store"),
+        ("tool:pg", "tool:pg", "tool:store"),
+        ("rename Tool", "tool:pg", "system:pg"),
+        ("rename Org", "org:pg", "system:pg"),
+    ):
+        for retired in (False, True):
+            g = fresh_graph("src")
+            run(g.entities.create("Store", "Tool"))
+            run(g.entities.create("Pg", "Tool"))
+            for source, about in (("a", named), ("b", "tool:kv")):
+                run(g.insert.facts(_shared_preference({"about_entity": about}), source_id=source))
+            if retired:
+                run(g.preferences.create("person:ann", "db", "tool:redis", stance="disinterest"))
+            _move_entity(g, case)
+            run(g.sources.erase("b"))
+            value = "system:redis" if case == "rename Tool" else "tool:redis"
+            history = run(g.preferences.versions(preference_id("person:ann", "preference", "db", value)))
+            assert history[0].about_entity == expected, (case, named, retired)
+            assert not {"tool:kv", "system:kv"} & {v.about_entity for v in history}, (case, named, retired)
+
+
+@pytest.mark.parametrize("known", [[], [{"type": "Tool", "name": "Kv"}]])
+def test_1976_erase_takes_an_entity_it_gave_back_through_a_merge(known):
+    g = fresh_graph("src")
+    run(g.entities.create("Store", "Tool"))
+    for source, about in (("a", None), ("b", "tool:kv"), ("c", "tool:pg")):
+        facts = _shared_preference({"about_entity": about})
+        run(g.insert.facts({**facts, "entities": [*known, *facts["entities"]]}, source_id=source))
+    run(g.entities.merge("tool:store", "tool:kv"))
+    for source, expected in (("c", "tool:store"), ("b", None)):
+        run(g.sources.erase(source))
+        assert [p.about_entity for p in run(g.preferences.list()).items] == [expected]
+
+
+def test_1976_erase_takes_a_deleted_entity_off_the_history_of_a_preference():
+    for retired, expected in ((False, None), (True, "tool:pg")):
+        g = fresh_graph("src")
+        for source, about in (("a", "tool:pg"), ("b", "tool:kv")):
+            run(g.insert.facts(_shared_preference({"about_entity": about}), source_id=source))
+        if retired:
+            run(g.preferences.create("person:ann", "db", "tool:redis", stance="disinterest"))
+        run(g.entities.delete("tool:kv"))
+        run(g.sources.erase("b"))
+        history = run(g.preferences.versions(preference_id("person:ann", "preference", "db", "tool:redis")))
+        named = [v.about_entity for v in history]
+        assert "tool:kv" not in named and named[0] == expected, retired
+
+
+def test_1976_erase_gives_back_an_entity_through_two_merges():
+    g = fresh_graph("src")
+    run(g.entities.create("Store", "Tool"))
+    for source, about in (("a", "tool:kv"), ("b", "tool:pg"), ("c", "tool:db")):
+        run(g.insert.facts(_shared_preference({"about_entity": about}), source_id=source))
+    run(g.entities.merge("tool:pg", "tool:kv"))
+    run(g.entities.merge("tool:store", "tool:pg"))
+    for source in ("c", "b"):
+        run(g.sources.erase(source))
+        assert [p.about_entity for p in run(g.preferences.list()).items] == ["tool:store"], source
+
+
+def test_1976_erase_takes_a_value_off_preferences_a_merge_joined():
+    note = {"properties": {"note": "SECRET"}, "strength": 0.4}
+    for joined in ("person:anne", "topic:chai"):
+        g = fresh_graph("src")
+        for name, type in (("Ann", "Person"), ("Anne", "Person"), ("Tea", "Topic"), ("Chai", "Topic")):
+            run(g.entities.create(name, type))
+        tea = {"subject_entity": "person:ann", "key": "drink", "value_entity": "topic:tea"}
+        by_subject = joined == "person:anne"
+        other = {**tea, "subject_entity" if by_subject else "value_entity": joined}
+        noted, bare = (other, tea) if by_subject else (tea, other)
+        for source, facts in (("a", noted), ("b", {**noted, **note}), ("c" if by_subject else "b", bare)):
+            run(g.insert.facts({"preferences": [facts]}, source_id=source))
+        survivor = "person:ann" if by_subject else "topic:tea"
+        [merge] = run(g.entities.merge(survivor, joined)).merges
+        run(g.sources.erase("b"))
+        if by_subject:
+            with pytest.raises(NotFoundError):
+                run(g.entities.unmerge(merge.id))
+        assert [(p.strength, p.properties) for p in run(g.preferences.list()).items] == [(None, {})], joined
