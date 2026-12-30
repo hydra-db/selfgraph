@@ -486,6 +486,7 @@ function suite(spec: StoreSpec): void {
     "crm=1 crm=2 hand=1": [undefined, undefined, undefined, "1"],
     "crm=1 crm=2 hand=1 crm=2": [undefined, undefined, undefined, "1", undefined],
     "crm=1 crm=2 hand=1 crm=3": [undefined, undefined, undefined, "1", undefined],
+    "crm=1 text=2 hand=1 crm=3": [undefined, undefined, undefined, "1", undefined],
     "wiki=1 wiki=2 crm=1": [undefined, "1", "2", "2"],
     "wiki=3 crm=1 crm=2 crm=1": [undefined, "3", "3", "3", "3"],
   };
@@ -504,8 +505,8 @@ function suite(spec: StoreSpec): void {
           if (source_id === "hand") {
             await g.entities.update("person:ann", { properties: { desk } });
             await g.relations.update(knowsId, { set_properties: { desk } });
-          } else if (how === "texts" && source_id === "crm")
-            await g.insert.text(`Ann has desk ${desk}.`, { source_id, facts });
+          } else if (source_id === "text" || (how === "texts" && source_id === "crm"))
+            await g.insert.text(`Ann has desk ${desk}.`, { source_id: "crm", facts });
           else await g.insert.facts(facts, { source_id });
         }
       }
@@ -1686,6 +1687,36 @@ function suite(spec: StoreSpec): void {
       }
     },
   );
+
+  it("brings the relation back when a retired dated source is saved again", async () => {
+    const g = open({ contradiction: "supersede" });
+    const note = "Ann works at Acme.";
+    const facts = { entities: PEOPLE.slice(0, 2), relations: [WORKS] };
+    await g.insert.text(note, { source_id: "note", facts, event_time: "2024-01-01" });
+    await g.sources.retire("note");
+
+    await g.insert.text(note, { source_id: "note", facts });
+
+    const listed = (await g.relations.list()).items.map((r) => r.id);
+    expect(listed).toEqual([relationId(WORKS.from_entity, WORKS.type, WORKS.to_entity)]);
+  });
+
+  it("makes a retired source current when it is saved again", async () => {
+    const g = open();
+    const note = "Ann works at Acme.";
+    const facts = { entities: PEOPLE.slice(0, 2), relations: [WORKS] };
+    const works = relationId(WORKS.from_entity, WORKS.type, WORKS.to_entity);
+    const first = await g.insert.text(note, { source_id: "note", facts });
+    await g.sources.retire("note");
+
+    const again = await g.insert.text(note, { source_id: "note", facts });
+
+    expect(again.source_version).toBe(first.source_version);
+    expect((await g.sources.get("note"))!.retired_at).toBeNull();
+    expect((await g.relations.get(works))!.source_count).toBe(1);
+    expect((await g.sources.retire("note")).source_diff!.retired).toEqual([works]);
+    expect((await g.relations.list()).items).toEqual([]);
+  });
 }
 
 await forEachStore("sources", suite);

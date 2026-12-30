@@ -65,6 +65,7 @@ from .models import (
     RetrievalSeed,
     ScoreParts,
     SearchHit,
+    SearchLink,
     SearchPassage,
     SearchResult,
     Subgraph,
@@ -296,6 +297,7 @@ _LINK_REPEAT = 0.5
 _LINK_STEP = 0.8
 _LINK_START = 0.5
 _LINK_TURNS = 2
+_LINK_SCORE = 0.7
 _WHOLE_PERCENT = 30
 _CUT_TOKENS = 80
 _FILLER_WEIGHT = 0.25
@@ -3077,7 +3079,7 @@ async def _score_rows(
         bonus = _sum(next_to) if next_to else 0.0
         scores[no] = round(score + bonus, _SCORE_DIGITS) if next_to else score
         if parts is not None:
-            parts[no] = ScoreParts(words=score, substring=0.0, phrase=bonus)
+            parts[no] = ScoreParts(words=score, substring=0.0, phrase=bonus, link=0.0)
     return scores
 
 
@@ -3150,14 +3152,14 @@ def _best_sections(index: PassageIndex, scores: dict[int, float], k: int, by: Li
     return [no for _, _, no in heapq.nsmallest(k, best.values())]
 
 
-async def _linked_rows(
+async def _links(
     source: PassageSource,
     ns: str,
     index: PassageIndex,
-    names: dict[int, list[frozenset[str]]],
+    names: dict[int, dict[frozenset[str], str]],
     terms: set[str],
     scored: tuple[dict[int, float], dict[str, float], float],
-) -> list[int]:
+) -> list[tuple[float, int, int, str]]:
     """Follow the names in the best passages to the other passages that hold them.
 
     A name counts when at least two and at most _LINK_SHARED chunks hold all of its stems, and counts more the fewer
@@ -3167,10 +3169,11 @@ async def _linked_rows(
     @param source (PassageSource): what the index was read from.
     @param ns (str): the namespace.
     @param index (PassageIndex): the namespace's chunks and the query stems each holds.
-    @param names (dict[int, list[frozenset[str]]]): the chunks to start from and the stems of each name in them.
+    @param names (dict[int, dict[frozenset[str], str]]): the chunks to start from and the names in them by their stems.
     @param terms (set[str]): the query stems.
     @param scored (tuple[dict[int, float], dict[str, float], float]): what _indexed_scores returned for the index.
-    @return (list[int]): the chunks of the best links, each start before what it leads to.
+    @return (list[tuple[float, int, int, str]]): the best links, best first: the value, the chunk it starts from, the
+        one it leads to, and the rarest name both hold.
     """
     rows, held = index
     scores, idf, avgdl = scored
@@ -3181,26 +3184,28 @@ async def _linked_rows(
         zip(distinct, await source.passage_holders(ns, [sorted(name) for name in distinct], _LINK_SHARED), strict=True)
     )
     best = max(scores.values(), default=0.0) or 1.0
-    links: list[tuple[float, int, int]] = []
+    links: list[tuple[float, int, int, str]] = []
     for start, found in names.items():
         covered = {word for word, chunks in held.items() if start in chunks}
         rest = {t: weight * (_LINK_REPEAT if t in covered else 1) for t, weight in idf.items()}
         shared: dict[int, float] = {}
-        for name in found:
+        rarest: dict[int, tuple[float, str]] = {}
+        for name, text in found.items():
             both = holding[name] & rows.keys()
             if 2 <= len(both) <= _LINK_SHARED:
                 rarity = _score_log(1 + len(rows) / len(both)) / _score_log(1 + len(rows) / 2)
                 for other in both - {start}:
                     had = shared.get(other, 0.0)
                     shared[other] = max(had, rarity) + 0.15 * min(had, rarity)
+                    if other not in rarest or rarity > rarest[other][0]:
+                        rarest[other] = rarity, text
         for other, weight in shared.items():
             counts = {word: n for word, (_, n) in _words_in(held, other).items()}
             own = _bm25_counts(terms, rest, (rows[other].length, counts), avgdl, _PASSAGE_BM25) / best
-            links.append(
-                (_LINK_START * scores.get(start, 0.0) / best + _LINK_STEP * (own + _LINK_WEIGHT * weight), start, other)
-            )
-    links.sort(key=lambda link: (-round(link[0], _SCORE_DIGITS), rows[link[1]].id, rows[link[2]].id))
-    return list(dict.fromkeys(no for _, start, other in links[:_LINK_PATHS] for no in (start, other)))
+            value = _LINK_START * scores.get(start, 0.0) / best + _LINK_STEP * (own + _LINK_WEIGHT * weight)
+            links.append((round(value, _SCORE_DIGITS), start, other, rarest[other][1]))
+    links.sort(key=lambda link: (-link[0], rows[link[1]].id, rows[link[2]].id))
+    return links[:_LINK_PATHS]
 
 
 async def _choose_passages(
@@ -3253,8 +3258,9 @@ async def _choose_passages(
     order = _best_sections(index, scored[0], _PASSAGE_POOL, "body")
     starts = order[:_LINK_FROM]
     chunks.update(await _ops._nodes_by_id(graph.store, ns, L_CHUNK, [rows[no].id for no in starts]))
-    names = {no: _name_stems(chunks[rows[no].id].get("text") or "", terms) for no in starts if rows[no].id in chunks}
-    linked = await _linked_rows(source, ns, index, names, terms, scored)
+    names = {no: _names_in(chunks[rows[no].id].get("text") or "", terms) for no in starts if rows[no].id in chunks}
+    links = await _links(source, ns, index, names, terms, scored)
+    linked = list(dict.fromkeys(no for _, start, other, _ in links for no in (start, other)))
     kept = {rows[no].body: no for no in order[:_LINK_KEEP]}
     for i in range(max(len(linked), len(order))):
         for no in (*linked[_LINK_TURNS * i : _LINK_TURNS * (i + 1)], *order[i : i + 1]):
@@ -3390,17 +3396,65 @@ def _cut_passage(chunk: Mapping[str, Any], weights: Mapping[str, float]) -> tupl
     return _quoted(section, run.strip()), start, start + len(run.strip())
 
 
-def _name_stems(text: str, terms: set[str]) -> list[frozenset[str]]:
-    """List the stems of each name in a passage that says more than the query.
+def _names_in(text: str, terms: set[str]) -> dict[frozenset[str], str]:
+    """List the names in a passage that say more than the query.
 
     @param text (str): the passage.
     @param terms (set[str]): the query stems.
-    @return (list[frozenset[str]]): the first _LINK_NAMES names' stems, in text order.
+    @return (dict[frozenset[str], str]): the first _LINK_NAMES names by their stems, in text order, each as the
+        passage first writes it.
     """
     from .extraction.basic import capitalized_names
 
-    names = dict.fromkeys(frozenset(_stems(_tokens(name))) for name in capitalized_names(text))
-    return [name for name in names if not name <= terms][:_LINK_NAMES]
+    names: dict[frozenset[str], str] = {}
+    for name in capitalized_names(text):
+        names.setdefault(frozenset(_stems(_tokens(name))), name)
+    return dict(islice(((stems, name) for stems, name in names.items() if not stems <= terms), _LINK_NAMES))
+
+
+async def _raise_linked(
+    graph: SelfGraph,
+    ns: str,
+    source: PassageSource,
+    index: PassageIndex,
+    search: tuple[set[str], Sequence[tuple[str, str]], list[int]],
+    scored: tuple[dict[int, float], dict[str, float], float],
+    parts: dict[int, ScoreParts],
+) -> dict[int, SearchLink]:
+    """Raise the score of the passages a name links to the best ones, never lowering any.
+
+    @param graph (SelfGraph): the open graph.
+    @param ns (str): the namespace to read.
+    @param source (PassageSource): what the index was read from.
+    @param index (PassageIndex): the chunks and the query stems each holds.
+    @param search (tuple[set[str], Sequence[tuple[str, str]], list[int]]): the query's stems, its adjacent stem pairs,
+        and the best chunks, best first.
+    @param scored (tuple[dict[int, float], dict[str, float], float]): what _indexed_scores returned; the scores of the
+        linked chunks are added and raised here.
+    @param parts (dict[int, ScoreParts]): the parts of each score, updated with them.
+    @return (dict[int, SearchLink]): the link behind each raised score, by chunk number.
+    """
+    rows, (terms, pairs, starts), scores = index[0], search, scored[0]
+    chunks = await _ops._nodes_by_id(graph.store, ns, L_CHUNK, [rows[no].id for no in starts])
+    names = {no: _names_in(chunks[rows[no].id].get("text") or "", terms) for no in starts if rows[no].id in chunks}
+    best = scores[starts[0]]
+    found = await _links(source, ns, index, names, terms, scored)
+    links = [link for link in found if rows[link[1]].body != rows[link[2]].body]
+    twins = _corpus(rows, lambda row: row.identity).twins
+    fresh = [group for group in _groups([link[2] for link in links], twins) if scores.keys().isdisjoint(group)]
+    plain = await _score_rows(source, index, terms, pairs, scored[1:], [no for group in fresh for no in group], parts)
+    for group in fresh:
+        for no in [no for no in group if no in plain] or group:
+            scores[no] = plain.get(no, 0.0)
+            parts.setdefault(no, ScoreParts(words=0.0, substring=0.0, phrase=0.0, link=0.0))
+    shown = {rows[no].body: no for no in _best_rows(index, scores, len(scores))}
+    via: dict[int, SearchLink] = {}
+    for value, start, other, name in links:
+        no, score = shown[rows[other].body], round(_LINK_SCORE * best * value, _SCORE_DIGITS)
+        if score > scores[no]:
+            parts[no] = parts[no].model_copy(update={"link": round(score - scores[no], _SCORE_DIGITS)})
+            scores[no], via[no] = score, SearchLink(id=rows[start].id, name=name)
+    return via
 
 
 async def _spread_sources(
@@ -3439,6 +3493,7 @@ async def _indexed_hits(
     k: int,
     pairs: Sequence[tuple[str, str]],
     explain: bool,
+    linked: PassageSource | None = None,
 ) -> list[SearchHit]:
     """Rank the namespace's passages through a passage index, as _passage_hits does by reading every chunk.
 
@@ -3448,14 +3503,22 @@ async def _indexed_hits(
     @param query_tokens (set[str]): the query tokens.
     @param k (int): the most passages to keep.
     @param pairs (Sequence[tuple[str, str]]): the query's adjacent stem pairs, from _query_pairs, for the phrase bonus.
-    @param explain (bool): give each hit the BM25 and phrase parts of its score.
+    @param explain (bool): give each hit the parts of its score.
+    @param linked (PassageSource | None): what the index was read from, to raise the passages that names link to the
+        best ones, or None to rank by the query alone.
     @return (list[SearchHit]): the best k passage hits, ties by chunk id.
     """
     rows, held = index
     parts: dict[int, ScoreParts] = {}
-    source = cast(PassageSource, graph.store)
-    scores, _, _ = await _indexed_scores(source, index, _stems(query_tokens), pairs, lambda row: row.identity, parts, k)
+    source, terms = linked or cast(PassageSource, graph.store), _stems(query_tokens)
+    wanted = k if linked is None else max(k, _LINK_KEEP)
+    scored = await _indexed_scores(source, index, terms, pairs, lambda row: row.identity, parts, wanted)
+    scores, via = scored[0], {}
     top = _best_rows(index, scores, k)
+    if linked is not None and top:
+        starts = _best_rows(index, scores, _LINK_KEEP)
+        via = await _raise_linked(graph, ns, source, index, (terms, pairs, starts), scored, parts)
+        top = _best_rows(index, scores, k)
     chunks = await _ops._nodes_by_id(graph.store, ns, L_CHUNK, [rows[no].id for no in top])
     versions = await _ops._nodes_by_id(
         graph.store, ns, L_SOURCE_VERSION, list(dict.fromkeys(rows[no].version for no in top))
@@ -3472,7 +3535,9 @@ async def _indexed_hits(
             text=chunk["text"].strip(),
         )
         matched = _matched(query_tokens, "", _words_in(held, no))
-        hit = SearchHit(kind="passage", id=rows[no].id, score=scores[no], matched=matched, passage=passage)
+        hit = SearchHit(
+            kind="passage", id=rows[no].id, score=scores[no], matched=matched, passage=passage, via=via.get(no)
+        )
         hit.parts = parts[no] if explain else None
         hits.append(hit)
     return hits
@@ -4722,6 +4787,7 @@ async def _passage_hits(
     pairs: Sequence[tuple[str, str]] = (),
     explain: bool = False,
     sources: Collection[str] | None = None,
+    link: bool = False,
 ) -> list[SearchHit]:
     """Score every quotable chunk in the namespace by BM25 against the query, one hit per text at its lowest chunk id.
 
@@ -4735,9 +4801,21 @@ async def _passage_hits(
     @param pairs (Sequence[tuple[str, str]]): the query's adjacent stem pairs, from _query_pairs, for the phrase bonus.
     @param explain (bool): give each hit the BM25 and phrase parts of its score.
     @param sources (Collection[str] | None): read only the versions of these sources, or None for all.
+    @param link (bool): raise the passages that names link to the best ones.
     @return (list[SearchHit]): the best k passage hits, ties by chunk id.
     """
     terms, stats = _stems(query_tokens), None
+    if link:
+
+        async def linked() -> list[SearchHit]:
+            """Read the passages and rank them with their links.
+
+            @return (list[SearchHit]): the best k passage hits.
+            """
+            source, index = await _passage_source(graph, ns, terms, as_of, sources)
+            return await _indexed_hits(graph, ns, index, query_tokens, k, pairs, explain, source)
+
+        return await _look_again(linked)
     lone = _lone_terms(terms)
 
     async def indexed() -> list[SearchHit] | None:
@@ -4770,7 +4848,7 @@ async def _passage_hits(
     hits = []
     for cid, p, doc in found.values():
         score, words, phrase = _passage_score(terms, pairs, idf, doc, avgdl)
-        parts = ScoreParts(words=words, substring=0.0, phrase=phrase) if explain else None
+        parts = ScoreParts(words=words, substring=0.0, phrase=phrase, link=0.0) if explain else None
         hits.append(
             SearchHit(
                 kind="passage", id=cid, score=score, matched=_matched(query_tokens, "", doc[1]), passage=p, parts=parts
@@ -4824,7 +4902,10 @@ async def search(
     if "passage" in kinds:
         words = _search_tokens(_code_words(query))
         pairs = _query_pairs(query, _stems(words))
-        hits += await _passage_hits(graph, ns, words, k, as_of, pairs=pairs, explain=explain, sources=source_ids)
+        alone = "entity" not in kinds
+        hits += await _passage_hits(
+            graph, ns, words, k, as_of, pairs=pairs, explain=explain, sources=source_ids, link=alone
+        )
     if rerank != "off" and hits:
         texts = [_entity_text(h.entity) if h.entity else h.passage.text for h in hits]
         scores = await _rerank_scores(graph, rerank, query, texts)

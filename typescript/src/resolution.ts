@@ -4778,7 +4778,8 @@ export async function unmerge(
       const alternative = await end(o, rewritten.alternative_entities[i] ?? null);
       if (await exists(alternative)) alternatives.push(alternative);
     }
-    if (current !== null && !rw.existed && !deepEqual(current.alternative_entities, rewritten.alternative_entities)) {
+    const stored = ops.dedupList(rewritten.alternative_entities);
+    if (current !== null && !rw.existed && !deepEqual(current.alternative_entities, stored)) {
       alternatives.splice(0, alternatives.length, ...current.alternative_entities);
     }
     const restoredSteps: string[] = [];

@@ -100,6 +100,29 @@ it("masks a secret after long text in linear time", () => {
   }
 });
 
+it("masks twice as long a run of secret starts in about twice the time", () => {
+  const cost = (text: string): number => {
+    const started = process.cpuUsage();
+    expect(redactor(true)!.mask(`${text} GOCSPX-FAKEfakeFAKEfake0000`)[0].endsWith(" [redacted]")).toBe(true);
+    return process.cpuUsage(started).user / 1000;
+  };
+  for (const [part, end] of [
+    ["key:", ""],
+    ["x_key=", ""],
+    ["x_key=1", "("],
+    ["eyJ-", ""],
+    ["eyJ-", ".eyJ-"],
+    ["sk-12345678901234567890key=abc123:", ""],
+  ] as const) {
+    const best = (size: number) => {
+      const text = part.repeat(size / part.length) + end;
+      return Math.min(cost(text), cost(text));
+    };
+    const short = best(20_000);
+    expect(best(40_000), part).toBeLessThan(3 * short + 50);
+  }
+});
+
 it("masks the shared cases the Python SDK masks, with the same pattern list", () => {
   expect(PATTERNS.map((p) => [...p])).toEqual(SHARED.patterns);
   for (const c of SHARED.cases) {

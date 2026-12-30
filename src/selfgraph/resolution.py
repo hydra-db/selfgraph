@@ -4366,7 +4366,8 @@ async def unmerge(
         alternatives = [
             await end(o, later[i] if i < len(later) else None) for i, o in enumerate(original.alternative_entities)
         ]
-        if current is not None and not rw.existed and current.alternative_entities != rewritten.alternative_entities:
+        stored = _ops._dedup_list(rewritten.alternative_entities)
+        if current is not None and not rw.existed and current.alternative_entities != stored:
             alternatives = list(current.alternative_entities)
         restored_steps = []
         for s in step_inputs:

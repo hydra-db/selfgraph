@@ -1047,6 +1047,7 @@ type src/index.ts ScoreParts
   .words: number | null
   .substring: number | null
   .phrase: number | null
+  .link: number | null
   .embedding: number | null
   .rerank: number | null
 type src/index.ts SearchHit
@@ -1057,6 +1058,10 @@ type src/index.ts SearchHit
   .entity: Entity | null
   .passage: SearchPassage | null
   .parts?: ScoreParts | undefined
+  .via?: SearchLink | undefined
+type src/index.ts SearchLink
+  .id: string
+  .name: string
 type src/index.ts SearchOptions
   .types?: readonly string[] | null | undefined
   .kinds?: readonly SearchKind[] | null | undefined
@@ -1397,6 +1402,7 @@ type unexported Provenance
   .held_facts?: HeldFact[] | undefined
   .sizes?: [number, number] | null | undefined
   .progress?: ((done: number, total: number) => unknown) | null | undefined
+  .stopped?: boolean | undefined
 type unexported RelationCap
   .canonical: string
   .types: readonly string[]
