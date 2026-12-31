@@ -146,7 +146,7 @@ const eraseBoth = async (g: SelfGraph) => {
     ["hr", false],
   ] as const) {
     await g.sources.erase(source);
-    const kept = JSON.stringify(await g.exportSnapshot());
+    const kept = JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }));
     expect([kept.includes(`${SSN}-${source}`), kept.includes(SSN)]).toEqual([false, left]);
   }
 };
@@ -543,7 +543,7 @@ function suite(spec: StoreSpec): void {
     for (const id of first === "newest" ? merges.reverse() : merges) await g.entities.unmerge(id);
     for (const [at, source] of sources.entries()) {
       await g.sources.erase(source);
-      const rows = (await g.exportSnapshot()).map((row) => JSON.stringify(row));
+      const rows = (await g.exportSnapshot({ allow_inconsistent: true })).map((row) => JSON.stringify(row));
       const ann = rows.filter((row) => row.includes("history_json") && row.includes('"person:ann"'));
       const versions = await g.relations.versions(knowsId);
       const held = [ann, versions.map((v) => v.properties), rows].map((part) => JSON.stringify(part).includes(SSN));
@@ -560,7 +560,7 @@ function suite(spec: StoreSpec): void {
     await g.entities.unmerge(merges[0]!.id);
     await g.sources.erase("s3");
     expect((await g.entities.get("person:annie"))!.properties).toEqual({ title: "T2", ssn: "2" });
-    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
+    expect(JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }))).not.toContain(SSN);
   });
 
   it("does not bring back the record of an undone merge whose entity it deleted (#2128)", async () => {
@@ -574,7 +574,7 @@ function suite(spec: StoreSpec): void {
     await g.sources.erase("crm");
     expect(await g.entities.get("person:zed")).toBeNull();
     expect((await g.entities.merges("person:ann")).items).toEqual([]);
-    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
+    expect(JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }))).not.toContain(SSN);
   });
 
   it.each(["entity", "relation"])("takes back what an unmerge left before a new %s type (#2128)", async (kind) => {
@@ -586,7 +586,7 @@ function suite(spec: StoreSpec): void {
     if (kind === "entity") await g.entities.retype("person:ann", "Human");
     else await g.maintenance.renameType("KNOWS", "MET", { kind: "relation", dry_run: false });
     await g.sources.erase("crm");
-    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
+    expect(JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }))).not.toContain(SSN);
   });
 
   it.each(["hand", "wiki"])("takes back a merged value %s changed before the unmerge (#2128)", async (by) => {
@@ -599,7 +599,7 @@ function suite(spec: StoreSpec): void {
     await g.entities.unmerge(merges[0]!.id);
     await g.sources.erase("crm");
     expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: "none" });
-    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
+    expect(JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }))).not.toContain(SSN);
   });
 
   const later = {

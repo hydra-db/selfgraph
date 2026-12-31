@@ -585,7 +585,7 @@ def _annie(g):
 def _erase_both(g):
     for source, left in (("crm", True), ("hr", False)):
         run(g.sources.erase(source))
-        kept = "".join(row.model_dump_json() for row in run(g.export_snapshot()))
+        kept = "".join(row.model_dump_json() for row in run(g.export_snapshot(allow_inconsistent=True)))
         assert (f"{SSN}-{source}" in kept, SSN in kept) == (False, left)
 
 
@@ -620,7 +620,7 @@ def test_2128_sources_erase_keeps_a_value_another_undone_merge_brought_too(newes
         run(g.entities.unmerge(merge))
     for source, left in zip(sources, (True, False), strict=True):
         run(g.sources.erase(source))
-        rows = [row.model_dump_json() for row in run(g.export_snapshot())]
+        rows = [row.model_dump_json() for row in run(g.export_snapshot(allow_inconsistent=True))]
         ann = [row for row in rows if "history_json" in row and '"person:ann"' in row]
         knows = [v.properties for v in run(g.relations.versions(KNOWS_ID))]
         assert (SSN in "".join(ann), SSN in str(knows), SSN in "".join(rows)) == (left, left and not newest_first, left)
@@ -639,7 +639,7 @@ def test_2128_sources_erase_takes_back_a_merged_value_a_later_write_changed_befo
     run(g.entities.unmerge(merge))
     run(g.sources.erase("crm"))
     assert run(g.entities.get("person:ann")).properties == {"ssn": "none"}
-    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
+    assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
 
 
 def test_2128_sources_erase_takes_back_a_value_an_undone_merge_left_with_a_restored_entity():
@@ -651,7 +651,7 @@ def test_2128_sources_erase_takes_back_a_value_an_undone_merge_left_with_a_resto
     run(g.entities.unmerge(merge))
     run(g.sources.erase("s3"))
     assert run(g.entities.get("person:annie")).properties == {"title": "T2", "ssn": "2"}
-    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
+    assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
 
 
 def test_2128_sources_erase_does_not_bring_back_the_record_of_an_undone_merge_whose_entity_it_deleted():
@@ -666,7 +666,7 @@ def test_2128_sources_erase_does_not_bring_back_the_record_of_an_undone_merge_wh
     run(g.sources.erase("crm"))
     assert run(g.entities.get("person:zed")) is None
     assert run(g.entities.merges("person:ann")).items == []
-    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
+    assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
 
 
 @pytest.mark.parametrize("kind", ["entity", "relation"])
@@ -681,7 +681,7 @@ def test_2128_sources_erase_takes_back_what_an_unmerge_left_on_what_a_new_type_m
     else:
         run(g.maintenance.rename_type("KNOWS", "MET", kind="relation", dry_run=False))
     run(g.sources.erase("crm"))
-    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
+    assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
 
 
 CHANGED = {
