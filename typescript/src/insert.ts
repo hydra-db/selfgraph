@@ -727,7 +727,10 @@ async function finishSourceReplacement(
     notes.push(...certified);
     await tx.upsertNodes(ns, L_SOURCE_VERSION, marks);
   }
-  if (args.replace) await ops.keepWitnesses(tx, ns, counted, marks);
+  if (args.replace) {
+    await ops.keepWitnesses(tx, ns, counted, marks);
+    await ops.refreshRevivedCounts(tx, ns, new Map(marks).get(source_version), relations, written);
+  }
   const sorted = (keep: (id: string) => boolean) => [...produced].filter(keep).sort(comparePy);
   return [
     written,
@@ -1161,7 +1164,7 @@ export class Insert {
         found.splice(0, found.length, ...(await ops.recheckValueChanges(tx, ns, preferences, found)), ...notes);
       }
       await reviveResaved(tx, ns, source, sourceVersion, createdAt);
-      await ops.refreshRevivedCounts(tx, ns, before, relations);
+      await ops.refreshRevivedCounts(tx, ns, before, relations, entities);
       const left = conflicts === "off" ? "off" : "warn";
       const bridges = resolution?.bridges ?? [];
       const bridged = await mergeBridges(tx, ns, bridges, activeSchema, source.source_id, left, caps);

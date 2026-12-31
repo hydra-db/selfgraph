@@ -98,10 +98,12 @@ await forEachStore("shared entity edits", (spec) => {
     await g.sources.retire("n0");
     expect(await state(g)).toEqual([16, 16, true]);
     await save(g, 1, "alone.", alone(1));
-    await save(g, 1, "long ago.", note(1), { event_time: OLD });
+    const saved = await save(g, 1, "long ago.", note(1), { event_time: OLD });
+    expect(saved.entities.find((e) => e.id === HUB)?.source_count).toBe(15);
     expect(await state(g)).toEqual([15, 15, false]);
-    await save(g, 1);
+    const again = await save(g, 1);
     expect((await state(g)).slice(0, 2)).toEqual([16, 16]);
+    expect(again.entities.find((e) => e.id === HUB)?.source_count).toBe(16);
     await save(g, 0);
     expect(await state(g)).toEqual([17, 17, true]);
   });
@@ -114,8 +116,9 @@ await forEachStore("shared entity edits", (spec) => {
     const g = await shared(20);
     await save(g, "new", "first.", alone("new"));
     await save(g, "new", "second.", alone("new"));
-    await save(g, "new", "first.", undefined, options);
+    const saved = await save(g, "new", "first.", undefined, options);
     expect(await state(g)).toEqual([count, count, true]);
+    expect(saved.entities.find((e) => e.id === HUB)?.source_count).toBe(count);
     await g.sources.retire("nnew");
     expect(await state(g)).toEqual([20, 20, true]);
   });

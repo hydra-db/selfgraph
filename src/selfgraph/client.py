@@ -2595,6 +2595,8 @@ class SelfGraph:
                         found.extend(notes)
                         await tx.upsert_nodes(ns, L_SOURCE_VERSION, marks)
                     await _ops.keep_witnesses(tx, ns, counted, marks)
+                    closed = dict(marks).get(source_version)
+                    await _ops.refresh_revived_counts(tx, ns, closed, relations, entities)
                     diff = SourceDiff(kept=sorted(produced & prior), added=sorted(produced - prior), retired=retired)
 
             if not replace_source and source_id is not None and source_version is not None:
@@ -2602,7 +2604,7 @@ class SelfGraph:
                     tx, ns, source_id, source_version, aware(default_event_time or created_at), created_at
                 )
 
-            await _ops.refresh_revived_counts(tx, ns, before, relations)
+            await _ops.refresh_revived_counts(tx, ns, before, relations, entities)
             left = "off" if conflicts == "off" else "warn"
             bridged = (
                 []

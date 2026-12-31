@@ -1020,14 +1020,15 @@ async def _relation_source_count(
 
 
 async def refresh_revived_counts(
-    runner: GraphPrimitives, ns: str, before: dict | None, relations: list[Relation]
+    runner: GraphPrimitives, ns: str, before: dict | None, relations: list[Relation], entities: list[Entity]
 ) -> None:
-    """Copy the stored counts into the insert result when a replaced version was saved again.
+    """Copy the stored counts into the insert result when a replaced version was saved again or a backfill replaced one.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
-    @param before (dict | None): the source version before this insert.
+    @param before (dict | None): the source version before this insert, or as a backfill leaves it.
     @param relations (list[Relation]): the relations returned by this insert.
+    @param entities (list[Entity]): the entities returned by this insert.
     @return (None): nothing.
     """
     if not before or not before.get("replaced_by"):
@@ -1036,6 +1037,9 @@ async def refresh_revived_counts(
         current = await get_relation_current(runner, ns, rel.id)
         if current is not None and current.revision == rel.revision:
             rel.source_count = current.source_count
+    stored = await _nodes_by_id(runner, ns, L_ENTITY, [e.id for e in entities])
+    for entity in entities:
+        entity.source_count = stored.get(entity.id, {}).get("source_count") or 0
 
 
 async def _write_source_counts(runner: GraphPrimitives, ns: str, counts: Mapping[str, int]) -> None:
@@ -1737,17 +1741,8 @@ async def keep_witnesses(
         return
     stored = await _nodes_by_id(runner, ns, L_ENTITY, due)
     rows = [
-        (
-            _witness_id(t),
-            {
-                "id": _witness_id(t),
-                "ns": ns,
-                "target_id": t,
-                "count": counted.counts[t],
-                "evidence": counted.evidence[t],
-            },
-        )
-        for t in due
+        (wid, {"id": wid, "ns": ns, "target_id": t, "count": counted.counts[t], "evidence": counted.evidence[t]})
+        for t, wid in zip(due, map(_witness_id, due), strict=True)
         if stored.get(t, {}).get("source_count") == counted.counts[t]
     ]
     for batch in _batches(rows):
@@ -8960,17 +8955,9 @@ async def revive_version(
     counted = await _restored_counts(runner, ns, source_id, targets, whole, {version: mark})
     await _write_source_counts(runner, ns, counted.counts)
     await runner.upsert_node(ns, L_SOURCE_VERSION, version, mark)
-    await keep_witnesses(runner, ns, _only(counted, hubs), [(version, mark)])
-
-
-def _only(counted: SourceCounts, ids: Collection[str]) -> SourceCounts:
-    """Keep the counts of some targets.
-
-    @param counted (SourceCounts): the counts.
-    @param ids (Collection[str]): the ids to keep.
-    @return (SourceCounts): the counts of those targets.
-    """
-    return SourceCounts({t: n for t, n in counted.counts.items() if t in ids}, counted.evidence)
+    await keep_witnesses(
+        runner, ns, SourceCounts({t: counted.counts[t] for t in hubs}, counted.evidence), [(version, mark)]
+    )
 
 
 async def _restored_counts(
@@ -10639,7 +10626,7 @@ async def _supersede_source(
     read = {rid: support.get(rid, []) for rid in unsure}
     counted = await _restored_counts(runner, ns, source_id, targets, whole, dict(marks), read)
     await _write_source_counts(runner, ns, counted.counts)
-    return retired, warnings, marks, _only(counted, hubs)
+    return retired, warnings, marks, SourceCounts({t: counted.counts[t] for t in hubs}, counted.evidence)
 
 
 async def _ensure_profile(runner: GraphPrimitives, ns: str, subject_id: str, created_at: datetime) -> str:

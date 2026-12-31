@@ -893,25 +893,30 @@ async function relationSourceCount(
 }
 
 /**
- * Copy the stored counts into the insert result when a replaced version was saved again.
+ * Copy the stored counts into the insert result when a replaced version was saved again or a backfill replaced one.
  *
  * @param runner (Runner): graph runner.
  * @param ns (string): namespace.
- * @param before (Props | null): the source version before this insert.
+ * @param before (Props | null | undefined): the source version before this insert, or as a backfill leaves it.
  * @param relations (Relation[]): the relations returned by this insert.
+ * @param entities (Entity[]): the entities returned by this insert.
  * @return (Promise<void>): nothing.
  */
 export async function refreshRevivedCounts(
   runner: Runner,
   ns: string,
-  before: Props | null,
+  before: Props | null | undefined,
   relations: Relation[],
+  entities: Entity[],
 ): Promise<void> {
   if (!before?.replaced_by) return;
   for (const rel of relations) {
     const current = await getRelationCurrent(runner, ns, rel.id);
     if (current?.revision === rel.revision) rel.source_count = current.source_count;
   }
+  const ids = entities.map((e) => e.id);
+  const stored = await nodesById(runner, ns, L_ENTITY, ids);
+  for (const entity of entities) entity.source_count = Number(stored.get(entity.id)?.source_count ?? 0);
 }
 
 /**
@@ -9685,18 +9690,8 @@ export async function reviveVersion(
   const counted = await restoredCounts(runner, ns, sourceId, targets, whole, new Map([[version, mark]]));
   await writeSourceCounts(runner, ns, counted.counts);
   await runner.upsertNode(ns, L_SOURCE_VERSION, version, mark);
-  await keepWitnesses(runner, ns, countsOf(counted, hubs), [[version, mark]]);
-}
-
-/**
- * Keep the counts of some targets.
- *
- * @param counted (SourceCounts): the counts.
- * @param ids (ReadonlySet<string>): the ids to keep.
- * @return (SourceCounts): the counts of those targets.
- */
-function countsOf(counted: SourceCounts, ids: ReadonlySet<string>): SourceCounts {
-  return { counts: new Map([...counted.counts].filter(([t]) => ids.has(t))), evidence: counted.evidence };
+  const counts = new Map([...hubs].map((t) => [t, counted.counts.get(t)!]));
+  await keepWitnesses(runner, ns, { ...counted, counts }, [[version, mark]]);
 }
 
 /**
@@ -11739,7 +11734,8 @@ async function supersedeSource(
   const read = new Map(unsure.map((rid) => [rid, support.get(rid) ?? []]));
   const counted = await restoredCounts(runner, ns, sourceId, targets, whole, new Map(marks), read);
   await writeSourceCounts(runner, ns, counted.counts);
-  return [retired, warnings, marks, countsOf(counted, hubs)];
+  const counts = new Map([...hubs].map((t) => [t, counted.counts.get(t)!]));
+  return [retired, warnings, marks, { ...counted, counts }];
 }
 
 /**

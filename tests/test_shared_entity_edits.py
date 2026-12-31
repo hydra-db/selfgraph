@@ -90,8 +90,9 @@ def test_the_count_stays_exact_around_the_smallest_count_that_has_a_witness():
     assert run(_state(g)) == (16, 16, True)
     run(_save(g, 1, "alone.", _alone(1)))
     assert run(_state(g)) == (15, 15, False)
-    run(_save(g, 1))
+    saved = run(_save(g, 1))
     assert run(_state(g))[:2] == (16, 16)
+    assert [e.source_count for e in saved.entities if e.id == HUB] == [16]
     run(_save(g, 0))
     assert run(_state(g)) == (17, 17, True)
 
@@ -100,8 +101,9 @@ def test_the_count_stays_exact_around_the_smallest_count_that_has_a_witness():
 def test_backfilled_text_does_not_count_for_an_entity_the_current_text_dropped(mentions):
     g = _shared(mentions)
     run(_save(g, 1, "alone.", _alone(1)))
-    run(_save(g, 1, "long ago.", event_time=OLD))
+    saved = run(_save(g, 1, "long ago.", event_time=OLD))
     assert run(_state(g)) == (mentions - 1, mentions - 1, mentions == 18)
+    assert [e.source_count for e in saved.entities if e.id == HUB] == [mentions - 1]
 
 
 @pytest.mark.parametrize(
@@ -111,8 +113,9 @@ def test_an_earlier_text_that_now_names_an_entity_counts_its_source_once(options
     g = _shared(20)
     run(_save(g, "new", "first.", _alone("new")))
     run(_save(g, "new", "second.", _alone("new")))
-    run(_save(g, "new", "first.", **options))
+    saved = run(_save(g, "new", "first.", **options))
     assert run(_state(g)) == (count, count, True)
+    assert [e.source_count for e in saved.entities if e.id == HUB] == [count]
     run(g.sources.retire("nnew"))
     assert run(_state(g)) == (20, 20, True)
 
