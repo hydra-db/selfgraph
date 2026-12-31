@@ -645,9 +645,11 @@ class SchemaViolation(BaseModel):
 
 class Entity(_ShortRepr):
     warnings: list[InsertWarning] = Field(
-        default_factory=list, description="Warnings this write raised; empty on a read."
+        default_factory=list, description="Warnings this write call raised; empty when the record is read back."
     )
-    outcome: Outcome | None = Field(default=None, description="What this write did; null on a read.")
+    outcome: Outcome | None = Field(
+        default=None, description="What this write did to the record; null when the record is read back."
+    )
     id: str = Field(description="The deterministic id, type:name in slug form.")
     type: str = Field(description="The entity type, the schema's name when one matches.")
     name: str = Field(description="The display name.")
@@ -666,9 +668,9 @@ class Entity(_ShortRepr):
 
 class Certification(BaseModel):
     by: str = Field(description="Who certified the relation.")
-    at: datetime = Field(description="When the certification took effect.")
-    until: datetime | None = Field(default=None, description="When the certification ended; null while it is in force.")
-    note: str | None = Field(default=None, description="Why the relation was certified, if a reason was given.")
+    at: datetime = Field(description="When it took effect.")
+    until: datetime | None = Field(default=None, description="When it ended; null while in force.")
+    note: str | None = Field(default=None, description="Why, if a reason was given.")
 
 
 class Correction(BaseModel):
@@ -688,9 +690,11 @@ EndReason = Literal["ended", "superseded", "judge", "source"]
 
 class Relation(_ShortRepr):
     warnings: list[InsertWarning] = Field(
-        default_factory=list, description="Warnings this write raised; empty on a read."
+        default_factory=list, description="Warnings this write call raised; empty when the record is read back."
     )
-    outcome: Outcome | None = Field(default=None, description="What this write did; null on a read.")
+    outcome: Outcome | None = Field(
+        default=None, description="What this write did to the record; null when the record is read back."
+    )
     id: str = Field(description="The deterministic id, the same for every version.")
     revision: int = Field(description="The version number, from 1.")
     from_entity: str = Field(description="The id of the entity the relation starts at.")
@@ -743,9 +747,11 @@ class CorrectedRelation(BaseModel):
 
 class Preference(_ShortRepr):
     warnings: list[InsertWarning] = Field(
-        default_factory=list, description="Warnings this write raised; empty on a read."
+        default_factory=list, description="Warnings this write call raised; empty when the record is read back."
     )
-    outcome: Outcome | None = Field(default=None, description="What this write did; null on a read.")
+    outcome: Outcome | None = Field(
+        default=None, description="What this write did to the record; null when the record is read back."
+    )
     id: str = Field(description="The deterministic id, the same for every version.")
     revision: int = Field(description="The version number, from 1.")
     profile_id: str = Field(description="The id of the subject's preference profile.")
@@ -798,9 +804,11 @@ class DecisionStep(BaseModel):
 
 class DecisionTrace(_ShortRepr):
     warnings: list[InsertWarning] = Field(
-        default_factory=list, description="Warnings this write raised; empty on a read."
+        default_factory=list, description="Warnings this write call raised; empty when the record is read back."
     )
-    outcome: Outcome | None = Field(default=None, description="What this write did; null on a read.")
+    outcome: Outcome | None = Field(
+        default=None, description="What this write did to the record; null when the record is read back."
+    )
     id: str = Field(description="The deterministic id, from the actor and title.")
     actor_entity: str | None = Field(default=None, description="The id of the entity that made the decision.")
     title: str = Field(description="A short name for the decision.")
