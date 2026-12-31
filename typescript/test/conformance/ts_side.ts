@@ -79,6 +79,7 @@ import {
   DefaultResolver,
   FalkorDBStore,
   fromNeo4jOntology,
+  fromOgs,
   fromOssie,
   fromTables,
   HydraDBStore,
@@ -94,6 +95,7 @@ import {
   SQLiteStore,
   toJsonable,
   toNeo4jOntology,
+  toOgs,
   toOssie,
   ValidationError,
 } from "../../src/index.js";
@@ -474,7 +476,7 @@ const OSSIE_SPEC = {
   name: "conformance",
   entities: [
     { name: "Person", aliases: ["User"], properties: [{ name: "age", type: "integer" }] },
-    { name: "Company", aliases: ["Org"] },
+    { name: "Company", aliases: ["Org"], properties: [{ name: "meta", type: "json" }] },
   ],
   relations: [
     {
@@ -1105,6 +1107,18 @@ export function ossieExport(): { doc: unknown; warnings: string; imported: unkno
   return { doc: result, warnings: logs, imported: toJsonable(imported) };
 }
 
+/**
+ * Export a schema to OGS, then import it and a foreign document.
+ *
+ * @return ({ doc: unknown; warnings: string; imported: unknown }): the OGS document, the logged warning lines, and each imported schema.
+ */
+export function ogsExport(): { doc: unknown; warnings: string; imported: unknown } {
+  const fixture = JSON.parse(readFileSync(new URL("../../../tests/fixtures/ogs.json", import.meta.url), "utf8"));
+  const { result, logs } = capturedLogs(() => toJsonable(toOgs(Schema.parse(fixture.round_trip))));
+  const imported = [result, fixture.document, fixture.joins, fixture.v1].map((source) => fromOgs(source));
+  return { doc: result, warnings: logs, imported: toJsonable(imported) };
+}
+
 const JSON_INPUTS = ["NaN", "Infinity", "-Infinity", "1.5", "[1]", "nope"];
 
 /**
@@ -1461,6 +1475,7 @@ export function schemaWarnings(): {
   terms_subtypes: unknown[];
   neo4j_dropped: string;
   ossie: { doc: unknown; warnings: string; imported: unknown };
+  ogs: { doc: unknown; warnings: string; imported: unknown };
   json_constants: { flags: unknown[]; documents: unknown[] };
   lenient_event_times: Array<string | null>;
   repeated_extracted_relations: { extraction: unknown; warnings: unknown };
@@ -1706,6 +1721,7 @@ export function schemaWarnings(): {
     ),
     neo4j_dropped: neo4jExportWarnings(),
     ossie: ossieExport(),
+    ogs: ogsExport(),
     json_constants: jsonConstants(),
     term_forms: Object.fromEntries(
       Object.entries(schemaForms(terms)).map(([kind, named]) => [kind, Object.fromEntries(named)]),
@@ -7277,6 +7293,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.stored_schema_lint = await storedSchemaLint(graph);
   out.markdown_chunking = await markdownChunking(graph);
   out.chunk_sizes = await chunkSizesCase(graph);
+  out.facts_later = await factsLater(graph);
   out.tied_move = await tiedMove(graph);
   out.passage_seeds = await passageSeeds(graph);
   out.namespaces = await namespaceList(graph);
@@ -7399,6 +7416,53 @@ async function markdownChunking(graph: SelfGraph): Promise<unknown> {
  * @param graph (SelfGraph): the graph whose store holds the isolated case.
  * @return (Promise<unknown>): each insert's version and warnings, the chunks a non-default size stores, and the errors.
  */
+/**
+ * Save texts without their facts, list them, refuse what a later extraction would lose, then insert them again.
+ *
+ * @param graph (SelfGraph): the graph whose store holds the isolated case.
+ * @return (Promise<object>): the marks each save stores, what waits, what the second insert leaves, and the errors.
+ */
+async function factsLater(graph: SelfGraph): Promise<unknown> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_facts_later`, extraction: "regex" });
+  const quoted =
+    '# Caf\u00e9 \u{1f600}\n\n# Empty\n\n# Owners\n\nMara Lind owns the "Billing" Service in Zurich.\n\n# Tail\n';
+  const saves: [string, string, object][] = [
+    ["gaps", quoted, { chunking: "markdown" }],
+    ["sized", "Omar Reed \u{1f600} runs in Oslo. ".repeat(12), { chunk_size: 24, chunk_overlap: 5 }],
+    ["old", "Mara Lind owns the Old Draft.", { event_time: "2024-01-02" }],
+    ["new", "Mara Lind owns the New Draft.", { metadata: { a: 1 }, replace_source: true }],
+  ];
+  const marks: Record<string, unknown[]> = {};
+  for (const [name, text, options] of saves) {
+    const source_id = name === "old" || name === "new" ? "draft" : name;
+    const saved = await g.insert.text(text, { source_id, facts: "later", ...options });
+    const row = (await g.store.getNode(g.namespace, "SourceVersion", saved.source_version!))!;
+    marks[name] = [
+      ...["incomplete", "facts_state", "facts_json", "extraction_fingerprint"].map((key) => row[key] ?? null),
+      row.facts_since === row.created_at,
+    ];
+  }
+  const waiting = (await g.insert.waiting()).map((w) => [w.source_id, w.source_version, w.state, w.error]);
+  for (const [source_id, text, options] of saves.slice(0, 2)) await g.insert.text(text, { source_id, ...options });
+  const after = await g.store.matchNodes(g.namespace, "SourceVersion", {});
+  const relations = (await g.relations.list()).items.map((r) => [r.id, r.revision, r.source_count] as const);
+  return toJsonable({
+    marks,
+    waiting,
+    left: (await g.insert.waiting()).map((w) => w.source_id),
+    relations: relations.sort((a, b) => comparePy(a[0], b[0])),
+    after: after
+      .map((v) => [v.id as string, v.facts_state ?? null, v.incomplete ?? null, v.facts_json ?? null] as const)
+      .sort((a, b) => comparePy(a[0], b[0])),
+    errors: [
+      await errorOf(() => g.insert.text("a", { source_id: "a", facts: "soon" as never })),
+      await errorOf(() => g.insert.text("a", { source_id: "a", facts: "later", schema_mode: "warn" })),
+      await errorOf(() => g.insert.text("a", { source_id: "a", facts: "later", resolver: "exact" })),
+      await errorOf(() => g.insert.text("a", { source_id: "a", facts: "later", extraction: "regex" })),
+    ],
+  });
+}
+
 async function chunkSizesCase(graph: SelfGraph): Promise<unknown> {
   const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_chunk_sizes` });
   const inserts = [
@@ -9278,8 +9342,10 @@ function sourceEvidenceCase(): SnapshotRow[] {
  */
 async function snapshotCase(graph: SelfGraph): Promise<Record<string, unknown>> {
   const exported = new SelfGraph(graph.store, { namespace: `${graph.namespace}_export` });
-  const rows = await exported.exportSnapshot();
+  const rows = await exported.exportSnapshot({ allow_inconsistent: true });
   const empty = new SelfGraph(graph.store, { namespace: `${graph.namespace}_snapshot` });
+  class PlainStore extends SQLiteStore {}
+  const refusing = new SelfGraph(Object.assign(new PlainStore(":memory:"), { readSnapshot: undefined }));
   const entity = rows.find((r) => r.kind === "node" && r.label === "Entity") as SnapshotNode;
   const bad = [
     {},
@@ -9331,6 +9397,11 @@ async function snapshotCase(graph: SelfGraph): Promise<Record<string, unknown>> 
   for (const options of [{ dry_runn: true }, { dry_run: "yes" }, { confirm: 1 }]) {
     dropErrors.push(await errorOf(() => empty.dropNamespace(options as never)));
   }
+  const exportErrors = [
+    await errorOf(() => refusing.exportSnapshot()),
+    await errorOf(() => refusing.exportSnapshot({ allow_inconsistent: "yes" } as never)),
+    await errorOf(() => refusing.exportSnapshot({ allow_inconsistant: true } as never)),
+  ];
   return {
     rows: rows
       .slice(1)
@@ -9343,6 +9414,7 @@ async function snapshotCase(graph: SelfGraph): Promise<Record<string, unknown>> 
     errors,
     drop,
     drop_errors: dropErrors,
+    export_errors: exportErrors,
   };
 }
 

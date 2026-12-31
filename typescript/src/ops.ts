@@ -393,7 +393,7 @@ export function canonProps(props: Props | null | undefined): JsonObject {
  * @param values (Props | null | undefined): the supplied properties.
  * @return (JsonObject): the combined properties in their stored form.
  */
-function overlayProps(base: JsonObject | null, values: Props | null | undefined): JsonObject {
+export function overlayProps(base: JsonObject | null, values: Props | null | undefined): JsonObject {
   return { ...base, ...canonProps(values) };
 }
 
@@ -1021,12 +1021,13 @@ export async function renameStated(
 ): Promise<void> {
   const changed: NodeRow[] = [];
   for (const row of await nodesWhere(runner, ns, L_EVIDENCE, "target_id", targets)) {
-    const values = evidenceValues(row);
-    const props = new Map(Object.entries(values.properties ?? {}));
-    if (!props.has(from)) continue;
-    props.set(to, props.get(from)!);
-    if (isHand(row)) props.delete(from);
-    changed.push([idOf(row), { ...row, values_json: dumps({ ...values, properties: Object.fromEntries(props) }) }]);
+    const had = evidenceValues(row);
+    const value = new Map(Object.entries(had.properties ?? {})).get(from);
+    if (value === undefined) continue;
+    const at = new Map(Object.entries(had.again ?? {})).get(from);
+    const values = addValues(had, { properties: { [to]: value }, ...(at ? { again: { [to]: at } } : {}) });
+    if (isHand(row)) delete values.properties![from];
+    changed.push([idOf(row), { ...row, values_json: dumps(values) }]);
   }
   for (const batch of batches(changed)) await runner.upsertNodes(ns, L_EVIDENCE, batch);
 }
@@ -1045,13 +1046,12 @@ export async function editHand(runner: Runner, ns: string, edits: ReadonlyMap<st
   for (const [evid, row] of await nodesById(runner, ns, L_EVIDENCE, evids)) {
     const edit = edits.get(row.target_id as string)!;
     const had = evidenceValues(row);
-    const values = addValues(
-      {},
-      {
-        properties: mergeProps(had.properties ?? {}, edit.properties, edit.remove_properties ?? []),
-        aliases: [...(had.aliases ?? []), ...(edit.aliases ?? [])].filter((a) => !edit.remove_aliases?.includes(a)),
-      },
-    );
+    const more = addValues(had, statedValues(edit.properties, edit.aliases ?? []));
+    const values = filledValues({
+      ...more,
+      properties: mergeProps(more.properties ?? {}, edit.properties, edit.remove_properties ?? []),
+      aliases: (more.aliases ?? []).filter((a) => !edit.remove_aliases?.includes(a)),
+    });
     if (!deepEqual(values, had)) changed.push([evid, { ...row, values_json: dumps(values) }]);
   }
   if (changed.length) await runner.upsertNodes(ns, L_EVIDENCE, changed);
@@ -1148,7 +1148,11 @@ export function statedValues(properties?: Props | null, aliases: readonly string
  * @param at (string | null | undefined): when the source stated the values added, if the target took them then.
  * @return (StatedValues): properties, aliases, earlier, ended, again, moved, and said, each left out when empty.
  */
-function addValues(held: StatedValues, more: StatedValues & { since?: string }, at?: string | null): StatedValues {
+export function addValues(
+  held: StatedValues,
+  more: StatedValues & { since?: string },
+  at?: string | null,
+): StatedValues {
   const properties = { ...held.properties, ...more.properties };
   const aliases = dedupList([...(held.aliases ?? []), ...(more.aliases ?? [])]);
   const [was, added] = [valuesByKey(held), valuesByKey(more)];
@@ -1177,7 +1181,17 @@ function addValues(held: StatedValues, more: StatedValues & { since?: string }, 
   const moved = held.moved || more.moved;
   const past = { earlier: Object.fromEntries(earlier), ended: Object.fromEntries(ended) };
   const out = { ...held, ...more, properties, aliases, ...past, again, moved, said, since: undefined };
-  return Object.fromEntries(Object.entries(out).filter(([, v]) => v === true || (v && Object.keys(v).length)));
+  return filledValues(out);
+}
+
+/**
+ * Leave the empty fields out of some stated values.
+ *
+ * @param values (StatedValues): the values.
+ * @return (StatedValues): the fields that hold something.
+ */
+function filledValues(values: StatedValues): StatedValues {
+  return Object.fromEntries(Object.entries(values).filter(([, v]) => v === true || (v && Object.keys(v).length)));
 }
 
 /**
@@ -6866,7 +6880,8 @@ export async function updateRelations(
     const storedProps = async () =>
       new Map([...(await relationStates(runner, ns, rids))].map(([rid, edge]) => [rid, edge.props]));
     const values = updates.flatMap(([, a]) => a.values ?? (a.evidence ?? []).map(() => ({})));
-    return planEvidence(runner, ns, cited, new Set(), { storedProps, values });
+    const moving = updates.some(([, a]) => a.values?.length);
+    return planEvidence(runner, ns, cited, new Set(), { storedProps, values, moving });
   };
   const [stored, planned] = await lockCurrentRelations(runner, ns, rids, plan);
   const currents = new Map([...stored].map(([rid, edge]) => [rid, relationOf(edge)]));
@@ -8922,6 +8937,67 @@ export async function firstStatement(
   if (await runner.nodeExists(ns, L_SOURCE, ids.sourceNodeId(sourceId))) return false;
   runner.holdWrites?.();
   return true;
+}
+
+/**
+ * Tell whether a stored source version still waits for its facts.
+ *
+ * The mark counts only with the incomplete mark, which every insert of the text clears, so facts that an older version
+ * of SelfGraph wrote end the wait too.
+ *
+ * @param row (Props | null | undefined): the version row, or null when absent.
+ * @return (boolean): true for a version saved with facts "later" that nothing has written the facts of, or whose extraction failed.
+ */
+export function waits(row: Props | null | undefined): boolean {
+  return (row?.facts_state ?? null) !== null && Boolean(row?.incomplete);
+}
+
+/**
+ * Tell whether a part of the last extraction of a stored source version failed, so the next one finishes it.
+ *
+ * @param row (Props | null): the version row, or null when absent.
+ * @return (boolean): false for a complete version, and for one that only waits for its first extraction.
+ */
+export function failedInPart(row: Props | null): boolean {
+  if (row === null || !row.incomplete) return false;
+  return row.facts_state !== "waiting" || Boolean(loadsStored<{ partial?: boolean }>(row, "facts_json", {}).partial);
+}
+
+/**
+ * Take the waiting mark off source versions, leaving no key of it behind.
+ *
+ * A null removes a property from a store that merges what it is given, and leaving the key out removes it from one
+ * that replaces the whole node, so each version is written both ways.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param rows (Props[]): the version rows.
+ */
+export async function clearMarks(runner: Runner, ns: string, rows: Props[]): Promise<void> {
+  const keys = ["incomplete", "facts_state", "facts_since", "facts_json"];
+  const write = (marked: (row: Props) => Props) =>
+    runner.upsertNodes(
+      ns,
+      L_SOURCE_VERSION,
+      rows.map((row) => [row.id as string, marked(row)]),
+    );
+  await write((row) => ({ ...row, ...Object.fromEntries(keys.map((key) => [key, null])) }));
+  await write((row) => Object.fromEntries(Object.entries(row).filter(([key]) => !keys.includes(key))));
+}
+
+/**
+ * List the current source versions saved without their facts, whose facts still wait or failed, oldest save first.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @return (Props[]): the version rows, by save time and then id.
+ */
+export async function waitingVersions(runner: Runner, ns: string): Promise<Props[]> {
+  const any_of = { facts_state: ["waiting", "failed"] };
+  const listed = await scan(nodeListing(runner, ns, L_SOURCE_VERSION, { any_of }), BATCH);
+  const rows = listed.filter((row) => waits(row) && (row.replaced_by ?? null) === null);
+  const key = (row: Props) => [row.facts_since as string, row.id as string] as const;
+  return rows.sort((a, b) => comparePy(key(a)[0], key(b)[0]) || comparePy(key(a)[1], key(b)[1]));
 }
 
 /**

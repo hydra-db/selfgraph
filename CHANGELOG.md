@@ -12,11 +12,15 @@ under Unreleased here.
 
 ### Added
 
+- `Schema.from_ogs` and `schema.to_ogs` read and write Ontology Graph Specification documents, and the CLI and MCP `get_schema` accept the `ogs` format (#2267).
 - `extraction="off"` on the graph stores texts with their passages and extracts nothing, to load many documents fast (#2085).
 - `readiness` and `check_readiness` report the graph's `tiers`, and the memory block that `selfgraph install` writes tells agents to check them before the first save (#1774).
+- A store can offer `hold_writes` (`holdWrites`) to commit a whole write group at once, as `KuzuStore` and `LadybugStore` do, and `upsert_typed_nodes` (`upsertTypedNodes`) to take the nodes of several types in one call, as they and `SQLiteStore` do (#2136).
+- `insert.text` takes `facts="later"` to save a text that `search` and `retrieve` find at once, and `insert.waiting` lists the sources without facts (#2184).
 
 ### Changed
 
+- `export_snapshot` reads every row from one committed state. SQLite, Kuzu, LadybugDB, HydraDB, and FalkorDB can; on Neo4j, Memgraph, a custom store without `read_snapshot`, and inside a write on the same store it raises `inconsistent_snapshot` unless `allow_inconsistent` (`--allow-inconsistent` in the CLI) is set. `selfgraph export snapshot FILE` replaces an old file only once the new one is complete. A raw Cypher write on a store that runs one write at a time waits for its turn, and so does a write inside a write on another store, which raises `write_conflict` after 5 seconds (#1681).
 - `search` with `kinds=["passage"]` raises passages that share a rare name with one of the best three. Such a hit has `via`, its `matched` can be empty, and `explain` splits its score with a new `link` part ([linked passages](docs/retrieval.md#linked-passages)) (#2249).
 - A graph that extracts with an LLM and disables all four extraction passes in `llm_tasks` fails with `invalid_setting`. `decisions.create` and `decisions.update` refuse an outcome that is also an alternative. `entity_merged` warns only for a new merge. `selfgraph diff` prints times with `Z`, and `--timeline` adds a relation's endpoints and type (#1997).
 - On Neo4j and Memgraph, a node or edge row over 8 MiB fails with `write_too_large`, and so does a transaction the server has no memory for. A connection lost during a commit fails once with `connection_lost` and is not run again. A server that refuses the constraint statement gives `wrong_engine` (#2016).

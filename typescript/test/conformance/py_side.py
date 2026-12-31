@@ -1029,6 +1029,19 @@ def ossie_export():
     return {"doc": to_jsonable(doc), "warnings": warnings, "imported": to_jsonable(imported)}
 
 
+def ogs_export():
+    """Export a schema to OGS, then import it and a foreign document.
+
+    @return (dict): the OGS document, the logged warning lines, and each imported schema.
+    """
+    fixture = json.loads((Path(__file__).parents[3] / "tests" / "fixtures" / "ogs.json").read_text())
+    doc, warnings = captured_logs(lambda: Schema.model_validate(fixture["round_trip"]).to_ogs())
+    imported = [
+        Schema.from_ogs(source)._asdict() for source in (doc, fixture["document"], fixture["joins"], fixture["v1"])
+    ]
+    return {"doc": to_jsonable(doc), "warnings": warnings, "imported": to_jsonable(imported)}
+
+
 JSON_INPUTS = ["NaN", "Infinity", "-Infinity", "1.5", "[1]", "nope"]
 
 
@@ -1512,6 +1525,7 @@ def schema_warnings():
         ],
         "neo4j_dropped": neo4j_export_warnings(),
         "ossie": ossie_export(),
+        "ogs": ogs_export(),
         "json_constants": json_constants(),
         "terms": [
             sorted(expand_tokens(_tokens(q), terms, _tokens))
@@ -4114,7 +4128,7 @@ OSSIE_SPEC = {
     "name": "conformance",
     "entities": [
         {"name": "Person", "aliases": ["User"], "properties": [{"name": "age", "type": "integer"}]},
-        {"name": "Company", "aliases": ["Org"]},
+        {"name": "Company", "aliases": ["Org"], "properties": [{"name": "meta", "type": "json"}]},
     ],
     "relations": [
         {
@@ -6030,6 +6044,7 @@ async def write(graph):
     out["stored_schema_lint"] = await stored_schema_lint(graph)
     out["markdown_chunking"] = await markdown_chunking(graph)
     out["chunk_sizes"] = await chunk_sizes(graph)
+    out["facts_later"] = await facts_later(graph)
     out["tied_move"] = await tied_move(graph)
     out["passage_seeds"] = await passage_seeds(graph)
     out["namespaces"] = await namespace_list(graph)
@@ -6195,6 +6210,50 @@ async def chunk_sizes(graph):
                 ]
             ],
             "sync": await error_of(g.insert.sync({"doc": MARKDOWN_DOC}, chunk_size=4, chunk_overlap=4)),
+        }
+    )
+
+
+async def facts_later(graph):
+    """Save texts without their facts, list them, refuse what a later extraction would lose, then insert them again.
+
+    @param graph (SelfGraph): the graph whose store holds the isolated case.
+    @return (dict): the marks each save stores, what waits, what the second insert leaves, and the errors.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_facts_later", extraction="regex")
+    quoted = (
+        '# Caf\u00e9 \U0001f600\n\n# Empty\n\n# Owners\n\nMara Lind owns the "Billing" Service in Zurich.\n\n# Tail\n'
+    )
+    saves = {
+        "gaps": {"text": quoted, "chunking": "markdown"},
+        "sized": {"text": "Omar Reed \U0001f600 runs in Oslo. " * 12, "chunk_size": 24, "chunk_overlap": 5},
+        "old": {"text": "Mara Lind owns the Old Draft.", "event_time": "2024-01-02"},
+        "new": {"text": "Mara Lind owns the New Draft.", "metadata": {"a": 1}},
+    }
+    marks = {}
+    for name, options in saves.items():
+        source = "draft" if name in ("old", "new") else name
+        saved = await g.insert.text(source_id=source, facts="later", replace_source=name == "new", **options)
+        row = await g.store.get_node(g.namespace, "SourceVersion", saved.source_version)
+        marks[name] = [row.get(key) for key in ("incomplete", "facts_state", "facts_json", "extraction_fingerprint")]
+        marks[name].append(row["facts_since"] == row["created_at"])
+    waiting = [[w.source_id, w.source_version, w.state, w.error] for w in await g.insert.waiting()]
+    for name in ("gaps", "sized"):
+        await g.insert.text(source_id=name, **saves[name])
+    after = await g.store.match_nodes(g.namespace, "SourceVersion")
+    return to_jsonable(
+        {
+            "marks": marks,
+            "waiting": waiting,
+            "left": [w.source_id for w in await g.insert.waiting()],
+            "relations": sorted([r.id, r.revision, r.source_count] for r in (await g.relations.list()).items),
+            "after": sorted([v["id"], v.get("facts_state"), v.get("incomplete"), v.get("facts_json")] for v in after),
+            "errors": [
+                await error_of(g.insert.text("a", source_id="a", facts="soon")),
+                await error_of(g.insert.text("a", source_id="a", facts="later", schema_mode="warn")),
+                await error_of(g.insert.text("a", source_id="a", facts="later", resolver="exact")),
+                await error_of(g.insert.text("a", source_id="a", facts="later", extraction="regex")),
+            ],
         }
     )
 
@@ -8661,8 +8720,9 @@ async def snapshot_case(graph):
     @return (dict): each row's shape, the drop dry run's counts, and each error's fields.
     """
     exported = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_export")
-    rows = [row.model_dump() for row in await exported.export_snapshot()]
+    rows = [row.model_dump() for row in await exported.export_snapshot(allow_inconsistent=True)]
     empty = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_snapshot")
+    refusing = SelfGraph(store=type("PlainStore", (SQLiteStore,), {"read_snapshot": None})(":memory:"))
     entity = next(r for r in rows if r.get("label") == "Entity")
     bad = [
         {},
@@ -8720,6 +8780,11 @@ async def snapshot_case(graph):
             await error_of(empty.drop_namespace(dry_runn=True)),
             await error_of(empty.drop_namespace(dry_run="yes")),
             await error_of(empty.drop_namespace(confirm=1)),
+        ],
+        "export_errors": [
+            await error_of(refusing.export_snapshot()),
+            await error_of(refusing.export_snapshot(allow_inconsistent="yes")),
+            await error_of(refusing.export_snapshot(allow_inconsistant=True)),
         ],
     }
 

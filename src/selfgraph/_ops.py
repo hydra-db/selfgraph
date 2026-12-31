@@ -1129,16 +1129,13 @@ async def edit_hand(runner: GraphPrimitives, ns: str, edits: Mapping[str, Mappin
     for evid, row in rows.items():
         edit, had = edits[row["target_id"]], evidence_values(row)
         dropped = set(edit.get("remove_aliases") or ())
-        values = {
-            "properties": _merge_props(
-                had.get("properties", {}), edit.get("properties"), edit.get("remove_properties") or ()
-            ),
-            "aliases": [
-                a for a in _dedup_list([*had.get("aliases", []), *(edit.get("aliases") or [])]) if a not in dropped
-            ],
-        }
-        if not _json_equal(_add_values({}, values), had):
-            changed.append((evid, {**row, "values_json": _dumps(_add_values({}, values))}))
+        props, removed = edit.get("properties"), edit.get("remove_properties") or ()
+        values = _add_values(had, stated_values(props, edit.get("aliases") or ()))
+        values["properties"] = _merge_props(values.get("properties"), props, removed)
+        values["aliases"] = [a for a in values.get("aliases", []) if a not in dropped]
+        values = {k: v for k, v in values.items() if v}
+        if not _json_equal(values, had):
+            changed.append((evid, {**row, "values_json": _dumps(values)}))
     if changed:
         await runner.upsert_nodes(ns, L_EVIDENCE, changed)
 
@@ -1158,10 +1155,13 @@ async def rename_stated(runner: GraphPrimitives, ns: str, targets: list[str], ol
     changed = []
     for row in await _nodes_where(runner, ns, L_EVIDENCE, "target_id", targets):
         values = evidence_values(row)
-        props = dict(values.get("properties", {}))
-        if old in props:
-            props[new] = props.pop(old) if is_hand(row) else props[old]
-            changed.append((row["id"], {**row, "values_json": _dumps({**values, "properties": props})}))
+        if old in values.get("properties", {}):
+            again = values.get("again", {})
+            moved = {"properties": {new: values["properties"][old]}, "again": {new: again[old]} if old in again else {}}
+            values = _add_values(values, moved)
+            if is_hand(row):
+                del values["properties"][old]
+            changed.append((row["id"], {**row, "values_json": _dumps(values)}))
     for batch in _batches(changed):
         await runner.upsert_nodes(ns, L_EVIDENCE, batch)
 
@@ -6393,8 +6393,9 @@ async def update_relations(
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param updates (list[tuple[str, Mapping[str, Any]]]): (relation id, change) pairs, each id at most once; a change
-        holds set_properties, remove_properties, event_time, evidence, and valid_now, the properties and event time
-        the version valid now gets when the current one takes effect later, or None for the same change.
+        holds set_properties, remove_properties, event_time, evidence, values, what each evidence record states, and
+        valid_now, the properties and event time the version valid now gets when the current one takes effect later,
+        or None for the same change.
     @param schema_check (SchemaCheck | None): checks the resulting relations against the schema before the write,
         given the stored versions too so only violations the updates introduce count.
     @param contradiction (str): "supersede" settles the endpoints again when event_time moves or the new revision of
@@ -6433,7 +6434,10 @@ async def update_relations(
     async def plan() -> tuple[list[tuple[str, dict]], dict[str, int]]:
         cited = [(rid, ev) for rid, (*_, evidence) in zip(rids, changes, strict=True) for ev in evidence or []]
         values = [v for _, c in updates for v in c.get("values") or [{}] * len(c.get("evidence") or ())]
-        return await _plan_evidence(runner, ns, cited, new_targets=set(), stored_props=current_props, values=values)
+        moving = any(c.get("values") for _, c in updates)
+        return await _plan_evidence(
+            runner, ns, cited, new_targets=set(), stored_props=current_props, values=values, moving=moving
+        )
 
     stored, planned = await _lock_current_relations(runner, ns, rids, plan)
     currents = {rid: _relation_of(edge) for rid, edge in stored.items()}
@@ -8351,6 +8355,58 @@ async def only_current_versions(runner: GraphPrimitives, ns: str, source_ids: li
     found = await _children_of(runner, ns, L_SOURCE, list(parents), R_HAS_VERSION, L_SOURCE_VERSION)
     current = {node_id: [row for row in rows if row.get("replaced_by") is None] for node_id, rows in found.items()}
     return {parents[node_id]: rows[0] for node_id, rows in current.items() if len(rows) == 1}
+
+
+def waits(row: Mapping[str, Any]) -> bool:
+    """Tell whether a stored source version still waits for its facts.
+
+    The mark counts only with the incomplete mark, which every insert of the text clears, so facts that an older
+    version of SelfGraph wrote end the wait too.
+
+    @param row (Mapping[str, Any]): the version row, empty when absent.
+    @return (bool): True for a version saved with facts="later" that nothing has written the facts of, or whose
+        extraction failed.
+    """
+    return row.get("facts_state") is not None and bool(row.get("incomplete"))
+
+
+def failed_in_part(row: Mapping[str, Any]) -> bool:
+    """Tell whether a part of the last extraction of a stored source version failed, so the next one finishes it.
+
+    @param row (Mapping[str, Any]): the version row, empty when absent.
+    @return (bool): False for a complete version, and for one that only waits for its first extraction.
+    """
+    waiting = row.get("facts_state") == "waiting" and not _stored_json(row, "facts_json", {}, dict).get("partial")
+    return bool(row.get("incomplete")) and not waiting
+
+
+async def clear_marks(runner: GraphPrimitives, ns: str, rows: list[dict]) -> None:
+    """Take the waiting mark off source versions, leaving no key of it behind.
+
+    A null removes a property from a store that merges what it is given, and leaving the key out removes it from one
+    that replaces the whole node, so each version is written both ways.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param rows (list[dict]): the version rows.
+    @return (None): nothing.
+    """
+    keys = ("incomplete", "facts_state", "facts_since", "facts_json")
+    await runner.upsert_nodes(ns, L_SOURCE_VERSION, [(row["id"], {**row, **dict.fromkeys(keys)}) for row in rows])
+    bare = [(row["id"], {key: value for key, value in row.items() if key not in keys}) for row in rows]
+    await runner.upsert_nodes(ns, L_SOURCE_VERSION, bare)
+
+
+async def waiting_versions(runner: GraphPrimitives, ns: str) -> list[dict]:
+    """List the current source versions saved without their facts, whose facts still wait or failed, oldest save first.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @return (list[dict]): the version rows, by save time and then id.
+    """
+    fetch = partial(runner.match_nodes, ns, L_SOURCE_VERSION, any_of={"facts_state": ["waiting", "failed"]})
+    rows = [row for row in await _paged(fetch, page=_BATCH) if waits(row) and row.get("replaced_by") is None]
+    return sorted(rows, key=lambda row: (row["facts_since"], row["id"]))
 
 
 async def retired_entities(runner: GraphPrimitives, ns: str, ids: list[str]) -> set[str]:
