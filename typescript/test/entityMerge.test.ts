@@ -465,6 +465,32 @@ function suite(spec: StoreSpec) {
     }
   });
 
+  it("settles what a source stated since as it would without the merge when it unmerges", async () => {
+    const says = (g: SelfGraph, source: string, company: string, year?: number) => {
+      const start = year ? { event_time: `${year}-01-01T00:00:00Z` } : {};
+      const job = { from_entity: ADA, type: "WORKS_AT", to_entity: company, ...start };
+      return g.insert.text(`${source} says so.`, { source_id: source, facts: { relations: [job] } });
+    };
+    const cases: Array<[number | undefined, string]> = [
+      [2019, ACME_W],
+      [undefined, ACME],
+    ];
+    for (const [start, employer] of cases) {
+      for (const merging of [false, true]) {
+        const g = open({ resolver: "exact", schema: ONE_EMPLOYER, contradiction: "supersede" });
+        await g.insert.facts({ entities: ENTITIES });
+        await says(g, "s1", ACME, start);
+        await says(g, "s2", ACME_W, 2024);
+        await g.sources.retire("s1");
+        const merge = merging ? (await g.entities.merge(ACME, ACME_W)).merges[0]! : null;
+        await says(g, "s3", ACME);
+        if (merge) await g.entities.unmerge(merge.id);
+        const current = (await g.relations.list({ from_entity: ADA })).items;
+        expect(current.map((r) => r.to_entity)).toEqual([employer]);
+      }
+    }
+  });
+
   it("leaves a retired relation stated again under its own id on the survivor when it unmerges", async () => {
     const g = open({ resolver: "exact", schema: ONE_EMPLOYER, contradiction: "supersede" });
     await g.insert.facts({ entities: ENTITIES });

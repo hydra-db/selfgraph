@@ -540,6 +540,27 @@ def test_unmerge_keeps_a_relation_that_came_back_only_while_a_current_source_sta
         assert [v.is_current for v in versions] == ([True, False] if kept in expected else [False])
 
 
+def test_unmerge_settles_what_a_source_stated_since_as_it_would_without_the_merge():
+    def says(g, source, company, year=None):
+        job = {"from_entity": ADA, "type": "WORKS_AT", "to_entity": company}
+        if year:
+            job["event_time"] = f"{year}-01-01T00:00:00Z"
+        run(g.insert.text(f"{source} says so.", source_id=source, facts={"relations": [job]}))
+
+    for start, employer in ((2019, ACME_INC), (None, ACME)):
+        for merging in (False, True):
+            g = fresh_graph("merge", resolver="exact", schema=ONE_EMPLOYER, contradiction="supersede")
+            run(g.insert.facts({"entities": FACTS["entities"]}))
+            says(g, "s1", ACME, start)
+            says(g, "s2", ACME_INC, 2024)
+            run(g.sources.retire("s1"))
+            merge = run(g.entities.merge(ACME, ACME_INC)).merges[0] if merging else None
+            says(g, "s3", ACME)
+            if merge:
+                run(g.entities.unmerge(merge.id))
+            assert [r.to_entity for r in run(g.relations.list(from_entity=ADA)).items] == [employer]
+
+
 def test_unmerge_moves_nothing_back_when_the_moved_relation_was_deleted_and_stated_again():
     g = _moved_job()
     merge = run(g.entities.merge(ACME, ACME_INC)).merges[0]
