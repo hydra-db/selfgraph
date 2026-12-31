@@ -2399,6 +2399,7 @@ class SelfGraph:
                     version=version,
                     unfinished=tracked,
                     waits=waits,
+                    code_index=stopped is not None,
                 )
 
             await _ops.preserve_entity_writes(
