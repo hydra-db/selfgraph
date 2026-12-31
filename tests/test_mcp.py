@@ -380,7 +380,7 @@ def listed_tools(profile):
 
 @needs_mcp
 @pytest.mark.parametrize(
-    ("profile", "most"), [("core", 62_100), ("write", 171_800), ("admin", 188_700), ("all", 220_500)]
+    ("profile", "most"), [("core", 62_100), ("write", 170_500), ("admin", 187_400), ("all", 220_500)]
 )
 def test_2019_tool_definitions_stay_small(profile, most):
     assert sum(len(json.dumps(tool, separators=(",", ":"))) for tool in listed_tools(profile)) <= most
