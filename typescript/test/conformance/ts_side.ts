@@ -52,7 +52,7 @@ import {
   RelationOut,
   StepOut,
 } from "../../src/extraction/extractor.js";
-import { blocks, references } from "../../src/extraction/links.js";
+import { notes } from "../../src/extraction/links.js";
 import { DEFAULT_PROMPTS, render as renderPrompt } from "../../src/extraction/prompts.js";
 import type {
   DuplicateEntitiesOptions,
@@ -7062,11 +7062,11 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   }
   out.retrieval_named_type = namedContexts;
   out.vault_names = await vaultNames(graph);
-  const vault: Record<string, string> = JSON.parse(
-    readFileSync(new URL("../../../tests/fixtures/wiki_links.json", import.meta.url), "utf8"),
-  );
-  out.wiki_refs = Object.fromEntries(
-    Object.entries(vault).map(([path, text]) => [path, references(blocks(text.split("\n"), 0, false), text)]),
+  const vault = JSON.parse(readFileSync(new URL("../../../tests/fixtures/wiki_links.json", import.meta.url), "utf8"));
+  const parsedNotes = notes(new Map(Object.entries<string>(vault)), null, null);
+  out.wiki_refs = Object.fromEntries(Array.from(parsedNotes, ([path, note]) => [path, note.refs]));
+  out.wiki_warnings = Array.from(parsedNotes.values()).flatMap((note) =>
+    note.warnings.map((w) => [w.code, w.source_id]),
   );
   out.export_facts = await exportRoundTrip(graph);
   out.snapshot = await snapshotCase(graph);

@@ -12817,3 +12817,5 @@ export async function listNamespaces(runner: Runner): Promise<NamespaceInfo[]> {
     passages: of(ns, counts.passages),
   }));
 }
+
+export { placeholderIdentity, requireIdMatchesType };

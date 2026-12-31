@@ -108,10 +108,15 @@ function expectSharedResults(ops: unknown, store: string): void {
   ]);
   const refs = (ops as { wiki_refs: Record<string, [string, string, string, number][]> }).wiki_refs;
   expect(refs["a/Meeting.md"]!.map(([, target, , start]) => [target, start])).toEqual([
-    ["AI", 0],
-    ["UX", 134],
+    ["note:ai", 0],
+    ["note:ux", 134],
   ]);
-  expect(refs["Quoted.md"]).toEqual([["LINKS_TO", "Real", "See [[Real]].", 109]]);
+  expect(refs["Quoted.md"]).toEqual([["LINKS_TO", "note:real", "See [[Real]].", 109]]);
+  expect(refs["Ana.md"]!.map(([type, target]) => [type, target])).toEqual([["OWNS", "note:a-meeting"]]);
+  const warnings = (ops as { wiki_warnings: string[][] }).wiki_warnings;
+  const warned = (code: string) => warnings.filter(([c]) => c === code).map(([, source]) => source);
+  expect(warned("heading_ignored")).toEqual(["Ana.md", "Acme.md"]);
+  expect(warned("wiki_link_ignored")).toEqual(["Ana.md", "Ana.md"]);
   const plural = (ops as { retrieval_plural_seeds: Record<string, { seeds: string[]; verdict: string }> })
     .retrieval_plural_seeds;
   expect(Object.values(plural).map((row) => [row.seeds.length > 0, row.verdict])).toEqual(

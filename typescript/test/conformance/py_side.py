@@ -109,7 +109,7 @@ from selfgraph.extraction.extractor import (
     _RelOut,
     _StepOut,
 )
-from selfgraph.extraction.links import _body, _references
+from selfgraph.extraction.links import notes
 from selfgraph.extraction.prompts import DEFAULT_PROMPTS
 from selfgraph.extraction.prompts import render as render_prompt
 from selfgraph.llm.base import model_shorthand
@@ -5825,7 +5825,9 @@ async def write(graph):
     ]
     out["vault_names"] = await vault_names(graph)
     vault = json.loads((Path(__file__).parents[3] / "tests/fixtures/wiki_links.json").read_text(encoding="utf-8"))
-    out["wiki_refs"] = {k: _references(_body(v.split("\n"), 0, False), v) for k, v in vault.items()}
+    parsed_notes = notes(vault)
+    out["wiki_refs"] = {path: note.refs for path, note in parsed_notes.items()}
+    out["wiki_warnings"] = [[w.code, w.source_id] for note in parsed_notes.values() for w in note.warnings]
     out["export_facts"] = await export_round_trip(graph)
     out["snapshot"] = await snapshot_case(graph)
     out["source_evidence"] = source_evidence_case()
