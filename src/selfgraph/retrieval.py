@@ -2339,16 +2339,75 @@ def _effective_date(version: Relation | Preference | DecisionTrace) -> str:
     return _ops.effective_time(version).astimezone(timezone.utc).date().isoformat()
 
 
-def _dated_decisions(decisions: Iterable[DecisionTrace]) -> set[str]:
-    """Find current decisions to date when more than one current decision is shown.
+def _rival_relation_ids(relations: Iterable[Relation]) -> set[str]:
+    """Find relations in groups with multiple targets and different effective times.
+
+    @param relations (Iterable[Relation]): the collected relations.
+    @return (set[str]): relation ids in rival groups.
+    """
+    groups: dict[tuple[str, str], list[Relation]] = {}
+    for r in relations:
+        groups.setdefault((r.from_entity, r.type), []).append(r)
+    return {
+        r.id
+        for held in groups.values()
+        if len({r.to_entity for r in held}) > 1 and len({_ops.effective_time(r) for r in held}) > 1
+        for r in held
+    }
+
+
+def _dated_decisions(
+    decisions: Iterable[DecisionTrace],
+    relations: Iterable[Relation],
+    conflicted: Collection[str],
+    rival_ids: Collection[str],
+) -> set[str]:
+    """Find current decisions that compete with another current decision.
 
     @param decisions (Iterable[DecisionTrace]): the collected decisions.
+    @param relations (Iterable[Relation]): the collected relations.
+    @param conflicted (Collection[str]): relation and preference ids marked as conflicts.
+    @param rival_ids (Collection[str]): relation ids in schemaless rival groups.
     @return (set[str]): decision ids whose prompt line includes their effective date.
     """
     active = [d for d in decisions if d.status != "reversed"]
-    if len(active) < 2:
-        return set()
-    return {d.id for d in active}
+    relation_by_id = {r.id: r for r in relations}
+    contested = set(rival_ids) | {r.id for r in relation_by_id.values() if r.id in conflicted}
+    dated: set[str] = set()
+
+    def step_competes(a: DecisionTrace, b: DecisionTrace) -> bool:
+        for x in a.steps:
+            for y in b.steps:
+                left, right = relation_by_id.get(x.relation_id), relation_by_id.get(y.relation_id)
+                if (
+                    x.relation_id != y.relation_id
+                    and left is not None
+                    and right is not None
+                    and x.relation_id in contested
+                    and y.relation_id in contested
+                    and (left.from_entity, left.type) == (right.from_entity, right.type)
+                ):
+                    return True
+        return False
+
+    for i, a in enumerate(active):
+        for b in active[i + 1 :]:
+            shared_actor = (
+                a.actor_entity is not None
+                and a.actor_entity == b.actor_entity
+                and a.outcome_entity is not None
+                and b.outcome_entity is not None
+                and a.outcome_entity != b.outcome_entity
+            )
+            cross_outcome = (
+                a.outcome_entity is not None
+                and a.outcome_entity in b.alternative_entities
+                or b.outcome_entity is not None
+                and b.outcome_entity in a.alternative_entities
+            )
+            if shared_actor or cross_outcome or step_competes(a, b):
+                dated.update((a.id, b.id))
+    return dated
 
 
 def _decision_rank(
@@ -4067,7 +4126,8 @@ async def _assemble(
     seed_rank = {eid: i for i, eid in enumerate(seed_ids)}
     unseeded = len(seed_rank)
 
-    dated_relations = conflicted
+    rival_relations = _rival_relation_ids(relations)
+    dated_relations = set(conflicted) | rival_relations
 
     def rel_rank(r: Relation) -> tuple[int, int, int, bool, bool, bool, float]:
         a, b = dist.get(r.from_entity, far), dist.get(r.to_entity, far)
@@ -4132,7 +4192,7 @@ async def _assemble(
             )
         )
 
-    dated_decisions = _dated_decisions(decisions)
+    dated_decisions = _dated_decisions(decisions, relations, conflicted, rival_relations)
     for d in sorted(decisions, key=lambda d: _decision_rank(d, dist, unsourced, dated_decisions)):
         labels = ["reversed"] if d.status == "reversed" else []
         if d.id in unsourced:
