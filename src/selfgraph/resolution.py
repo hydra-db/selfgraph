@@ -3611,8 +3611,8 @@ async def _undo_revision(
     place of the newest one, current or retired as it was, with any certification it had, only when nothing wrote after
     them, nothing certified their newest version, and the newest one is what the rewrites of every merge of that insert,
     reverted ones included, would have made of the version before, in some order. A version before them that was
-    already retired stays retired as it was, unless someone wrote the relation by hand since. Otherwise a direct
-    statement or a later write shaped the relation, and it stays as it is.
+    already retired stays retired as it was, unless someone wrote the relation by hand or a source that is still
+    current stated it since. Otherwise a direct statement or a later write shaped the relation, and it stays as it is.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -3641,6 +3641,9 @@ async def _undo_revision(
     if before.invalidated_at and any(
         cast(datetime, from_iso(r.get("direct_at") or r["created_at"])) > rec.created_at for r in hand
     ):
+        return None
+    direct = [r for r in evidence if not _ops.is_hand(r) and _ops.DIRECT in _ops.evidence_via(r)]
+    if before.invalidated_at and await _stated_since(runner, ns, direct, rec.created_at):
         return None
     kept = [(e["type"], e["from_id"], e["to_id"], e["props"]) for e in edges[: first - 1]]
     last, ended = edges[first - 1], edges[-1]["props"]
@@ -3691,16 +3694,15 @@ async def revise_restated(
     return [revised.get(p.id, p) for p in preferences]
 
 
-async def _stated_since(runner: GraphPrimitives, ns: str, target_id: str, at: datetime) -> bool:
-    """Whether a current source version stated a preference after a time, even when that changed nothing about it.
+async def _stated_since(runner: GraphPrimitives, ns: str, rows: list[dict[str, Any]], at: datetime) -> bool:
+    """Whether a current source version stated a fact after a time, even when that changed nothing about it.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
-    @param target_id (str): the preference id.
+    @param rows (list[dict[str, Any]]): the stored evidence rows of the fact.
     @param at (datetime): the time.
     @return (bool): True when evidence was recorded, or its source version restored, after the time and still counts.
     """
-    rows = await _evidence_rows(runner, ns, target_id)
     stored = await _ops._nodes_by_id(runner, ns, L_SOURCE_VERSION, _ops._dedup_list(r["source_version"] for r in rows))
     for row in rows:
         version = stored.get(row["source_version"], {})
@@ -3734,7 +3736,8 @@ async def _undo_preference(runner: GraphPrimitives, ns: str, rec: MergeRecord, r
         kept.pop()
     if not kept or kept == edges:
         return []
-    if await _stated_since(runner, ns, rw.id, _parse_iso(edges[len(kept)]["props"]["created_at"])):
+    rows = await _evidence_rows(runner, ns, rw.id)
+    if await _stated_since(runner, ns, rows, _parse_iso(edges[len(kept)]["props"]["created_at"])):
         return []
     last = kept[-1]
     invalidator = last["props"].get("invalidated_by")

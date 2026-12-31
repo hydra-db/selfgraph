@@ -3959,7 +3959,7 @@ function explained(
 /**
  * Put a relation that existed before the merge back to the version it had, when only the merge wrote after it.
  *
- * The versions the merge insert wrote carry its created_at. They are removed, and the version before them takes the place of the newest one, current or retired as it was, with any certification it had, only when nothing wrote after them, nothing certified their newest version, and the newest one is what the rewrites of every merge of that insert, reverted ones included, would have made of the version before, in some order. A version before them that was already retired stays retired as it was, unless someone wrote the relation by hand since. Otherwise a direct statement or a later write shaped the relation, and it stays as it is.
+ * The versions the merge insert wrote carry its created_at. They are removed, and the version before them takes the place of the newest one, current or retired as it was, with any certification it had, only when nothing wrote after them, nothing certified their newest version, and the newest one is what the rewrites of every merge of that insert, reverted ones included, would have made of the version before, in some order. A version before them that was already retired stays retired as it was, unless someone wrote the relation by hand or a source that is still current stated it since. Otherwise a direct statement or a later write shaped the relation, and it stays as it is.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -3992,6 +3992,8 @@ async function undoRevision(
   const since = epochMicros(rec.created_at);
   if (before.invalidated_at && hand.some((r) => epochMicros(fromIso(r.direct_at ?? r.created_at)!) > since))
     return null;
+  const direct = evidence.filter((r) => !ops.isHand(r) && ops.evidenceVia(r).includes(ops.DIRECT));
+  if (before.invalidated_at && (await statedSince(runner, ns, direct, toIso(rec.created_at)!))) return null;
   const kept: EdgeWrite[] = edges.slice(0, first - 1).map((e) => [e.type, e.from_id, e.to_id, e.props]);
   const last = edges[first - 1]!;
   const ended = edges[edges.length - 1]!.props;
@@ -4048,16 +4050,15 @@ export async function reviseRestated(
 }
 
 /**
- * Whether a current source version stated a preference after a time, even when that changed nothing about it.
+ * Whether a current source version stated a fact after a time, even when that changed nothing about it.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
- * @param targetId (string): the preference id.
+ * @param rows (readonly Props[]): the stored evidence rows of the fact.
  * @param at (string): the time.
  * @return (boolean): true when evidence was recorded, or its source version restored, after the time and still counts.
  */
-async function statedSince(runner: Runner, ns: string, targetId: string, at: string): Promise<boolean> {
-  const rows = await ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", [targetId]);
+async function statedSince(runner: Runner, ns: string, rows: readonly Props[], at: string): Promise<boolean> {
   const versions = ops.dedupList(rows.map((r) => r.source_version as string));
   const stored = await ops.nodesById(runner, ns, L_SOURCE_VERSION, versions);
   return rows.some((row) => {
@@ -4089,7 +4090,8 @@ async function undoPreference(runner: Runner, ns: string, rec: MergeRecord, rw: 
     kept.pop();
   }
   if (!kept.length || kept.length === edges.length) return [];
-  if (await statedSince(runner, ns, rw.id, edges[kept.length]!.props.created_at as string)) return [];
+  const rows = await ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", [rw.id]);
+  if (await statedSince(runner, ns, rows, edges[kept.length]!.props.created_at as string)) return [];
   const last = kept.at(-1)!;
   const invalidator = last.props.invalidated_by as string | null;
   const known = last.props.invalidated_known_at as string | null;

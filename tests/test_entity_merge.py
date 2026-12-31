@@ -507,6 +507,37 @@ def test_unmerge_leaves_a_retired_relation_stated_again_since_on_the_survivor():
         assert globex.invalidated_by == (new if kept[0][0][1] else None)
 
 
+def test_unmerge_keeps_a_relation_that_came_back_only_while_a_current_source_states_it():
+    def says(source, company=ACME):
+        job = {"from_entity": ADA, "type": "WORKS_AT", "to_entity": company}
+        return lambda g: g.insert.text(f"{source} says so.", source_id=source, facts={"relations": [job]})
+
+    kept, other = (ACME, 1), (ACME_INC, 2)
+    for writes, expected in (
+        ([], [other]),
+        ([says("s3")], [kept, other]),
+        ([says("s3"), lambda g: g.sources.retire("s3")], [other]),
+        ([says("s3"), lambda g: g.sources.erase("s3")], [other]),
+        ([says("s3"), says("s4"), lambda g: g.sources.retire("s3")], [kept, other]),
+        ([says("s1")], [kept, other]),
+        ([lambda g: g.sources.retire("s2"), lambda g: g.insert.text("s2 says so.", source_id="s2")], [other]),
+    ):
+        g = fresh_graph("merge", resolver="exact")
+        run(g.insert.facts({"entities": FACTS["entities"]}))
+        run(says("s1")(g))
+        run(says("s2", ACME_INC)(g))
+        run(says("s5", ACME_INC)(g))
+        run(g.sources.retire("s1"))
+        merge = run(g.entities.merge(ACME, ACME_INC)).merges[0]
+        for write in writes:
+            run(write(g))
+        run(g.entities.unmerge(merge.id))
+        current = run(g.relations.list(from_entity=ADA)).items
+        assert sorted((r.to_entity, r.source_count) for r in current) == expected
+        versions = run(g.relations.versions(relation_id(ADA, "WORKS_AT", ACME)))
+        assert [v.is_current for v in versions] == ([True, False] if kept in expected else [False])
+
+
 def test_unmerge_moves_nothing_back_when_the_moved_relation_was_deleted_and_stated_again():
     g = _moved_job()
     merge = run(g.entities.merge(ACME, ACME_INC)).merges[0]

@@ -418,6 +418,51 @@ function suite(spec: StoreSpec) {
     }
   });
 
+  it("keeps a relation that came back only while a current source states it when it unmerges", async () => {
+    type Write = (g: SelfGraph) => Promise<unknown>;
+    const says =
+      (source: string, company = ACME): Write =>
+      (g) => {
+        const job = { from_entity: ADA, type: "WORKS_AT", to_entity: company };
+        return g.insert.text(`${source} says so.`, { source_id: source, facts: { relations: [job] } });
+      };
+    const retire =
+      (source: string): Write =>
+      (g) =>
+        g.sources.retire(source);
+    const [kept, other] = [
+      [ACME, 1],
+      [ACME_W, 2],
+    ];
+    const cases: Array<[Write[], unknown[]]> = [
+      [[], [other]],
+      [[says("s3")], [kept, other]],
+      [[says("s3"), retire("s3")], [other]],
+      [[says("s3"), (g) => g.sources.erase("s3")], [other]],
+      [
+        [says("s3"), says("s4"), retire("s3")],
+        [kept, other],
+      ],
+      [[says("s1")], [kept, other]],
+      [[retire("s2"), (g) => g.insert.text("s2 says so.", { source_id: "s2" })], [other]],
+    ];
+    for (const [writes, expected] of cases) {
+      const g = open({ resolver: "exact" });
+      await g.insert.facts({ entities: ENTITIES });
+      await says("s1")(g);
+      await says("s2", ACME_W)(g);
+      await says("s5", ACME_W)(g);
+      await g.sources.retire("s1");
+      const merge = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
+      for (const write of writes) await write(g);
+      await g.entities.unmerge(merge.id);
+      const current = (await g.relations.list({ from_entity: ADA })).items;
+      expect(sorted(current.map((r) => [r.to_entity, r.source_count]))).toEqual(expected);
+      const versions = await g.relations.versions(relationId(ADA, "WORKS_AT", ACME));
+      expect(versions.map((v) => v.is_current)).toEqual(expected.includes(kept) ? [true, false] : [false]);
+    }
+  });
+
   it("leaves a retired relation stated again under its own id on the survivor when it unmerges", async () => {
     const g = open({ resolver: "exact", schema: ONE_EMPLOYER, contradiction: "supersede" });
     await g.insert.facts({ entities: ENTITIES });
