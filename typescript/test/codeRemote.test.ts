@@ -172,6 +172,19 @@ function suite(spec: StoreSpec): void {
     rejected();
   });
 
+  it("never reads an alternates file linked from outside the folder", () => {
+    const scratch = realpathSync(tempDir("sg-remote-alternates-"));
+    const [dep, outside] = [join(scratch, "work", "dep"), join(scratch, "outside.txt")] as const;
+    mkdirSync(dep, { recursive: true });
+    git(dep, "init");
+    writeFileSync(outside, "# private");
+    symlinkSync(outside, join(dep, ".git", "objects", "info", "alternates"), "file");
+    vi.spyOn(process, "cwd").mockReturnValue(join(scratch, "work"));
+    const decoded = vi.spyOn(TextDecoder.prototype, "decode");
+    expect(() => codeRoots([pathToFileURL(dep).href])).toThrow("local code repository must resolve inside");
+    expect(decoded).not.toHaveBeenCalled();
+  });
+
   it("ignores external git config and template hooks when fetching", async () => {
     const scratch = tempDir("sg-remote-config-");
     const outside = join(scratch, "outside.git");

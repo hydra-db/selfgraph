@@ -232,6 +232,22 @@ def test_mcp_rejects_local_source_whose_objects_are_outside(tmp_path, monkeypatc
     rejected()
 
 
+@pytest.mark.usefixtures("no_git")
+def test_mcp_never_reads_an_alternates_file_linked_from_outside(tmp_path, monkeypatch):
+    dep, outside = tmp_path / "work" / "dep", tmp_path / "outside.txt"
+    dep.mkdir(parents=True)
+    git(dep, "init")
+    outside.write_bytes(b"# private")
+    (dep / ".git" / "objects" / "info" / "alternates").symlink_to(outside)
+    read = []
+    kept = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda path: read.append(path) or kept(path))
+    monkeypatch.chdir(tmp_path / "work")
+    with pytest.raises(ValidationError, match="local code repository must resolve inside"):
+        code_roots([dep.as_uri()])
+    assert read == []
+
+
 def test_remote_git_ignores_external_config_and_template_hooks(repository, tmp_path):
     root, _ = repository
     outside = tmp_path / "outside.git"

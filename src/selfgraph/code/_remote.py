@@ -150,7 +150,12 @@ def _objects_inside(objects: str, base: str) -> bool:
         seen.add(path)
         with os.scandir(path) as entries:
             pending += [entry.path for entry in entries if entry.is_symlink() or entry.is_dir()]
-        alternates = os.path.join(path, "info", "alternates")
+        try:
+            alternates = os.path.realpath(os.path.join(path, "info", "alternates"), strict=True)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        if not _inside(alternates, base):
+            return False
         if os.path.isfile(alternates):
             for line in Path(alternates).read_bytes().decode("utf-8").split("\n"):
                 if line.startswith('"'):

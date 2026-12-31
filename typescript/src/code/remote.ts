@@ -119,6 +119,31 @@ function commonDir(gitDir: string): string {
 }
 
 /**
+ * Read the info/alternates file of an objects directory, once its real path is known to be inside the working directory.
+ *
+ * @param objects (string): the objects directory.
+ * @param base (string): the real working directory.
+ * @return (string | null): its text, "" when there is no such file, or null when it is outside base.
+ */
+function alternatesText(objects: string, base: string): string | null {
+  let fd: number;
+  try {
+    const path = realpathSync(join(objects, "info", "alternates"));
+    if (!inside(path, base)) return null;
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch (exc) {
+    if (["ENOENT", "ENOTDIR"].includes((exc as NodeJS.ErrnoException).code ?? "")) return "";
+    throw exc;
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return "";
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(fd));
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
  * Report whether every object git can read from an objects directory is under the working directory.
  *
  * This follows each link in the directory and each line of its info/alternates file, which names another objects
@@ -139,9 +164,8 @@ function objectsInside(objects: string, base: string): boolean {
     for (const entry of readdirSync(path, { withFileTypes: true })) {
       if (entry.isSymbolicLink() || entry.isDirectory()) pending.push(join(path, entry.name));
     }
-    const alternates = join(path, "info", "alternates");
-    if (!statSync(alternates, { throwIfNoEntry: false })?.isFile()) continue;
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(alternates));
+    const text = alternatesText(path, base);
+    if (text === null) return false;
     for (const line of text.split("\n")) {
       if (line.startsWith('"')) return false;
       if (line && !line.startsWith("#")) pending.push(resolve(path, line));
