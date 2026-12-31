@@ -3683,12 +3683,14 @@ async def sources_erase(graph):
     knows = {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "company:bo"}
     facts = {"entities": people, "relations": [{**works, "properties": {"note": "x", "since": "2019"}}, knows]}
     likes = {"subject_entity": "person:ann", "key": "firm", "value_entity": "company:acme"}
+    pick = {"title": "Join", "actor_entity": "person:ann"}
+    facts["decisions"] = [{**pick, "summary": "s", "rationale": "r", "outcome_entity": "company:bo"}]
     facts["preferences"] = [{**likes, "strength": 0.9, "about_entity": "company:bo", "properties": {"via": "crm"}}]
     await g.entities.create("Bo", "Company")
     await g.insert.facts({"entities": [{**ann, "aliases": [], "properties": {"team": "blue"}}]}, source_id="wiki")
     await g.insert.text("Ann works at Acme and knows Bo.", source_id="crm", facts=facts)
     wiki = {"entities": people[1:2], "relations": [{**works, "properties": {"since": "2019"}}]}
-    wiki["preferences"] = [{**likes, "strength": 1.0}]
+    wiki["preferences"], wiki["decisions"] = [{**likes, "strength": 1.0}], [{**pick, "summary": "wiki"}]
     await g.insert.facts(wiki, source_id="wiki")
     await g.preferences.update((await g.preferences.list()).items[0].id, strength=0.9)
     await g.insert.facts({"entities": people[1:2], "relations": [{**works, "properties": {"note": "x"}}]})
@@ -3778,15 +3780,36 @@ async def sources_erase(graph):
     await roomy.sources.retire("New", at="2023-01-01")
     await roomy.sources.retire("Prior", at="2024-01-01")
     refilled = await roomy.sources.erase("Acme")
-    [pref] = (await g.preferences.list()).items
+    [pref], [decision] = (await g.preferences.list()).items, (await g.decisions.list()).items
     stance = {"subject_entity": "person:ann", "key": "job", "value_entity": "company:acme"}
     for source, held, start in (("old", "disinterest", "2010-01-01"), ("new", "preference", "2015-01-01")):
         stated = {**stance, "stance": held, "event_time": start}
         await capped.insert.facts({"entities": people[:2], "preferences": [stated]}, source_id=source)
     await capped.sources.erase("new")
     [back] = (await capped.preferences.list()).items
+    joined = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_joined")
+    tools = [{"type": "Tool", "name": "Pg"}, {"type": "Tool", "name": "Kv"}]
+    await joined.insert.facts({"entities": [people[0], *tools]})
+    merge = (await joined.entities.merge("tool:pg", "tool:kv")).merges[0]
+    for source, title, given in (
+        (None, "Hand", {}),
+        ("a", "Shared", {"outcome_entity": "tool:pg"}),
+        ("b", "Hand", {"rationale": "b", "outcome_entity": "tool:kv"}),
+        ("b", "Shared", {"rationale": "b", "outcome_entity": "tool:kv"}),
+    ):
+        stated = {"title": title, "actor_entity": "person:ann", **given}
+        await joined.insert.facts({"entities": [people[0], tools[1]], "decisions": [stated]}, source_id=source)
+    await joined.entities.unmerge(merge.id)
+    rows = await joined.store.match_nodes(joined.namespace, "Evidence")
+    said = sorted(re.sub(r'"\d{4}-[^"]*"', "0", row.get("values_json") or "") for row in rows)
+    traces = [sorted([d.title, d.rationale, d.outcome_entity] for d in (await joined.decisions.list()).items)]
+    await joined.sources.erase("b")
+    traces.append(sorted([d.title, d.rationale, d.outcome_entity] for d in (await joined.decisions.list()).items))
     return {
+        "joined": traces,
+        "joined_values": said,
         "preference": [pref.strength, pref.about_entity, pref.properties],
+        "decision": [decision.summary, decision.rationale, decision.outcome_entity],
         "stance": [
             [v.stance, v.revision, v.is_current, json_iso(v.event_time), json_iso(v.invalidated_at)]
             for v in await capped.preferences.versions(back.id)
@@ -8729,8 +8752,9 @@ async def snapshot_case(graph):
     @return (dict): each row's shape, the drop dry run's counts, and each error's fields.
     """
     exported = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_export")
-    rows = [row.model_dump() for row in await exported.export_snapshot()]
+    rows = [row.model_dump() for row in await exported.export_snapshot(allow_inconsistent=True)]
     empty = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_snapshot")
+    refusing = SelfGraph(store=type("PlainStore", (SQLiteStore,), {"read_snapshot": None})(":memory:"))
     entity = next(r for r in rows if r.get("label") == "Entity")
     bad = [
         {},
@@ -8788,6 +8812,11 @@ async def snapshot_case(graph):
             await error_of(empty.drop_namespace(dry_runn=True)),
             await error_of(empty.drop_namespace(dry_run="yes")),
             await error_of(empty.drop_namespace(confirm=1)),
+        ],
+        "export_errors": [
+            await error_of(refusing.export_snapshot()),
+            await error_of(refusing.export_snapshot(allow_inconsistent="yes")),
+            await error_of(refusing.export_snapshot(allow_inconsistant=True)),
         ],
     }
 
