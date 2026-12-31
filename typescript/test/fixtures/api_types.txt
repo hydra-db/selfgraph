@@ -151,6 +151,8 @@ type src/index.ts CorrectedRelation
   .changed: string[]
 type src/index.ts Correction
   .event_time: Date | null
+  .invalidated_at: Date | null
+  .invalidated_by: string | null
   .at: Date
 type src/index.ts CountEdgesOptions
   .current_only?: boolean | undefined

@@ -212,9 +212,9 @@ export interface Certification {
 export interface Correction {
   /** The event time the version had before. */
   event_time: Date | null;
-  /** The end the version had before, when a late fact or its removal moved that end. */
+  /** Its end before a late fact moved it. */
   invalidated_at: Date | null;
-  /** The relation that had set that end. */
+  /** What had set that end. */
   invalidated_by: string | null;
   /** When the correction was written. */
   at: Date;

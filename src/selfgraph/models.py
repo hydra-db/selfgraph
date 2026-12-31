@@ -675,10 +675,8 @@ class Certification(BaseModel):
 
 class Correction(BaseModel):
     event_time: datetime | None = Field(default=None, description="The event time the version had before.")
-    invalidated_at: datetime | None = Field(
-        default=None, description="The end the version had before, when a late fact or its removal moved that end."
-    )
-    invalidated_by: str | None = Field(default=None, description="The relation that had set that end.")
+    invalidated_at: datetime | None = Field(default=None, description="Its end before a late fact moved it.")
+    invalidated_by: str | None = Field(default=None, description="What had set that end.")
     at: datetime = Field(description="When the correction was written.")
 
 
