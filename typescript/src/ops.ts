@@ -3762,17 +3762,22 @@ async function dropAlternatives(
  * @param ns (string): the namespace.
  * @param tids (Iterable<string>): the trace ids to rewrite.
  * @param moved (ReadonlyMap<string, string>): each moved relation id to its new id.
+ * @param preserveTimestamp (boolean): rewrite only the steps without updating the decision itself.
  */
 export async function repointSteps(
   runner: Runner,
   ns: string,
   tids: Iterable<string>,
   moved: ReadonlyMap<string, string>,
+  preserveTimestamp = false,
 ): Promise<void> {
   for (const tid of [...tids].sort(comparePy)) {
+    if (preserveTimestamp) await runner.lockNode(ns, L_TRACE, tid);
     const trace = await getTrace(runner, ns, tid);
     if (trace === null) continue;
-    await updateTrace(runner, ns, tid, { steps: trace.steps.map((s) => moved.get(s.relation_id) ?? s.relation_id) });
+    const steps = trace.steps.map((s) => moved.get(s.relation_id) ?? s.relation_id);
+    if (preserveTimestamp) await writeSteps(runner, ns, tid, await resolveSteps(runner, ns, steps));
+    else await updateTrace(runner, ns, tid, { steps });
   }
 }
 

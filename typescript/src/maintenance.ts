@@ -1323,7 +1323,7 @@ export async function renameRelationType(
   result.conflicts = await takenRelations(runner, ns, movedRows(edges, new Map(), type, rids), fresh);
   if (!apply) return result;
   if (result.conflicts.length) throw new ConflictError("Relation", result.conflicts[0]!);
-  await ops.repointSteps(runner, ns, tids.keys(), await moveRelations(runner, ns, edges, new Map(), type));
+  await ops.repointSteps(runner, ns, tids.keys(), await moveRelations(runner, ns, edges, new Map(), type), true);
   await moveUndone(runner, ns, rids);
   const dropped = new Set(changed);
   await ops.clearPendingTombstones(

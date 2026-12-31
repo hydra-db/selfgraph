@@ -3713,19 +3713,28 @@ async def _traces_naming_entities(runner: GraphPrimitives, ns: str, eids: list[s
     return found
 
 
-async def _repoint_steps(runner: GraphPrimitives, ns: str, tids: Iterable[str], moved: Mapping[str, str]) -> None:
+async def _repoint_steps(
+    runner: GraphPrimitives, ns: str, tids: Iterable[str], moved: Mapping[str, str], *, preserve_timestamp: bool = False
+) -> None:
     """Point the steps of decision traces at the new ids of relations that moved, in trace id order.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param tids (Iterable[str]): the trace ids to rewrite.
     @param moved (Mapping[str, str]): each moved relation id to its new id.
+    @param preserve_timestamp (bool): rewrite only the steps without updating the decision itself.
     @return (None): nothing.
     """
     for tid in sorted(tids):
+        if preserve_timestamp:
+            await runner.lock_node(ns, L_TRACE, tid)
         trace = await get_trace(runner, ns, tid)
         if trace is not None:
-            await update_trace(runner, ns, tid, steps=[moved.get(s.relation_id, s.relation_id) for s in trace.steps])
+            steps = [moved.get(s.relation_id, s.relation_id) for s in trace.steps]
+            if preserve_timestamp:
+                await _write_steps(runner, ns, tid, await _resolve_steps(runner, ns, steps))
+            else:
+                await update_trace(runner, ns, tid, steps=steps)
 
 
 async def delete_entity(
