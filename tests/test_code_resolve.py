@@ -763,6 +763,7 @@ def test_a_wrapped_callee_or_receiver_links_as_the_plain_call_does():
         "k.make": {"chain"},
         "dep.go": {"k.own", "deep"},
         "other.m": {"swapped"},
+        "box.m": {"boxed", "boxedangle"},
         "make": {"held", "bound"},
         "free": {"f1", "f2", "f3", "f4"},
         "k": {"make", "built", "ctor"},

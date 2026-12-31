@@ -834,6 +834,17 @@ function links(node: Node): boolean {
 }
 
 /**
+ * The type an assertion names, by its outer name when it is generic: Box for Box<Item>.
+ *
+ * @param written (string): the type as written.
+ * @return (string): the descriptor (see cleanType), or "" when the text names no single type.
+ */
+function assertedType(written: string): string {
+  const named = cleanType(written);
+  return named.startsWith("type:") ? cleanType(written.replace(/<.*>/s, "")) : named;
+}
+
+/**
  * The callee without the parentheses, "!", and type assertions around it and around what it is called on.
  *
  * A receiver that is asserted to be of a type gives "|<type>|<members after it>|<callee without wrappers>". The last
@@ -859,7 +870,7 @@ function plainCallee(target: Node | null, text: Text): string {
       const angled = node.type === "type_assertion";
       const core: Node = angled ? parts[parts.length - 1]! : parts[0]!;
       if (parts.length === 2 && node.type !== "satisfies_expression" && member >= 0) {
-        const named = cleanType(angled ? text.node(parts[0]!).slice(1, -1) : text.node(parts[1]!));
+        const named = assertedType(angled ? text.node(parts[0]!).slice(1, -1) : text.node(parts[1]!));
         if (asserted !== null) plain = false;
         else if (named && named !== "type:any" && named !== "type:unknown") {
           if (chained) return "";

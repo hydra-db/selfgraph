@@ -700,6 +700,16 @@ def _callee(spec: dict[str, Any] | None, node: Node, text: _Text, read: Callable
     return name
 
 
+def _asserted_type(written: str) -> str:
+    """The type an assertion names, by its outer name when it is generic: Box for Box<Item>.
+
+    @param written (str): the type as written.
+    @return (str): the descriptor (see clean_type), or "" when the text names no single type.
+    """
+    named = clean_type(written)
+    return clean_type(re.sub(r"(?s)<.*>", "", written)) if named.startswith("type:") else named
+
+
 def _plain_callee(target: Node | None, text: _Text) -> str:
     """The callee without the parentheses, "!", and type assertions around it and around what it is called on.
 
@@ -722,7 +732,7 @@ def _plain_callee(target: Node | None, text: _Text) -> str:
                 break
             core = parts[-1] if node.type == "type_assertion" else parts[0]
             if len(parts) == 2 and node.type != "satisfies_expression" and member >= 0:
-                named = clean_type(text.node(parts[0])[1:-1] if core is parts[1] else text.node(parts[1]))
+                named = _asserted_type(text.node(parts[0])[1:-1] if core is parts[1] else text.node(parts[1]))
                 if asserted is not None:
                     plain = False
                 elif named and named not in ("type:any", "type:unknown"):

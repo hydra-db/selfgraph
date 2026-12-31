@@ -26,6 +26,10 @@ export const swapped = (k: K) => (k as unknown as Other).m();
 export const lost = (k: K) => (k as unknown as Missing).m();
 export const inner = (k: K) => (k as Other).make().m();
 export const keyed = (k: any) => (k as K)["a|b"].m();
+export class Box<T> { m() {} }
+export const boxed = (k: any) => (k as Box<K>).m();
+export const boxedAngle = (k: any) => (<Box<K> | null>k)!.m();
+export const later = (k: any) => (k as Promise<K>).m();
 export const choice = (a: K, b: Other) => (a ?? b).m();
 export const f1 = () => free!();
 export const f2 = () => (free)();
