@@ -2492,8 +2492,8 @@ async def _decisions_at(graph: SelfGraph, ns: str, as_of: AsOf | None) -> list[D
     @param as_of (AsOf | None): the time of the read, or None for now.
     @return (list[DecisionTrace]): the decisions, by id.
     """
-    ids = [row["id"] async for rows in _ops.scan_nodes(graph.store, ns, L_TRACE) for row in rows]
-    return _traces_at(await _ops.get_traces(graph.store, ns, ids), as_of)
+    rows = [row async for page in _ops.scan_nodes(graph.store, ns, L_TRACE) for row in page]
+    return _traces_at(await _ops.decode_traces(graph.store, ns, rows), as_of)
 
 
 def _decision_text(d: DecisionTrace) -> str:

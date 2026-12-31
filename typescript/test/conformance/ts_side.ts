@@ -4357,6 +4357,32 @@ async function unmergedByHand(graph: SelfGraph): Promise<unknown> {
 }
 
 /**
+ * Unmerge two people who both have a decision, and compare the evidence each decision then has.
+ *
+ * @param graph (SelfGraph): the graph whose store holds the isolated case.
+ * @return (Promise<unknown[]>): the evidence the merge keeps, and each decision's evidence ids and sources after the unmerge.
+ */
+async function unmergedDecisions(graph: SelfGraph): Promise<unknown[]> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_unmerged_decisions` });
+  for (const name of ["Ann", "Anne"]) await g.entities.create(name, "Person");
+  const state = async (source_id: string, name: string): Promise<void> => {
+    const pick = { title: "Pick", actor_entity: `person:${name.toLowerCase()}`, rationale: source_id };
+    await g.insert.facts({ entities: [{ type: "Person", name }], decisions: [pick] }, { source_id });
+  };
+  await state("a", "Ann");
+  await state("b", "Anne");
+  const [merge] = (await g.entities.merge("person:ann", "person:anne")).merges;
+  await state("c", "Anne");
+  const [kept] = (await g.entities.merges("person:ann")).items;
+  await g.entities.unmerge(merge!.id);
+  const found = (await g.store.matchNodes(g.namespace, "Evidence"))
+    .filter((row) => (row.target_id as string).startsWith("decision:"))
+    .map((row) => [row.target_id, row.id, row.source_id] as string[])
+    .sort((x, y) => comparePy(x.join(" "), y.join(" ")));
+  return [kept!.rewrites.map((rw) => rw.evidence.map((ev) => ev.source_id)), found];
+}
+
+/**
  * Merge two people who each have a live and a retired source, on themselves and on their relation.
  *
  * @param graph (SelfGraph): the graph whose store holds the isolated case.
@@ -6378,6 +6404,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.sources_check_quotes = await sourcesCheckQuotes(graph);
   out.sources_erase = await sourcesErase(graph);
   out.unmerged_by_hand = await unmergedByHand(graph);
+  out.unmerged_decisions = await unmergedDecisions(graph);
   out.merge_counts = await mergeCounts(graph);
   out.merge_live_sources = await mergeLiveSources(graph);
   out.merge_key_order = await mergeKeyOrder(graph);

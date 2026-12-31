@@ -3252,6 +3252,33 @@ async def unmerged_by_hand(graph):
     return out
 
 
+async def unmerged_decisions(graph):
+    """Unmerge two people who both have a decision, and compare the evidence each decision then has.
+
+    @param graph (SelfGraph): the graph whose store holds the isolated case.
+    @return (list): the evidence the merge keeps, and each decision's evidence ids and sources after the unmerge.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_unmerged_decisions")
+    names = ("Ann", "Anne")
+    for name in names:
+        await g.entities.create(name, "Person")
+
+    async def state(source, name):
+        pick = {"title": "Pick", "actor_entity": f"person:{name.lower()}", "rationale": source}
+        facts = {"entities": [{"type": "Person", "name": name}], "decisions": [pick]}
+        await g.insert.facts(facts, source_id=source)
+
+    for source, name in zip("ab", names, strict=True):
+        await state(source, name)
+    merge = (await g.entities.merge("person:ann", "person:anne")).merges[0]
+    await state("c", "Anne")
+    [kept] = (await g.entities.merges("person:ann")).items
+    await g.entities.unmerge(merge.id)
+    rows = await g.store.match_nodes(g.namespace, "Evidence")
+    found = sorted([r["target_id"], r["id"], r["source_id"]] for r in rows if r["target_id"].startswith("decision:"))
+    return [[[ev.source_id for ev in rw.evidence] for rw in kept.rewrites], found]
+
+
 async def merge_counts(graph):
     """Merge under supersede where the absorbed relation at a max_count moves, is dropped, joins another, or is retired.
 
@@ -5202,6 +5229,7 @@ async def write(graph):
     out["sources_check_quotes"] = await sources_check_quotes(graph)
     out["sources_erase"] = await sources_erase(graph)
     out["unmerged_by_hand"] = await unmerged_by_hand(graph)
+    out["unmerged_decisions"] = await unmerged_decisions(graph)
     out["merge_counts"] = await merge_counts(graph)
     out["merge_live_sources"] = await merge_live_sources(graph)
     out["merge_key_order"] = await merge_key_order(graph)

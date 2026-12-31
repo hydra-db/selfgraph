@@ -2605,9 +2605,9 @@ function tracesAt(traces: DecisionTrace[], asOf: ops.AsOf | null): DecisionTrace
  * @return (DecisionTrace[]): the decisions, by id.
  */
 async function decisionsAt(store: GraphPrimitives, ns: string, asOf: ops.AsOf | null): Promise<DecisionTrace[]> {
-  const ids: string[] = [];
-  for await (const rows of ops.scanNodes(store, ns, L_TRACE)) for (const row of rows) ids.push(row.id as string);
-  return tracesAt(await ops.getTraces(store, ns, ids), asOf);
+  const rows: Props[] = [];
+  for await (const page of ops.scanNodes(store, ns, L_TRACE)) rows.push(...page);
+  return tracesAt(await ops.decodeTraces(store, ns, rows), asOf);
 }
 
 /**

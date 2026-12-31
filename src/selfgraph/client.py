@@ -121,6 +121,7 @@ from .resolution import (
     fold_bridges,
     merge_bridges,
     merge_warnings,
+    note_decision_evidence,
     plan_resolution,
     require_resolver,
     revise_restated,
@@ -2533,6 +2534,7 @@ class SelfGraph:
 
             merges = []
             if resolution is not None:
+                note_decision_evidence(resolution, stated, stating)
                 merges = await save_merges(
                     tx,
                     ns,
