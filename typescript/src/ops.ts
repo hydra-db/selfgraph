@@ -10956,10 +10956,11 @@ function namesDay(at: Date, start: Date, row: Props, history: History): boolean 
   return undated && toIso(at) === `${saved.slice(0, 10)}T00:00:00+00:00`;
 }
 
-/** Tell whether a source version still holds at a time another one takes effect, or on the day that time names. */
-const reaches = (at: Date, row: Props, history: History): boolean => {
+/** Tell whether a source version still holds at a time another one takes effect, or on the day that time names, before the version nextVersion found after it. */
+const reaches = (at: Date, row: Props, history: History, later: { start: Date } | undefined): boolean => {
   const start = sourceVersionStart(row, history);
-  const begun = epochMicros(start) <= epochMicros(at) || namesDay(at, start, row, history);
+  const open = !later || epochMicros(start) < epochMicros(later.start);
+  const begun = epochMicros(start) <= epochMicros(at) || (open && namesDay(at, start, row, history));
   return begun && (!row.replaced_at || epochMicros(at) < epochMicros(fromIso(row.replaced_at)!));
 };
 
@@ -11032,7 +11033,7 @@ async function endBackfill(
   known: Date,
 ): Promise<string[]> {
   const later = nextVersion(rows, keep, at, histories);
-  const cut = rows.filter((r) => idOf(r) !== keep && r.replaced_at && reaches(at, r, histories.get(idOf(r))!));
+  const cut = rows.filter((r) => idOf(r) !== keep && r.replaced_at && reaches(at, r, histories.get(idOf(r))!, later));
   if (later === undefined && !cut.length) return [];
   const stated = await versionTargets(runner, ns, sourceId, keep);
   const held = new Map<string, Set<unknown>>();
@@ -11123,7 +11124,7 @@ function sourceBackfillMarks(
   histories: Map<string, Array<Record<string, string | null>>>,
 ): [boolean, NodeRow[]] {
   const later = nextVersion(rows, keep, at, histories);
-  const cut = new Set(rows.map(idOf).filter((id, i) => id !== keep && reaches(at, rows[i]!, histories.get(id)!)));
+  const cut = new Set(rows.filter((r) => idOf(r) !== keep && reaches(at, r, histories.get(idOf(r))!, later)).map(idOf));
   const knownAt = toIso(known);
   const marks: NodeRow[] = [];
   for (const row of rows) {

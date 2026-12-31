@@ -33,8 +33,8 @@ const save = (
   eventTime: InsertOptions["event_time"] = null,
   options: Partial<InsertOptions> = {},
 ) => {
-  const name = company.replace("*", "");
-  return g.insert.text(`Ann ${name === company ? "works" : "is back"} at ${name}.`, {
+  const name = company.replaceAll("*", "");
+  return g.insert.text(`Ann works ${"again ".repeat(company.length - name.length)}at ${name}.`, {
     source_id: "note",
     replace_source: true,
     facts: job(name.toLowerCase()),
@@ -77,7 +77,7 @@ function suite(spec: StoreSpec) {
           const [company, time, dated = null] = item.split(" ") as [string, string, string?];
           turn(time);
           if (company === "retire") await g.sources.retire("note");
-          else last = { company: company.replace("*", "").toLowerCase(), time, ...(await save(g, company, dated)) };
+          else last = { company: company.replaceAll("*", "").toLowerCase(), time, ...(await save(g, company, dated)) };
           continue;
         }
         turn(last!.time, 1);

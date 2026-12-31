@@ -9963,16 +9963,18 @@ def _names_day(at: datetime, start: datetime, row: dict, history: list[dict[str,
     return saved in {row["created_at"], *(r["until"] for r in history)} and to_iso(at) == f"{saved[:10]}T00:00:00+00:00"
 
 
-def _reaches(at: datetime, row: dict, history: list[dict[str, Any]]) -> bool:
+def _reaches(at: datetime, row: dict, history: list[dict[str, Any]], later: tuple[datetime, str] | None) -> bool:
     """Tell whether a source version still holds at a time another one takes effect, or on the day that time names.
 
     @param at (datetime): when the other version takes effect.
     @param row (dict): the stored source version.
     @param history (list[dict[str, Any]]): its decoded replacements_json.
+    @param later (tuple[datetime, str] | None): what _next_version found after that time.
     @return (bool): True when the other version cuts it short.
     """
     start, end = _source_version_start(row, history), from_iso(row.get("replaced_at"))
-    return (start <= at or _names_day(at, start, row, history)) and (end is None or at < end)
+    named = _names_day(at, start, row, history) and (later is None or start < later[0])
+    return (start <= at or named) and (end is None or at < end)
 
 
 def _next_version(
@@ -10038,7 +10040,7 @@ async def _end_backfill(
     @return (list[str]): the relations cut that another relation had ended, whose endpoints to settle again.
     """
     later = _next_version(rows, keep, at, histories)
-    cut = [r for r in rows if r["id"] != keep and r.get("replaced_at") and _reaches(at, r, histories[r["id"]])]
+    cut = [r for r in rows if r["id"] != keep and r.get("replaced_at") and _reaches(at, r, histories[r["id"]], later)]
     if later is None and not cut:
         return []
     stated = await _version_targets(runner, ns, source_id, keep)
@@ -10116,7 +10118,7 @@ def _source_backfill_marks(
         the current ones for a write at the end of the timeline.
     """
     later = _next_version(rows, keep, at, histories)
-    cut = [row["id"] for row in rows if row["id"] != keep and _reaches(at, row, histories[row["id"]])]
+    cut = [row["id"] for row in rows if row["id"] != keep and _reaches(at, row, histories[row["id"]], later)]
     known_at = to_iso(known)
     marks = []
     for row in rows:
