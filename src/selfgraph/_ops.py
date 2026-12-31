@@ -2681,6 +2681,7 @@ async def drop_withdrawn_aliases(
     versions: Iterable[tuple[str, dict]] = (),
     keep: Collection[str] = (),
     undone: str | None = None,
+    source_id: str | None = None,
 ) -> dict[str, Entity]:
     """Take off entities the aliases a source added that no current source states. The names and aliases of an entity
     merged into one stay on it.
@@ -2692,10 +2693,21 @@ async def drop_withdrawn_aliases(
     @param versions (Iterable[tuple[str, dict]]): source versions this write changes but has not stored yet.
     @param keep (Collection[str]): entities that keep their aliases for good, since a dropped item may state them.
     @param undone (str | None): a merge being undone, which no longer counts.
+    @param source_id (str | None): the only source whose versions the write changes, so only an entity with a marked
+        alias that a replaced version of it stated is checked, or None to check every one.
     @return (dict[str, Entity]): each entity that lost an alias, by id.
     """
     nodes = await _nodes_by_id(runner, ns, L_ENTITY, sorted(set(ids)))
-    eids = [eid for eid, node in nodes.items() if alias_marks(node).get("own")]
+    owned = {eid: own for eid, node in nodes.items() if (own := alias_marks(node).get("own"))}
+    if source_id is not None and owned:
+        own_rows = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", list(owned), equals={"source_id": source_id})
+        current = {**await _evidence_versions(runner, ns, own_rows), **dict(versions)}
+        dropped: dict[str, set[str]] = {}
+        for row in own_rows:
+            if current.get(row.get("source_version") or "", {}).get("replaced_by"):
+                dropped.setdefault(row["target_id"], set()).update(_folded(evidence_values(row).get("aliases", [])))
+        owned = {eid: own for eid, own in owned.items() if not dropped.get(eid, set()).isdisjoint(own)}
+    eids = list(owned)
     if not eids:
         return {}
     await _lock_nodes(runner, ns, L_ENTITY, eids)
@@ -8247,8 +8259,8 @@ async def returned_targets(
         return set()
     stated = relation_ids(facts.relations)
     stated |= {p.id or _ids.preference_id(p.subject_entity, p.stance, p.key, p.value_entity) for p in facts.preferences}
-    rows = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", sorted(stated.difference(prior)))
-    return {row["target_id"] for row in rows if row["source_id"] == source_id}
+    dropped, own = sorted(stated.difference(prior)), {"source_id": source_id}
+    return {row["target_id"] for row in await _nodes_where(runner, ns, L_EVIDENCE, "target_id", dropped, equals=own)}
 
 
 async def resaved_targets(

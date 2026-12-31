@@ -668,7 +668,7 @@ async function finishSourceReplacement(
   }
   if (args.replace) {
     const touched = args.fresh ? [] : [...args.prior, ...written.map((e) => e.id)];
-    const lost = await ops.dropWithdrawnAliases(tx, ns, touched, created_at, marks, spared);
+    const lost = await ops.dropWithdrawnAliases(tx, ns, touched, created_at, marks, spared, null, source_id);
     written = written.map((e) => lost.get(e.id) ?? e);
   }
   if (args.replace && marks.length) {

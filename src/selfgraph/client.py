@@ -2524,7 +2524,9 @@ class SelfGraph:
                 await _ops.drop_stand_ins(tx, ns, source_id, loose, _FALLBACK_TYPE)
                 if replace_source:
                     touched = [] if fresh else [*prior, *(e.id for e in entities)]
-                    trimmed = await _ops.drop_withdrawn_aliases(tx, ns, touched, created_at, marks, spared)
+                    trimmed = await _ops.drop_withdrawn_aliases(
+                        tx, ns, touched, created_at, marks, spared, source_id=source_id
+                    )
                     entities = [trimmed.get(e.id, e) for e in entities]
                     if marks:
                         changed, notes = await _ops.withdraw_values(tx, ns, source_id, marks, created_at)

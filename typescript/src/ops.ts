@@ -2537,6 +2537,7 @@ export async function forgetMergeMarks(runner: Runner, ns: string, eid: string, 
  * @param versions (readonly NodeRow[]): source versions this write changes but has not stored yet.
  * @param keep (ReadonlySet<string>): entities that keep their aliases for good, since a dropped item may state them.
  * @param undone (string | null): a merge being undone, which no longer counts.
+ * @param sourceId (string | null): the only source whose versions the write changes, so only an entity with a marked alias that a replaced version of it stated is checked, or null to check every one.
  * @return (Promise<Map<string, Entity>>): each entity that lost an alias, by id.
  */
 export async function dropWithdrawnAliases(
@@ -2547,10 +2548,23 @@ export async function dropWithdrawnAliases(
   versions: readonly NodeRow[] = [],
   keep: ReadonlySet<string> = new Set(),
   undone: string | null = null,
+  sourceId: string | null = null,
 ): Promise<Map<string, Entity>> {
   const changed = new Map<string, Entity>();
   const seen = await nodesById(runner, ns, L_ENTITY, [...new Set(candidateIds)].sort(comparePy));
-  const eids = [...seen].filter(([, node]) => aliasMarks(node).own?.length).map(([eid]) => eid);
+  let eids = [...seen].filter(([, node]) => aliasMarks(node).own?.length).map(([eid]) => eid);
+  if (sourceId !== null && eids.length) {
+    const own = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", eids, { source_id: sourceId });
+    const now = new Map([...(await evidenceVersions(runner, ns, own)), ...versions]);
+    const dropped = new Set(
+      own
+        .filter((row) => now.get((row.source_version as string) ?? "")?.replaced_by)
+        .flatMap((row) =>
+          [...folded(evidenceValues(row).aliases ?? [])].map((name) => JSON.stringify([row.target_id, name])),
+        ),
+    );
+    eids = eids.filter((eid) => aliasMarks(seen.get(eid)!).own!.some((a) => dropped.has(JSON.stringify([eid, a]))));
+  }
   if (!eids.length) return changed;
   await lockNodes(runner, ns, L_ENTITY, eids);
   const nodes = await nodesById(runner, ns, L_ENTITY, eids);
@@ -8887,8 +8901,8 @@ export async function returnedTargets(
     ...facts.preferences.map((p) => p.id || ids.preferenceId(p.subject_entity, p.stance, p.key, p.value_entity)),
   ]);
   const dropped = [...stated].filter((id) => !prior.has(id)).sort(comparePy);
-  const rows = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", dropped);
-  return new Set(rows.filter((row) => row.source_id === sourceId).map((row) => row.target_id as string));
+  const rows = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", dropped, { source_id: sourceId });
+  return new Set(rows.map((row) => row.target_id as string));
 }
 
 /**

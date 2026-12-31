@@ -1122,3 +1122,24 @@ def test_a_new_file_edited_after_a_cut_off_move_is_extracted(monkeypatch):
     assert [r.id for r in run(g.relations.list()).items] == [knows]
     assert run(g.relations.get(knows)).source_count == 1
     assert not run(g.relations.versions(likes))[0].is_current
+
+
+def test_adding_a_text_reads_no_more_evidence_when_more_texts_name_its_entities():
+    read = []
+    for size in (40, 80):
+        g = fresh_graph("sync-many", extraction="regex")
+        texts = {f"{i}.md": f"Yesterday Alice Smith met {('Acme Corp', 'Acme-Corp')[i % 2]}." for i in range(size)}
+        run(g.insert.sync(texts))
+        assert run(g.entities.get("thing:acme-corp")).aliases == ["Acme-Corp"]
+        real, rows = g.store.match_nodes, []
+
+        async def seen(ns, label, real=real, rows=rows, **options):
+            found = await real(ns, label, **options)
+            rows.extend(found if label == "Evidence" else [])
+            return found
+
+        g.store.match_nodes = seen
+        added = run(g.insert.sync({"new.md": "Today Alice Smith met Acme Corp and Bob Jones."}))
+        assert statuses(added) == {"new.md": "added"}
+        read.append(len(rows))
+    assert read[0] == read[1]
