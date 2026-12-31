@@ -898,6 +898,7 @@ With `known_at`, the `as_of` rules apply only to what was written by then:
 | A retirement | Its `invalidated_known_at`, when the retirement was written, is at or before `known_at`. A retirement written later is not applied, and the version reads as current. |
 | A certification | The one in force at `known_at`, from the relation's `certifications`; one made later reads as uncertified, and one removed later as still certified. |
 | A start time correction | The `event_time` in force at `known_at`, from the version's `corrections`; a correction made later is not applied. |
+| An end that a late fact moved | The `invalidated_at` in force at `known_at`, from the same `corrections`. |
 | `source_count` | Counts the sources whose evidence was recorded by `known_at`, from a version not [replaced](inserting.md#replacing-a-source) as known then. |
 | Entities and decisions | Their `created_at` is at or before `known_at`. |
 | A decision's status | The status stored at `known_at`, or at `as_of` when that is earlier, from `status_history`. A decision reversed later reads with its earlier status and no `[reversed]` mark. |

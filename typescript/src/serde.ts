@@ -237,8 +237,15 @@ export function encodeRelationProps(args: {
  * @return (Correction[]): each earlier event time and when it was corrected, oldest first.
  */
 function correctionsOf(props: Props): Correction[] {
-  const stored = loadsStored<Array<{ event_time: string | null; at: string }>>(props, "corrections_json", [], "array");
-  return stored.map((c) => ({ event_time: fromIso(c.event_time), at: date(c.at) }));
+  const stored = loadsStored<
+    Array<{ event_time: string | null; at: string; invalidated_at?: string; invalidated_by?: string | null }>
+  >(props, "corrections_json", [], "array");
+  return stored.map((c) => ({
+    event_time: fromIso(c.event_time),
+    invalidated_at: fromIso(c.invalidated_at ?? null),
+    invalidated_by: c.invalidated_by ?? null,
+    at: date(c.at),
+  }));
 }
 
 export function decodeRelation(props: Props, edge: { from_entity: string; to_entity: string; type: string }): Relation {
