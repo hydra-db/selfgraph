@@ -5,7 +5,7 @@ import logging
 import random
 import warnings
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from concurrent.futures import Future
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from datetime import date, datetime, timezone
@@ -121,6 +121,7 @@ from .resolution import (
     fold_bridges,
     merge_bridges,
     merge_warnings,
+    note_decision_evidence,
     plan_resolution,
     require_resolver,
     revise_restated,
@@ -289,6 +290,37 @@ def _before_merges(resolution: Resolution | None) -> dict[tuple[Any, ...], Decis
     }
 
 
+def _tid_of(dec: Mapping[str, Any]) -> str:
+    """The id a decision is stored under.
+
+    @param dec (Mapping[str, Any]): the decision, with resolved ids.
+    @return (str): its own id, or the one its actor and title give.
+    """
+    return dec.get("id") or decision_id(dec.get("actor_entity"), dec["title"])
+
+
+def _merged_refs(resolution: Resolution | None, refused: Collection[str]) -> dict[str, dict[str, list[str]]]:
+    """The merges that gave the preferences and decisions of an insert the entity ids they name. A rewrite of a
+    decision that took nothing from the insert is dropped when the decision had the same id before the merge, so an
+    unmerge does not write what the insert did not.
+
+    @param resolution (Resolution | None): the planned resolution, or None without a resolver.
+    @param refused (Collection[str]): the ids of the decisions that kept every stored value.
+    @return (dict[str, dict[str, list[str]]]): by preference or decision id, the merge ids behind each field.
+    """
+    through: dict[str, dict[str, list[str]]] = {}
+    for rec in resolution.merges if resolution else ():
+        rec.rewrites = [rw for rw in rec.rewrites if rw.id not in refused or _tid_of(rw.original) != rw.id]
+        for rw in rec.rewrites:
+            if rw.id in refused:
+                continue
+            for key in _ops._REF_FIELDS:
+                was, now = rw.original.get(key), rw.rewritten.get(key)
+                if was != now:
+                    through.setdefault(rw.id, {})[key] = [ids.entity_merge_id(str(now), str(was))]
+    return through
+
+
 def _folded(dec: DecisionTraceInput, original: DecisionTraceInput) -> bool:
     """Report whether a decision's outcome is an alternative only because a merge of this insert joined the two.
 
@@ -342,6 +374,7 @@ async def _over_stored(
     exported_at: datetime | None,
     adds_only: bool,
     before: dict[str, tuple[DecisionTrace | None, bool]],
+    refused: set[str],
 ) -> tuple[DecisionTraceInput, list[InsertWarning]]:
     """Merge an inserted decision over the stored one, keeping the stored values the insert may not replace: those of
     one written by hand that a source states, and those keep_decision keeps.
@@ -359,12 +392,14 @@ async def _over_stored(
     @param adds_only (bool): the graph's inserts may not change a stored decision.
     @param before (dict[str, tuple[DecisionTrace | None, bool]]): each decision of this insert as stored before it, and
         whether only its sources reversed it; added to, so a repeated id is judged by what was stored.
+    @param refused (set[str]): receives the id of a decision written by hand, which keeps every value.
     @return (tuple[DecisionTraceInput, list[InsertWarning]]): the decision to write, and its warnings.
     """
     stored = await _ops.get_trace(tx, ns, tid)
     if source_id is not None and stored is not None and stored.created_at != created_at:
         kept = await _ops.keep_hand_written(tx, ns, source_id, dec, stored)
         if kept is not None:
+            refused.add(tid)
             return kept
     revived = stored is not None and await _ops.reversed_by_source(tx, ns, stored)
     held, was_revived = before.setdefault(tid, (stored, revived))
@@ -2364,6 +2399,7 @@ class SelfGraph:
                     version=version,
                     unfinished=tracked,
                     waits=waits,
+                    code_index=stopped is not None,
                 )
 
             await _ops.preserve_entity_writes(
@@ -2432,7 +2468,7 @@ class SelfGraph:
                 found.extend(await judgment(created_at))
             report(1)
 
-            values = _ops.stated_facts(resolved.preferences)
+            values = _ops.stated_facts(resolved.preferences, resolved.decisions)
             by_hand = await _ops.hand_facts(tx, ns, values, base_evidence)
             preferences = await _ops.upsert_preferences(
                 tx,
@@ -2450,22 +2486,26 @@ class SelfGraph:
             decisions = []
             originals = _before_merges(resolution)
             earlier: dict[str, tuple[DecisionTrace | None, bool]] = {}
-            for dec in resolved.decisions:
-                tid = dec.id or decision_id(dec.actor_entity, dec.title)
+            taken: dict[str, dict[str, Any]] = {}
+            refused: set[str] = set()
+            for given_dec in resolved.decisions:
+                tid = given_dec.id or decision_id(given_dec.actor_entity, given_dec.title)
                 await tx.lock_node(ns, L_TRACE, tid)
                 dec, notes = await _over_stored(
                     tx,
                     ns,
                     tid,
-                    dec,
+                    given_dec,
                     source_id,
                     default_event_time,
                     created_at,
-                    originals.get(_decision_key(tid, dec)),
+                    originals.get(_decision_key(tid, given_dec)),
                     facts.exported_at,
                     self._adds_only,
                     earlier,
+                    refused,
                 )
+                taken.setdefault(tid, {}).update(_ops.taken_values(given_dec, dec))
                 found.extend(notes)
                 decisions.append(
                     await _ops.upsert_trace(
@@ -2487,13 +2527,15 @@ class SelfGraph:
 
             report(3)
             stated = {*(p.id for p in preferences), *(d.id for d in decisions)}
-            since = {p.id: p.created_at for p in preferences}
+            since = {p.id: p.created_at for p in preferences} | {d.id: d.updated_at for d in decisions}
             await _ops.write_hand_facts(tx, ns, by_hand, stated)
-            given = {t: _ops._said(v, created_at, since.get(t)) for t, v in values.items()}
+            through = _merged_refs(resolution, refused)
+            given = {t: _ops._said(v, created_at, since.get(t), through.get(t)) for t, v in {**values, **taken}.items()}
             await _ops.record_evidence(tx, ns, stated, base_evidence, created_at, given)
 
             merges = []
             if resolution is not None:
+                note_decision_evidence(resolution, stated, stating)
                 merges = await save_merges(
                     tx,
                     ns,
@@ -2522,8 +2564,8 @@ class SelfGraph:
                 kept |= await _ops.restated_by_held(tx, ns, prior, held_facts)
                 spared = kept
                 kept = await _ops.keep_held(tx, ns, source_id, source_version, kept, stale, base_evidence, created_at)
-                retired, notes, marks = (
-                    ([], [], [])
+                retired, notes, marks, counted = (
+                    ([], [], [], _ops.SourceCounts({}, {}))
                     if fresh or withheld or (incomplete and held is None)
                     else await _ops.replace_source(
                         tx,
@@ -2539,7 +2581,9 @@ class SelfGraph:
                 )
                 found[:] = [*await _ops.recheck_value_changes(tx, ns, preferences, found), *notes]
                 if conflicts == "supersede" and retired:
-                    relations = await _ops.restore_stated(tx, ns, source_id, retired, relations, caps, created_at)
+                    relations = await _ops.restore_stated(
+                        tx, ns, source_id, retired, relations, caps, created_at, dict(marks)
+                    )
                 retried = completes and not withheld and not (incomplete and held is None)
                 loose = stale - kept - {e.id for e in entities} if retried else set()
                 await _ops.drop_stand_ins(tx, ns, source_id, loose, _FALLBACK_TYPE)
@@ -2553,6 +2597,9 @@ class SelfGraph:
                         relations = [changed.get(r.id, r) for r in relations]
                         found.extend(notes)
                         await tx.upsert_nodes(ns, L_SOURCE_VERSION, marks)
+                    await _ops.keep_witnesses(tx, ns, counted, marks)
+                    closed = dict(marks).get(source_version)
+                    await _ops.refresh_revived_counts(tx, ns, closed, relations, entities)
                     diff = SourceDiff(kept=sorted(produced & prior), added=sorted(produced - prior), retired=retired)
 
             if not replace_source and source_id is not None and source_version is not None:
@@ -2560,6 +2607,7 @@ class SelfGraph:
                     tx, ns, source_id, source_version, aware(default_event_time or created_at), created_at
                 )
 
+            await _ops.refresh_revived_counts(tx, ns, before, relations, entities)
             left = "off" if conflicts == "off" else "warn"
             bridged = (
                 []

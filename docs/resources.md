@@ -410,6 +410,20 @@ Page through evidence with `entities.evidence(id, cursor=None, limit=50)` or
   missing or the count changed since, the write reads all the evidence and
   counts again. So an insert that names a much-mentioned entity costs the same
   as any other insert.
+- An edit, a retirement, and a text saved again work the same way for an entity
+  with 16 or more sources: the write reads only the evidence of the source that
+  changes, and stores the `SourceCountWitness` again as its last step. These
+  writes lock the entity first, so two of them that change it at once both
+  count.
+- These still read more with every source that states the same thing:
+  - an edit or a retirement of a source that gave the entity a property value,
+    and one of any source of an entity that holds an alias a source added;
+  - an edit or a retirement that touches a relation, preference, or decision
+    that many sources state, and a sync that moves a renamed source;
+  - `sources.erase`;
+  - the first write after the witness is missing or no longer matches, and one
+    that goes back to an earlier text that now names the entity for the first
+    time, which read all the evidence once.
 - Evidence from a [replaced or removed](inserting.md#replacing-a-source) source
   version stays listed but no longer counts in `source_count`, so a source that
   is removed, or replaced by text that no longer states the fact, stops
@@ -825,14 +839,15 @@ await graph.sources.erase("crm-export-2024");
   this source was its only mention: erase removes only what the source wrote,
   so the entity stays with `source_count` 0. Merging a created entity into
   another keeps the survivor the same way. Every merge record that moved this
-  source's evidence, or that keeps a value only it stated of a preference, is
-  deleted too, so a later `unmerge` of it raises `NotFoundError` instead of
-  bringing back what the source wrote; the merge stays in place. An entity or relation that stays loses the property values
+  source's evidence, or that keeps a value only it stated of a preference or
+  decision, is deleted too, so a later `unmerge` of it raises `NotFoundError`
+  instead of bringing back what the source wrote; the merge stays in place. An entity or relation that stays loses the property values
   and aliases only this source stated, in every version and in the entity's
   earlier property sets: a property goes back to the newest value another
   source states for it, or is dropped when none does, and a value written
   later by hand or by another source stays. The same goes for a preference's
-  `strength`, `about_entity`, and properties. Each evidence record keeps the
+  `strength`, `about_entity`, and properties, and a decision's `summary`,
+  `rationale`, and `outcome_entity`. Each evidence record keeps the
   values its source stated, which is how erase tells them apart. A value a source
   changed counts as its own only until then. Erase also cleans the relation
   versions a tombstone keeps after a delete or a prune. Tombstones and changed

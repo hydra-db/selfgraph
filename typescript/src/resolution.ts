@@ -56,7 +56,7 @@ import * as ops from "./ops.js";
 import type { EdgeRow, EdgeWrite, GraphPrimitives, LLMClient, NodeRow, Props } from "./protocols.js";
 import { fold, nameTokens, plain } from "./retrieval.js";
 import { canonicalEntityType, entityIndex, lineage, type ParsedSchema, requireMode } from "./schema.js";
-import { decodeEntity, decodeEvidence } from "./serde.js";
+import { decodeEntity, decodeEvidence, encodeEvidenceProps } from "./serde.js";
 import { clamp, type Level } from "./tiers.js";
 import { checkOptions, requireInt, requireStr, typeName } from "./validate.js";
 
@@ -1341,6 +1341,17 @@ const pidOf = (p: ParsedPreferenceInput): string =>
   p.id || ids.preferenceId(p.subject_entity, p.stance, p.key, p.value_entity);
 const tidOf = (d: ParsedDecisionTraceInput): string => d.id || ids.decisionId(d.actor_entity, d.title);
 
+/**
+ * Whether a decision an unmerge puts back is the stored one it reads, not another that the merge joined to it.
+ *
+ * @param rw (MergeRewrite): the decision's rewrite.
+ * @param original (ParsedDecisionTraceInput): the decision before the merge.
+ * @return (boolean): true when the stored values are the decision's own.
+ */
+function isOwnRewrite(rw: MergeRewrite, original: ParsedDecisionTraceInput): boolean {
+  return !rw.existed || tidOf(original) === rw.id;
+}
+
 const isoOrNull = (d: Date | null): string | null => (d === null ? null : jsonIso(d));
 
 const dumpEntity = (e: ParsedEntityInput): JsonObject => ({
@@ -1991,7 +2002,11 @@ export async function planResolution(
   for (const [i, { ent, eid, ename }] of keyed.entries()) {
     const [target, statement] = redirected.get(i) ?? [eid, ops.DIRECT];
     entityVia.set(target, (entityVia.get(target) ?? new Set<string>()).add(statement));
-    const said = { properties: merge(null, ent.properties), aliases: [...ent.aliases, ename] };
+    const stated = merge(null, ent.properties);
+    const took = new Map(Object.entries(ops.canonProps(entities[i]!.properties)));
+    const refused = Object.entries(stated).filter(([k, v]) => took.has(k) && !deepEqual(took.get(k), v));
+    const again = Object.fromEntries(refused.map(([k]) => [k, ""]));
+    const said = { properties: stated, aliases: [...ent.aliases, ename], again };
     entityStated.set(target, ops.addValues(entityStated.get(target) ?? {}, said));
   }
   const warnings: InsertWarning[] = [];
@@ -2384,16 +2399,22 @@ async function writeMerges(
  * @param rw (MergeRewrite): the recorded rewrite.
  * @return (string): its deduplication key.
  */
-function rewriteKey(rw: MergeRewrite): string {
-  let original: string;
-  if (rw.kind === "relation") original = ridOf(parseOrThrow(RelationInput, rw.original, "relation"));
-  else if (rw.kind === "preference") original = pidOf(parseOrThrow(PreferenceInput, rw.original, "preference"));
-  else original = tidOf(parseOrThrow(DecisionTraceInput, rw.original, "decision"));
-  return dumps([rw.kind, rw.id, original]);
+const rewriteKey = (rw: MergeRewrite): string => dumps([rw.kind, rw.id, originalId(rw)]);
+
+/**
+ * The id a rewritten record had before the merge.
+ *
+ * @param rw (MergeRewrite): the recorded rewrite.
+ * @return (string): its own id, or the one its fields give.
+ */
+function originalId(rw: MergeRewrite): string {
+  if (rw.kind === "relation") return ridOf(parseOrThrow(RelationInput, rw.original, "relation"));
+  if (rw.kind === "preference") return pidOf(parseOrThrow(PreferenceInput, rw.original, "preference"));
+  return tidOf(parseOrThrow(DecisionTraceInput, rw.original, "decision"));
 }
 
 /**
- * Add the rewrites a repeat of a merge brings, and the evidence it gives each dropped one already recorded.
+ * Add the rewrites a repeat of a merge brings, and the evidence it gives each dropped relation or moved decision already recorded.
  *
  * @param prev (readonly MergeRewrite[]): the rewrites recorded so far.
  * @param fresh (readonly MergeRewrite[]): the repeat's rewrites.
@@ -2405,7 +2426,7 @@ function foldRewrites(prev: readonly MergeRewrite[], fresh: readonly MergeRewrit
   for (const rw of fresh) {
     const i = where.get(rewriteKey(rw));
     if (i === undefined) out.push(rw);
-    else if (rw.dropped) {
+    else if (rw.dropped || rw.kind === "decision") {
       const pairs = [...evidenceWithVia(out[i]!), ...evidenceWithVia(rw)];
       const kept = new Map(pairs.map((pair) => [dumps(pair[0]), pair] as const));
       const vias = [...kept.values()].map(([, via]) => via);
@@ -2476,6 +2497,66 @@ export async function candidateMarks(
       marks.set(merge.survivor_id, { merged: { ...marks.get(merge.survivor_id)?.merged, [mid]: { own } } });
   }
   return marks;
+}
+
+/**
+ * Keep who stated each decision a merge moves onto another id, so unmerge gives the restored decision its evidence.
+ *
+ * @param resolution (Resolution): the planned merges, whose rewrites receive the evidence.
+ * @param stated (ReadonlySet<string>): the ids of the decisions the insert wrote.
+ * @param evidence (readonly Evidence[]): the evidence they were stated with.
+ */
+export function noteDecisionEvidence(
+  resolution: Resolution,
+  stated: ReadonlySet<string>,
+  evidence: readonly Evidence[],
+): void {
+  for (const rw of resolution.merges.flatMap((merge) => merge.rewrites)) {
+    if (rw.kind === "decision" && stated.has(rw.id) && originalId(rw) !== rw.id) rw.evidence = [...evidence];
+  }
+}
+
+/**
+ * Tell whether every one of some relations is stored.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param rids (readonly string[]): the relation ids.
+ * @return (Promise<boolean>): false at the first one that is not.
+ */
+async function relationsExist(runner: Runner, ns: string, rids: readonly string[]): Promise<boolean> {
+  for (const rid of rids) if (!(await ops.relationExists(runner, ns, rid))) return false;
+  return true;
+}
+
+/**
+ * Give a decision an unmerge restores beside the survivor's the evidence that stated it and is still stored.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param rw (MergeRewrite): the decision's rewrite.
+ * @param tid (string): the id of the decision restored from it, not stored yet.
+ * @param at (Date): the unmerge's timestamp, for the record of a hand write that had none.
+ */
+async function copyDecisionEvidence(
+  runner: Runner,
+  ns: string,
+  rw: MergeRewrite,
+  tid: string,
+  at: Date,
+): Promise<void> {
+  const rows = await ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", [rw.id]);
+  const stored = new Map(rows.map((row) => [row.id as string, row]));
+  const said = rw.evidence.map((ev) => encodeEvidenceProps({ ns, id: "", target_id: rw.id, evidence: ev }));
+  const found = said
+    .map((one) => stored.get(evidenceAt(one, rw.id)[0]))
+    .filter((row): row is Props => row !== undefined);
+  if (found.every((row) => ops.isHand(row))) return;
+  const hand = said.filter((one) => one.source_version === ops.HAND.source_version);
+  found.push(...hand.map((one) => ({ ...one, created_at: toIso(at) })));
+  const fresh = new Map<string, Props>();
+  for (const [evid, row] of found.map((one) => evidenceAt(one, tid))) if (!fresh.has(evid)) fresh.set(evid, row);
+  await runner.upsertNodes(ns, L_EVIDENCE, await ops.joinSaid(runner, ns, [...fresh]));
 }
 
 /**
@@ -3105,6 +3186,25 @@ export async function mergeEntities(
   }
   merge.rewrites.push(...[...retired, ...stancesRetired].map(([rw]) => rw));
   const leaving = ops.beginMove(found.get(absorbedId)!, "merge_to", survivorId);
+  const saved = await runner.getNode(ns, L_MERGE, ids.entityMergeId(survivorId, absorbedId));
+  const bare = saved?.move_id === leaving.move_id ? [] : [ops.HAND];
+  const backing = new Map<string, Evidence[]>();
+  for (const row of await ops.nodesWhere(
+    runner,
+    ns,
+    L_EVIDENCE,
+    "target_id",
+    traces.map((d) => d.id),
+  )) {
+    const did = row.target_id as string;
+    const held = backing.get(did) ?? [];
+    held.push(decodeEvidence(row));
+    backing.set(did, held);
+  }
+  for (const rw of merge.rewrites.filter((r) => r.kind === "decision")) {
+    const did = originalId(rw);
+    if (did !== rw.id) rw.evidence = backing.get(did) ?? bare;
+  }
   await runner.upsertNodes(ns, L_ENTITY, [[absorbedId, leaving]]);
   const merges = await saveMerges(runner, ns, resolution, sourceId, null, [], at, note, actor, leaving.move_id);
   const liveIds = new Map([...evidence.keys()].map((rid, i) => [rid, ridOf(rewritten.relations[i]!)] as const));
@@ -4755,32 +4855,30 @@ export async function unmerge(
     const original = parseOrThrow(DecisionTraceInput, rw.original, "decision");
     const rewritten = parseOrThrow(DecisionTraceInput, rw.rewritten, "decision");
     const current = await ops.getTrace(runner, ns, rw.id);
+    const own = isOwnRewrite(rw, original) ? current : null;
     const actor =
-      current !== null && !rw.existed && current.actor_entity !== rewritten.actor_entity
-        ? current.actor_entity
+      own !== null && own.actor_entity !== rewritten.actor_entity
+        ? own.actor_entity
         : await end(original.actor_entity, rewritten.actor_entity);
     const outcome =
-      current !== null && !rw.existed && current.outcome_entity !== rewritten.outcome_entity
-        ? current.outcome_entity
+      own !== null && own.outcome_entity !== rewritten.outcome_entity
+        ? own.outcome_entity
         : await end(original.outcome_entity, rewritten.outcome_entity);
     if ((actor !== null && !(await exists(actor))) || (outcome !== null && !(await exists(outcome)))) continue;
     const steps = rewritten.steps.map((s) => restored.get(s) ?? s);
-    const currentSteps =
-      current !== null && !rw.existed ? current.steps.map((s) => restored.get(s.relation_id) ?? s.relation_id) : steps;
+    const currentSteps = own !== null ? own.steps.map((s) => restored.get(s.relation_id) ?? s.relation_id) : steps;
     const stepInputs = deepEqual(currentSteps, steps) ? original.steps : currentSteps;
-    let stepsExist = true;
-    for (const s of currentSteps) stepsExist = stepsExist && (await ops.relationExists(runner, ns, s));
-    if (!stepsExist) continue;
-    const [kept, madeAt] = current !== null && !rw.existed ? [current, current.created_at] : [original, at];
-    if (kept === current && backedElsewhere(rw, rec, siblings)) handed.add(JSON.stringify([rw.kind, rw.id]));
+    if (!(await relationsExist(runner, ns, currentSteps))) continue;
+    const [kept, madeAt] = own !== null ? [own, own.created_at] : [original, at];
+    if (own !== null && !rw.existed && backedElsewhere(rw, rec, siblings)) handed.add(JSON.stringify([rw.kind, rw.id]));
     const alternatives: string[] = [];
     for (const [i, o] of original.alternative_entities.entries()) {
       const alternative = await end(o, rewritten.alternative_entities[i] ?? null);
       if (await exists(alternative)) alternatives.push(alternative);
     }
     const stored = ops.dedupList(rewritten.alternative_entities);
-    if (current !== null && !rw.existed && !deepEqual(current.alternative_entities, stored)) {
-      alternatives.splice(0, alternatives.length, ...current.alternative_entities);
+    if (own !== null && !deepEqual(own.alternative_entities, stored)) {
+      alternatives.splice(0, alternatives.length, ...own.alternative_entities);
     }
     const restoredSteps: string[] = [];
     for (const s of stepInputs) {
@@ -4810,6 +4908,7 @@ export async function unmerge(
     const tid = tidOf(back);
     const replaced = !rw.existed && !handed.has(JSON.stringify([rw.kind, rw.id]));
     const existed = !(replaced && current !== null && tid === rw.id) && (await runner.nodeExists(ns, L_TRACE, tid));
+    if (!existed && !replaced) await copyDecisionEvidence(runner, ns, rw, tid, at);
     const trace = await ops.upsertTrace(runner, ns, {
       tid: back.id,
       title: back.title,
@@ -4836,7 +4935,7 @@ export async function unmerge(
   const back = left.filter(([rw]) => !handed.has(JSON.stringify([rw.kind, rw.id])));
   await moveEvidence(runner, ns, new Map(back.map(([rw, to]) => [rw.id, to.id])));
   const stated = [
-    ...rec.rewrites.filter((rw) => rw.kind === "preference").map((rw) => rw.id),
+    ...rec.rewrites.filter((rw) => rw.kind !== "relation").map((rw) => rw.id),
     ...moved.map(([, to]) => to.id),
     ...stances.map((part) => part.rw.original.id as string),
   ];
