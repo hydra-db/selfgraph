@@ -42,7 +42,7 @@ function expectSharedResults(ops: unknown, store: string): void {
     [mode, acme, [true], retired],
     [mode, acme, [true], []],
     [mode, globex, [true], undated],
-    [mode, acme, acme],
+    [mode, globex, acme],
   ];
   const expected = [...sameDay("warn", retired), ...sameDay("supersede", ["relation_superseded"])];
   expect((ops as { same_day_source: unknown }).same_day_source).toEqual(expected);
