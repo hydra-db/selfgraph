@@ -1062,7 +1062,7 @@ describe.skipIf(!available("python") || !available("typescript"))("code call res
       "k.make": ["chain"],
       "dep.go": ["deep", "k.own"],
       "other.m": ["swapped"],
-      "box.m": ["boxed", "boxedangle"],
+      "box.m": ["boxed", "boxedangle", "boxedlist", "boxedmap", "boxedornull"],
       make: ["bound", "held"],
       free: ["f1", "f2", "f3", "f4"],
       k: ["built", "ctor", "make"],

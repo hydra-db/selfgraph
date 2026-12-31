@@ -17,13 +17,13 @@ const TYPE = /^\\?[A-Za-z_$][A-Za-z0-9_$]*(?:(?:\.|::|\\)[A-Za-z_$][A-Za-z0-9_$]
 const WRAPPERS = new RegExp(
   `^(?:typing\\.)?(?:Optional|Final|ClassVar|Box|Rc|Arc|RefCell|Option|Promise)${WS}*[[<]([\\s\\S]*)[\\]>]$`,
 );
-const ELEMS = new RegExp(
+export const ELEMS = new RegExp(
   "^(?:typing\\.)?(?:list|List|Sequence|Iterable|Iterator|set|Set|frozenset|Array|ReadonlyArray|Vec|" +
     `ArrayList|IEnumerable|IList|MutableList|Collection)${WS}*[[<]([\\s\\S]*)[\\]>]$`,
 );
 const SPACES = new RegExp(`${WS}+`, "g");
 const TRAILING = new RegExp(`[${PY_WS_CLASS}]+$`, "u");
-const NULLS = new Set(["None", "null", "undefined", "nil"]);
+export const NULLS = new Set(["None", "null", "undefined", "nil"]);
 const SLOT = /^\{\w+\}$/;
 const GO_ALIAS = /^(?:type\s+)?[^\s=[]+\s*(?:\[[^\]]*\]\s*)?=/;
 const NEW = new RegExp(`^new${WS}`);
@@ -37,7 +37,7 @@ const CALLABLE = new RegExp(
 );
 const REFERENCE = new RegExp(`^([A-Za-z_$][A-Za-z0-9_$.]*)${WS}*(?:<([\\s\\S]*)>)?$`);
 const NEW_TYPE = new RegExp(`^(?:abstract${WS}+)?new${WS}+`);
-const ARROW = "\x01\x02";
+export const ARROW = "\x01\x02";
 const LIFETIME = new RegExp(`^'\\w+${WS}+`);
 const LEAD_PATH = new RegExp(`^\\w+${WS}*::`);
 const UNBOUNDED = 1 << 30;
@@ -72,7 +72,7 @@ type Entry = ["sym", Sym] | ["import", Binding] | ["var", Binding] | ["using", B
  * @param sep (string): the separator.
  * @return (string[]): the stripped parts.
  */
-function splitTop(text: string, sep: string): string[] {
+export function splitTop(text: string, sep: string): string[] {
   const parts: string[] = [];
   let depth = 0;
   let start = 0;
@@ -149,7 +149,7 @@ export function cleanType(text: string): string {
  * @param start (number): the index of the opening bracket.
  * @return (number): the index of the closing bracket, or -1.
  */
-function closeOf(text: string, start: number): number {
+export function closeOf(text: string, start: number): number {
   let depth = 0;
   for (let i = start; i < text.length; i++) {
     depth += "[<({".includes(text[i]!) ? 1 : "]>)}".includes(text[i]!) ? -1 : 0;

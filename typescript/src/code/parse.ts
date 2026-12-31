@@ -19,7 +19,7 @@ import {
 import type { Binding, Declaration, FileModel, Request, Route, SourceFile, Span } from "./model.js";
 import { readEmitters, readPointers } from "./possible.js";
 import { QUERIES } from "./queries.js";
-import { cleanType, shapeType } from "./resolve.js";
+import { ARROW, cleanType, closeOf, ELEMS, NULLS, shapeType, splitTop } from "./resolve.js";
 
 type TreeSitter = typeof import("web-tree-sitter");
 
@@ -840,8 +840,13 @@ function links(node: Node): boolean {
  * @return (string): the descriptor (see cleanType), or "" when the text names no single type.
  */
 function assertedType(written: string): string {
-  const named = cleanType(written);
-  return named.startsWith("type:") ? cleanType(written.replace(/<.*>/s, "")) : named;
+  const parts = splitTop(written, "|").filter((part) => !NULLS.has(part));
+  const kept = parts.length === 1 ? parts[0]! : written;
+  const start = kept.indexOf("<");
+  if (start < 0 || ELEMS.test(kept) || closeOf(kept.replaceAll("=>", ARROW), start) !== kept.length - 1) {
+    return cleanType(written);
+  }
+  return cleanType(kept.slice(0, start));
 }
 
 /**
@@ -860,6 +865,7 @@ function plainCallee(target: Node | null, text: Text): string {
   let member = -1;
   let plain = true;
   let chained = false;
+  let recast = false;
   let node = target;
   for (let i = 0; i < WRAP_DEPTH && node !== null; i++) {
     if (WRAPPERS.has(node.type)) {
@@ -871,10 +877,11 @@ function plainCallee(target: Node | null, text: Text): string {
       const core: Node = angled ? parts[parts.length - 1]! : parts[0]!;
       if (parts.length === 2 && node.type !== "satisfies_expression" && member >= 0) {
         const named = assertedType(angled ? text.node(parts[0]!).slice(1, -1) : text.node(parts[1]!));
-        if (asserted !== null) plain = false;
-        else if (named && named !== "type:any" && named !== "type:unknown") {
-          if (chained) return "";
-          asserted = [named, member];
+        if (recast) plain = false;
+        else if (named !== "type:any" && named !== "type:unknown") {
+          if (chained && named) return "";
+          recast = true;
+          asserted = named ? [named, member] : null;
         }
       }
       cuts.push([node.startIndex, core.startIndex], [core.endIndex, node.endIndex]);

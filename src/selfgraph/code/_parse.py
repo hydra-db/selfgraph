@@ -16,7 +16,7 @@ from ._go import read_types
 from ._languages import DATA, LANGUAGES, tables
 from ._model import Binding, CallSite, Declaration, FileModel, ModuleRef, Reference, Request, Route, SourceFile, Span
 from ._possible import read_emitters, read_pointers
-from ._resolve import clean_type, shape_type
+from ._resolve import _ARROW, _ELEMS, _NULLS, _close, _split_top, clean_type, shape_type
 
 if TYPE_CHECKING:
     from tree_sitter import Language, Node, Query
@@ -706,8 +706,12 @@ def _asserted_type(written: str) -> str:
     @param written (str): the type as written.
     @return (str): the descriptor (see clean_type), or "" when the text names no single type.
     """
-    named = clean_type(written)
-    return clean_type(re.sub(r"(?s)<.*>", "", written)) if named.startswith("type:") else named
+    parts = [part for part in _split_top(written, "|") if part not in _NULLS]
+    kept = parts[0] if len(parts) == 1 else written
+    start = kept.find("<")
+    if start < 0 or _ELEMS.match(kept) or _close(kept.replace("=>", _ARROW), start) != len(kept) - 1:
+        return clean_type(written)
+    return clean_type(kept[:start])
 
 
 def _plain_callee(target: Node | None, text: _Text) -> str:
@@ -722,7 +726,7 @@ def _plain_callee(target: Node | None, text: _Text) -> str:
     """
     cuts: list[tuple[int, int]] = []
     asserted: tuple[str, int] | None = None
-    member, plain, chained, node = -1, True, False, target
+    member, plain, chained, recast, node = -1, True, False, False, target
     for _ in range(_WRAP_DEPTH):
         if node is None:
             break
@@ -733,12 +737,13 @@ def _plain_callee(target: Node | None, text: _Text) -> str:
             core = parts[-1] if node.type == "type_assertion" else parts[0]
             if len(parts) == 2 and node.type != "satisfies_expression" and member >= 0:
                 named = _asserted_type(text.node(parts[0])[1:-1] if core is parts[1] else text.node(parts[1]))
-                if asserted is not None:
+                if recast:
                     plain = False
-                elif named and named not in ("type:any", "type:unknown"):
-                    if chained:
+                elif named not in ("type:any", "type:unknown"):
+                    if chained and named:
                         return ""
-                    asserted = named, member
+                    recast = True
+                    asserted = (named, member) if named else None
             cuts += [(node.start_byte, core.start_byte), (core.end_byte, node.end_byte)]
             if not _links(core):
                 plain = False

@@ -29,6 +29,15 @@ export const keyed = (k: any) => (k as K)["a|b"].m();
 export class Box<T> { m() {} }
 export const boxed = (k: any) => (k as Box<K>).m();
 export const boxedAngle = (k: any) => (<Box<K> | null>k)!.m();
+export const boxedList = (k: any) => (k as Box<K[]>).m();
+export const boxedMap = (k: any) => (k as Box<Map<string, K[]>>).m();
+export const boxedOrNull = (k: any) => (k as Box<K[]> | null)!.m();
+export const listed = (k: any) => (k as Box<K>[]).m();
+export const relisted = (k: K) => (k as unknown as Box<K>[]).m();
+export const reunited = (k: K) => (k as unknown as Box<K> | Other).m();
+export const mixed = (k: any) => (k as Box<K> & Other<K>).m();
+export const plainList = (k: any) => (k as K[]).m();
+export const arrayed = (k: any) => (k as Array<K>).m();
 export const later = (k: any) => (k as Promise<K>).m();
 export const choice = (a: K, b: Other) => (a ?? b).m();
 export const f1 = () => free!();
