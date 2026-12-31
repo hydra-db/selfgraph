@@ -132,11 +132,13 @@ describe.skipIf(!available("python"))("incremental code index", () => {
               throw error;
             })
           : vi.spyOn(provenance, "linkVersion").mockRejectedValueOnce(error);
+      const hold = vi.spyOn(KuzuStore.prototype, "holdWrites").mockImplementation(() => {});
       try {
         await using graph = new SelfGraph(new KuzuStore(interrupted));
         await expect(graph.code.index(root)).rejects.toThrow("interrupted index");
       } finally {
         spy.mockRestore();
+        hold.mockRestore();
       }
 
       rmSync(join(root, name));

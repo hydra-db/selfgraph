@@ -398,6 +398,25 @@ def test_ossie_import_is_the_inverse_of_the_export(name):
     assert Schema.from_ossie(schema.to_ossie()) == (schema, [])
 
 
+def test_ossie_round_trip_keeps_json_next_to_an_entity_type_called_json():
+    schema = Schema.model_validate(OSSIE["json_names"])
+    assert Schema.from_ossie(schema.to_ossie()) == (schema, [])
+
+
+def test_ossie_import_finds_the_exported_json_type_by_its_contents_not_its_name():
+    schema, warnings = Schema.from_ossie(OSSIE["two_json_types"])
+    assert [prop.type for prop in schema.entities[0].properties] == ["integer", "json"]
+    assert warnings == ["value type Json: read as integer"]
+
+
+def test_editing_an_exported_json_type_leaves_later_exports_and_imports_alone():
+    schema = Schema.model_validate(OSSIE["json_names"])
+    edited, saved = schema.to_ossie(), json.dumps(schema.to_ossie())
+    edited["concepts"][-1]["extends"][0] = "Integer"
+    assert json.dumps(schema.to_ossie()) == saved
+    assert Schema.from_ossie(json.loads(saved)) == (schema, [])
+
+
 def test_ossie_import_drops_a_joined_max_count_stricter_than_the_document():
     schema, warnings = Schema.from_ossie(OSSIE["joins"])
     assert schema.relations == Schema.model_validate({"relations": OSSIE["joined"]["relations"]}).relations
