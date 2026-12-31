@@ -106,6 +106,12 @@ function expectSharedResults(ops: unknown, store: string): void {
     "entity",
     "relation",
   ]);
+  const refs = (ops as { wiki_refs: Record<string, [string, string, string, number][]> }).wiki_refs;
+  expect(refs["a/Meeting.md"]!.map(([, target, , start]) => [target, start])).toEqual([
+    ["AI", 0],
+    ["UX", 134],
+  ]);
+  expect(refs["Quoted.md"]).toEqual([["LINKS_TO", "Real", "See [[Real]].", 109]]);
   const plural = (ops as { retrieval_plural_seeds: Record<string, { seeds: string[]; verdict: string }> })
     .retrieval_plural_seeds;
   expect(Object.values(plural).map((row) => [row.seeds.length > 0, row.verdict])).toEqual(

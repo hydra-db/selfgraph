@@ -52,6 +52,7 @@ import {
   RelationOut,
   StepOut,
 } from "../../src/extraction/extractor.js";
+import { blocks, references } from "../../src/extraction/links.js";
 import { DEFAULT_PROMPTS, render as renderPrompt } from "../../src/extraction/prompts.js";
 import type {
   DuplicateEntitiesOptions,
@@ -7061,6 +7062,12 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   }
   out.retrieval_named_type = namedContexts;
   out.vault_names = await vaultNames(graph);
+  const vault: Record<string, string> = JSON.parse(
+    readFileSync(new URL("../../../tests/fixtures/wiki_links.json", import.meta.url), "utf8"),
+  );
+  out.wiki_refs = Object.fromEntries(
+    Object.entries(vault).map(([path, text]) => [path, references(blocks(text.split("\n"), 0, false), text)]),
+  );
   out.export_facts = await exportRoundTrip(graph);
   out.snapshot = await snapshotCase(graph);
   out.source_evidence = sourceEvidenceCase();
