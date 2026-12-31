@@ -2512,6 +2512,13 @@ const CODE_PARSE_SOURCES = [
 ];
 const CODE_PARSE_FILES: [string, string][] = [
   [
+    "w.ts",
+    'export const a = (k: any) => ((k as K)! as unknown as L.M)!.x!["y"]!.z();\n' +
+      "export const b = (k: any) => (/* \u00e9 */ (k as Array<K>)).m() + (<K | null>k).m() + (k as const).m!();\n" +
+      "export const c = () => (new K())!.m().n!.o() + (new K as any)!.p() + (free satisfies F)();\n" +
+      'export const d = (k: any) => (k as A).b().c() + (k ? a : b)!.m() + (k as K)["a|b"].m();\n',
+  ],
+  [
     "pkg/sub/m.py",
     "import os, a.b as c\nfrom ..up import x\nfrom . import y\nclass K:\n    def m(self):\n        self.n(f(g(1)))\nh()\n",
   ],
