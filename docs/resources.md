@@ -838,12 +838,13 @@ await graph.sources.erase("crm-export-2024");
   changed counts as its own only until then. Erase also cleans the relation
   versions a tombstone keeps after a delete or a prune, and what an undone merge left on its
   survivor, also when that unmerge was cut off; the record of that merge keeps
-  only what other sources stated, until they are erased too. Four values after
+  only what other sources stated, until they are erased too. Five values after
   an unmerge are not found: one on a relation the unmerge restored that another
   source states too, one a source added while the entities were merged that the
   unmerge copied to a restored relation, one a merge left on a fact that
-  was then deleted or merged again, and one left on the survivor when the
-  absorbed entity was deleted since, which deletes the record of the merge.
+  was then deleted or merged again, one left on the survivor when the
+  absorbed entity was deleted since, which deletes the record of the merge, and
+  one the survivor went back to when another source was erased before the unmerge.
   Tombstones, undone merges, and changed
   values stored by an earlier release stay as they are. Then it deletes
   the source's evidence, passages, versions, and the source itself, so `as_of`
