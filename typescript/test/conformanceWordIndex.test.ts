@@ -41,7 +41,7 @@ const salted = async (name: string): Promise<string> => {
   await g.initialize();
   await g.close();
   const db = database(path);
-  db.prepare("UPDATE passage_salt_v2 SET salt = ?").run(new Uint8Array(16).fill(7));
+  db.prepare("UPDATE passage_salt_v3 SET salt = ?").run(new Uint8Array(16).fill(7));
   db.close();
   return path;
 };
@@ -95,18 +95,12 @@ describe.skipIf(!PY || !live.get("sqlite"))("the word index of a file both SDKs 
     for (let i = 0; i < 140; i++) {
       const turn: Turn = ["write", `s${i}`, text(i), []];
       expect(await sqliteTurn(g, turn)).toEqual(await other.turn(turn));
+      const waiting = await sqliteTurn(g, ["waits", "", tsPath, []]);
+      expect(waiting.length).toBeLessThan(125);
+      expect(waiting).toEqual(await other.turn(["waits", "", pyPath, []]));
     }
     await other.close();
     await g.close();
-    const [mine, theirs] = [tsPath, pyPath].map((path) => {
-      const db = database(path);
-      const rows = db.prepare("SELECT ns, id FROM passage_chunks_v2_dirty ORDER BY ns, id").all();
-      db.close();
-      return rows;
-    });
-    expect(mine!.length).toBeGreaterThan(0);
-    expect(mine!.length).toBeLessThan(125);
-    expect(mine).toEqual(theirs);
     const index = sqliteIndex(tsPath) as unknown[][];
     expect(index.map((rows) => rows.length >= 125)).toEqual([true, true, true]);
     expect(index).toEqual(sqliteIndex(pyPath));

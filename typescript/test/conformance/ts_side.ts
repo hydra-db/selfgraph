@@ -3515,7 +3515,12 @@ export function sqliteRows(path: string): Record<string, unknown[]> {
 }
 
 /** One step of a file two SDKs take turns on: what to do, the source, its text, and the queries to answer after it. */
-export type Turn = [op: "write" | "retire" | "erase" | "read", source: string, text: string, queries: string[]];
+export type Turn = [
+  op: "write" | "retire" | "erase" | "read" | "waits",
+  source: string,
+  text: string,
+  queries: string[],
+];
 
 /**
  * Apply one step to a graph as the Python side's sqlite_turns does, then answer.
@@ -3525,6 +3530,7 @@ export type Turn = [op: "write" | "retire" | "erase" | "read", source: string, t
  * @return (Promise<unknown[]>): the hits and contexts of each query.
  */
 export async function sqliteTurn(g: SelfGraph, [op, source, text, queries]: Turn): Promise<unknown[]> {
+  if (op === "waits") return sqliteWaiting(text);
   if (op === "write") await g.insert.text(text, { source_id: source, replace_source: true });
   else if (op !== "read") await g.sources[op](source);
   const out: unknown[] = [];
@@ -3537,6 +3543,20 @@ export async function sqliteTurn(g: SelfGraph, [op, source, text, queries]: Turn
 }
 
 /**
+ * Read the chunks of a SQLite file that its word index does not hold yet.
+ *
+ * @param path (string): the database file.
+ * @return (unknown[]): each chunk's namespace and id.
+ */
+function sqliteWaiting(path: string): unknown[] {
+  const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
+  const db = new sqlite.DatabaseSync(path);
+  const rows = db.prepare("SELECT ns, id FROM passage_chunks_v3_dirty ORDER BY ns, id").all();
+  db.close();
+  return rows.map((r) => [r.ns, r.id]);
+}
+
+/**
  * Dump the word index of a SQLite file, each chunk by its id.
  *
  * @param path (string): the database file.
@@ -3546,9 +3566,9 @@ export function sqliteIndex(path: string): unknown[] {
   const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
   const db = new sqlite.DatabaseSync(path);
   const out = [
-    "SELECT c.*, o.words, o.stems FROM passage_chunks_v2 c JOIN passage_orders_v2 o ON o.chunk = c.no ORDER BY c.no",
-    "SELECT * FROM passage_words_v2 ORDER BY word, chunk",
-    "SELECT * FROM passage_vocabulary_v2 ORDER BY no",
+    "SELECT c.*, o.words, o.stems FROM passage_chunks_v3 c JOIN passage_orders_v3 o ON o.chunk = c.no ORDER BY c.no",
+    "SELECT * FROM passage_words_v3 ORDER BY part, word, chunk",
+    "SELECT * FROM passage_vocabulary_v3 ORDER BY no",
   ].map((sql) => db.prepare(sql).all());
   db.close();
   return out;

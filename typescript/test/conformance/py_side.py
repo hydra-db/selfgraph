@@ -2880,6 +2880,19 @@ async def sqlite_files(ts_path, py_path):
     }
 
 
+def sqlite_waiting(path):
+    """Read the chunks of a SQLite file that its word index does not hold yet.
+
+    @param path (str): the database file.
+    @return (list[list[str]]): each chunk's namespace and id.
+    """
+    conn = sqlite3.connect(path)
+    try:
+        return [list(r) for r in conn.execute("SELECT ns, id FROM passage_chunks_v3_dirty ORDER BY ns, id")]
+    finally:
+        conn.close()
+
+
 async def sqlite_turns(path):
     """Take turns with the TypeScript SDK on one SQLite file: apply each step read from stdin, then answer.
 
@@ -2889,6 +2902,9 @@ async def sqlite_turns(path):
     async with SelfGraph(store=SQLiteStore(path), namespace="turns", extraction="off") as g:
         while line := await asyncio.to_thread(sys.stdin.readline):
             op, source, text, queries = json.loads(line)
+            if op == "waits":
+                print(json.dumps(sqlite_waiting(text)), flush=True)
+                continue
             if op == "write":
                 await g.insert.text(text, source_id=source, replace_source=True)
             elif op != "read":
