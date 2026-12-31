@@ -681,10 +681,28 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @param entities (ReadonlyMap<string, Props>): the encoded entity properties by id, at most one batch.
    */
   private writeKeys(ns: string, entities: ReadonlyMap<string, Props>): void {
-    const ids = [...entities.keys()];
-    this.write(`DELETE FROM entity_keys WHERE ns = ? AND id IN (${marks(ids)})`, [ns, ...ids]);
-    const rows = [...entities].flatMap(([id, props]) => [...entityKeys(props)].map((key) => [ns, key, id]));
-    this.insert("entity_keys(ns, key, id)", rows.sort(byKey));
+    this.replaceRows("entity_keys", ns, new Map([...entities].map(([id, props]) => [id, entityKeys(props)])));
+  }
+
+  /**
+   * Give some entities new rows in a key table, touching only the rows that differ.
+   *
+   * @param table (string): the key table, with the columns ns, key, and id.
+   * @param ns (string): namespace.
+   * @param keys (ReadonlyMap<string, Iterable<string>>): the keys each entity has now, by entity id.
+   */
+  private replaceRows(table: string, ns: string, keys: ReadonlyMap<string, Iterable<string>>): void {
+    const ids = [...keys.keys()];
+    const wanted = new Map([...keys].map(([id, own]) => [id, new Set(own)]));
+    const gone: unknown[][] = [];
+    for (const row of this.rows(`SELECT key, id FROM ${table} WHERE ns = ? AND id IN (${marks(ids)})`, [ns, ...ids]))
+      if (!wanted.get(row.id as string)!.delete(row.key as string)) gone.push([ns, row.key, row.id]);
+    for (const block of batches(gone.sort(byKey), ROWS)) {
+      const values = block.map(() => "(?, ?, ?)").join(", ");
+      this.write(`DELETE FROM ${table} WHERE (ns, key, id) IN (VALUES ${values})`, block.flat());
+    }
+    const rows = [...wanted].flatMap(([id, own]) => [...own].map((key) => [ns, key, id]));
+    this.insert(`${table}(ns, key, id)`, rows.sort(byKey));
   }
 
   /**
@@ -715,12 +733,13 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @param entities (ReadonlyMap<string, Props>): the encoded entity properties by id, at most one batch.
    */
   private writeTerms(ns: string, entities: ReadonlyMap<string, Props>): void {
-    this.dropTerms(ns, [...entities.keys()]);
-    const rows = [...entities].flatMap(([id, props]) => {
+    const keys = [...entities].map(([id, props]): [string, Iterable<string>] => {
       const names = [props.name, ...((props.aliases as unknown[] | undefined) ?? [])];
-      return [...answerKeys(names.filter((n) => typeof n === "string"))].map((key) => [ns, key, id]);
+      return [id, answerKeys(names.filter((n) => typeof n === "string"))];
     });
-    this.insert("entity_terms_v5(ns, key, id)", rows.sort(byKey));
+    this.replaceRows("entity_terms_v5", ns, new Map(keys));
+    const ids = [...entities.keys()];
+    this.write(`DELETE FROM entity_terms_v5_dirty WHERE ns = ? AND id IN (${marks(ids)})`, [ns, ...ids]);
   }
 
   /**

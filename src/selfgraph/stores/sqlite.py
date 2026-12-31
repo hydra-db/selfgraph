@@ -12,7 +12,7 @@ import sqlite3
 import time
 import weakref
 from array import array
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing, contextmanager, suppress
 from functools import lru_cache, partial
@@ -702,10 +702,28 @@ class SQLiteStore(AutoCommitStore):
         @param entities (Mapping[str, dict]): the encoded entity properties by id, at most one batch.
         @return (None): nothing.
         """
-        ids = list(entities)
-        self._execute(f"DELETE FROM entity_keys WHERE ns = ? AND id IN ({_marks(ids)})", [ns, *ids])
-        rows = sorted((ns, key, id) for id, props in entities.items() for key in entity_keys(props))
-        self._insert("entity_keys(ns, key, id)", rows)
+        self._replace_rows("entity_keys", ns, {id: set(entity_keys(props)) for id, props in entities.items()})
+
+    def _replace_rows(self, table: str, ns: str, keys: Mapping[str, Collection[str]]) -> None:
+        """Give some entities new rows in a key table, touching only the rows that differ.
+
+        @param table (str): the key table, with the columns ns, key, and id.
+        @param ns (str): namespace.
+        @param keys (Mapping[str, Collection[str]]): the keys each entity has now, by entity id.
+        @return (None): nothing.
+        """
+        ids = list(keys)
+        held = self._fetch(f"SELECT key, id FROM {table} WHERE ns = ? AND id IN ({_marks(ids)})", [ns, *ids])
+        stored = {(row["key"], row["id"]) for row in held}
+        wanted = {(key, id) for id, own in keys.items() for key in own}
+        gone = sorted(stored - wanted)
+        for at in range(0, len(gone), _ROWS):
+            block = gone[at : at + _ROWS]
+            self._execute(
+                f"DELETE FROM {table} WHERE (ns, key, id) IN (VALUES {_values(len(block), 3)})",
+                [value for key, id in block for value in (ns, key, id)],
+            )
+        self._insert(f"{table}(ns, key, id)", [(ns, key, id) for key, id in sorted(wanted - stored)])
 
     def _create_schema(self) -> None:
         """Set up the schema, rechecking it between lock attempts so processes opening a new file at once pass."""
@@ -733,12 +751,13 @@ class SQLiteStore(AutoCommitStore):
         @param entities (Mapping[str, dict]): the encoded entity properties by id, at most one batch.
         @return (None): nothing.
         """
-        self._drop_terms(ns, list(entities))
-        rows = []
+        keys = {}
         for id, props in entities.items():
             names = [props.get("name"), *(props.get("aliases") or [])]
-            rows += [(ns, key, id) for key in answer_keys(n for n in names if isinstance(n, str))]
-        self._insert("entity_terms_v5(ns, key, id)", sorted(rows))
+            keys[id] = set(answer_keys(n for n in names if isinstance(n, str)))
+        self._replace_rows("entity_terms_v5", ns, keys)
+        ids = list(entities)
+        self._execute(f"DELETE FROM entity_terms_v5_dirty WHERE ns = ? AND id IN ({_marks(ids)})", [ns, *ids])
 
     def _drop_terms(self, ns: str, ids: list[str]) -> None:
         """Delete some entities' rows from the answer-key table and its table of changed entities.

@@ -1071,6 +1071,30 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     await other.end();
   });
 
+  it("writes only the name rows that differ when an entity changes", async () => {
+    const at = "2024-01-01T00:00:00+00:00";
+    const ann = { id: "person:ann-lee", ns: "sq", type: "Person", name: "Ann Lee", created_at: at, updated_at: at };
+    const [store, fresh] = [new SQLiteStore(":memory:"), new SQLiteStore(":memory:")];
+    await Promise.all([store.initialize(), fresh.initialize()]);
+    const write = (to: SQLiteStore, props: object) =>
+      to.upsertNodes("sq", "Entity", [["person:ann-lee", { ...ann, ...props }]]);
+    const changes = async (props: object) =>
+      (await recorded(store, () => write(store, props)))
+        .map(([sql]) => sql)
+        .filter((sql) => /^(INSERT INTO|DELETE FROM) entity_/.test(sql) && !sql.includes("_dirty"));
+    const rows = (of: SQLiteStore) =>
+      ["entity_keys", "entity_terms_v5"].map((table) =>
+        (of as unknown as RawSqlite).db.prepare(`SELECT ns, key, id FROM ${table}`).all(),
+      );
+    await write(store, { aliases: ["Annie Lee", "Bo"] });
+    expect(await changes({ aliases: ["Annie Lee", "Bo"], source_count: 2 })).toEqual([]);
+    expect(await changes({ aliases: ["Annie Lee", "Nan"] })).toHaveLength(4);
+    await write(fresh, { aliases: ["Annie Lee", "Nan"] });
+    expect(rows(store)).toEqual(rows(fresh));
+    await store.close();
+    await fresh.close();
+  });
+
   it("raises a retryable write_conflict once the wait for a writer runs out", async () => {
     const path = join(dir, "locked.sqlite");
     const store = new SQLiteStore(path);

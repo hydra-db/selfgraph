@@ -137,6 +137,34 @@ def test_sqlite_write_waits_for_another_writer_once_and_names_the_file(tmp_path)
     run(g.close())
 
 
+def test_a_change_to_an_entity_writes_only_the_name_rows_that_differ():
+    store, fresh = SQLiteStore(":memory:"), SQLiteStore(":memory:")
+    ann = {"id": "person:ann-lee", "ns": "sq", "type": "Person", "name": "Ann Lee", "aliases": ["Annie Lee", "Bo"]}
+    ann |= {"created_at": "2024-01-01T00:00:00+00:00", "updated_at": "2024-01-01T00:00:00+00:00"}
+    renamed = {**ann, "aliases": ["Annie Lee", "Nan"]}
+
+    def write(to, props):
+        run(to.upsert_nodes("sq", "Entity", [("person:ann-lee", props)]))
+
+    def changes(props):
+        with _recorded(store) as seen:
+            write(store, props)
+        return [sql.split("(")[0] for sql, _ in seen if sql.startswith(("INSERT INTO entity_", "DELETE FROM entity_"))]
+
+    def rows(of):
+        return [of._conn.execute(f"SELECT ns, key, id FROM {t}").fetchall() for t in ("entity_keys", "entity_terms_v5")]
+
+    for each in (store, fresh):
+        run(each.initialize())
+    write(store, ann)
+    assert [sql for sql in changes({**ann, "source_count": 2}) if "_dirty" not in sql] == []
+    assert len([sql for sql in changes(renamed) if "_dirty" not in sql]) == 4
+    write(fresh, renamed)
+    assert [list(map(tuple, part)) for part in rows(store)] == [list(map(tuple, part)) for part in rows(fresh)]
+    run(store.close())
+    run(fresh.close())
+
+
 def test_sqlite_relation_inserts_batch_their_endpoint_probes(tmp_path):
     path = str(tmp_path / "graph.sqlite")
     g = SelfGraph(store=SQLiteStore(path), namespace="sq")
