@@ -4931,10 +4931,12 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   const works = { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" };
   const knows = { from_entity: "person:ann", type: "KNOWS", to_entity: "company:bo" };
   const likes = { subject_entity: "person:ann", key: "firm", value_entity: "company:acme" };
+  const pick = { title: "Join", actor_entity: "person:ann" };
   const facts = {
     entities: people,
     relations: [{ ...works, properties: { note: "x", since: "2019" } }, knows],
     preferences: [{ ...likes, strength: 0.9, about_entity: "company:bo", properties: { via: "crm" } }],
+    decisions: [{ ...pick, summary: "s", rationale: "r", outcome_entity: "company:bo" }],
   };
   await g.entities.create("Bo", "Company");
   await g.insert.facts({ entities: [{ ...ann, aliases: [], properties: { team: "blue" } }] }, { source_id: "wiki" });
@@ -4943,6 +4945,7 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
     entities: people.slice(1, 2),
     relations: [{ ...works, properties: { since: "2019" } }],
     preferences: [{ ...likes, strength: 1.0 }],
+    decisions: [{ ...pick, summary: "wiki" }],
   };
   await g.insert.facts(wiki, { source_id: "wiki" });
   await g.preferences.update((await g.preferences.list()).items[0]!.id, { strength: 0.9 });
@@ -5058,6 +5061,7 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   await roomy.sources.retire("Prior", { at: "2024-01-01" });
   const refilled = await roomy.sources.erase("Acme");
   const [pref] = (await g.preferences.list()).items;
+  const [decision] = (await g.decisions.list()).items;
   const stance = { subject_entity: "person:ann", key: "job", value_entity: "company:acme" };
   for (const [source_id, held, event_time] of [
     ["old", "disinterest", "2010-01-01"],
@@ -5068,8 +5072,38 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   }
   await capped.sources.erase("new");
   const [back] = (await capped.preferences.list()).items;
+  const joined = new SelfGraph(graph.store, { namespace: `${graph.namespace}_erase_joined` });
+  const tools = [
+    { type: "Tool", name: "Pg" },
+    { type: "Tool", name: "Kv" },
+  ];
+  await joined.insert.facts({ entities: [people[0]!, ...tools] });
+  const { merges } = await joined.entities.merge("tool:pg", "tool:kv");
+  for (const [source_id, title, given] of [
+    [null, "Hand", {}],
+    ["a", "Shared", { outcome_entity: "tool:pg" }],
+    ["b", "Hand", { rationale: "b", outcome_entity: "tool:kv" }],
+    ["b", "Shared", { rationale: "b", outcome_entity: "tool:kv" }],
+  ] as const) {
+    const stated = { title, actor_entity: "person:ann", ...given };
+    await joined.insert.facts({ entities: [people[0]!, tools[1]!], decisions: [stated] }, { source_id });
+  }
+  const joinedTraces = async () =>
+    (await joined.decisions.list()).items
+      .map((d) => [d.title, d.rationale, d.outcome_entity])
+      .sort(([a], [b]) => (a! < b! ? -1 : 1));
+  await joined.entities.unmerge(merges[0]!.id);
+  const said = (await joined.store.matchNodes(joined.namespace, "Evidence"))
+    .map((row) => ((row.values_json as string) ?? "").replace(/"\d{4}-[^"]*"/g, "0"))
+    .sort(comparePy);
+  const traces = [await joinedTraces()];
+  await joined.sources.erase("b");
+  traces.push(await joinedTraces());
   return {
+    joined: traces,
+    joined_values: said,
     preference: [pref!.strength, pref!.about_entity, pref!.properties],
+    decision: [decision!.summary, decision!.rationale, decision!.outcome_entity],
     stance: (await capped.preferences.versions(back!.id)).map((v) => [
       v.stance,
       v.revision,
@@ -9349,8 +9383,10 @@ function sourceEvidenceCase(): SnapshotRow[] {
  */
 async function snapshotCase(graph: SelfGraph): Promise<Record<string, unknown>> {
   const exported = new SelfGraph(graph.store, { namespace: `${graph.namespace}_export` });
-  const rows = await exported.exportSnapshot();
+  const rows = await exported.exportSnapshot({ allow_inconsistent: true });
   const empty = new SelfGraph(graph.store, { namespace: `${graph.namespace}_snapshot` });
+  class PlainStore extends SQLiteStore {}
+  const refusing = new SelfGraph(Object.assign(new PlainStore(":memory:"), { readSnapshot: undefined }));
   const entity = rows.find((r) => r.kind === "node" && r.label === "Entity") as SnapshotNode;
   const bad = [
     {},
@@ -9402,6 +9438,11 @@ async function snapshotCase(graph: SelfGraph): Promise<Record<string, unknown>> 
   for (const options of [{ dry_runn: true }, { dry_run: "yes" }, { confirm: 1 }]) {
     dropErrors.push(await errorOf(() => empty.dropNamespace(options as never)));
   }
+  const exportErrors = [
+    await errorOf(() => refusing.exportSnapshot()),
+    await errorOf(() => refusing.exportSnapshot({ allow_inconsistent: "yes" } as never)),
+    await errorOf(() => refusing.exportSnapshot({ allow_inconsistant: true } as never)),
+  ];
   return {
     rows: rows
       .slice(1)
@@ -9414,6 +9455,7 @@ async function snapshotCase(graph: SelfGraph): Promise<Record<string, unknown>> 
     errors,
     drop,
     drop_errors: dropErrors,
+    export_errors: exportErrors,
   };
 }
 

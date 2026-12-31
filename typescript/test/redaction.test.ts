@@ -35,7 +35,7 @@ function leaks(value: unknown): boolean {
 
 /** Export a graph's stored rows without the snapshot header and end row. @param g (SelfGraph): the graph. @return (Promise<unknown[]>): the rows. */
 async function stored(g: SelfGraph): Promise<unknown[]> {
-  return (await g.exportSnapshot()).slice(1, -1);
+  return (await g.exportSnapshot({ allow_inconsistent: true })).slice(1, -1);
 }
 
 /** An LLM that records every prompt and reads Ann WORKS_AT Acme. @return (LLMClient & { users: string[] }): the client. */

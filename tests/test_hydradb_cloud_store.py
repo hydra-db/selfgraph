@@ -122,6 +122,33 @@ def test_a_write_waits_for_the_lease_and_frees_it(api, monkeypatch):
     assert raised.value.code == "write_conflict"
 
 
+def test_a_write_through_a_second_client_of_the_graph_joins_the_running_one(api):
+    sent, server, store = api(lambda: rows({"holder": "me"}))
+    second = HydraDBCloudStore("acme", api_key=KEY, uri=f"http://127.0.0.1:{server.server_port}")
+
+    async def write():
+        async with store.transaction(), second.transaction():
+            await second.upsert_node("default", "Entity", "x", {"id": "x"})
+        await second.close()
+
+    run(write())
+    assert len([r for r in sent if r["query"].startswith("MERGE (l:_SgLease")]) == 1
+
+
+def test_a_snapshot_read_that_lost_its_lease_fails(api, monkeypatch):
+    monkeypatch.setattr(hydradb_cloud, "_WRITE_LEASE_MS", 300)
+    taken = [True]
+    _, _, store = api(lambda: rows({"holder": "me"}) if taken and taken.pop() else rows())
+
+    async def read():
+        async with store.read_snapshot():
+            await asyncio.sleep(0.4)
+
+    with pytest.raises(TransientError) as raised:
+        run(read())
+    assert raised.value.code == "write_conflict"
+
+
 def test_a_write_drains_its_last_renewal_before_it_frees_the_lease(monkeypatch):
     monkeypatch.setattr(hydradb_cloud, "_WRITE_LEASE_MS", 600)
     seen, paused = [], threading.Event()

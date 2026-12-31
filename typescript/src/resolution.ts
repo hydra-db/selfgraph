@@ -1341,6 +1341,17 @@ const pidOf = (p: ParsedPreferenceInput): string =>
   p.id || ids.preferenceId(p.subject_entity, p.stance, p.key, p.value_entity);
 const tidOf = (d: ParsedDecisionTraceInput): string => d.id || ids.decisionId(d.actor_entity, d.title);
 
+/**
+ * Whether a decision an unmerge puts back is the stored one it reads, not another that the merge joined to it.
+ *
+ * @param rw (MergeRewrite): the decision's rewrite.
+ * @param original (ParsedDecisionTraceInput): the decision before the merge.
+ * @return (boolean): true when the stored values are the decision's own.
+ */
+function isOwnRewrite(rw: MergeRewrite, original: ParsedDecisionTraceInput): boolean {
+  return !rw.existed || tidOf(original) === rw.id;
+}
+
 const isoOrNull = (d: Date | null): string | null => (d === null ? null : jsonIso(d));
 
 const dumpEntity = (e: ParsedEntityInput): JsonObject => ({
@@ -4800,32 +4811,32 @@ export async function unmerge(
     const original = parseOrThrow(DecisionTraceInput, rw.original, "decision");
     const rewritten = parseOrThrow(DecisionTraceInput, rw.rewritten, "decision");
     const current = await ops.getTrace(runner, ns, rw.id);
+    const own = isOwnRewrite(rw, original) ? current : null;
     const actor =
-      current !== null && !rw.existed && current.actor_entity !== rewritten.actor_entity
-        ? current.actor_entity
+      own !== null && own.actor_entity !== rewritten.actor_entity
+        ? own.actor_entity
         : await end(original.actor_entity, rewritten.actor_entity);
     const outcome =
-      current !== null && !rw.existed && current.outcome_entity !== rewritten.outcome_entity
-        ? current.outcome_entity
+      own !== null && own.outcome_entity !== rewritten.outcome_entity
+        ? own.outcome_entity
         : await end(original.outcome_entity, rewritten.outcome_entity);
     if ((actor !== null && !(await exists(actor))) || (outcome !== null && !(await exists(outcome)))) continue;
     const steps = rewritten.steps.map((s) => restored.get(s) ?? s);
-    const currentSteps =
-      current !== null && !rw.existed ? current.steps.map((s) => restored.get(s.relation_id) ?? s.relation_id) : steps;
+    const currentSteps = own !== null ? own.steps.map((s) => restored.get(s.relation_id) ?? s.relation_id) : steps;
     const stepInputs = deepEqual(currentSteps, steps) ? original.steps : currentSteps;
     let stepsExist = true;
     for (const s of currentSteps) stepsExist = stepsExist && (await ops.relationExists(runner, ns, s));
     if (!stepsExist) continue;
-    const [kept, madeAt] = current !== null && !rw.existed ? [current, current.created_at] : [original, at];
-    if (kept === current && backedElsewhere(rw, rec, siblings)) handed.add(JSON.stringify([rw.kind, rw.id]));
+    const [kept, madeAt] = own !== null ? [own, own.created_at] : [original, at];
+    if (own !== null && !rw.existed && backedElsewhere(rw, rec, siblings)) handed.add(JSON.stringify([rw.kind, rw.id]));
     const alternatives: string[] = [];
     for (const [i, o] of original.alternative_entities.entries()) {
       const alternative = await end(o, rewritten.alternative_entities[i] ?? null);
       if (await exists(alternative)) alternatives.push(alternative);
     }
     const stored = ops.dedupList(rewritten.alternative_entities);
-    if (current !== null && !rw.existed && !deepEqual(current.alternative_entities, stored)) {
-      alternatives.splice(0, alternatives.length, ...current.alternative_entities);
+    if (own !== null && !deepEqual(own.alternative_entities, stored)) {
+      alternatives.splice(0, alternatives.length, ...own.alternative_entities);
     }
     const restoredSteps: string[] = [];
     for (const s of stepInputs) {
@@ -4881,7 +4892,7 @@ export async function unmerge(
   const back = left.filter(([rw]) => !handed.has(JSON.stringify([rw.kind, rw.id])));
   await moveEvidence(runner, ns, new Map(back.map(([rw, to]) => [rw.id, to.id])));
   const stated = [
-    ...rec.rewrites.filter((rw) => rw.kind === "preference").map((rw) => rw.id),
+    ...rec.rewrites.filter((rw) => rw.kind !== "relation").map((rw) => rw.id),
     ...moved.map(([, to]) => to.id),
     ...stances.map((part) => part.rw.original.id as string),
   ];

@@ -460,7 +460,9 @@ function suite(spec: StoreSpec): void {
     const facts = { entities: [...annie.entities, ...bob.entities], exported_at: new Date() };
     expect((await g.insert.facts(facts, { source_id: "wiki" })).merges).toHaveLength(1);
     await g.sources.erase("crm");
-    expect((await g.exportSnapshot()).filter((row) => JSON.stringify(row).includes(SSN))).toEqual([]);
+    expect(
+      (await g.exportSnapshot({ allow_inconsistent: true })).filter((row) => JSON.stringify(row).includes(SSN)),
+    ).toEqual([]);
     expect((await g.entities.get("person:bob"))!.properties).toEqual({ nickname: null });
     await g.sources.erase("wiki");
     for (const id of ["person:ann", "person:bob"]) expect((await g.entities.get(id))!.properties).toEqual({});
@@ -486,7 +488,7 @@ function suite(spec: StoreSpec): void {
     await g.sources.erase("crm");
     expect((await g.relations.get(kept!.id))!.properties).toEqual({ since: "2019" });
     expect((await g.entities.get("person:ann"))!.properties).not.toHaveProperty("desk");
-    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
+    expect(JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }))).not.toContain(SSN);
   });
 
   it("goes back to the newest value left in a tombstone (#2128)", async () => {
@@ -498,7 +500,7 @@ function suite(spec: StoreSpec): void {
     const left = { crm: ["1A", "2B", "2B"], "a-new": ["1A", "1A", "1A"], "z-old": [undefined, undefined, undefined] };
     for (const [source, desks] of Object.entries(left)) {
       await g.sources.erase(source);
-      const rows = (await g.exportSnapshot()) as Array<{ props?: Record<string, unknown> }>;
+      const rows = (await g.exportSnapshot({ allow_inconsistent: true })) as Array<{ props?: Record<string, unknown> }>;
       const tombstone = rows.find((row) => row.props?.versions_json)!.props!;
       const versions = JSON.parse(tombstone.versions_json as string) as Array<{ properties_json: string }>;
       expect(versions.map((v) => JSON.parse(v.properties_json).desk)).toEqual(desks);
@@ -671,7 +673,9 @@ function suite(spec: StoreSpec): void {
         expect(found).toEqual(left);
         expect((await g.entities.get("person:ann"))!.properties.desk).toBe(left.at(-1));
       }
-      expect(JSON.stringify(await g.exportSnapshot()).replaceAll("\\", "")).not.toContain('"S8');
+      expect(JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true })).replaceAll("\\", "")).not.toContain(
+        '"S8',
+      );
     },
   );
 
@@ -681,7 +685,7 @@ function suite(spec: StoreSpec): void {
     await g.insert.facts(stated({ ssn: SSN }), { source_id: "crm" });
     await hidden[how]!(g);
     await g.sources.erase("crm");
-    const rows = (await g.exportSnapshot()).map((row) => JSON.stringify(row));
+    const rows = (await g.exportSnapshot({ allow_inconsistent: true })).map((row) => JSON.stringify(row));
     expect(rows.filter((row) => row.includes(SSN))).toEqual([]);
     expect(JSON.stringify(await g.diff("2000-01-01"))).not.toContain(SSN);
     expect(rows.some((row) => row.includes("2019"))).toBe(true);
