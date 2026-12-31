@@ -2219,6 +2219,15 @@ CODE_PARSE_SOURCES = [
 ]
 CODE_PARSE_FILES = [
     (
+        "w.ts",
+        "export const e = (k: any) => (k as Box<K[]>).m() + (k as Box<Map<string, K[]>>).m() + (k as Box<K>[]).m();\n"
+        "export const f = (k: any) => (k as unknown as Box<K>[]).m() + (<Box<() => K> | null>k).m() + (k as Array<K>).m();\n"
+        'export const a = (k: any) => ((k as K)! as unknown as L.M)!.x!["y"]!.z();\n'
+        "export const b = (k: any) => (/* \u00e9 */ (k as Array<K>)).m() + (<K | null>k).m() + (k as const).m!();\n"
+        "export const c = () => (new K())!.m().n!.o() + (new K as any)!.p() + (free satisfies F)();\n"
+        'export const d = (k: any) => (k as A).b().c() + (k ? a : b)!.m() + (k as K)["a|b"].m();\n',
+    ),
+    (
         "pkg/sub/m.py",
         "import os, a.b as c\nfrom ..up import x\nfrom . import y\nclass K:\n    def m(self):\n        self.n(f(g(1)))\nh()\n",
     ),
@@ -3701,6 +3710,14 @@ async def sources_erase(graph):
     done = await g.sources.erase("crm")
     past = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_past")
     plain = {"entities": [{"type": "Person", "name": "Ann"}, *people[1:]], "relations": [{**works}]}
+    manual = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_manual")
+    await manual.insert.facts(plain, source_id="x")
+    await manual.insert.facts({"entities": people[1:2]}, source_id="y")
+    rid = ids.relation_id(**works)
+    await manual.relations.update(rid, evidence=[EvidenceInput(source_id="y")])
+    await manual.sources.erase("y")
+    manual_count = (await manual.relations.get(rid)).source_count
+    assert manual_count == 1
     await past.insert.facts(plain, source_id="wiki")
     for pin in ("1", "2"):
         said = {**people[0], "properties": {"pin": pin, "a": 1}}
@@ -3808,6 +3825,7 @@ async def sources_erase(graph):
         "plan": counts(plan),
         "done": [*counts(done), done.deleted_relation_versions],
         "left": [s.source_id for s in (await g.sources.list()).items],
+        "manual_count": manual_count,
         "shared": (await g.relations.get(ids.relation_id(**works))).source_count,
         "created": (await g.entities.get("company:bo")).source_count,
         "past": [before, await recorded()],
@@ -5692,9 +5710,13 @@ async def write(graph):
                     ],
                 },
             )
+        count_graph = (
+            restating if schema else SelfGraph(store=graph.store, namespace=f"{graph.namespace}_restate_count")
+        )
         out["restated_source_supersede"][name] = {
             "written": [[r.id, r.revision, r.is_current] for r in last.relations],
             "current": [r.id for r in (await restating.relations.list()).items],
+            "counts": await restored_counts(count_graph, schema is not None),
         }
     restored_src = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_restore_src", extraction="regex")
     berlin, paris = "Ann works at Acme in Berlin.", "Ann works at Acme in Paris."
@@ -8598,6 +8620,41 @@ async def entity_lookup(graph):
             ],
         }
     )
+
+
+async def restored_counts(graph, capped):
+    """Compare the returned count, stored count and live evidence after restating a job.
+
+    @param graph (SelfGraph): the graph in the source replacement case.
+    @param capped (bool): whether a rival can displace the job.
+    @return (list): the two counts and distinct current sources.
+    """
+
+    async def state(source, text, company="Initech", replace=True):
+        job = {"from_entity": "person:bob", "type": "WORKS_AT", "to_entity": f"company:{company.lower()}"}
+        if capped and company == "Initech":
+            job["event_time"] = "2024-06-01"
+        facts = {
+            "entities": [{"type": "Person", "name": "Bob"}, {"type": "Company", "name": company}],
+            "relations": [job],
+        }
+        result = await graph.insert.text(text, source_id=source, facts=facts, replace_source=replace)
+        return result.relations[0]
+
+    if capped:
+        await state("z", "Bob joins Initech.")
+        await state("z", "Bob joins Umbrella.", "Umbrella")
+        await state("y", "Bob at Initech.")
+        written = await state("z", "Bob joins Initech.")
+    else:
+        await state("x", "Bob joins Initech.", replace=False)
+        first = await state("y", "Bob at Initech.", replace=False)
+        await graph.relations.end(first.id)
+        await graph.sources.retire("x")
+        written = await state("y", "Bob rejoins Initech.")
+    stored = await graph.relations.get(written.id)
+    evidence = (await graph.relations.evidence(written.id)).items
+    return [written.source_count, stored.source_count, sorted({e.source_id for e in evidence if e.is_current})]
 
 
 async def restated_source(graph):

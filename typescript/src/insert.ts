@@ -699,7 +699,16 @@ async function finishSourceReplacement(
   let written = args.entities;
   let relations =
     args.conflicts === "supersede" && retired.length
-      ? await ops.restoreStated(tx, ns, args.source_id, retired, args.relations, args.caps, args.created_at)
+      ? await ops.restoreStated(
+          tx,
+          ns,
+          args.source_id,
+          retired,
+          args.relations,
+          args.caps,
+          args.created_at,
+          new Map(marks),
+        )
       : args.relations;
   if (args.completes && !withheld && !(args.incomplete && args.held === null)) {
     const inserted = new Set(args.entities.map((e) => e.id));
@@ -1150,6 +1159,7 @@ export class Insert {
         found.splice(0, found.length, ...(await ops.recheckValueChanges(tx, ns, preferences, found)), ...notes);
       }
       await reviveResaved(tx, ns, source, sourceVersion, createdAt);
+      await ops.refreshRevivedCounts(tx, ns, before, relations);
       const left = conflicts === "off" ? "off" : "warn";
       const bridges = resolution?.bridges ?? [];
       const bridged = await mergeBridges(tx, ns, bridges, activeSchema, source.source_id, left, caps);
