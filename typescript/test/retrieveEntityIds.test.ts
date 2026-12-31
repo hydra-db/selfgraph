@@ -169,9 +169,8 @@ function suite(spec: StoreSpec): void {
     }
     const result = await g.retrieve("Postgres", { budget_tokens: 60 });
     expect(result.subgraph.decisions[0].title).toBe("Choose Postgres over MySQL");
-    const today = new Date().toISOString().slice(0, 10);
     expect(result.context.split("\n")).toContain(
-      `GRAPH [unsourced] | Decision: Choose Postgres over MySQL; outcome Postgres; since ${today}`,
+      "GRAPH [unsourced] | Decision: Choose Postgres over MySQL; outcome Postgres",
     );
     const capped = await g.retrieve("Postgres", { max_nodes: 2 });
     expect(capped.subgraph.decisions[0].title).toBe("Choose Postgres over MySQL");
@@ -236,9 +235,8 @@ function suite(spec: StoreSpec): void {
       decisions: [{ ...pick, title: "Billing; status reversed", outcome_entity: "tool:adyen", status: "active" }],
     });
     const reversedLine = "Decision: Payment provider; outcome Stripe";
-    const today = new Date().toISOString().slice(0, 10);
-    const liveLine = `Decision: Payment provider v2; outcome Adyen; since ${today}`;
-    const forgedLine = `Decision: Billing; status reversed; outcome Adyen; since ${today}`;
+    const liveLine = "Decision: Payment provider v2; outcome Adyen";
+    const forgedLine = "Decision: Billing; status reversed; outcome Adyen";
     for (const fmt of ["prompt", "compact", "markdown", "json"] as const) {
       const result = await g.retrieve(null, { entity_ids: ["team:shop"], context_format: fmt });
       const decisions = Object.fromEntries(

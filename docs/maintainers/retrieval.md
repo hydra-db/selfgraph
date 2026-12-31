@@ -122,9 +122,13 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
    certified ones, then sourced ones, then those whose type shares a stem with
    a query word, then the newest by effective time. Conflicted relations, those
    at an endpoint over a schema `max_count`, show `(since YYYY-MM-DD)`.
-   Schemaless rivals stay undated. When more than one current (non-reversed)
-   decision is shown, every current decision shows `; since YYYY-MM-DD` and
-   sorts newest first by effective time. Reversed decisions stay undated.
+   Schemaless rivals sharing `(from_entity, type)` with different targets and
+   effective times also show `(since YYYY-MM-DD)` and sort newest first.
+   Competing current (non-reversed) decisions show `; since YYYY-MM-DD` and
+   sort newest first by effective time. Decisions compete through a shared
+   actor with distinct outcomes, outcome/alternative overlap, or steps through
+   different rival or conflicted relations sharing `(from_entity, type)`.
+   Unrelated decisions stay undated; reversed decisions stay undated.
 
 **Cost.** Seeding scores every entity, with no cap. The first query reads every
 entity once and keeps each one's folded text, token count, and stem counts on the

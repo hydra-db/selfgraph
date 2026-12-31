@@ -549,5 +549,5 @@ def test_a_decision_reversed_later_is_ranked_by_its_status_then():
     assert picked(g) == ["decision:2", "decision:1", "decision:3"]
     past = run(g.retrieve("Billing database", as_of=then)).context_records
     assert [(r.id, r.labels) for r in past if r.kind == "decision"] == [
-        (f"decision:{i}", ["unsourced"]) for i in (2, 1, 3)
+        (f"decision:{i}", ["unsourced"]) for i in (1, 2, 3)
     ]

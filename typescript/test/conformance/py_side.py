@@ -5875,6 +5875,7 @@ async def write(graph):
     out["context_boundary"] = await context_boundary(graph)
     out["context_conflicts"] = await context_conflicts(graph)
     out["context_unsourced"] = await context_unsourced(graph)
+    out["context_rival_dates"] = await context_rival_dates(graph)
     capped = SelfGraph(store=graph.store, namespace=graph.namespace, schema=USES_SPEC, contradiction="supersede")
     await capped.insert.facts(
         {"entities": [{"type": "Person", "name": "Ann"}, *({"type": "Tool", "name": n} for n in "abcd")]}
@@ -7227,6 +7228,49 @@ async def context_unsourced(graph):
         result = await g.retrieve("Leak", numbered=True, context_format=format)
         out[format] = to_jsonable([result.context, result.context_records])
     return out
+
+
+async def context_rival_dates(graph):
+    """Compare schemaless rival relation dates and competing decision dates across SDKs.
+
+    @param graph (SelfGraph): the conformance graph with a shared store.
+    @return (dict): relation and decision context records.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_rival_dates")
+    await g.insert.facts(
+        {
+            "entities": [
+                {"type": "Service", "name": "Billing"},
+                {"type": "Database", "name": "Postgres"},
+                {"type": "Database", "name": "CockroachDB"},
+                {"type": "Team", "name": "Platform"},
+            ]
+        }
+    )
+    await g.relations.create("service:billing", "RUNS_ON", "database:postgres", event_time="2026-11-01T00:00:00Z")
+    await g.relations.create("service:billing", "RUNS_ON", "database:cockroachdb", event_time="2026-12-01T00:00:00Z")
+    await g.decisions.create(
+        "Use Postgres",
+        id="decision:old",
+        actor_entity="team:platform",
+        outcome_entity="database:postgres",
+        event_time="2026-11-01T00:00:00Z",
+    )
+    await g.decisions.create(
+        "Move to CockroachDB",
+        id="decision:new",
+        actor_entity="team:platform",
+        outcome_entity="database:cockroachdb",
+        event_time="2026-12-01T00:00:00Z",
+    )
+    await g.decisions.create(
+        "Keep Postgres",
+        id="decision:independent",
+        outcome_entity="database:postgres",
+        event_time="2026-12-01T00:00:00Z",
+    )
+    result = await g.retrieve("what database does Billing run on")
+    return [[r.kind, r.text, r.labels] for r in result.context_records if r.kind in ("relation", "decision")]
 
 
 async def overflow(graph):
