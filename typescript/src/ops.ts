@@ -8974,7 +8974,7 @@ export function failedInPart(row: Props | null): boolean {
  * @param rows (Props[]): the version rows.
  */
 export async function clearMarks(runner: Runner, ns: string, rows: Props[]): Promise<void> {
-  const keys = ["incomplete", "facts_state", "facts_since", "facts_json"];
+  const keys = ["incomplete", "unfinished", "facts_state", "facts_since", "facts_json"];
   const write = (marked: (row: Props) => Props) =>
     runner.upsertNodes(
       ns,
@@ -9010,6 +9010,33 @@ export async function waitingVersions(runner: Runner, ns: string): Promise<Props
  */
 export async function currentVersions(runner: Runner, ns: string, sourceId: string): Promise<string[]> {
   return unreplaced(await versionsOf(runner, ns, sourceId));
+}
+
+/**
+ * List the sources a stopped insert left part way: one of their versions is marked unfinished, or one is neither linked nor replaced beside another that is not replaced. Texts added to one source are all linked, so they do not count.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceIds (string[]): the source ids.
+ * @return (Set<string>): the ids of those sources.
+ */
+export async function stoppedSources(runner: Runner, ns: string, sourceIds: string[]): Promise<Set<string>> {
+  const stopped = new Set<string>();
+  const live = new Map<string, string[]>();
+  for (const row of await nodesWhere(runner, ns, L_SOURCE_VERSION, "source_id", sourceIds)) {
+    const id = String(row.source_id);
+    if (row.unfinished) stopped.add(id);
+    if ((row.replaced_by ?? null) === null) live.set(id, [...(live.get(id) ?? []), idOf(row)]);
+  }
+  const loose = new Map<string, string>();
+  for (const [id, versions] of live)
+    if (versions.length > 1 && !stopped.has(id)) for (const version of versions) loose.set(version, id);
+  for (const to_in of batches([...loose.keys()])) {
+    const ends = { from_label: L_SOURCE, to_label: L_SOURCE_VERSION, type: R_HAS_VERSION, to_in };
+    for (const edge of await allEdges(runner, ns, ends)) loose.delete(edge.to_id);
+  }
+  for (const id of loose.values()) stopped.add(id);
+  return stopped;
 }
 
 /**

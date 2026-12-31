@@ -8343,6 +8343,25 @@ async def current_versions(runner: GraphPrimitives, ns: str, source_id: str) -> 
     return _unreplaced(await _versions(runner, ns, source_id))
 
 
+async def stopped_sources(runner: GraphPrimitives, ns: str, source_ids: list[str]) -> set[str]:
+    """List the sources a stopped insert left part way: one of their versions is marked unfinished, or one is neither
+    linked nor replaced beside another that is not replaced. Texts added to one source are all linked, so they do not
+    count.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_ids (list[str]): the source ids.
+    @return (set[str]): the ids of those sources.
+    """
+    rows = await _nodes_where(runner, ns, L_SOURCE_VERSION, "source_id", source_ids)
+    stopped = {row["source_id"] for row in rows if row.get("unfinished")}
+    held = Counter(row["source_id"] for row in rows if row.get("replaced_by") is None)
+    several = {source_id for source_id, count in held.items() if count > 1} - stopped
+    loose = {r["id"]: r["source_id"] for r in rows if r["source_id"] in several and r.get("replaced_by") is None}
+    links = await _edges_into(runner, ns, L_SOURCE, L_SOURCE_VERSION, "to_in", list(loose), type=R_HAS_VERSION)
+    return stopped | {loose[version] for version in loose.keys() - {edge["to_id"] for edge in links}}
+
+
 async def only_current_versions(runner: GraphPrimitives, ns: str, source_ids: list[str]) -> dict[str, dict]:
     """Read the linked version of each of many sources that has exactly one no other version replaced.
 
@@ -8391,7 +8410,7 @@ async def clear_marks(runner: GraphPrimitives, ns: str, rows: list[dict]) -> Non
     @param rows (list[dict]): the version rows.
     @return (None): nothing.
     """
-    keys = ("incomplete", "facts_state", "facts_since", "facts_json")
+    keys = ("incomplete", "unfinished", "facts_state", "facts_since", "facts_json")
     await runner.upsert_nodes(ns, L_SOURCE_VERSION, [(row["id"], {**row, **dict.fromkeys(keys)}) for row in rows])
     bare = [(row["id"], {key: value for key, value in row.items() if key not in keys}) for row in rows]
     await runner.upsert_nodes(ns, L_SOURCE_VERSION, bare)

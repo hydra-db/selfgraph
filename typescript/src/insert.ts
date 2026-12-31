@@ -587,7 +587,7 @@ export interface Provenance {
   held_facts?: HeldFact[];
   sizes?: [number, number] | null;
   progress?: ((done: number, total: number) => unknown) | null;
-  /** Given by code.index: whether an earlier run stopped while writing this source. Its versions are marked unfinished while written, and their evidence goes out before the facts, so the next run finds what a stopped one left, retires what the file no longer states, and counts again. */
+  /** Given by code.index: whether an earlier run stopped while writing this source; without it, a replacing insert reads that from the stored versions. A replacing version is marked unfinished while written, and its evidence goes out before the facts, so the next write finds what a stopped one left, retires what the source no longer states, and counts again. */
   stopped?: boolean;
   /** The text is saved without its facts, which a later build writes. */
   waits?: boolean;
@@ -710,13 +710,15 @@ async function sourceState(
 ): Promise<[Set<string>, boolean, Set<string>, boolean]> {
   const replaced = source.replace_source ? source.source_id : null;
   const prior = replaced === null ? new Set<string>() : await ops.sourceTargets(tx, ns, replaced);
-  if (source.stopped) await ops.recountSources(tx, ns, [...prior].sort(comparePy));
-  const tracked = source.stopped !== undefined;
+  const stopped =
+    source.stopped ?? (replaced === null ? undefined : (await ops.stoppedSources(tx, ns, [replaced])).size > 0);
+  if (stopped) await ops.recountSources(tx, ns, [...prior].sort(comparePy));
+  const tracked = stopped !== undefined && !source.waits;
   const plain = source.restated && source.fingerprint == null && !check.judged && !check.caps.size && !prior.size;
   if (plain && !(resolution && changedFacts(resolution))) {
     if (await ops.firstStatement(tx, ns, replaced, facts, source.warnings)) return [prior, true, new Set(), tracked];
   }
-  const returned = await ops.returnedTargets(tx, ns, replaced, source.stopped ? new Set() : prior, facts);
+  const returned = await ops.returnedTargets(tx, ns, replaced, stopped ? new Set() : prior, facts);
   const id = source.source_id;
   if (!source.replace_source && id !== null) {
     const version = await insertVersion(tx, ns, id, source.parsed_text, source.sizes ?? null, check.given, false);
@@ -1254,6 +1256,39 @@ export class Insert {
   }
 
   /**
+   * Pick the sources that hold what a stopped insert left, which only another write clears.
+   *
+   * @param sourceIds (string[]): the source ids.
+   * @return (Promise<Set<string>>): the ids of those sources.
+   */
+  private stopped(sourceIds: string[]): Promise<Set<string>> {
+    return this.graph.read((store, ns) => ops.stoppedSources(store, ns, sourceIds));
+  }
+
+  /**
+   * Read the only current version of each of many sources, without the sources a stopped insert left part way.
+   *
+   * @param sourceIds (string[]): the source ids.
+   * @return (Promise<Map<string, Props>>): the version node of each source that has exactly one, by source id.
+   */
+  private async wholeVersions(sourceIds: string[]): Promise<Map<string, Props>> {
+    const single = await this.graph.read((store, ns) => ops.onlyCurrentVersions(store, ns, sourceIds));
+    for (const id of await this.stopped([...single.keys()])) single.delete(id);
+    return single;
+  }
+
+  /**
+   * Tell whether a source holds nothing a stopped insert left.
+   *
+   * @param sourceId (string): the source id.
+   * @param known (boolean): wholeVersions listed it, and nothing was written since.
+   * @return (Promise<boolean>): true when it does not have to be written again.
+   */
+  private async isWhole(sourceId: string, known: boolean): Promise<boolean> {
+    return known || !(await this.stopped([sourceId])).size;
+  }
+
+  /**
    * Read a source's current versions and one stored version of it.
    *
    * @param sourceId (string): the source id.
@@ -1454,7 +1489,8 @@ export class Insert {
       const [current, stored] = await this.storedVersion(sourceId, version);
       const held = replaceSource ? current.length === 1 && current[0] === version : current.includes(version);
       const same = deepEqual(versionFields(options.metadata ?? null, eventTime), appliedFields(stored));
-      if (held && same && (later ? await this.saved(stored, sizes) : fresh(stored, settings)))
+      const whole = held && same && (later ? await this.saved(stored, sizes) : fresh(stored, settings));
+      if (whole && (await this.isWhole(sourceId, !replaceSource)))
         return unchanged(sourceId, version, replaceSource ? await this.kept(sourceId) : null);
     }
     if (later) {
@@ -1662,7 +1698,9 @@ export class Insert {
           if (pyStrip(page)) digests.set(id, ids.textDigest(rules === null ? page : rules.mask(page)[0], sizes));
         }
         const listed = [...digests.keys()];
-        if (!force) single = await this.graph.read((store, ns) => ops.onlyCurrentVersions(store, ns, listed));
+        if (!force) {
+          single = await this.wholeVersions(listed);
+        }
       }
       const text = ids.normalizeSourceText(sources[sourceId]!);
       if (!pyStrip(text)) {
@@ -1684,7 +1722,8 @@ export class Insert {
       const [current, stored]: [string[], Props | null] =
         only?.id === version ? [[version], only] : await this.storedVersion(sourceId, version);
       const same = current.length === 1 && current[0] === version;
-      if (old === null && same && !force && unchanged(sourceId, stored)) {
+      const kept = old === null && same && !force && unchanged(sourceId, stored);
+      if (kept && (await this.isWhole(sourceId, stored === only))) {
         entry(sourceId, "unchanged", version);
         continue;
       }

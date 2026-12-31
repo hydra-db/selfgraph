@@ -66,6 +66,7 @@ under Unreleased here.
 
 ### Fixed
 
+- `insert.sync`, and `insert.text` with `replace_source`, no longer report a source as unchanged while an edit that was stopped part way is still stored, also when it stops during the sync. Putting the earlier text or facts back, with `insert.facts` too, now removes the stopped edit's text from `search` and retires its relations. The source is extracted once more (#2238).
 - A text that only names the `<private>` tag in inline code keeps what comes after it. Before, everything after the tag was masked. The `redacted` warning also says how much of the text the private blocks hide (#2237).
 - Opposite preference stances in one insert rank by effective time. When the times differ, `InsertResult.preferences` now includes the older stance too (#2151).
 - A relation, preference, or decision also written without a source stays when a source that states it is edited, retired, or erased, whichever of the two came first; `sources.erase` also keeps the entities and the values that write gave (#1843).

@@ -481,6 +481,25 @@ def _report(progress: Callable[[int, int], object] | None, kinds: tuple[Sequence
         progress(sum(map(len, kinds[: kind + 1])), sum(map(len, kinds)))
 
 
+async def _recount_stopped(
+    tx: GraphPrimitives, ns: str, replaced: str | None, prior: set[str], stopped: bool | None
+) -> bool | None:
+    """Count the sources of a replaced source's facts again when an earlier write of it stopped part way.
+
+    @param tx (GraphPrimitives): the active transaction.
+    @param ns (str): the namespace.
+    @param replaced (str | None): the source being replaced, or None for none.
+    @param prior (set[str]): the ids its versions support.
+    @param stopped (bool | None): whether a write stopped, or None to read it from the stored versions.
+    @return (bool | None): whether one did, or None when nothing is replaced and the caller did not say.
+    """
+    if stopped is None and replaced:
+        stopped = bool(await _ops.stopped_sources(tx, ns, [replaced]))
+    if stopped:
+        await _ops.recount_sources(tx, ns, sorted(prior))
+    return stopped
+
+
 async def _resaved_targets(
     tx: GraphPrimitives,
     ns: str,
@@ -2223,9 +2242,11 @@ class SelfGraph:
             replace_source replaces anything; what it raises cancels the write.
         @param progress (Callable[[int, int], object] | None): called with the facts written so far and the total after
             each kind of fact is written.
-        @param stopped (bool | None): given by code.index, whether an earlier run stopped while writing this source,
-            else None. Its versions are marked unfinished while written, and their evidence goes out before the facts,
-            so the next run finds what a stopped one left, retires what the file no longer states, and counts again.
+        @param stopped (bool | None): given by code.index, whether an earlier run stopped while writing this source.
+            None reads it from the stored versions when replace_source is set. A replacing version is marked unfinished
+            while written, and its evidence goes out before the facts, so the next write finds what a stopped one left,
+            retires what the source no longer states, and counts again. A text saved without its facts gets no mark, as
+            its build clears one.
         @param waits (bool): the text is saved without its facts, which a later build writes.
         @return (InsertResult): the insert result.
         """
@@ -2281,17 +2302,16 @@ class SelfGraph:
             await _ops.require_preference_identities(tx, ns, resolved.preferences)
             replaced = source_id if replace_source else None
             prior = await _ops.source_targets(tx, ns, replaced) if replaced else set()
-            if stopped:
-                await _ops.recount_sources(tx, ns, sorted(prior))
+            left = await _recount_stopped(tx, ns, replaced, prior, stopped)
             plain = restated and fingerprint is None and not (judged or caps or (resolution and resolution.changed))
             fresh = plain and not prior and await _ops.first_statement(tx, ns, replaced, resolved, warnings)
             returned = (
-                set() if fresh else await _ops.returned_targets(tx, ns, replaced, () if stopped else prior, resolved)
+                set() if fresh else await _ops.returned_targets(tx, ns, replaced, () if left else prior, resolved)
             )
             stored = replaced is not None and not fresh and await tx.node_exists(ns, L_SOURCE, source_node_id(replaced))
             added_to = None if replace_source else source_id
             returned |= await _resaved_targets(tx, ns, added_to, parsed_text, sizes, facts, resolved)
-            tracked = stopped is not None
+            tracked = left is not None and not waits
             judgment = None
             if judged and self._judge_llm is not None:
                 planned = await _ops.upsert_relations(
