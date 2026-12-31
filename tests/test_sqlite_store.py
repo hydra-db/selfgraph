@@ -869,7 +869,13 @@ def test_sqlite_search_and_retrieve_read_each_new_evidence_record_of_a_named_ent
             seen.extend(row["id"] for row in found)
         return found
 
-    g.store.match_nodes = counted
+    asked, sources = [], g.store.evidence_sources
+
+    async def listed(ns, ids, unlisted):
+        asked.extend(ids)
+        return await sources(ns, ids, unlisted)
+
+    g.store.match_nodes, g.store.evidence_sources = counted, listed
     reads, written = {}, 0
     for mentions in (270, 400):
         while written < mentions:
@@ -882,11 +888,13 @@ def test_sqlite_search_and_retrieve_read_each_new_evidence_record_of_a_named_ent
             written += 1
         for name, call in (("search", lambda: g.search("Acme", kinds=["entity"])), ("retrieve", g.retrieve)):
             seen.clear()
+            asked.clear()
             run(call("Who works at Acme?") if name == "retrieve" else call())
-            reads[name, mentions] = (len(seen), len(set(seen)))
+            assert len(seen) == len(set(seen)) and len(asked) == len(set(asked))
+            reads[name, mentions] = len(seen)
+        assert "company:acme" in asked
     assert reads["search", 400] == reads["search", 270]
-    grown = [b - a for a, b in zip(reads["retrieve", 270], reads["retrieve", 400], strict=True)]
-    assert grown[0] == grown[1] > 0
+    assert reads["retrieve", 400] == reads["retrieve", 270]
     run(g.close())
 
 

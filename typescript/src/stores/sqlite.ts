@@ -14,7 +14,7 @@ import {
 } from "../errors.js";
 import { comparePy, pyFloatRepr, pyJsonDumps, pyRepr, pyStr, pyStrip } from "../internal/py.js";
 import { sleep } from "../internal/time.js";
-import { L_CHUNK, L_ENTITY, L_SOURCE_VERSION, R_HAS_CHUNK } from "../labels.js";
+import { L_CHUNK, L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, R_HAS_CHUNK } from "../labels.js";
 import type { CypherResult, CypherRow } from "../models.js";
 import { batches } from "../ops.js";
 import {
@@ -1095,6 +1095,63 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       if (chunks.size > most) break;
     }
     return chunks;
+  }
+
+  /**
+   * List the sources of some facts and entities whose evidence is current or outlived its source version.
+   *
+   * @param ns (string): the namespace.
+   * @param ids (readonly string[]): the entity, relation, preference, and decision ids.
+   * @param unlisted (readonly string[]): the source versions that mark evidence without a source.
+   * @return (Promise<Map<string, Set<string>>>): the source ids of each id that has such evidence.
+   */
+  async evidenceSources(
+    ns: string,
+    ids: readonly string[],
+    unlisted: readonly string[],
+  ): Promise<Map<string, Set<string>>> {
+    const index = this.indexed.has("target_id") ? "INDEXED BY nodes_target_id " : "";
+    const found = new Map<string, Set<string>>();
+    for (let i = 0; i < ids.length; i += BATCH) {
+      const batch = ids.slice(i, i + BATCH);
+      const sql =
+        "SELECT DISTINCT e.target AS target, e.source AS source FROM (SELECT DISTINCT " +
+        "json_extract(doc, '$.target_id') AS target, json_extract(doc, '$.source_id') AS source, " +
+        `json_extract(doc, '$.source_version') AS version FROM nodes ${index}` +
+        `WHERE label = ? AND json_extract(doc, '$.target_id') IN (${marks(batch)}) AND ns = ?) e ` +
+        `WHERE coalesce(e.version, '') NOT IN (${marks(unlisted)}) AND NOT EXISTS (SELECT 1 FROM nodes v ` +
+        "WHERE v.ns = ? AND v.id = e.version AND v.label = ? " +
+        "AND json_extract(v.doc, '$.replaced_at') IS NOT NULL)";
+      for (const row of await this.read(sql, [L_EVIDENCE, ...batch, ns, ...unlisted, ns, L_SOURCE_VERSION])) {
+        const target = row.target as string;
+        found.set(target, (found.get(target) ?? new Set<string>()).add(row.source as string));
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Count the current relations of some entities, one between an entity and itself once.
+   *
+   * @param ns (string): the namespace.
+   * @param ids (readonly string[]): the entity ids.
+   * @param most (number): stop counting an entity's outgoing or incoming relations here.
+   * @return (Promise<Map<string, number>>): the count of each entity, exact when it is below most.
+   */
+  async relationCounts(ns: string, ids: readonly string[], most: number): Promise<Map<string, number>> {
+    const side = (end: string, more: string) =>
+      `(SELECT count(*) FROM (SELECT 1 FROM ${JOIN} WHERE r.ns = ? AND ${end} = wanted.id AND r.is_current = 1 ` +
+      `AND a.label = '${L_ENTITY}' AND b.label = '${L_ENTITY}' ${more} LIMIT ?))`;
+    const both = `${side("r.from_id", "")} + ${side("r.to_id", "AND r.from_id != r.to_id")}`;
+    const counts = new Map<string, number>();
+    for (let i = 0; i < ids.length; i += BATCH) {
+      const batch = ids.slice(i, i + BATCH);
+      const wanted = batch.map(() => "(?)").join(", ");
+      const sql = `WITH wanted(id) AS (VALUES ${wanted}) SELECT id, ${both} AS n FROM wanted`;
+      for (const row of await this.read(sql, [...batch, ns, most, ns, most]))
+        counts.set(row.id as string, row.n as number);
+    }
+    return counts;
   }
 
   /**

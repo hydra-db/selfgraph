@@ -19,7 +19,7 @@ from functools import lru_cache, partial
 from itertools import chain
 from typing import Any, TypeVar, cast
 
-from .._serde import L_CHUNK, L_ENTITY, L_SOURCE_VERSION, R_HAS_CHUNK
+from .._serde import L_CHUNK, L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, R_HAS_CHUNK
 from ..errors import (
     StoreError,
     TransientError,
@@ -390,6 +390,7 @@ class SQLiteStore(AutoCommitStore):
     query_labels = ()
     isolates_processes = True
     waits_for_writers = True
+    page_rows = 8000
     _worker: ThreadPoolExecutor | None = None
     _conn: Any = None
 
@@ -1017,6 +1018,59 @@ class SQLiteStore(AutoCommitStore):
                                 break
                     rows.close()
                 return found
+
+        return await self._off(read)
+
+    async def evidence_sources(self, ns: str, ids: list[str], unlisted: list[str]) -> dict[str, set[str]]:
+        """List the sources of some facts and entities whose evidence is current or outlived its source version.
+
+        @param ns (str): namespace.
+        @param ids (list[str]): the entity, relation, preference, and decision ids.
+        @param unlisted (list[str]): the source versions that mark evidence without a source.
+        @return (dict[str, set[str]]): the source ids of each id that has such evidence.
+        """
+        index = "INDEXED BY nodes_target_id " if "target_id" in self._indexed else ""
+        found: dict[str, set[str]] = {}
+
+        def read() -> None:
+            for at in range(0, len(ids), _BATCH):
+                batch = ids[at : at + _BATCH]
+                for row in self._fetch(
+                    "SELECT DISTINCT e.target AS target, e.source AS source FROM (SELECT DISTINCT "
+                    "json_extract(doc, '$.target_id') AS target, json_extract(doc, '$.source_id') AS source, "
+                    f"json_extract(doc, '$.source_version') AS version FROM nodes {index}"
+                    f"WHERE label = ? AND json_extract(doc, '$.target_id') IN ({_marks(batch)}) AND ns = ?) e "
+                    f"WHERE coalesce(e.version, '') NOT IN ({_marks(unlisted)}) AND NOT EXISTS (SELECT 1 FROM nodes v "
+                    "WHERE v.ns = ? AND v.id = e.version AND v.label = ? "
+                    "AND json_extract(v.doc, '$.replaced_at') IS NOT NULL)",
+                    [L_EVIDENCE, *batch, ns, *unlisted, ns, L_SOURCE_VERSION],
+                ):
+                    found.setdefault(row["target"], set()).add(row["source"])
+
+        await self._off(read)
+        return found
+
+    async def relation_counts(self, ns: str, ids: list[str], most: int) -> dict[str, int]:
+        """Count the current relations of some entities, one between an entity and itself once.
+
+        @param ns (str): namespace.
+        @param ids (list[str]): the entity ids.
+        @param most (int): stop counting an entity's outgoing or incoming relations here.
+        @return (dict[str, int]): the count of each entity, exact when it is below most.
+        """
+        side = (
+            f"(SELECT count(*) FROM (SELECT 1 FROM {_JOIN} WHERE r.ns = ? AND {{0}} = wanted.id AND r.is_current = 1 "
+            f"AND a.label = '{L_ENTITY}' AND b.label = '{L_ENTITY}' {{1}} LIMIT ?))"
+        )
+        both = side.format("r.from_id", "") + " + " + side.format("r.to_id", "AND r.from_id != r.to_id")
+
+        def read() -> dict[str, int]:
+            counts = {}
+            for at in range(0, len(ids), _BATCH):
+                batch = ids[at : at + _BATCH]
+                sql = f"WITH wanted(id) AS (VALUES {_values(len(batch), 1)}) SELECT id, {both} AS n FROM wanted"
+                counts.update((row["id"], row["n"]) for row in self._fetch(sql, [*batch, ns, most, ns, most]))
+            return counts
 
         return await self._off(read)
 

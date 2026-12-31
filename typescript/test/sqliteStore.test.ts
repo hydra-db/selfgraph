@@ -278,7 +278,13 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       if (label === "Evidence") seen.push(...found.map((row) => row.id as string));
       return found;
     });
-    const reads = new Map<string, [number, number]>();
+    const asked: string[] = [];
+    const sources = g.store.evidenceSources!.bind(g.store);
+    vi.spyOn(g.store, "evidenceSources").mockImplementation((ns, ids, unlisted) => {
+      asked.push(...ids);
+      return sources(ns, ids, unlisted);
+    });
+    const reads = new Map<string, number>();
     let written = 0;
     for (const mentions of [270, 400]) {
       for (; written < mentions; written++) {
@@ -298,14 +304,15 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
         ["retrieve", () => g.retrieve("Who works at Acme?")],
       ] as const) {
         seen.length = 0;
+        asked.length = 0;
         await call();
-        reads.set(`${name} ${mentions}`, [seen.length, new Set(seen).size]);
+        expect([seen.length, asked.length]).toEqual([new Set(seen).size, new Set(asked).size]);
+        reads.set(`${name} ${mentions}`, seen.length);
       }
+      expect(asked).toContain("company:acme");
     }
     expect(reads.get("search 400")).toEqual(reads.get("search 270"));
-    const [before, after] = [reads.get("retrieve 270")!, reads.get("retrieve 400")!];
-    expect(after[0] - before[0]).toBe(after[1] - before[1]);
-    expect(after[1]).toBeGreaterThan(before[1]);
+    expect(reads.get("retrieve 400")).toEqual(reads.get("retrieve 270"));
     await g.close();
   });
 
