@@ -966,6 +966,12 @@ def test_many_entities_are_written_and_keyed_in_blocks(tmp_path):
     run(g.close())
 
 
+def test_a_new_file_has_small_pages_so_a_change_rewrites_little(tmp_path):
+    store = SQLiteStore(str(tmp_path / "new.sqlite"))
+    assert run(store._rows("PRAGMA page_size"))[0]["page_size"] == 4096
+    run(store.close())
+
+
 @pytest.mark.parametrize("page_size", [4096, 16384])
 def test_the_log_is_copied_at_the_same_size_whatever_the_page_size(tmp_path, page_size):
     path = str(tmp_path / "pages.sqlite")
