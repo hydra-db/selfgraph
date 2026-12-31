@@ -645,11 +645,9 @@ class SchemaViolation(BaseModel):
 
 class Entity(_ShortRepr):
     warnings: list[InsertWarning] = Field(
-        default_factory=list, description="Warnings this write call raised; empty when the record is read back."
+        default_factory=list, description="Warnings this write raised; empty on a read."
     )
-    outcome: Outcome | None = Field(
-        default=None, description="What this write did to the record; null when the record is read back."
-    )
+    outcome: Outcome | None = Field(default=None, description="What this write did; null on a read.")
     id: str = Field(description="The deterministic id, type:name in slug form.")
     type: str = Field(description="The entity type, the schema's name when one matches.")
     name: str = Field(description="The display name.")
@@ -675,8 +673,8 @@ class Certification(BaseModel):
 
 class Correction(BaseModel):
     event_time: datetime | None = Field(default=None, description="The event time the version had before.")
-    invalidated_at: datetime | None = Field(default=None, description="Its end before a late fact moved it.")
-    invalidated_by: str | None = Field(default=None, description="What had set that end.")
+    invalidated_at: datetime | None = Field(default=None, description="The end it had before.")
+    invalidated_by: str | None = Field(default=None, description="What had set it.")
     at: datetime = Field(description="When the correction was written.")
 
 
@@ -690,11 +688,9 @@ EndReason = Literal["ended", "superseded", "judge", "source"]
 
 class Relation(_ShortRepr):
     warnings: list[InsertWarning] = Field(
-        default_factory=list, description="Warnings this write call raised; empty when the record is read back."
+        default_factory=list, description="Warnings this write raised; empty on a read."
     )
-    outcome: Outcome | None = Field(
-        default=None, description="What this write did to the record; null when the record is read back."
-    )
+    outcome: Outcome | None = Field(default=None, description="What this write did; null on a read.")
     id: str = Field(description="The deterministic id, the same for every version.")
     revision: int = Field(description="The version number, from 1.")
     from_entity: str = Field(description="The id of the entity the relation starts at.")
@@ -712,10 +708,7 @@ class Relation(_ShortRepr):
     invalidated_known_at: datetime | None = Field(default=None, description="When the retirement was written.")
     invalidated_reason: EndReason | None = Field(
         default=None,
-        description=(
-            "Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no "
-            "longer stated by its source; null while not retired."
-        ),
+        description="Ended by hand, superseded by a rival, judged by the LLM, or dropped by its source; else null.",
     )
     relevance: float | None = Field(
         default=None, description="The last stored relevance score; null until maintenance decay runs."
@@ -726,9 +719,7 @@ class Relation(_ShortRepr):
     certifications: list[Certification] = Field(
         default_factory=list, description="Every certification of this version, oldest first."
     )
-    corrections: list[Correction] = Field(
-        default_factory=list, description="Earlier event times this version had, oldest first."
-    )
+    corrections: list[Correction] = Field(default_factory=list, description="Earlier starts and ends, oldest first.")
 
 
 class PropertyChange(BaseModel):
@@ -752,11 +743,9 @@ class CorrectedRelation(BaseModel):
 
 class Preference(_ShortRepr):
     warnings: list[InsertWarning] = Field(
-        default_factory=list, description="Warnings this write call raised; empty when the record is read back."
+        default_factory=list, description="Warnings this write raised; empty on a read."
     )
-    outcome: Outcome | None = Field(
-        default=None, description="What this write did to the record; null when the record is read back."
-    )
+    outcome: Outcome | None = Field(default=None, description="What this write did; null on a read.")
     id: str = Field(description="The deterministic id, the same for every version.")
     revision: int = Field(description="The version number, from 1.")
     profile_id: str = Field(description="The id of the subject's preference profile.")
@@ -781,14 +770,9 @@ class Preference(_ShortRepr):
     invalidated_known_at: datetime | None = Field(default=None, description="When the retirement was written.")
     invalidated_reason: EndReason | None = Field(
         default=None,
-        description=(
-            "Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no "
-            "longer stated by its source; null while not retired."
-        ),
+        description="Ended by hand, superseded by a rival, judged by the LLM, or dropped by its source; else null.",
     )
-    corrections: list[Correction] = Field(
-        default_factory=list, description="Earlier event times this version had, oldest first."
-    )
+    corrections: list[Correction] = Field(default_factory=list, description="Earlier starts and ends, oldest first.")
 
 
 class RevisedPreference(Preference):
@@ -814,11 +798,9 @@ class DecisionStep(BaseModel):
 
 class DecisionTrace(_ShortRepr):
     warnings: list[InsertWarning] = Field(
-        default_factory=list, description="Warnings this write call raised; empty when the record is read back."
+        default_factory=list, description="Warnings this write raised; empty on a read."
     )
-    outcome: Outcome | None = Field(
-        default=None, description="What this write did to the record; null when the record is read back."
-    )
+    outcome: Outcome | None = Field(default=None, description="What this write did; null on a read.")
     id: str = Field(description="The deterministic id, from the actor and title.")
     actor_entity: str | None = Field(default=None, description="The id of the entity that made the decision.")
     title: str = Field(description="A short name for the decision.")

@@ -4201,6 +4201,11 @@ async def delete_entities(
     for edge in versions:
         _keep_newest(newest, edge)
     at = now()
+    ends = [(e["type"], e["from_id"], e["to_id"]) for e in newest.values()]
+    capped = [end for end in ends if _cap_slots(caps or {}, *end)]
+    for eid in _relation_lock_ids(caps, capped):
+        await runner.lock_node(ns, L_ENTITY, eid)
+    await _settle_stretches(runner, ns, capped, caps, at, deleted=rids, only_moved=True)
     backing = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", rids)
     await bury(runner, ns, cause, stored.values(), newest.values(), at, versions, evidence=backing)
     profiles = list(found_profiles)
@@ -4997,8 +5002,8 @@ def _stretches(versions: Iterable[Relation]) -> list[_Stretch]:
     """Split the history of one relation into its unbroken stretches of validity, each with the end it first had.
 
     @param versions (Iterable[Relation]): every version of the relation.
-    @return (list[_Stretch]): the stretches in time order, each ranked by its newest statement. A stretch the relation
-        came back after, which another relation ended, names the version that holds its end, since a late fact can move
+    @return (list[_Stretch]): the stretches in time order, each ranked by its newest statement. A stretch with a
+        later version, which another relation ended, names the version that holds its end, since a late fact can move
         it. An end set by hand, by a source, or on a certified version stays, so its stretch names none.
     """
     ordered = sorted(map(_first_end, versions), key=lambda v: v.revision)
@@ -5019,9 +5024,10 @@ def _stretches(versions: Iterable[Relation]) -> list[_Stretch]:
             and closing.invalidated_by is not None
             and not _by_source(closing.invalidated_by)
             and closing.certified_at is None
+            and closing.revision < ordered[-1].revision
         )
         found.append(_Stretch(picked.id, start, end, effective_time(picked), closing if movable else None))
-    return [*found[:-1], *(s._replace(version=None) for s in found[-1:])]
+    return found
 
 
 def _first_full(stretch: _Stretch, rivals: Iterable[_Stretch], limit: int) -> tuple[datetime, str] | None:
@@ -5118,9 +5124,8 @@ async def _settle_stretches(
             held[rid] = _stretches(map(_relation_of, every[rid]))
     members: dict[tuple[str, str, str], list[_Stretch]] = {}
     for rid, found in held.items():
-        if not _by_source(newest[rid]["props"].get("invalidated_by")):
-            for key, _ in places[rid]:
-                members.setdefault(key, []).extend(found)
+        for key, _ in places[rid]:
+            members.setdefault(key, []).extend(found)
     rows = []
     for stretch in earlier:
         first = cast(Relation, stretch.version)
@@ -5970,7 +5975,8 @@ async def resettle_endpoints(
         [(e["type"], e["from_id"], e["to_id"]) for e in [*moved, *back]],
         caps,
         at,
-        only_moved=kept or deleting is not None or in_place,
+        deleted=() if deleting is None else {e["props"]["id"] for e in moved},
+        only_moved=kept or in_place,
     )
     members: dict[tuple[str, str, str], set[str]] = {}
     for edge in [*moved, *found.values()]:
