@@ -1799,7 +1799,7 @@ async def _plan_evidence(
             more = _add_values(given, had) if moving else _add_values(had, given, taken)
             if new_via or not _json_equal(more, had):
                 grown: dict[str, Any] = {"via": [*held_via, *new_via]} if new_via else {}
-                if DIRECT in new_via and is_hand(stored[evid]):
+                if DIRECT in new_via:
                     grown["direct_at"] = None
                 records.append((evid, {**stored[evid], **grown, **_values_props(more)}))
             continue
@@ -1877,8 +1877,8 @@ async def _write_evidence(runner: GraphPrimitives, ns: str, records: list[tuple[
     """Write evidence records, each new one stamped with the write that recorded it, for known_at reads.
 
     A stored record rewritten with more statements keeps the created_at it already has, which orders the values its
-    writers gave. A direct_at of None, which _plan_evidence sets on the record of a hand write that a merge moved to
-    the fact and that is now stated of it directly too, becomes the time of this write.
+    writers gave. A direct_at of None, which _plan_evidence sets on a record that a merge moved to the fact and that is
+    now stated of it directly too, becomes the time of this write.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.

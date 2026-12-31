@@ -1777,7 +1777,7 @@ async function planEvidence(
       const more = moving ? addValues(given, had) : addValues(had, given, taken);
       if (newVia.length || !deepEqual(more, had)) {
         const grown: Props = newVia.length ? { via: [...heldVia, ...newVia] } : {};
-        if (newVia.includes(DIRECT) && isHand(prior)) grown.direct_at = null;
+        if (newVia.includes(DIRECT)) grown.direct_at = null;
         records.push([evid, { ...prior, ...grown, ...valuesProps(more) }]);
       }
       continue;
@@ -1866,8 +1866,8 @@ async function writeHand(
  * Write evidence records, each new one stamped with the write that recorded it, for known_at reads.
  *
  * A stored record rewritten with more statements keeps the created_at it already has, which orders the values its
- * writers gave. A direct_at of null, which planEvidence sets on the record of a hand write that a merge moved to the
- * fact and that is now stated of it directly too, becomes the time of this write.
+ * writers gave. A direct_at of null, which planEvidence sets on a record that a merge moved to the fact and that is now
+ * stated of it directly too, becomes the time of this write.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.

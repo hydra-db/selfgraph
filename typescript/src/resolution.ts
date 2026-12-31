@@ -4056,7 +4056,7 @@ export async function reviseRestated(
  * @param ns (string): the namespace.
  * @param rows (readonly Props[]): the stored evidence rows of the fact.
  * @param at (string): the time.
- * @return (boolean): true when evidence was recorded, or its source version restored, after the time and still counts.
+ * @return (boolean): true when evidence was recorded or stated directly, or its source version restored, after the time and still counts.
  */
 async function statedSince(runner: Runner, ns: string, rows: readonly Props[], at: string): Promise<boolean> {
   const versions = ops.dedupList(rows.map((r) => r.source_version as string));
@@ -4065,7 +4065,8 @@ async function statedSince(runner: Runner, ns: string, rows: readonly Props[], a
     const version = stored.get(row.source_version as string);
     if (version?.replaced_by) return false;
     const restored = loads<Array<{ until?: string | null }>>(version?.replacements_json, []).at(-1)?.until;
-    return [row.created_at as string | null | undefined, restored].some((time) => time && time > at);
+    const stated = (row.direct_at ?? row.created_at) as string | null | undefined;
+    return [stated, restored].some((time) => time && time > at);
   });
 }
 

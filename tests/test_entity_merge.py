@@ -520,6 +520,8 @@ def test_unmerge_keeps_a_relation_that_came_back_only_while_a_current_source_sta
         ([says("s3"), lambda g: g.sources.erase("s3")], [other]),
         ([says("s3"), says("s4"), lambda g: g.sources.retire("s3")], [kept, other]),
         ([says("s1")], [kept, other]),
+        ([says("s2")], [kept, other]),
+        ([says("s2"), lambda g: g.sources.retire("s2")], [(ACME_INC, 1)]),
         ([lambda g: g.sources.retire("s2"), lambda g: g.insert.text("s2 says so.", source_id="s2")], [other]),
     ):
         g = fresh_graph("merge", resolver="exact")

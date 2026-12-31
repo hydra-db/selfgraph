@@ -3701,13 +3701,14 @@ async def _stated_since(runner: GraphPrimitives, ns: str, rows: list[dict[str, A
     @param ns (str): namespace.
     @param rows (list[dict[str, Any]]): the stored evidence rows of the fact.
     @param at (datetime): the time.
-    @return (bool): True when evidence was recorded, or its source version restored, after the time and still counts.
+    @return (bool): True when evidence was recorded or stated directly, or its source version restored, after the time
+        and still counts.
     """
     stored = await _ops._nodes_by_id(runner, ns, L_SOURCE_VERSION, _ops._dedup_list(r["source_version"] for r in rows))
     for row in rows:
         version = stored.get(row["source_version"], {})
         restored = _loads(version.get("replacements_json"), [{}])[-1].get("until")
-        times = [from_iso(t) for t in (row.get("created_at"), restored) if t]
+        times = [from_iso(t) for t in (row.get("direct_at") or row.get("created_at"), restored) if t]
         if not version.get("replaced_by") and any(t > at for t in times if t is not None):
             return True
     return False

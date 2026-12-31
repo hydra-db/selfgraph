@@ -444,6 +444,8 @@ function suite(spec: StoreSpec) {
         [kept, other],
       ],
       [[says("s1")], [kept, other]],
+      [[says("s2")], [kept, other]],
+      [[says("s2"), retire("s2")], [[ACME_W, 1]]],
       [[retire("s2"), (g) => g.insert.text("s2 says so.", { source_id: "s2" })], [other]],
     ];
     for (const [writes, expected] of cases) {
