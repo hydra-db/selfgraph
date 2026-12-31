@@ -7,6 +7,7 @@ import {
   type LLMClient,
   NotFoundError,
   preferenceId,
+  type Relation,
   type RetrieveOptions,
   relationId,
   type Schema,
@@ -42,6 +43,14 @@ const withdraw = async (g: SelfGraph, how: string) => {
   if (how === "sync") return g.insert.sync({ note: "" });
   return g.insert.text("Ann works on it.", { source_id: "note", replace_source: true, facts: billing() });
 };
+
+const RESTORED = [
+  ["restated", "Oslo", ["y"]],
+  ["created", "Oslo", ["y"]],
+  ["revived", "Oslo", ["y", "z"]],
+  ["retired", "Paris", ["x"]],
+  ["returned", "Rome", ["x", "y"]],
+] as const;
 
 const WITHDRAWALS = ["replace", "retire", "sync"].flatMap((how) => ["nothing", "source", "hand"].map((b) => [how, b]));
 
@@ -135,6 +144,62 @@ it("reads an end offset of zero as no place", () => {
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "sources");
+
+  it.each(RESTORED)("counts current sources of a restored relation: %s", async (scenario, city, expected) => {
+    const schema = {
+      entities: [{ name: "Team" }, { name: "City" }],
+      relations: [{ type: "BASED_IN", from: { types: ["Team"], max_count: 1 } }],
+    };
+    const g = scenario === "revived" || scenario === "retired" ? open({ schema, contradiction: "supersede" }) : open();
+    const state = (source_id: string, text: string, cities: string[], dated?: string, replace_source = true) =>
+      g.insert.text(text, {
+        source_id,
+        replace_source,
+        facts: {
+          entities: [{ type: "Team", name: "Core" }, ...cities.map((name) => ({ type: "City", name }))],
+          relations: cities.map((c) => ({
+            from_entity: "team:core",
+            type: "BASED_IN",
+            to_entity: `city:${c.toLowerCase()}`,
+            event_time: c === dated ? "2024-06-01" : null,
+          })),
+        },
+      });
+
+    const target = `city:${city.toLowerCase()}`;
+    const rid = relationId("team:core", "BASED_IN", target);
+    let written: Relation | undefined;
+    if (scenario === "restated" || scenario === "created") {
+      await state("x", "Core is in Oslo.", ["Oslo"], undefined, false);
+      await state("y", "Core sits in Oslo.", ["Oslo"], undefined, false);
+      await g.relations.end(rid);
+      await g.sources.retire("x");
+      written =
+        scenario === "created"
+          ? await g.relations.create("team:core", "BASED_IN", target, { evidence: [{ source_id: "y" }] })
+          : (await state("y", "Core is back in Oslo.", ["Oslo"])).relations[0];
+    } else if (scenario === "revived") {
+      await state("z", "Core is in Oslo.", ["Oslo"], "Oslo");
+      await state("z", "Core is in Rome.", ["Rome"]);
+      await state("y", "Core sits in Oslo.", ["Oslo"], "Oslo");
+      written = (await state("z", "Core is in Oslo.", ["Oslo"], "Oslo")).relations[0];
+    } else if (scenario === "retired") {
+      await state("y", "Core is in Rome and Paris.", ["Rome", "Paris"], "Paris");
+      await state("x", "Core is in Paris.", ["Paris"], "Paris");
+      await g.sources.retire("y");
+    } else {
+      await state("x", "Core is in Rome.", ["Rome"]);
+      await state("y", "Core is in Rome and Paris.", ["Rome", "Paris"]);
+      await state("x", "Core is in Paris and Oslo.", ["Paris", "Oslo"]);
+      written = (await state("x", "Core is in Rome.", ["Rome"])).relations[0];
+    }
+    const live = new Set((await g.relations.evidence(rid)).items.filter((e) => e.is_current).map((e) => e.source_id));
+    expect([...live].sort()).toEqual(expected);
+    const current = await g.relations.get(rid);
+    expect(current).toMatchObject({ is_current: true, source_count: live.size });
+    if (scenario !== "retired")
+      expect(written).toMatchObject({ id: rid, is_current: true, source_count: current!.source_count });
+  });
 
   it("lists, gets, and retires what one source wrote", async () => {
     const g = open();

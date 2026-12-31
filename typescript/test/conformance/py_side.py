@@ -2219,6 +2219,15 @@ CODE_PARSE_SOURCES = [
 ]
 CODE_PARSE_FILES = [
     (
+        "w.ts",
+        "export const e = (k: any) => (k as Box<K[]>).m() + (k as Box<Map<string, K[]>>).m() + (k as Box<K>[]).m();\n"
+        "export const f = (k: any) => (k as unknown as Box<K>[]).m() + (<Box<() => K> | null>k).m() + (k as Array<K>).m();\n"
+        'export const a = (k: any) => ((k as K)! as unknown as L.M)!.x!["y"]!.z();\n'
+        "export const b = (k: any) => (/* \u00e9 */ (k as Array<K>)).m() + (<K | null>k).m() + (k as const).m!();\n"
+        "export const c = () => (new K())!.m().n!.o() + (new K as any)!.p() + (free satisfies F)();\n"
+        'export const d = (k: any) => (k as A).b().c() + (k ? a : b)!.m() + (k as K)["a|b"].m();\n',
+    ),
+    (
         "pkg/sub/m.py",
         "import os, a.b as c\nfrom ..up import x\nfrom . import y\nclass K:\n    def m(self):\n        self.n(f(g(1)))\nh()\n",
     ),
@@ -3674,12 +3683,14 @@ async def sources_erase(graph):
     knows = {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "company:bo"}
     facts = {"entities": people, "relations": [{**works, "properties": {"note": "x", "since": "2019"}}, knows]}
     likes = {"subject_entity": "person:ann", "key": "firm", "value_entity": "company:acme"}
+    pick = {"title": "Join", "actor_entity": "person:ann"}
+    facts["decisions"] = [{**pick, "summary": "s", "rationale": "r", "outcome_entity": "company:bo"}]
     facts["preferences"] = [{**likes, "strength": 0.9, "about_entity": "company:bo", "properties": {"via": "crm"}}]
     await g.entities.create("Bo", "Company")
     await g.insert.facts({"entities": [{**ann, "aliases": [], "properties": {"team": "blue"}}]}, source_id="wiki")
     await g.insert.text("Ann works at Acme and knows Bo.", source_id="crm", facts=facts)
     wiki = {"entities": people[1:2], "relations": [{**works, "properties": {"since": "2019"}}]}
-    wiki["preferences"] = [{**likes, "strength": 1.0}]
+    wiki["preferences"], wiki["decisions"] = [{**likes, "strength": 1.0}], [{**pick, "summary": "wiki"}]
     await g.insert.facts(wiki, source_id="wiki")
     await g.preferences.update((await g.preferences.list()).items[0].id, strength=0.9)
     await g.insert.facts({"entities": people[1:2], "relations": [{**works, "properties": {"note": "x"}}]})
@@ -3769,15 +3780,36 @@ async def sources_erase(graph):
     await roomy.sources.retire("New", at="2023-01-01")
     await roomy.sources.retire("Prior", at="2024-01-01")
     refilled = await roomy.sources.erase("Acme")
-    [pref] = (await g.preferences.list()).items
+    [pref], [decision] = (await g.preferences.list()).items, (await g.decisions.list()).items
     stance = {"subject_entity": "person:ann", "key": "job", "value_entity": "company:acme"}
     for source, held, start in (("old", "disinterest", "2010-01-01"), ("new", "preference", "2015-01-01")):
         stated = {**stance, "stance": held, "event_time": start}
         await capped.insert.facts({"entities": people[:2], "preferences": [stated]}, source_id=source)
     await capped.sources.erase("new")
     [back] = (await capped.preferences.list()).items
+    joined = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_joined")
+    tools = [{"type": "Tool", "name": "Pg"}, {"type": "Tool", "name": "Kv"}]
+    await joined.insert.facts({"entities": [people[0], *tools]})
+    merge = (await joined.entities.merge("tool:pg", "tool:kv")).merges[0]
+    for source, title, given in (
+        (None, "Hand", {}),
+        ("a", "Shared", {"outcome_entity": "tool:pg"}),
+        ("b", "Hand", {"rationale": "b", "outcome_entity": "tool:kv"}),
+        ("b", "Shared", {"rationale": "b", "outcome_entity": "tool:kv"}),
+    ):
+        stated = {"title": title, "actor_entity": "person:ann", **given}
+        await joined.insert.facts({"entities": [people[0], tools[1]], "decisions": [stated]}, source_id=source)
+    await joined.entities.unmerge(merge.id)
+    rows = await joined.store.match_nodes(joined.namespace, "Evidence")
+    said = sorted(re.sub(r'"\d{4}-[^"]*"', "0", row.get("values_json") or "") for row in rows)
+    traces = [sorted([d.title, d.rationale, d.outcome_entity] for d in (await joined.decisions.list()).items)]
+    await joined.sources.erase("b")
+    traces.append(sorted([d.title, d.rationale, d.outcome_entity] for d in (await joined.decisions.list()).items))
     return {
+        "joined": traces,
+        "joined_values": said,
         "preference": [pref.strength, pref.about_entity, pref.properties],
+        "decision": [decision.summary, decision.rationale, decision.outcome_entity],
         "stance": [
             [v.stance, v.revision, v.is_current, json_iso(v.event_time), json_iso(v.invalidated_at)]
             for v in await capped.preferences.versions(back.id)
@@ -5669,9 +5701,13 @@ async def write(graph):
                     ],
                 },
             )
+        count_graph = (
+            restating if schema else SelfGraph(store=graph.store, namespace=f"{graph.namespace}_restate_count")
+        )
         out["restated_source_supersede"][name] = {
             "written": [[r.id, r.revision, r.is_current] for r in last.relations],
             "current": [r.id for r in (await restating.relations.list()).items],
+            "counts": await restored_counts(count_graph, schema is not None),
         }
     restored_src = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_restore_src", extraction="regex")
     berlin, paris = "Ann works at Acme in Berlin.", "Ann works at Acme in Paris."
@@ -8531,6 +8567,41 @@ async def entity_lookup(graph):
             ],
         }
     )
+
+
+async def restored_counts(graph, capped):
+    """Compare the returned count, stored count and live evidence after restating a job.
+
+    @param graph (SelfGraph): the graph in the source replacement case.
+    @param capped (bool): whether a rival can displace the job.
+    @return (list): the two counts and distinct current sources.
+    """
+
+    async def state(source, text, company="Initech", replace=True):
+        job = {"from_entity": "person:bob", "type": "WORKS_AT", "to_entity": f"company:{company.lower()}"}
+        if capped and company == "Initech":
+            job["event_time"] = "2024-06-01"
+        facts = {
+            "entities": [{"type": "Person", "name": "Bob"}, {"type": "Company", "name": company}],
+            "relations": [job],
+        }
+        result = await graph.insert.text(text, source_id=source, facts=facts, replace_source=replace)
+        return result.relations[0]
+
+    if capped:
+        await state("z", "Bob joins Initech.")
+        await state("z", "Bob joins Umbrella.", "Umbrella")
+        await state("y", "Bob at Initech.")
+        written = await state("z", "Bob joins Initech.")
+    else:
+        await state("x", "Bob joins Initech.", replace=False)
+        first = await state("y", "Bob at Initech.", replace=False)
+        await graph.relations.end(first.id)
+        await graph.sources.retire("x")
+        written = await state("y", "Bob rejoins Initech.")
+    stored = await graph.relations.get(written.id)
+    evidence = (await graph.relations.evidence(written.id)).items
+    return [written.source_count, stored.source_count, sorted({e.source_id for e in evidence if e.is_current})]
 
 
 async def restated_source(graph):

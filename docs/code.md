@@ -252,6 +252,10 @@ A call through a receiver resolves when the receiver names a type:
   known of the receiver and no type declares that member, they resolve if the file sees
   only one of that name.
 
+In TypeScript and JavaScript, parentheses, `!`, `as`, `satisfies`, and `<T>` around a
+callee or its receiver do not change what a call links to, except that `(x as Box).run()`
+links to `Box.run` when `Box` is inside the roots.
+
 A receiver held in a variable, parameter, or field resolves through the type it
 holds, and `resolution` is `member`. The type comes from a declared type such as
 `store: Widget` or `items: list[Item]` (a `for` loop over it binds an `Item`), a

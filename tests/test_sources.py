@@ -32,6 +32,72 @@ WORKS = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:
 ADVISES = {"from_entity": "person:ann", "type": "ADVISES", "to_entity": "company:globex"}
 
 
+@pytest.mark.parametrize(
+    "case, city, expected",
+    [
+        ("restated", "Oslo", {"y"}),
+        ("created", "Oslo", {"y"}),
+        ("revived", "Oslo", {"y", "z"}),
+        ("retired", "Paris", {"x"}),
+        ("returned", "Rome", {"x", "y"}),
+    ],
+)
+def test_restored_relation_counts_current_sources(case, city, expected):
+    schema = {
+        "entities": [{"name": "Team"}, {"name": "City"}],
+        "relations": [{"type": "BASED_IN", "from": {"types": ["Team"], "max_count": 1}}],
+    }
+    g = fresh_graph(schema=schema, contradiction="supersede") if case in ("revived", "retired") else fresh_graph()
+
+    def state(source, text, *cities, dated=None, replace=True):
+        facts = {
+            "entities": [{"type": "Team", "name": "Core"}, *({"type": "City", "name": c} for c in cities)],
+            "relations": [
+                {
+                    "from_entity": "team:core",
+                    "type": "BASED_IN",
+                    "to_entity": f"city:{c.lower()}",
+                    "event_time": "2024-06-01" if c == dated else None,
+                }
+                for c in cities
+            ],
+        }
+        return run(g.insert.text(text, source_id=source, facts=facts, replace_source=replace))
+
+    target = f"city:{city.lower()}"
+    rid = relation_id("team:core", "BASED_IN", target)
+    if case in ("restated", "created"):
+        state("x", "Core is in Oslo.", "Oslo", replace=False)
+        state("y", "Core sits in Oslo.", "Oslo", replace=False)
+        run(g.relations.end(rid))
+        run(g.sources.retire("x"))
+        if case == "created":
+            written = run(g.relations.create("team:core", "BASED_IN", target, evidence=[{"source_id": "y"}]))
+        else:
+            written = state("y", "Core is back in Oslo.", "Oslo").relations[0]
+    elif case == "revived":
+        state("z", "Core is in Oslo.", "Oslo", dated="Oslo")
+        state("z", "Core is in Rome.", "Rome")
+        state("y", "Core sits in Oslo.", "Oslo", dated="Oslo")
+        written = state("z", "Core is in Oslo.", "Oslo", dated="Oslo").relations[0]
+    elif case == "retired":
+        state("y", "Core is in Rome and Paris.", "Rome", "Paris", dated="Paris")
+        state("x", "Core is in Paris.", "Paris", dated="Paris")
+        run(g.sources.retire("y"))
+        written = None
+    else:
+        state("x", "Core is in Rome.", "Rome")
+        state("y", "Core is in Rome and Paris.", "Rome", "Paris")
+        state("x", "Core is in Paris and Oslo.", "Paris", "Oslo")
+        written = state("x", "Core is in Rome.", "Rome").relations[0]
+    live = {e.source_id for e in run(g.relations.evidence(rid)).items if e.is_current}
+    assert live == expected
+    current = run(g.relations.get(rid))
+    assert current.is_current and current.source_count == len(live)
+    if written is not None:
+        assert written.id == rid and written.is_current and written.source_count == current.source_count
+
+
 def test_sources_list_get_and_retire_what_one_source_wrote():
     g = fresh_graph("sources")
     first = run(g.insert.facts({"entities": PEOPLE, "relations": [WORKS, ADVISES]}, source_id="crm"))
@@ -2279,3 +2345,188 @@ def test_saving_a_retired_dated_source_again_brings_its_relation_back():
     run(g.insert.text(note, source_id="note", facts=facts))
 
     assert [r.id for r in run(g.relations.list()).items] == [relation_id(**WORKS)]
+
+
+def _write_decision(g, step):
+    """Run one step: who writes (a source id, hand, or edit for an update by hand) and the decision's summary, given
+    as its rationale too, and outcome_entity, each - for none.
+
+    @param g (SyncSelfGraph): the graph.
+    @param step (str): the step.
+    @return (None): nothing.
+    """
+    who, summary, outcome = (None if part == "-" else part for part in step.split())
+    if who == "edit":
+        clear = [] if outcome else ["outcome_entity"]
+        [d] = run(g.decisions.list()).items
+        run(g.decisions.update(d.id, summary=summary, rationale=summary, outcome_entity=outcome, clear=clear))
+        return
+    trace = {"title": "Pick db", "actor_entity": "person:ann", "summary": summary, "rationale": summary}
+    entities = _shared_preference({"about_entity": outcome})["entities"]
+    facts = {"entities": entities, "decisions": [{**trace, "outcome_entity": outcome}]}
+    run(g.insert.facts(facts, source_id=None if who == "hand" else who))
+
+
+def test_1976_a_hand_edit_goes_with_the_decision_whose_sources_are_erased():
+    g = fresh_graph("src")
+    for step in ("b X -", "edit V1 -"):
+        _write_decision(g, step)
+    run(g.sources.erase("b"))
+    assert run(g.decisions.list()).items == []
+    for step in ("c - -", "d D -"):
+        _write_decision(g, step)
+    run(g.sources.erase("d"))
+    [d] = run(g.decisions.list()).items
+    assert (d.summary, d.rationale) == (None, None)
+
+
+def test_1976_erase_gives_back_what_the_other_writers_said_of_a_shared_decision():
+    for steps, move, expected in (
+        ("a - -, b SECRET tool:kv", None, [None, None]),
+        ("b SECRET tool:kv, a - -", None, [None, None]),
+        ("a why tool:pg, b SECRET tool:kv", None, ["why", "tool:pg"]),
+        ("b SECRET tool:kv, a why tool:pg", None, ["why", "tool:pg"]),
+        ("hand why tool:pg, b SECRET tool:kv", None, ["why", "tool:pg"]),
+        ("b SECRET tool:kv, hand why tool:pg", None, ["why", "tool:pg"]),
+        ("a SECRET tool:kv, b SECRET tool:kv", None, ["SECRET", "tool:kv"]),
+        ("a why tool:pg, b SECRET-0 -, b SECRET tool:kv", None, ["why", "tool:pg"]),
+        ("hand h1 tool:pg, a a1 -, edit h2 -, b SECRET tool:kv", None, ["h2", None]),
+        ("a why tool:pg, edit mine tool:pg, b SECRET tool:kv", None, ["mine", "tool:pg"]),
+        ("a - -, b one -, b SECRET -, edit one -", None, ["one", None]),
+        ("a one -, c two -, a one -, b SECRET -", None, ["one", None]),
+        ("a one -, edit two -, a three -, b two -", None, ["three", None]),
+        ("a - -, b SECRET tool:kv", "tool:kv", [None, None]),
+        ("a - -, b SECRET tool:kv", "undo tool:kv", [None, None]),
+        ("a - tool:store, b SECRET tool:kv", "undo tool:kv", [None, "tool:store"]),
+        ("a - tool:pg, b SECRET tool:kv", "tool:pg", [None, "tool:store"]),
+        ("a - tool:pg, b SECRET tool:kv", "rename Tool", [None, "system:pg"]),
+        ("a - org:pg, b SECRET tool:kv", "rename Org", [None, "system:pg"]),
+    ):
+        g = fresh_graph("src")
+        if move:
+            run(g.entities.create("Store", "Tool"))
+        for step in steps.split(", "):
+            _write_decision(g, step)
+        if move:
+            _move_entity(g, move)
+        plan = run(g.sources.erase("b", dry_run=True))
+        done = run(g.sources.erase("b"))
+        [d] = run(g.decisions.list()).items
+        assert [d.summary, d.outcome_entity] == expected and d.rationale == d.summary, (steps, move)
+        assert plan.erased == done.erased, (steps, move)
+        assert ("tool:kv" in {e.id for e in run(g.entities.list()).items}) == ("tool:kv" in expected), (steps, move)
+        context = run(g.retrieve("why did Ann pick db")).context
+        assert "SECRET" in expected or "SECRET" not in context, (steps, move)
+
+
+def test_1976_erase_takes_an_outcome_it_gave_back_and_one_only_a_deleted_decision_names():
+    g = fresh_graph("src")
+    run(g.entities.create("Store", "Tool"))
+    for step in ("a - -", "b - tool:kv", "c - tool:pg"):
+        _write_decision(g, step)
+    run(g.entities.merge("tool:store", "tool:kv"))
+    for source, expected in (("c", "tool:store"), ("b", None)):
+        run(g.sources.erase(source))
+        assert [d.outcome_entity for d in run(g.decisions.list()).items] == [expected]
+
+    g = fresh_graph("src")
+    pick = {"title": "Pick db", "steps": [relation_id(**WORKS)], "outcome_entity": "tool:kv"}
+    tool = {"type": "Tool", "name": "Kv"}
+    run(g.insert.facts({"entities": [*PEOPLE[:2], tool], "relations": [WORKS], "decisions": [pick]}, source_id="b"))
+    run(g.insert.facts({"entities": PEOPLE[:2], "decisions": [pick]}, source_id="a"))
+    plan = run(g.sources.erase("b", dry_run=True))
+    assert "tool:kv" in plan.erased and plan.erased == run(g.sources.erase("b")).erased
+    assert run(g.entities.get("tool:kv")) is None
+
+
+def test_1976_erase_keeps_a_decision_consistent_with_what_stands():
+    g = fresh_graph("src")
+    _write_decision(g, "a - tool:pg")
+    trace = {"title": "Pick db", "actor_entity": "person:ann", "outcome_entity": "tool:kv"}
+    facts = {
+        "entities": [{"type": "Person", "name": "Ann"}, {"type": "Tool", "name": "Pg"}, {"type": "Tool", "name": "Kv"}],
+        "decisions": [{**trace, "alternative_entities": ["tool:pg"]}],
+    }
+    run(g.insert.facts(facts, source_id="b"))
+    run(g.sources.erase("b"))
+    [d] = run(g.decisions.list()).items
+    assert (d.outcome_entity, d.alternative_entities) == ("tool:pg", [])
+
+    g = fresh_graph("src")
+    run(g.entities.create("Ann", "Person"))
+    run(g.decisions.create("Pick db", actor_entity="person:ann", summary="X", rationale="X"))
+    for step in ("a Y -", "b X -"):
+        _write_decision(g, step)
+    run(g.sources.erase("b"))
+    assert [(d.summary, d.rationale) for d in run(g.decisions.list()).items] == [("X", "X")]
+
+
+def test_1976_erase_takes_the_last_value_of_a_decision_an_insert_repeats():
+    g = fresh_graph("src")
+    _write_decision(g, "a - -")
+    pick = {"title": "Pick db", "actor_entity": "person:ann"}
+    decisions = [{**pick, "summary": "first"}, {**pick, "summary": "SECRET"}]
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann"}], "decisions": decisions}, source_id="b"))
+    run(g.sources.erase("b"))
+    assert [d.summary for d in run(g.decisions.list()).items] == [None]
+
+
+def test_1976_erase_takes_what_an_unmerge_gave_back_to_a_decision():
+    for steps, unmerged, erased in (
+        ("hand - -, merge, b SECRET tool:kv", (None, None), (None, None)),
+        ("hand why tool:pg, merge, b SECRET tool:kv", ("why", "tool:pg"), ("why", "tool:pg")),
+        ("a - -, merge, b SECRET tool:kv", ("SECRET", "tool:kv"), (None, None)),
+        ("a why tool:pg, merge, b SECRET tool:kv", ("SECRET", "tool:kv"), ("why", "tool:pg")),
+        ("a why tool:kv, merge, b SECRET tool:kv", ("SECRET", "tool:kv"), ("why", "tool:kv")),
+        ("a - -, merge, b SECRET tool:kv, edit mine tool:pg", ("mine", "tool:kv"), ("mine", "tool:pg")),
+    ):
+        g = fresh_graph("src")
+        for name in ("Pg", "Kv"):
+            run(g.entities.create(name, "Tool"))
+        for step in steps.split(", "):
+            if step == "merge":
+                [merge] = run(g.entities.merge("tool:pg", "tool:kv")).merges
+            else:
+                _write_decision(g, step)
+        run(g.entities.unmerge(merge.id))
+        [d] = run(g.decisions.list()).items
+        assert (d.summary, d.outcome_entity) == unmerged and d.rationale == d.summary, steps
+        run(g.sources.erase("b"))
+        [d] = run(g.decisions.list()).items
+        assert (d.summary, d.outcome_entity) == erased and d.rationale == d.summary, steps
+
+    g = fresh_graph("src")
+    chosen = {"title": "Pick db", "actor_entity": "person:ann", "outcome_entity": "tool:pg"}
+    entities = [{"type": "Person", "name": "Ann"}, {"type": "Tool", "name": "Pg"}, {"type": "Tool", "name": "Kv"}]
+    facts = {"entities": entities, "decisions": [{**chosen, "alternative_entities": ["tool:kv"]}]}
+    run(g.insert.facts(facts, source_id="a"))
+    [merge] = run(g.entities.merge("tool:pg", "tool:kv")).merges
+    _write_decision(g, "b SECRET -")
+    run(g.sources.erase("b"))
+    run(g.entities.unmerge(merge.id))
+    [d] = run(g.decisions.list()).items
+    assert (d.summary, d.outcome_entity, d.alternative_entities) == (None, "tool:pg", ["tool:kv"])
+
+    g = fresh_graph("src")
+    run(g.entities.create("Ann", "Person"))
+    run(g.decisions.create("Pick", actor_entity="person:ann", rationale="hand"))
+    anne = {"type": "Person", "name": "Anne", "aliases": ["Ann"]}
+    pick = {"title": "Pick", "actor_entity": "person:anne", "rationale": "hers"}
+    [merge] = run(g.insert.facts({"entities": [anne], "decisions": [pick]}, source_id="a")).merges
+    run(g.entities.unmerge(merge.id))
+    kept = sorted((d.actor_entity, d.rationale) for d in run(g.decisions.list()).items)
+    assert kept == [("person:ann", "hand"), ("person:anne", "hers")]
+
+
+def test_1976_erase_drops_the_merge_that_keeps_a_summary_of_a_decision():
+    g = fresh_graph("src")
+    for name in ("Ann", "Anne"):
+        run(g.entities.create(name, "Person"))
+    for source, actor, summary in (("a", "anne", None), ("b", "anne", "SECRET"), ("c", "ann", None)):
+        pick = {"title": "Pick db", "actor_entity": f"person:{actor}", "summary": summary}
+        run(g.insert.facts({"decisions": [pick]}, source_id=source))
+    [merge] = run(g.entities.merge("person:ann", "person:anne")).merges
+    run(g.sources.erase("b"))
+    with pytest.raises(NotFoundError):
+        run(g.entities.unmerge(merge.id))
+    assert [(d.actor_entity, d.summary) for d in run(g.decisions.list()).items] == [("person:ann", None)]
