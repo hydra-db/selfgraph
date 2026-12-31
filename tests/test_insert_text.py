@@ -503,6 +503,20 @@ def test_a_name_a_text_repeats_is_turned_into_an_id_once(monkeypatch):
         assert folded.count(name) == 1
 
 
+def test_the_records_of_a_result_share_one_set_of_field_names_until_one_changes():
+    g = fresh_graph("shared-fields", extraction="regex")
+    result = run(g.insert.text("Ann Lee met Bob Jones. Bob Jones met Cy Young."))
+    ann, bob, cy = result.entities
+    assert ann.model_fields_set is bob.model_fields_set is cy.model_fields_set
+    assert result.relations[0].model_fields_set is result.relations[1].model_fields_set
+    names = set(bob.model_fields_set)
+    ann.warnings = []
+    copy = bob.model_copy(update={"warnings": []})
+    assert ann.model_fields_set == copy.model_fields_set == names | {"warnings"}
+    assert bob.model_fields_set == cy.model_fields_set == names
+    assert "warnings" in ann.model_dump(exclude_unset=True) and "warnings" not in bob.model_dump(exclude_unset=True)
+
+
 def test_basic_extraction_is_logged_once_per_graph_but_warned_on_every_insert(caplog):
     g = fresh_graph("logged-once", extraction="regex")
     results = [run(g.insert.text(f"Acme acquired Globex in 北京 {i}.")) for i in range(3)]

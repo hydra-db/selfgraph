@@ -786,6 +786,7 @@ def stamp_outcomes(records: Iterable[Any], since: datetime) -> dict[str, int]:
             else:
                 record.outcome = "unchanged"
         counts[record.outcome] += 1
+        record._share_field_set()
     return counts
 
 

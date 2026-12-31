@@ -607,7 +607,31 @@ class EvidenceRecord(Evidence):
     )
 
 
+_FIELD_SETS: dict[frozenset[str], set[str]] = {}
+
+
 class _ShortRepr(BaseModel):
+    def _share_field_set(self) -> None:
+        """Keep one set of the names of the set fields for all records with the same ones, since a set per record takes
+        more memory than the record itself.
+
+        @return (None): nothing.
+        """
+        names = self.__pydantic_fields_set__
+        object.__setattr__(self, "__pydantic_fields_set__", _FIELD_SETS.setdefault(frozenset(names), names))
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Set an attribute, first giving the record a set of its own when that adds a name to a shared one.
+
+        @param name (str): the attribute.
+        @param value (Any): its value.
+        @return (None): nothing.
+        """
+        names = self.__pydantic_fields_set__
+        if name not in names and name in type(self).model_fields:
+            object.__setattr__(self, "__pydantic_fields_set__", {*names, name})
+        super().__setattr__(name, value)
+
     def __repr_args__(self) -> Any:
         """Name only the fields set away from their default, so a record read back shows no empty write fields.
 
