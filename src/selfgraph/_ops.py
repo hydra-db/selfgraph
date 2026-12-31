@@ -9994,8 +9994,11 @@ async def erase_source(
     await _unstate_rewrites(runner, ns, rows, others)
     await _unstate(runner, ns, source_id, rows, others, shared.union(held), stored)
     await _unstate_deleted(runner, ns, source_id)
-    left = {row["id"]: cut for row in undone if (cut := _moved_by_others(row, source_id, cast(str, to_iso(known))))}
-    await _drop_merges(runner, ns, _dedup_list([*merges, *(row["id"] for row in undone)]), set(evidence), shared, left)
+    rest = {row["id"]: cut for row in undone if (cut := _moved_by_others(row, source_id, cast(str, to_iso(known))))}
+    await _drop_merges(runner, ns, _dedup_list([*merges, *(row["id"] for row in undone)]), set(evidence), shared, rest)
+    counted = await _live_sources(runner, ns, [row for row in rows if row["target_id"] in shared])
+    left = await _live_sources(runner, ns, [row for row in others if row["target_id"] in counted])
+    await _write_source_counts(runner, ns, {target: len(left.get(target, ())) for target in counted})
     for label, ids in ((L_EVIDENCE, evidence), (L_CHUNK, [e["to_id"] for e in chunks]), (L_SOURCE_VERSION, versions)):
         for batch in _batches(ids):
             await runner.delete_nodes(ns, label, batch)

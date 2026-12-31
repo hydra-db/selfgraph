@@ -4985,6 +4985,14 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   const past = new SelfGraph(graph.store, { namespace: `${graph.namespace}_erase_past` });
   const annie = { type: "Person", name: "Annie" };
   const plain = { entities: [{ type: "Person", name: "Ann" }, annie, ...people.slice(1)], relations: [works] };
+  const manual = new SelfGraph(graph.store, { namespace: `${graph.namespace}_erase_manual` });
+  await manual.insert.facts(plain, { source_id: "x" });
+  await manual.insert.facts({ entities: people.slice(1, 2) }, { source_id: "y" });
+  const rid = ids.relationId(works.from_entity, works.type, works.to_entity);
+  await manual.relations.update(rid, { evidence: [{ source_id: "y" }] });
+  await manual.sources.erase("y");
+  const manualCount = (await manual.relations.get(rid))!.source_count;
+  strictEqual(manualCount, 1);
   await past.insert.facts(plain, { source_id: "wiki" });
   for (const pin of ["1", "2"]) {
     const said = [people[0]!, annie].map((person) => ({ ...person, properties: { pin, a: 1 } }));
@@ -5122,6 +5130,7 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
     plan: counts(plan),
     done: [...counts(done), done.deleted_relation_versions],
     left: (await g.sources.list()).items.map((s) => s.source_id),
+    manual_count: manualCount,
     shared: (await g.relations.get(ids.relationId(works.from_entity, works.type, works.to_entity)))!.source_count,
     created: (await g.entities.get("company:bo"))!.source_count,
     past: [before, await recorded()],

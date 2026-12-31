@@ -3711,6 +3711,14 @@ async def sources_erase(graph):
     past = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_past")
     annie = {"type": "Person", "name": "Annie"}
     plain = {"entities": [{"type": "Person", "name": "Ann"}, annie, *people[1:]], "relations": [{**works}]}
+    manual = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_manual")
+    await manual.insert.facts(plain, source_id="x")
+    await manual.insert.facts({"entities": people[1:2]}, source_id="y")
+    rid = ids.relation_id(**works)
+    await manual.relations.update(rid, evidence=[EvidenceInput(source_id="y")])
+    await manual.sources.erase("y")
+    manual_count = (await manual.relations.get(rid)).source_count
+    assert manual_count == 1
     await past.insert.facts(plain, source_id="wiki")
     for pin in ("1", "2"):
         said = [{**person, "properties": {"pin": pin, "a": 1}} for person in (people[0], annie)]
@@ -3820,6 +3828,7 @@ async def sources_erase(graph):
         "plan": counts(plan),
         "done": [*counts(done), done.deleted_relation_versions],
         "left": [s.source_id for s in (await g.sources.list()).items],
+        "manual_count": manual_count,
         "shared": (await g.relations.get(ids.relation_id(**works))).source_count,
         "created": (await g.entities.get("company:bo")).source_count,
         "past": [before, await recorded()],
