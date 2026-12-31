@@ -285,16 +285,15 @@ same ids and records as every other store.
   `retrieve` without `as_of` read only the words a question uses instead of
   every chunk. The ranking is the same as a full read. Each stem is kept as a
   salted number, not as a readable word. Triggers note each chunk any writer
-  adds, changes, or deletes. An insert counts the words of its chunks and keeps
-  the counts, with the same salted numbers, in `passage_counts_v2` until the
-  chunks are indexed. The next `search` or `retrieve` indexes the noted chunks
-  first, 500 per transaction, and reads the text only of a chunk without stored
-  counts, such as one an older release wrote. Writes of the same process run
+  adds, changes, or deletes. An insert that leaves 125 or more of them waiting
+  indexes 125 after its own commit, so it takes longer than the others. If that
+  fails, the insert is still saved; a cancel or a timeout during it reaches the
+  caller although the insert is saved. The next `search` or `retrieve` indexes
+  the chunks still waiting, 500 per transaction. Writes of the same process run
   between the batches of the chunks that waited when the read began. They then
   wait for one last turn, which adds the chunks written meanwhile. Another
-  process can write
-  between any two batches. The first read after a large load, or on a file made
-  before the index existed, takes longer: about a minute for 25,000 chunks. A
+  process can write between any two batches. The first read of a file made
+  before the index existed takes longer: about a minute for 25,000 chunks. A
   read-only file without the index, or with such notes pending, reads every
   chunk. An open store keeps the list of a namespace's current chunks (their
   ids and digests, no text, for at most 40,000 chunks) and reads it again after

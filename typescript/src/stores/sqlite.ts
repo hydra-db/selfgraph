@@ -41,6 +41,7 @@ import {
   AutoCommitStore,
   checkBusyTimeout,
   entityKeys,
+  joinsWrite,
   quoteLabel,
   requireIdentifier,
   requireKeys,
@@ -97,7 +98,6 @@ const TERM_NAMES = [
 const changed = (row: string, id = "id"): string =>
   `INSERT INTO passage_chunks_v2_dirty(ns, id) SELECT ${row}.ns, ${row}.${id} WHERE NOT EXISTS ` +
   `(SELECT 1 FROM passage_chunks_v2_dirty WHERE ns = ${row}.ns AND id = ${row}.${id});`;
-const uncount = (row: string): string => `DELETE FROM passage_counts_v2 WHERE ns = ${row}.ns AND id = ${row}.id;`;
 const wordsOf = (listed: string): string =>
   "(SELECT sum(w.value) OVER (PARTITION BY o.chunk ORDER BY w.key) AS no, o.chunk AS chunk FROM passage_orders_v2 o, " +
   `json_each('[' || o.words || ']') w WHERE o.chunk IN (SELECT no FROM passage_chunks_v2 WHERE ${listed}))`;
@@ -107,11 +107,8 @@ const wordDrops = (listed: string): string[] => [
     "AND NOT EXISTS (SELECT 1 FROM passage_words_v2 w WHERE w.word = passage_vocabulary_v2.no)",
   `DELETE FROM passage_orders_v2 WHERE chunk IN (SELECT no FROM passage_chunks_v2 WHERE ${listed})`,
   `DELETE FROM passage_chunks_v2 WHERE ${listed}`,
-  `DELETE FROM passage_counts_v2 WHERE ${listed}`,
   `DELETE FROM passage_chunks_v2_dirty WHERE ${listed}`,
 ];
-const COUNTED = ["identity", "quoted", "body", "length", "words", "counts", "stems"] as const;
-type Counted = Record<(typeof COUNTED)[number], SQLInputValue>;
 const LIVE_VERSION = `label = '${L_SOURCE_VERSION}' AND json_extract(doc, '$.replaced_at') IS NULL`;
 const CURRENT =
   "FROM passage_chunks_v2 WHERE ns = ? AND version IN " +
@@ -128,14 +125,11 @@ const WORDS = [
   "CREATE TABLE passage_vocabulary_v2(no INTEGER PRIMARY KEY AUTOINCREMENT, word INTEGER NOT NULL UNIQUE)",
   "CREATE TABLE passage_orders_v2(chunk INTEGER PRIMARY KEY, words TEXT NOT NULL, stems BLOB NOT NULL)",
   "CREATE TABLE passage_chunks_v2_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
-  "CREATE TABLE passage_counts_v2(ns TEXT NOT NULL, id TEXT NOT NULL, identity BLOB NOT NULL, quoted BLOB NOT NULL, " +
-    "body BLOB NOT NULL, length INTEGER NOT NULL, words BLOB NOT NULL, counts BLOB NOT NULL, stems BLOB NOT NULL, " +
-    "PRIMARY KEY(ns, id))",
   `CREATE TRIGGER passage_chunks_v2_insert AFTER INSERT ON nodes WHEN NEW.label = '${L_CHUNK}' ` +
-    `BEGIN ${uncount("NEW")} ${changed("NEW")} END`,
+    `BEGIN ${changed("NEW")} END`,
   `CREATE TRIGGER passage_chunks_v2_update AFTER UPDATE ON nodes WHEN '${L_CHUNK}' IN (OLD.label, NEW.label) AND ` +
     "(OLD.ns, OLD.id, OLD.label, OLD.doc) <> (NEW.ns, NEW.id, NEW.label, NEW.doc) " +
-    `BEGIN ${uncount("OLD")} ${uncount("NEW")} ${changed("OLD")} ${changed("NEW")} END`,
+    `BEGIN ${changed("OLD")} ${changed("NEW")} END`,
   `CREATE TRIGGER passage_chunks_v2_delete AFTER DELETE ON nodes WHEN OLD.label = '${L_CHUNK}' ` +
     `BEGIN ${wordDrops("ns = OLD.ns AND id = OLD.id").join("; ")}; END`,
   `CREATE TRIGGER passage_chunks_v2_link AFTER INSERT ON edges WHEN NEW.etype = '${R_HAS_CHUNK}' ` +
@@ -169,6 +163,7 @@ const SCHEMA_NAMES = Array.from(
 );
 const READONLY = "attempt to write a readonly database";
 const BATCH = 500;
+const LOAD_BATCH = 125;
 const ROWS = 200;
 const BUSY_MS = 5000;
 const MAX_BACKOFF_MS = 100;
@@ -370,6 +365,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   private keyed = false;
   private termed = false;
   private worded = false;
+  private readonly chunked = new Set<string>();
   private vocabulary?: { state: string; rows: [CypherRow[], CypherRow[]] };
   private passages?: { state: string; rows: PassageRows };
 
@@ -561,13 +557,18 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Run one write group at a time as a SQLite transaction, so an insert is all-or-nothing.
+   * Run one write group at a time as a SQLite transaction, so an insert is all-or-nothing. Once it is saved, a write that leaves a full batch of chunks waiting for the word index adds one batch.
    *
    * @param fn ((tx: GraphPrimitives) => Promise<T>): the writes.
    * @return (Promise<T>): their result, committed on success and rolled back on error.
    */
   override async transaction<T>(fn: (tx: GraphPrimitives) => Promise<T>): Promise<T> {
-    return this.atomic(() => fn(this));
+    if (joinsWrite(this)) return this.atomic(() => fn(this));
+    const out = await this.atomic(() => fn(this));
+    const written = [...this.chunked];
+    this.chunked.clear();
+    for (const ns of written) await this.indexFullBatch(ns);
+    return out;
   }
 
   /**
@@ -811,52 +812,6 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Store the word counts of the new and changed chunks among some, for as long as they wait for the index. The triggers delete a chunk's counts when its document changes, and the index takes them out with its mark.
-   *
-   * @param ns (string): namespace.
-   * @param chunks (ReadonlyMap<string, Props>): the encoded chunk properties by id, at most one batch.
-   */
-  private countWords(ns: string, chunks: ReadonlyMap<string, Props>): void {
-    const sql =
-      `SELECT d.id AS id FROM passage_chunks_v2_dirty d WHERE d.ns = ? AND d.id IN (${marks([...chunks])}) AND NOT EXISTS ` +
-      "(SELECT 1 FROM passage_counts_v2 c WHERE c.ns = d.ns AND c.id = d.id)";
-    try {
-      const waiting = this.rows(sql, [ns, ...chunks.keys()]).map((r) => r.id as string);
-      const counted = this.packWords(new Map(waiting.map((id) => [id, chunks.get(id)!])));
-      const rows = [...counted].map(([id, row]) => [ns, id, ...COUNTED.map((column) => row[column])]);
-      this.insert(`passage_counts_v2(ns, id, ${COUNTED.join(", ")})`, rows);
-    } catch (exc) {
-      if (!errorMessage(exc).includes("no such table: passage_")) throw exc;
-      this.worded = false;
-    }
-  }
-
-  /**
-   * Count the words of some chunks as the table of waiting counts holds them.
-   *
-   * @param chunks (ReadonlyMap<string, Props>): the encoded chunk properties by id, at most one batch.
-   * @return (Map<string, Counted>): the COUNTED columns of each chunk that has a text.
-   */
-  private packWords(chunks: ReadonlyMap<string, Props>): Map<string, Counted> {
-    const counted = new Map<string, Counted>();
-    if (!chunks.size) return counted;
-    const key = this.wordKeys();
-    for (const [id, props] of chunks) {
-      const text = typeof props.text === "string" ? pyStrip(props.text) : "";
-      if (!text) continue;
-      const section = typeof props.section === "string" ? props.section : "";
-      const [length, held, order, digests] = passageWords(section, text);
-      const [identity, quoted, body] = digests.map((d) => Buffer.from(d, "hex")) as [Buffer, Buffer, Buffer];
-      const words = Buffer.alloc(6 * held.size);
-      let at = 0;
-      for (const word of held.keys()) at = words.writeUIntBE(key(word), at, 6);
-      const counts = new Uint8Array(Uint32Array.from(held.values()).buffer);
-      counted.set(id, { identity, quoted, body, length, words, counts, stems: narrow(order, held.size) });
-    }
-    return counted;
-  }
-
-  /**
    * Look up the short numbers of some word stems in the word index.
    *
    * @param words (Iterable<string>): the word stems.
@@ -865,38 +820,27 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   private wordNumbers(words: Iterable<string>): Map<string, number> {
     const key = this.wordKeys();
     const keys = [...new Set(words)].map((word) => [word, key(word)] as const);
-    const found = this.keyNumbers(keys.map(([, k]) => k));
+    const found = new Map<number, number>();
+    for (let i = 0; i < keys.length; i += BATCH) {
+      const batch = keys.slice(i, i + BATCH).map(([, k]) => k);
+      const sql = `SELECT word, no FROM passage_vocabulary_v2 WHERE word IN (${marks(batch)})`;
+      for (const r of this.rows(sql, batch)) found.set(r.word as number, r.no as number);
+    }
     return new Map(keys.flatMap(([word, k]) => (found.has(k) ? [[word, found.get(k)!]] : [])));
   }
 
   /**
-   * Look up the short numbers of some stem digests in the word index.
+   * Give each word stem a short number, adding the stems the word index does not hold yet.
    *
-   * @param keys (readonly number[]): the digests, from wordKeys.
-   * @return (Map<number, number>): the number of each digest the index holds.
+   * @param words (ReadonlySet<string>): the word stems.
+   * @return (Map<string, number>): each stem's number.
    */
-  private keyNumbers(keys: readonly number[]): Map<number, number> {
-    const found = new Map<number, number>();
-    for (let i = 0; i < keys.length; i += BATCH) {
-      const batch = keys.slice(i, i + BATCH);
-      const sql = `SELECT word, no FROM passage_vocabulary_v2 WHERE word IN (${marks(batch)})`;
-      for (const r of this.rows(sql, batch)) found.set(r.word as number, r.no as number);
-    }
-    return found;
-  }
-
-  /**
-   * Give each stem digest a short number, adding the ones the word index does not hold yet.
-   *
-   * @param keys (ReadonlySet<number>): the digests, from wordKeys.
-   * @return (Map<number, number>): each digest's number.
-   */
-  private numberKeys(keys: ReadonlySet<number>): Map<number, number> {
-    const found = this.keyNumbers([...keys]);
-    const added = [...keys].filter((key) => !found.has(key)).sort((a, b) => a - b);
+  private numberWords(words: ReadonlySet<string>): Map<string, number> {
+    const found = this.wordNumbers(words);
+    const added = [...words].filter((word) => !found.has(word));
     const add = this.db.prepare("INSERT INTO passage_vocabulary_v2(word) VALUES (?)");
-    for (const key of added) add.run(key);
-    return new Map([...found, ...this.keyNumbers(added)]);
+    for (const key of [...new Set(added.map(this.wordKeys()))].sort((a, b) => a - b)) add.run(key);
+    return new Map([...found, ...this.wordNumbers(added)]);
   }
 
   /**
@@ -910,45 +854,59 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Index the words of a namespace's new and changed chunks, a batch per transaction. Writes run between the batches of the chunks that waited at the start. One last turn in the write queue indexes what those writes added, so a busy writer cannot keep a search waiting. Each batch lets the event loop turn before it leaves the queue, because a writer that never pauses would otherwise hold the loop. The last turn holds only the queue, so each batch still commits on its own and another process can write in between. A batch rewrites pages all over the word table, so SQLite copies its log back to the file less often meanwhile. Only a chunk without stored counts is read and counted here, such as one an older release wrote.
+   * Index one batch of a namespace's new and changed chunks if that many wait, leaving a failure to the next read. It never rejects, because the write before it is already saved.
+   *
+   * @param ns (string): namespace.
+   */
+  private async indexFullBatch(ns: string): Promise<void> {
+    try {
+      await super.transaction(async () => {
+        if (this.worded && this.wordsWaiting(ns) >= LOAD_BATCH) await this.indexBatch(ns, LOAD_BATCH);
+      });
+    } catch {}
+  }
+
+  /**
+   * Index the words of one batch of a namespace's new and changed chunks, in one transaction. A batch rewrites pages all over the word table, so SQLite copies its log back to the file less often meanwhile. It lets the event loop turn at the end, because a writer that never pauses would otherwise hold the loop.
+   *
+   * @param ns (string): namespace.
+   * @param size (number): the most chunks to index.
+   */
+  private async indexBatch(ns: string, size: number): Promise<void> {
+    const sql =
+      "SELECT d.id AS id, n.doc AS doc, (SELECT e.from_id FROM edges e WHERE e.ns = d.ns AND e.to_id = d.id AND " +
+      "e.etype = ? LIMIT 1) AS version FROM (SELECT ns, id FROM passage_chunks_v2_dirty WHERE ns = ? LIMIT ?) d " +
+      "LEFT JOIN nodes n ON n.ns = d.ns AND n.id = d.id AND n.label = ?";
+    try {
+      await this.atomic(() => {
+        this.checkpointEvery(64);
+        const rows = this.rows(sql, [R_HAS_CHUNK, ns, size, L_CHUNK]);
+        this.dropWords(
+          ns,
+          rows.map((r) => r.id as string),
+        );
+        this.writeWords(
+          ns,
+          rows.filter((r) => r.doc != null),
+        );
+      });
+    } finally {
+      if (!this.closed) this.checkpointEvery(32);
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+
+  /**
+   * Index the words of a namespace's new and changed chunks, a batch per transaction. Writes run between the batches of the chunks that waited at the start. One last turn in the write queue indexes what those writes added, so a busy writer cannot keep a search waiting. The last turn holds only the queue, so each batch still commits on its own and another process can write in between.
    *
    * @param ns (string): namespace.
    * @param read (() => PassageIndex | null): reads the index in the last turn, before another write can run.
    * @return (Promise<PassageIndex | null>): what it read, or null when the file is read-only or locked.
    */
   private async refreshWords(ns: string, read: () => PassageIndex | null): Promise<PassageIndex | null> {
-    const sql =
-      "SELECT d.id AS stored_id, d.ns AS stored_ns, CASE WHEN c.id IS NULL THEN n.doc END AS doc, " +
-      "(SELECT e.from_id FROM edges e WHERE e.ns = d.ns AND e.to_id = d.id AND e.etype = ? LIMIT 1) AS version, " +
-      `${COUNTED.join(", ")} FROM (SELECT ns, id FROM passage_chunks_v2_dirty WHERE ns = ? LIMIT ?) d ` +
-      "LEFT JOIN nodes n ON n.ns = d.ns AND n.id = d.id AND n.label = ? " +
-      "LEFT JOIN passage_counts_v2 c ON c.ns = n.ns AND c.id = n.id";
     const batches = (): Promise<number> => this.retry(() => Math.ceil(this.wordsWaiting(ns) / BATCH));
     const index = async (count: number): Promise<void> => {
-      for (let i = 0; i < count; i++) {
-        await super.transaction(async () => {
-          await this.atomic(() => {
-            this.checkpointEvery(64);
-            const rows = this.rows(sql, [R_HAS_CHUNK, ns, BATCH, L_CHUNK]);
-            const texts = rows.filter((r) => r.doc != null).map((r) => [r.stored_id as string, parseDoc(r)] as const);
-            const counted = this.packWords(new Map(texts));
-            for (const r of rows) if (r.words != null) counted.set(r.stored_id as string, r as unknown as Counted);
-            this.dropWords(
-              ns,
-              rows.map((r) => r.stored_id as string),
-            );
-            this.writeWords(
-              ns,
-              rows.flatMap(({ stored_id: id, version }) => {
-                const row = counted.get(id as string);
-                return row ? [[id as string, version as string | null, row] as const] : [];
-              }),
-            );
-          });
-          this.checkpointEvery(32);
-          await new Promise((resolve) => setImmediate(resolve));
-        });
-      }
+      for (let i = 0; i < count; i++) await super.transaction(() => this.indexBatch(ns, BATCH));
     };
     try {
       await index((await batches()) - 1);
@@ -959,8 +917,6 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     } catch (exc) {
       if (exc instanceof TransientError || (exc instanceof StoreError && exc.code === "read_only_store")) return null;
       throw exc;
-    } finally {
-      if (!this.closed) this.checkpointEvery(32);
     }
   }
 
@@ -968,30 +924,33 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * Add chunks to the word index.
    *
    * @param ns (string): namespace.
-   * @param rows (ReadonlyArray<readonly [string, string | null, Counted]>): each chunk's id, source version id, and COUNTED columns.
+   * @param rows (CypherRow[]): each chunk's id, source version id, and stored document.
    */
-  private writeWords(ns: string, rows: ReadonlyArray<readonly [string, string | null, Counted]>): void {
-    const counted: Array<[no: number, keys: number[], counts: Uint32Array, stems: SQLInputValue]> = [];
+  private writeWords(ns: string, rows: CypherRow[]): void {
+    const counted: Array<[no: number, counts: Map<string, number>, order: Uint32Array]> = [];
     this.sqlite(() => {
       const addChunk = this.db.prepare(
         "INSERT INTO passage_chunks_v2(ns, id, version, identity, quoted, body, length) VALUES (?, ?, ?, ?, ?, ?, ?)",
       );
       const addOrder = this.db.prepare("INSERT INTO passage_orders_v2 VALUES (?, ?, ?)");
       const addWord = this.db.prepare("INSERT INTO passage_words_v2 VALUES (?, ?, ?, ?)");
-      for (const [id, version, { identity, quoted, body, length, words, counts, stems }] of rows) {
-        const no = Number(addChunk.run(ns, id, version, identity, quoted, body, length).lastInsertRowid);
-        const digests = Buffer.from(words as Uint8Array);
-        const keys = Array.from({ length: digests.length / 6 }, (_, i) => digests.readUIntBE(6 * i, 6));
-        counted.push([no, keys, new Uint32Array(Uint8Array.from(counts as Uint8Array).buffer), stems]);
+      for (const row of rows) {
+        const props = parseDoc({ doc: row.doc, stored_id: row.id, stored_ns: ns });
+        const text = typeof props.text === "string" ? pyStrip(props.text) : "";
+        if (!text) continue;
+        const section = typeof props.section === "string" ? props.section : "";
+        const [length, counts, order, digests] = passageWords(section, text);
+        const id = [ns, row.id, row.version].map(bind);
+        const no = Number(addChunk.run(...id, ...digests.map((d) => Buffer.from(d, "hex")), length).lastInsertRowid);
+        counted.push([no, counts, order]);
       }
-      const numbers = this.numberKeys(new Set(counted.flatMap(([, keys]) => keys)));
+      const numbers = this.numberWords(new Set(counted.flatMap(([, counts]) => [...counts.keys()])));
       const words: Array<[word: number, no: number, n: number, first: number]> = [];
-      for (const [no, keys, counts, stems] of counted) {
-        const own = keys.map((key) => numbers.get(key)!);
-        counts.forEach((n, first) => {
-          words.push([own[first]!, no, n, first]);
-        });
-        addOrder.run(no, gaps(own), stems);
+      for (const [no, counts, order] of counted) {
+        const own = Array.from(counts.keys(), (word) => numbers.get(word)!);
+        let first = 0;
+        for (const n of counts.values()) words.push([own[first]!, no, n, first++]);
+        addOrder.run(no, gaps(own), narrow(order, counts.size));
       }
       words.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
       for (const word of words) addWord.run(...word);
@@ -1247,8 +1206,8 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
           " ON CONFLICT(ns, id) DO UPDATE SET label = excluded.label, doc = excluded.doc",
         );
         if (label === L_ENTITY) this.indexEntities(ns, new Map(batch));
-        else if (label === L_CHUNK && this.worded) this.countWords(ns, new Map(batch));
       }
+      if (label === L_CHUNK) this.chunked.add(ns);
     });
   }
 

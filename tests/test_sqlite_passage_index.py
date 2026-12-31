@@ -9,14 +9,17 @@ import sqlite3
 import string
 import subprocess
 import sys
+import threading
+import time
 from array import array
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from helpers import run
 
-from selfgraph import SelfGraph, SQLiteStore, retrieval
+from selfgraph import SelfGraph, SQLiteStore, StoreError, TransientError, retrieval
 from selfgraph.stores import sqlite
+from selfgraph.stores._cypher import AutoCommitStore
 
 QUERIES = [
     "invoice retry policy",
@@ -301,136 +304,171 @@ def test_a_word_gets_the_same_number_in_both_sdks(tmp_path):
     run(g.close())
 
 
-def pending(path):
-    conn = sqlite3.connect(path)
-    try:
-        ((salt,),) = conn.execute("SELECT salt FROM passage_salt_v2")
-        rows = conn.execute(
-            "SELECT id, length, words, counts, stems, identity, quoted, body FROM passage_counts_v2"
-        ).fetchall()
-        return salt, {id: tuple(row) for id, *row in rows}
-    finally:
-        conn.close()
-
-
 def marked(path):
     conn = sqlite3.connect(path)
     try:
-        return {id for (id,) in conn.execute("SELECT id FROM passage_chunks_v2_dirty")}
+        return conn.execute("SELECT count(*) FROM passage_chunks_v2_dirty").fetchone()[0]
     finally:
         conn.close()
 
 
-def test_an_insert_stores_the_counts_of_its_chunks_until_they_are_indexed(tmp_path):
+def test_a_load_indexes_a_batch_whenever_that_many_chunks_wait(tmp_path, monkeypatch):
+    monkeypatch.setattr(sqlite, "_LOAD_BATCH", 5)
     path = tmp_path / "g.sqlite"
     g = open_graph(path)
-    load(g)
-    salt, held = pending(path)
-    chunks = run(g.store.match_nodes("words", "Chunk", limit=1000))
-    assert held.keys() == {c["id"] for c in chunks} == marked(path)
-    for chunk in chunks:
-        length, counts, order, digests = retrieval.passage_words(chunk.get("section") or "", chunk["text"].strip())
-        words = b"".join(hashlib.sha256(salt + w.encode()).digest()[:6] for w in counts)
-        times = array("I", counts.values()).tobytes()
-        assert held[chunk["id"]] == (length, words, times, sqlite._narrow(order, len(counts)), *digests)
-    before = snapshot(g)
-    assert pending(path)[1] == {} and marked(path) == set()
-    run(g.insert.text("The invoice retry policy is shared.", source_id="same0", force=True))
-    assert pending(path)[1] == {}
-    assert snapshot(g) == before
+    saved, write = [], SQLiteStore._write_words
+
+    def spy(store, ns, rows):
+        conn = sqlite3.connect(path)
+        saved.append((len(rows), conn.execute("SELECT count(*) FROM nodes WHERE label = 'Chunk'").fetchone()[0]))
+        conn.close()
+        write(store, ns, rows)
+
+    monkeypatch.setattr(SQLiteStore, "_write_words", spy)
+    waiting = []
+    for i in range(12):
+        run(g.insert.text(f"invoice number {i}", source_id=f"s{i}"))
+        waiting.append(marked(path))
+    assert waiting == [1, 2, 3, 4, 0, 1, 2, 3, 4, 0, 1, 2]
+    assert saved == [(5, 5), (5, 10)]
+    assert_same_as_scan(g)
+    assert saved == [(5, 5), (5, 10), (2, 12)]
     run(g.close())
 
 
-def test_counts_go_when_the_chunk_changes_or_goes(tmp_path):
-    path = tmp_path / "g.sqlite"
-    g = open_graph(path)
-    for name in ("edited", "deleted", "relabelled", "erased", "kept"):
-        run(g.insert.text(f"the {name} invoice", source_id=name))
-    ids = {c["text"].split()[1]: c["id"] for c in run(g.store.match_nodes("words", "Chunk"))}
-    assert pending(path)[1].keys() == set(ids.values())
-    conn = sqlite3.connect(path)
-    with conn:
-        conn.execute("UPDATE nodes SET doc = replace(doc, 'invoice', 'quokka') WHERE id = ?", (ids["edited"],))
-        conn.execute("DELETE FROM nodes WHERE id = ?", (ids["deleted"],))
-        conn.execute("UPDATE nodes SET label = 'Other' WHERE id = ?", (ids["relabelled"],))
-    conn.close()
-    run(g.sources.erase("erased"))
-    assert pending(path)[1].keys() == {ids["kept"]}
-    (hit,) = run(g.search("quokka", kinds=["passage"])).hits
-    assert hit.id == ids["edited"]
-    assert pending(path)[1] == {}
-    run(g.close())
-
-
-def test_a_chunk_written_again_with_another_text_gets_the_counts_of_the_new_one(tmp_path):
+def test_a_write_of_many_chunks_indexes_one_batch_and_a_rolled_back_one_none(tmp_path, monkeypatch):
     path = tmp_path / "g.sqlite"
     g = open_graph(path)
     run(g.insert.text("the invoice", source_id="s"))
     (chunk,) = run(g.store.match_nodes("words", "Chunk"))
-    before = pending(path)[1][chunk["id"]]
-    run(g.store.upsert_node("words", "Chunk", chunk["id"], {**chunk, "text": "a quokka and a quokka"}))
-    after = pending(path)[1][chunk["id"]]
-    assert after[-1] == retrieval.passage_words("", "a quokka and a quokka")[3][2] != before[-1]
-    run(g.store.upsert_node("words", "Chunk", chunk["id"], {**chunk, "text": " "}))
-    assert pending(path)[1] == {}
-    run(g.close())
+    monkeypatch.setattr(sqlite, "_LOAD_BATCH", 5)
 
-
-def test_an_insert_that_fails_leaves_no_counts(tmp_path):
-    path = tmp_path / "g.sqlite"
-    g = open_graph(path)
-    run(g.insert.text("the invoice", source_id="s"))
-    (chunk,) = run(g.store.match_nodes("words", "Chunk"))
-
-    async def fail():
+    async def write(ids, fail):
         async with g.store.transaction():
-            await g.store.upsert_node("words", "Chunk", "late", {**chunk, "id": "late", "text": "the quokka"})
-            assert g.store._fetch("SELECT count(*) AS n FROM passage_counts_v2") == [{"n": 2}]
-            raise RuntimeError("stop")
+            async with g.store.transaction():
+                rows = [(i, {**chunk, "id": i, "text": f"the quokka {i}"}) for i in ids]
+                await g.store.upsert_nodes("words", "Chunk", rows)
+            assert g.store._fetch(sqlite._WORDS_WAIT, ("words",)) == [{"n": 13}]
+            if fail:
+                raise RuntimeError("stop")
 
     with pytest.raises(RuntimeError, match="stop"):
-        run(fail())
-    assert pending(path)[1].keys() == {chunk["id"]}
+        run(write([f"a{i}" for i in range(12)], True))
+    assert marked(path) == 1
+    run(write([f"b{i}" for i in range(12)], False))
+    assert marked(path) == 8
     run(g.close())
 
 
-def test_a_chunk_without_stored_counts_is_counted_from_its_text(tmp_path, monkeypatch):
+@pytest.mark.parametrize("error", [StoreError("broken"), TransientError("busy"), ValueError("odd")])
+def test_a_batch_that_fails_after_an_insert_leaves_the_insert_saved(tmp_path, monkeypatch, error):
     path = tmp_path / "g.sqlite"
     g = open_graph(path)
-    load(g)
-    conn = sqlite3.connect(path)
-    with conn:
-        conn.execute("DELETE FROM passage_counts_v2 WHERE rowid % 2 = 0")
-    conn.close()
-    missing = marked(path) - pending(path)[1].keys()
-    assert len(missing) == 16
-    counted, real = [], SQLiteStore._pack_words
-    monkeypatch.setattr(SQLiteStore, "_pack_words", lambda self, chunks: counted.extend(chunks) or real(self, chunks))
-    mixed = snapshot(g)
-    assert sorted(counted) == sorted(missing) and len(mixed) == 33
+    monkeypatch.setattr(sqlite, "_LOAD_BATCH", 3)
+    tried = []
+
+    def fail(store, ns, rows):
+        tried.append(len(rows))
+        raise error
+
+    with monkeypatch.context() as broken:
+        broken.setattr(SQLiteStore, "_write_words", fail)
+        for i in range(4):
+            assert run(g.insert.text(f"invoice number {i}", source_id=f"s{i}")).source_version
+    assert tried == [3, 3] and marked(path) == 4
+    assert len(run(g.search("invoice", kinds=["passage"])).hits) == 4
     assert_same_as_scan(g)
     run(g.close())
-    drop_index(path)
-    g = open_graph(path)
-    assert snapshot(g) == mixed and len(counted) == 16 + 33
+
+
+def test_an_insert_is_saved_once_when_its_batch_cannot_get_a_turn(tmp_path, monkeypatch):
+    g = open_graph(tmp_path / "g.sqlite")
+    run(g.insert.text("the invoice", source_id="s"))
+    turn, turns = AutoCommitStore.transaction, []
+
+    def refuse_the_second(store):
+        turns.append(store)
+        if len(turns) == 2:
+            raise TransientError("another write held this store", code="write_conflict")
+        return turn(store)
+
+    with monkeypatch.context() as busy:
+        busy.setattr(AutoCommitStore, "transaction", refuse_the_second)
+        assert run(g.insert.text("one more invoice", source_id="more")).source_version
+    assert len(turns) == 2
+    assert len(run(g.search("invoice", kinds=["passage"])).hits) == 2
     run(g.close())
 
 
-def test_a_file_whose_index_has_no_table_of_counts_is_indexed_anew(tmp_path):
+def test_a_cancel_during_the_batch_leaves_the_insert_saved_and_the_store_usable(tmp_path, monkeypatch):
+    path = tmp_path / "g.sqlite"
+    monkeypatch.setattr(sqlite, "_LOAD_BATCH", 2)
+    started, write = threading.Event(), SQLiteStore._write_words
+
+    def slow(store, ns, rows):
+        started.set()
+        time.sleep(0.2)
+        write(store, ns, rows)
+
+    async def main():
+        async with open_graph(path) as g:
+            await g.insert.text("invoice one", source_id="one")
+            monkeypatch.setattr(SQLiteStore, "_write_words", slow)
+            insert = asyncio.create_task(g.insert.text("invoice two", source_id="two"))
+            while not started.is_set():
+                await asyncio.sleep(0.01)
+            insert.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await insert
+            await g.insert.text("invoice three", source_id="three")
+            return len((await g.search("invoice", kinds=["passage"])).hits)
+
+    assert run(main()) == 3
+    assert marked(path) == 0
+
+
+def test_inserts_side_by_side_leave_less_than_a_batch_waiting(tmp_path, monkeypatch):
+    path = tmp_path / "g.sqlite"
+    monkeypatch.setattr(sqlite, "_LOAD_BATCH", 5)
+    g = open_graph(path)
+
+    async def load_all():
+        await asyncio.gather(*(g.insert.text(f"invoice number {i}", source_id=f"s{i}") for i in range(23)))
+
+    run(load_all())
+    assert marked(path) == 3
+    assert_same_as_scan(g)
+    run(g.close())
+
+
+def test_an_insert_indexes_only_the_chunks_of_its_own_namespace(tmp_path, monkeypatch):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    other = SelfGraph(store=g.store, namespace="other")
+    for i in range(4):
+        run(other.insert.text(f"quokka number {i}", source_id=f"o{i}"))
+    monkeypatch.setattr(sqlite, "_LOAD_BATCH", 3)
+    run(g.insert.text("the invoice", source_id="s"))
+    assert marked(path) == 5
+    run(other.insert.text("one more quokka", source_id="more"))
+    assert marked(path) == 3
+    assert len(run(other.search("quokka", kinds=["passage"])).hits) == 5
+    run(g.close())
+
+
+def test_inserts_go_on_in_an_open_store_whose_index_was_removed(tmp_path, monkeypatch):
     path = tmp_path / "g.sqlite"
     g = open_graph(path)
     load(g)
-    before = answers(g)
+    drop_index(path)
+    monkeypatch.setattr(sqlite, "_LOAD_BATCH", 1)
+    assert run(g.insert.text("the late quokka", source_id="late")).source_version
+    assert len(run(g.search("quokka", kinds=["passage"])).hits) == 1
     run(g.close())
-    conn = sqlite3.connect(path)
-    for event in ("insert", "update", "delete"):
-        conn.execute(f"DROP TRIGGER passage_chunks_v2_{event}")
-    conn.execute("DROP TABLE passage_counts_v2")
-    conn.close()
+    monkeypatch.setattr(sqlite, "_LOAD_BATCH", 10)
     g = open_graph(path)
-    assert answers(g) == before
-    run(g.insert.text("the quokka policy", source_id="late"))
-    assert len(pending(path)[1]) == 1
+    run(g.insert.text("one more quokka", source_id="more"))
+    assert marked(path) == 35 - 10
     assert_same_as_scan(g)
     run(g.close())
 
@@ -491,7 +529,7 @@ def test_erasing_one_source_reads_only_its_own_words(tmp_path):
         for row in conn.execute("EXPLAIN QUERY PLAN " + step.replace("OLD.ns", "'words'").replace("OLD.id", "'x'"))
     ]
     conn.close()
-    assert len(steps) == 6
+    assert len(steps) == 5
     assert plans and not [p for p in plans if p.startswith("SCAN") and not re.search("VIRTUAL|subquery", p)]
 
 
@@ -550,7 +588,7 @@ def test_a_file_without_the_passage_index_answers_the_same(tmp_path):
 
 _FRESH_PROCESS = """
 import asyncio, json, sys
-from selfgraph import SelfGraph, SQLiteStore, retrieval
+from selfgraph import SelfGraph, SQLiteStore, StoreError, TransientError, retrieval
 
 counted, real = [], retrieval._count_passage
 retrieval._count_passage = lambda *a: counted.append(a) or real(*a)
@@ -597,13 +635,12 @@ def test_retrieve_by_entity_id_reads_only_the_passages_of_its_sources(tmp_path, 
 
 def test_each_passage_is_indexed_once(tmp_path, monkeypatch):
     g = open_graph(tmp_path / "g.sqlite")
+    load(g)
     counted = []
     real = retrieval._count_passage
     monkeypatch.setattr(retrieval, "_count_passage", lambda *a: counted.append(a) or real(*a))
-    load(g)
-    chunks = len(run(g.store.match_nodes("words", "Chunk")))
-    assert len(counted) == chunks
     run(g.search("invoice", kinds=["passage"]))
+    chunks = len(run(g.store.match_nodes("words", "Chunk")))
     assert len(counted) == chunks
     run(g.search("retry", kinds=["passage"]))
     run(g.retrieve("Who owns the invoice?"))
