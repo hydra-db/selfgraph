@@ -1000,6 +1000,7 @@ export class Insert {
           event_time: source.default_event_time,
           incomplete,
           unfinished: tracked,
+          code_index: source.stopped !== undefined,
         });
       }
 
