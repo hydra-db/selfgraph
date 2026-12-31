@@ -5829,9 +5829,7 @@ async def write(graph):
     linked = SelfGraph(store=graph.store, namespace=seed.namespace)
     vault = json.loads((Path(__file__).parents[3] / "tests/fixtures/wiki_links.json").read_text(encoding="utf-8"))
     synced = await linked.insert.sync(vault, links=True)
-    out["reserved_label"] = any(w.code == "dropped_reserved_relation" for w in synced.warnings)
-    out["ignored_fields"] = [w.source_id for w in synced.warnings if w.code == "front_matter_ignored"]
-    out["ignored_headings"] = [w.source_id for w in synced.warnings if w.code == "heading_ignored"]
+    out["wiki_warnings"] = [[w.code, w.source_id] for w in synced.warnings]
     meetings = await linked.insert.sync({"a/Meeting.md": vault["a/Meeting.md"], "b/Meeting.md": "Second"}, links=True)
     out["meetings"] = [s.status for s in meetings.sources]
     out["wiki_links"] = to_jsonable(await linked.export_facts())

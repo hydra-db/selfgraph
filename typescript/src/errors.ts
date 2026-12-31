@@ -182,7 +182,8 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
   extraction_partial_failure:
     "Some extraction calls or items failed, and the rest was inserted. The message names the failure, the source, and the chunk. Once the cause is fixed, run the same insert again: it extracts the incomplete version again, so the failed chunks are retried.",
   front_matter_ignored: "Use one type, a matching `type:name` ID and nonempty aliases and tags.",
-  heading_ignored: "Remove control characters from the heading to use it as the note name.",
+  heading_ignored: "Use a visible heading without control characters to set the note name.",
+  wiki_link_ignored: "Use a visible wiki link target without control characters.",
   dropped_reserved_relation:
     "A relation or decision step used a reserved type, so it was dropped. Use another relation type.",
   prompts_ignored:

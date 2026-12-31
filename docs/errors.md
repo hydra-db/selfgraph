@@ -873,7 +873,11 @@ Use one type, a matching `type:name` ID and nonempty aliases and tags.
 
 #### `heading_ignored`
 
-Remove control characters from the heading to use it as the note name.
+Use a visible heading without control characters to set the note name.
+
+#### `wiki_link_ignored`
+
+Use a visible wiki link target without control characters.
 
 #### `prompts_ignored`
 

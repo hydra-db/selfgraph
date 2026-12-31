@@ -11,7 +11,7 @@ import { ALNUM_CLASS, lower, upper, WORD_CLASS } from "../internal/unicode.js";
 import * as m from "../models.js";
 import * as ops from "../ops.js";
 import { canonicalEntityRef, canonicalEntityType, type ParsedSchema } from "../schema.js";
-import { hasControl, requireStr } from "../validate.js";
+import { hasControl, isBlank, requireStr } from "../validate.js";
 
 const BREAK =
   /^ {0,3}(?:([-_*])(?: *\1){2,} *|(?:<!--|%%|<\/?(?:address|article|aside|base|basefont|blockquote|body|dd|caption|center|col|colgroup|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?=[ />]|$)).*)$/is;
@@ -270,7 +270,7 @@ function parseNote(text: string, path: string, schema: ParsedSchema | null, sour
   const body = blocks(rows, title ? end + 2 : end > 0 ? end + 1 : 0, !!title);
   const heading = body.map(([, r]) => HEADING.exec(r)).find((m) => m?.[1] === "#" && m[2])?.[2] ?? "";
   let name = pyStrip(title || withoutClosing(heading)) || stem;
-  if (hasControl(name)) {
+  if (isBlank(name) || hasControl(name)) {
     warnings.push({ ...m.insertWarning("heading_ignored", "used filename as note name"), source_id: source });
     name = stem;
   }
@@ -306,8 +306,8 @@ export function notes(sources: Map<string, string>, folder: string | null, schem
       throw err;
     }
   });
-  /** Find a note. @param target (string): link. @param source (string): path. @return (tuple): ID and unresolved key. */
-  function resolve(target: string, source: string): [string, string] {
+  /** Find a note. @param target (string): link. @param source (string): path. @param note (Note): owner. @return (tuple): ID and unresolved key. */
+  function resolve(target: string, source: string, note: Note): [string, string] {
     const relative = target.startsWith("./") || target.startsWith("../");
     if (relative) target = posix.join(posix.dirname(relativePath(source)), target).replace(/\/$/, "");
     const key = casefold(normalizeText(target));
@@ -319,12 +319,16 @@ export function notes(sources: Map<string, string>, folder: string | null, schem
         throw new ValidationError(`ambiguous wiki link in ${maskUri(source)}, use a path`, { field: "links" });
       return [matches.values().next().value!, ""];
     }
+    if (isBlank(stem) || hasControl(stem)) {
+      note.warnings.push({ ...m.insertWarning("wiki_link_ignored", "invalid link"), source_id: source });
+      return ["", ""];
+    }
     const id = entityId(noteType, stem);
     add(missing, id, stem);
     return [id, stem];
   }
   const targets = new Map<Reference, [string, string]>();
-  for (const [source, note] of result) for (const ref of note.refs) targets.set(ref, resolve(ref[1], source));
+  for (const [source, note] of result) for (const ref of note.refs) targets.set(ref, resolve(ref[1], source, note));
   result.forEach((note, source) => {
     try {
       if (!note.id.startsWith("decision:")) ops.validateEntityIdentity(note.id, note.type, note.name);
@@ -337,7 +341,7 @@ export function notes(sources: Map<string, string>, folder: string | null, schem
           while (claimed.has(id)) id += "/wiki";
           ops.placeholderIdentity(id);
         }
-        if (id.startsWith("decision:")) return [];
+        if (!id || id.startsWith("decision:")) return [];
         if (!ops.isRelationType(normalizeRelType(kind))) {
           const warning = m.insertWarning("dropped_reserved_relation", "reserved relation type replaced with LINKS_TO");
           note.warnings.push({ ...warning, source_id: source });

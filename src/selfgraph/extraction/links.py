@@ -7,7 +7,7 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from .. import _ops, _serde
+from .. import _ops, _serde, ids
 from .._export import _stem
 from .._marks import MARK_CLASS
 from .._unicode import ALNUM_CLASS, WORD_CLASS, LazyPattern, casefold, lower, upper
@@ -45,14 +45,12 @@ _EXPORT = re.compile(
 def _visible(row: str, end: str | None = None, section: str = "") -> tuple[str, str]:
     """Mask inline code per block or comments per row. @param row (str): input. @param end (str | None): comment.
     @param section (str): export heading. @return (tuple): line and open comment."""
-    prop = not end and section == "## Properties" and row.startswith("- ")
-    if prop and any(_serialized(row[m.end() :]) for m in re.finditer(": ", row)):
-        return "- ".ljust(len(row), "."), ""
-    if not end and section == "## Links":
-        bare = re.fullmatch(r"- \S+ [^\s\[]+:\S+ (\{.*\})", row, re.S)
-        if bare and _serialized(bare[1]):
+    if not end and row.startswith("- "):
+        bare = section == "## Links" and re.fullmatch(r"- \S+ [^\s\[]+:\S+ (\{.*\})", row, re.S)
+        prop = section == "## Properties" and any(_serialized(row[m.end() :]) for m in re.finditer(": ", row))
+        if prop or (bare and _serialized(bare[1])):
             return "- ".ljust(len(row), "."), ""
-        if "]] " in row and _serialized(row.partition("]] ")[2]):
+        if section == "## Links" and "]] " in row and _serialized(row.partition("]] ")[2]):
             return row, ""
     text = (end or "") + row
     pattern = _INLINE if end is None else _MARKER
@@ -192,12 +190,11 @@ class Note:
                 edges["TAGGED", eid] = []
         for kind, target, quote, start in self.refs:
             edges[kind, target].append(EvidenceInput(source_id=source, quote=quote, start_offset=start))
-        relations = [
+        links = [
             RelationInput(from_entity=self.id, type=kind, to_entity=target, evidence=evidence)
             for (kind, target), evidence in edges.items()
         ]
-        combined = {"entities": entities + prose.entities, "relations": relations + prose.relations}
-        return prose.model_copy(update=combined)
+        return prose.model_copy(update={"entities": entities + prose.entities, "relations": links + prose.relations})
 
 
 def _parse_note(text: str, path: str, schema: Schema | None, source: str) -> tuple[Note, bool]:
@@ -248,14 +245,14 @@ def _parse_note(text: str, path: str, schema: Schema | None, source: str) -> tup
     title = ""
     if match := _EXPORT.fullmatch(text):
         options = (match[3], f"{match[3]} ({match[2]})", _serde._loads(match[1], ""))
-        stems = [normalize_text(_stem(s)) if not _ops._has_control(s) else "" for s in options]
+        stems = [normalize_text(_stem(s)) if not ids._has_control(s) else "" for s in options]
         filename = normalize_text(stem)
         if filename in stems or re.sub(r" (?:[2-9]|[1-9][0-9]+)$", "", filename) == stems[-1]:
             title = match[3]
     body = _body(rows, end + 2 if title else end + 1 if end else 0, bool(title))
     heading = next((m[2] for _, r, _ in body if (m := _HEADING.fullmatch(r)) and m[1] == "#" and m[2]), "")
     name = (title or _CLOSING.sub("", heading)).strip() or stem
-    if _ops._has_control(name):
+    if ids._is_blank(name) or ids._has_control(name):
         warnings.append(InsertWarning(code="heading_ignored", message="used filename as note name", source_id=source))
         name = stem
     key = path if "/" in path or source.lower().endswith(".md") else name
@@ -286,8 +283,8 @@ def notes(sources: dict[str, str], folder: str | None = None, schema: Schema | N
         for key in [note.name, *note.aliases]:
             names[casefold(normalize_text(key))].add(note.id)
 
-    def resolve(target: str, source: str) -> tuple[str, str]:
-        """Find a note. @param target (str): link. @param source (str): path. @return (tuple): ID and unresolved key."""
+    def resolve(target: str, source: str, note: Note) -> tuple[str, str]:
+        """@param target (str): link. @param source (str): path. @param note (Note): owner. @return (tuple): ID, key."""
         relative = target.startswith(("./", "../"))
         if relative:
             target = posixpath.normpath(posixpath.join(posixpath.dirname(source.removeprefix(prefix)), target))
@@ -298,11 +295,14 @@ def notes(sources: dict[str, str], folder: str | None = None, schema: Schema | N
                 if len(matches) > 1:
                     raise ValidationError(f"ambiguous wiki link in {mask_uri(source)}, use a path", field="links")
                 return next(iter(matches)), ""
+        if ids._is_blank(stem) or ids._has_control(stem):
+            note.warnings.append(InsertWarning(code="wiki_link_ignored", message="invalid link", source_id=source))
+            return "", ""
         eid = entity_id(note_type, stem)
         missing[eid].add(stem)
         return eid, stem
 
-    targets = {(src, t): resolve(t, src) for src, note in result.items() for _, t, _, _ in note.refs}
+    targets = {(src, t): resolve(t, src, note) for src, note in result.items() for _, t, _, _ in note.refs}
     for source, note in result.items():
         try:
             if not note.id.startswith("decision:"):
@@ -318,7 +318,7 @@ def notes(sources: dict[str, str], folder: str | None = None, schema: Schema | N
                     while eid in claimed:
                         eid += "/wiki"
                     _ops.placeholder_identity(eid)
-                if not eid.startswith("decision:"):
+                if eid and not eid.startswith("decision:"):
                     if not _ops._is_relation_type(normalize_rel_type(kind)):
                         message = "reserved relation type replaced with LINKS_TO"
                         warning = InsertWarning(code="dropped_reserved_relation", message=message, source_id=source)
