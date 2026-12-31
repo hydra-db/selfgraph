@@ -1790,7 +1790,9 @@ async def plan_resolution(
     for i, (ent, eid, _, ename) in enumerate(keyed):
         target, statement = (cast(str, entities[i].id), redirected[i]) if i in redirected else (eid, _ops.DIRECT)
         entity_via.setdefault(target, {})[statement] = None
-        said = {"properties": merge(None, ent.properties), "aliases": [*ent.aliases, ename]}
+        stated, took = merge(None, ent.properties), _ops._canon_props(entities[i].properties)
+        refused = {k: "" for k, v in stated.items() if k in took and not _ops._json_equal(took[k], v)}
+        said = {"properties": stated, "aliases": [*ent.aliases, ename], "again": refused}
         entity_stated[target] = _ops._add_values(entity_stated.get(target, {}), said)
     warnings: list[InsertWarning] = []
     via: dict[str, dict[str, None]] = {}
