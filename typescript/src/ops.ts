@@ -4047,6 +4047,11 @@ export async function deleteEntities(
   const rids = dedupList([...seen.values()]);
   counts.deleted_relation_versions = seen.size;
   const at = now();
+  const capped = [...newest.values()]
+    .filter((e) => capSlots(caps ?? new Map(), e.type, e.from_id, e.to_id).length)
+    .map((e) => [e.type, e.from_id, e.to_id] as const);
+  for (const eid of relationLockIds(caps, capped)) await runner.lockNode(ns, L_ENTITY, eid);
+  await settleStretches(runner, ns, capped, caps, at, new Set(rids), true);
   const history = [...outgoing, ...incoming].filter((edge) => isRelationType(edge.type));
   const backing = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", rids);
   await bury(runner, ns, cause, stored.values(), newest.values(), at, history, true, backing);
@@ -5135,8 +5140,8 @@ function firstEnd(version: Relation): Relation {
  * Split the history of one relation into its unbroken stretches of validity, each with the end it first had.
  *
  * @param versions (readonly Relation[]): every version of the relation.
- * @return (Stretch[]): the stretches in time order, each ranked by its newest statement. A stretch the relation came
- *   back after, which another relation ended, names the version that holds its end, since a late fact can move it. An
+ * @return (Stretch[]): the stretches in time order, each ranked by its newest statement. A stretch with a later
+ *   version, which another relation ended, names the version that holds its end, since a late fact can move it. An
  *   end set by hand, by a source, or on a certified version stays, so its stretch names none.
  */
 function stretches(versions: readonly Relation[]): Stretch[] {
@@ -5158,11 +5163,11 @@ function stretches(versions: readonly Relation[]): Stretch[] {
       toIso(closing.invalidated_at) === toIso(end) &&
       closing.invalidated_by !== null &&
       !bySource(closing.invalidated_by) &&
-      closing.certified_at === null;
+      closing.certified_at === null &&
+      closing.revision < ordered.at(-1)!.revision;
     const ranked = epochMicros(effectiveTime(picked));
     found.push({ rid: picked.id, start, end, ranked, version: movable ? closing : null });
   }
-  if (found.length) found.at(-1)!.version = null;
   return found;
 }
 
@@ -5276,7 +5281,6 @@ async function settleStretches(
   const members = new Map<string, Stretch[]>();
   for (const [rid, found] of held) {
     const edge = newest.get(rid)!;
-    if (bySource(edge.props.invalidated_by as string | null)) continue;
     for (const [key] of placesOf(edge)) members.set(key, [...(members.get(key) ?? []), ...found]);
   }
   const rows: EdgeWrite[] = [];
@@ -6310,9 +6314,9 @@ export async function resettleEndpoints(
   await lockNodes(runner, ns, L_ENTITY, ends);
   const every = new Map<string, EdgeRow[]>();
   const found = await endpointEdges(runner, ns, limits, endsOf(moved), every);
-  const onlyMoved = kept || deleting !== null || inPlace;
+  const deleted = new Set(deleting === null ? [] : moved.map((edge) => idOf(edge.props)));
   const settleEarlier = () =>
-    settleStretches(runner, ns, endsOf([...moved, ...back]), limits, at, new Set(), onlyMoved);
+    settleStretches(runner, ns, endsOf([...moved, ...back]), limits, at, deleted, kept || inPlace);
   const members = new Map<string, Set<string>>();
   for (const edge of [...moved, ...found.values()]) {
     for (const [slot] of slotsOf(edge)) {

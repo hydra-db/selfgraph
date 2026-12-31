@@ -168,9 +168,9 @@ export const EvidenceSchema = z.object({
 });
 
 export interface Entity {
-  /** Warnings this write call raised; empty when the record is read back. */
+  /** Warnings this write raised; empty on a read. */
   warnings: InsertWarning[];
-  /** What this write did to the record; null when the record is read back. */
+  /** What this write did; null on a read. */
   outcome: Outcome | null;
   /** The deterministic id, type:name in slug form. */
   id: string;
@@ -212,9 +212,9 @@ export interface Certification {
 export interface Correction {
   /** The event time the version had before. */
   event_time: Date | null;
-  /** Its end before a late fact moved it. */
+  /** The end it had before. */
   invalidated_at: Date | null;
-  /** What had set that end. */
+  /** What had set it. */
   invalidated_by: string | null;
   /** When the correction was written. */
   at: Date;
@@ -230,9 +230,9 @@ export interface StatusChange {
 export type EndReason = "ended" | "superseded" | "judge" | "source";
 
 export interface Relation {
-  /** Warnings this write call raised; empty when the record is read back. */
+  /** Warnings this write raised; empty on a read. */
   warnings: InsertWarning[];
-  /** What this write did to the record; null when the record is read back. */
+  /** What this write did; null on a read. */
   outcome: Outcome | null;
   /** The deterministic id, the same for every version. */
   id: string;
@@ -260,7 +260,7 @@ export interface Relation {
   invalidated_by: string | null;
   /** When the retirement was written. */
   invalidated_known_at: Date | null;
-  /** Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no longer stated by its source; null while not retired. */
+  /** Ended by hand, superseded by a rival, judged by the LLM, or dropped by its source; else null. */
   invalidated_reason: EndReason | null;
   /** The last stored relevance score; null until maintenance decay runs. */
   relevance: number | null;
@@ -272,7 +272,7 @@ export interface Relation {
   certified_by: string | null;
   /** Every certification of this version, oldest first. */
   certifications: Certification[];
-  /** Earlier event times this version had, oldest first. */
+  /** Earlier starts and ends, oldest first. */
   corrections: Correction[];
 }
 
@@ -296,9 +296,9 @@ export interface CorrectedRelation {
 }
 
 export interface Preference {
-  /** Warnings this write call raised; empty when the record is read back. */
+  /** Warnings this write raised; empty on a read. */
   warnings: InsertWarning[];
-  /** What this write did to the record; null when the record is read back. */
+  /** What this write did; null on a read. */
   outcome: Outcome | null;
   /** The deterministic id, the same for every version. */
   id: string;
@@ -332,9 +332,9 @@ export interface Preference {
   invalidated_by: string | null;
   /** When the retirement was written. */
   invalidated_known_at: Date | null;
-  /** Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no longer stated by its source; null while not retired. */
+  /** Ended by hand, superseded by a rival, judged by the LLM, or dropped by its source; else null. */
   invalidated_reason: EndReason | null;
-  /** Earlier event times this version had, oldest first. */
+  /** Earlier starts and ends, oldest first. */
   corrections: Correction[];
 }
 
@@ -362,9 +362,9 @@ export interface DecisionStep {
 }
 
 export interface DecisionTrace {
-  /** Warnings this write call raised; empty when the record is read back. */
+  /** Warnings this write raised; empty on a read. */
   warnings: InsertWarning[];
-  /** What this write did to the record; null when the record is read back. */
+  /** What this write did; null on a read. */
   outcome: Outcome | null;
   /** The deterministic id, from the actor and title. */
   id: string;
