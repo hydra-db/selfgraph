@@ -2870,6 +2870,25 @@ function suite(spec: StoreSpec): void {
     expect(await jobsByYear(g, 2019, 2023)).toEqual(["globex", "globex", "acme", "acme", "globex"]);
   });
 
+  it.each(["delete", "erase", "retire"])("keeps max_count when one of two late facts goes: %s", async (change) => {
+    const g = await jobGraph(1, [...RETURNED, ["hooli", 2020], ["initech", 2020]]);
+    expect(await jobsByYear(g, 2019, 2023)).toEqual(LATE);
+    if (change === "retire") await g.sources.retire("initech-2020", { at: "2020-07-01" });
+    else if (change === "erase") await g.sources.erase("initech-2020");
+    else await g.relations.delete(INITECH);
+    const left = change === "retire" ? "initech" : "hooli";
+    expect(await jobsByYear(g, 2019, 2023)).toEqual(["globex", left, "acme", "acme", "globex"]);
+  });
+
+  it.each(["globex", "hooli"])("leaves no gap when the entity of a late fact goes, before %s", async (last) => {
+    const g = await jobGraph(1, [...RETURNED, ["initech", 2020], [last, 2023]]);
+    const known = await instant();
+    expect(await jobsByYear(g, 2019, 2023)).toEqual([...LATE.slice(0, 4), last]);
+    await g.entities.delete("company:initech");
+    expect(await jobsByYear(g, 2019, 2023)).toEqual(["globex", "globex", "acme", "acme", last]);
+    expect(await jobsByYear(g, 2019, 2022, known)).toEqual(["globex", "globex", "acme", "acme"]);
+  });
+
   it("ends an earlier stretch only at the side a late fact fills", async () => {
     const limits = { from: { max_count: 1 }, to: { max_count: 1 } };
     const g = open({ schema: { relations: [{ type: "WORKS_AT", ...limits }] }, contradiction: "supersede" });

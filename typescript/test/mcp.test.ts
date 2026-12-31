@@ -602,8 +602,8 @@ async function listedTools(tools: string): Promise<{ name: string; description?:
 
 it.each([
   ["core", 59_600],
-  ["write", 166_800],
-  ["admin", 183_500],
+  ["write", 165_500],
+  ["admin", 182_100],
   ["all", 214_700],
 ])("2019 keeps the tool definitions small: %s", async (profile, most) => {
   const size = (await listedTools(profile)).reduce((sum, tool) => sum + JSON.stringify(tool).length, 0);
