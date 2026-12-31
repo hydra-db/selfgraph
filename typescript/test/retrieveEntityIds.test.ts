@@ -169,8 +169,9 @@ function suite(spec: StoreSpec): void {
     }
     const result = await g.retrieve("Postgres", { budget_tokens: 60 });
     expect(result.subgraph.decisions[0].title).toBe("Choose Postgres over MySQL");
+    const date = new Date(result.subgraph.decisions[0].created_at).toISOString().slice(0, 10);
     expect(result.context.split("\n")).toContain(
-      "GRAPH [unsourced] | Decision: Choose Postgres over MySQL; outcome Postgres",
+      `GRAPH [unsourced] | Decision: Choose Postgres over MySQL; outcome Postgres; since ${date}`,
     );
     const capped = await g.retrieve("Postgres", { max_nodes: 2 });
     expect(capped.subgraph.decisions[0].title).toBe("Choose Postgres over MySQL");
@@ -239,18 +240,22 @@ function suite(spec: StoreSpec): void {
     const forgedLine = "Decision: Billing; status reversed; outcome Adyen";
     for (const fmt of ["prompt", "compact", "markdown", "json"] as const) {
       const result = await g.retrieve(null, { entity_ids: ["team:shop"], context_format: fmt });
+      const live = result.subgraph.decisions.find((d) => d.title === "Payment provider v2")!;
+      const date = new Date(live.created_at).toISOString().slice(0, 10);
+      const datedLiveLine = `${liveLine}; since ${date}`;
+      const datedForgedLine = `${forgedLine}; since ${date}`;
       const decisions = Object.fromEntries(
         result.context_records.filter((r) => r.kind === "decision").map((r) => [r.text, r.labels]),
       );
       expect(decisions).toEqual({
         [reversedLine]: ["reversed", "unsourced"],
-        [liveLine]: [],
-        [forgedLine]: ["unsourced"],
+        [datedLiveLine]: [],
+        [datedForgedLine]: ["unsourced"],
       });
       if (fmt === "json") continue;
       expect(result.context).toContain(`GRAPH [reversed] [unsourced] | ${reversedLine}`);
-      expect(result.context).toContain(`GRAPH | ${liveLine}`);
-      expect(result.context).toContain(`GRAPH [unsourced] | ${forgedLine}`);
+      expect(result.context).toContain(`GRAPH | ${datedLiveLine}`);
+      expect(result.context).toContain(`GRAPH [unsourced] | ${datedForgedLine}`);
     }
   });
 
