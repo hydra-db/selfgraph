@@ -8484,13 +8484,14 @@ async def returned_targets(
 
 
 async def covered_ends(
-    runner: GraphPrimitives, ns: str, source_id: str | None, at: datetime | None, facts: Extraction
+    runner: GraphPrimitives, ns: str, source_id: str | None, version: str | None, at: datetime | None, facts: Extraction
 ) -> dict[str, str]:
     """Find where the relations a source states again ended, when that is within the time its new version takes over.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param source_id (str | None): the source whose text is replaced, or None for none.
+    @param version (str | None): the new version, which can be stored already with another time.
     @param at (datetime | None): the event time of the new version.
     @param facts (Extraction): the facts the source's new text states.
     @return (dict[str, str]): the last such end by relation id.
@@ -8499,7 +8500,7 @@ async def covered_ends(
         return {}
     rows = await _version_nodes(runner, ns, source_id)
     histories = {row["id"]: _stored_json(row, "replacements_json", [], list) for row in rows}
-    later = _next_version(rows, "", at, histories)
+    later = _next_version(rows, version or "", at, histories)
     stated, ends = relation_ids(facts.relations), {}
     for row in rows:
         end = from_iso(row.get("replaced_at"))

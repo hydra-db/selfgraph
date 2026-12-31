@@ -2331,7 +2331,10 @@ class SelfGraph:
             checked = await enforce_schema(tx, ns, resolved, active_schema, mode, max_count=max_count, upsert=True)
             found = [*outdated, *([] if extracted else _ops.folded_warnings(canonical))]
             replaced = source_id if replace_source else None
-            ends = await _ops.covered_ends(tx, ns, replaced, start, resolved)
+            version = None
+            if source_id is not None:
+                version = await insert_version(tx, ns, source_id, parsed_text, sizes, facts, replace_source)
+            ends = await _ops.covered_ends(tx, ns, replaced, version, start, resolved)
             if mode == "strict" and conflicts == "warn":
                 await _ops.require_max_count(tx, ns, caps, resolved.relations, start, created_at, ends)
             await _ops.require_relation_identities(tx, ns, resolved.relations)
@@ -2375,10 +2378,7 @@ class SelfGraph:
             source_version = recorded = None
             base_evidence = []
             had = [] if fresh or source_id is None else await _ops.current_versions(tx, ns, source_id)
-            before = version = None
-            if source_id is not None:
-                version = await insert_version(tx, ns, source_id, parsed_text, sizes, facts, replace_source)
-                before = await tx.get_node(ns, L_SOURCE_VERSION, version)
+            before = None if version is None else await tx.get_node(ns, L_SOURCE_VERSION, version)
             restates = restated and before is not None
 
             incomplete = any(w.code == "extraction_partial_failure" and w.chunk_id is not None for w in warnings)

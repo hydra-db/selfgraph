@@ -702,8 +702,7 @@ async function finishSourceReplacement(
   let relations = args.relations;
   if (gone.length) {
     const { caps, warnings } = args;
-    const pending = new Map(marks);
-    relations = await ops.restoreStated(tx, ns, source_id, gone, relations, caps, created_at, pending);
+    relations = await ops.restoreStated(tx, ns, source_id, gone, relations, caps, created_at, new Map(marks));
     warnings.splice(0, warnings.length, ...ops.dropDayOrder(warnings, relations, marks));
   }
   if (args.completes && !withheld && !(args.incomplete && args.held === null)) {
@@ -951,7 +950,9 @@ export class Insert {
       const checked = await enforceSchema(tx, ns, resolved, activeSchema, mode, true, maxCount, null, true);
       const found = [...outdated, ...(extracted ? [] : ops.foldedWarnings(canonical))];
       const replaced = source.replace_source ? source.source_id : null;
-      const ends = await ops.coveredEnds(tx, ns, replaced, start, resolved);
+      const { source_id: id, parsed_text: body, sizes = null, replace_source: replace } = source;
+      const version = id === null ? null : await insertVersion(tx, ns, id, body, sizes, facts, replace);
+      const ends = await ops.coveredEnds(tx, ns, replaced, version, start, resolved);
       if (mode === "strict" && conflicts === "warn")
         await ops.requireMaxCount(tx, ns, caps, resolved.relations, start, createdAt, ends);
       await ops.requireRelationIdentities(tx, ns, resolved.relations);
@@ -982,9 +983,6 @@ export class Insert {
       let baseEvidence: Evidence[] = [];
       let recorded: Props | null = null;
       const had = source.source_id === null ? [] : await ops.currentVersions(tx, ns, source.source_id);
-
-      const { source_id: id, parsed_text: body, sizes = null, replace_source: replace } = source;
-      const version = id === null ? null : await insertVersion(tx, ns, id, body, sizes, facts, replace);
       const before = version === null ? null : await tx.getNode(ns, L_SOURCE_VERSION, version);
       const restates = source.restated === true && before !== null;
       const incomplete = source.warnings.some((w) => w.code === "extraction_partial_failure" && w.chunk_id !== null);

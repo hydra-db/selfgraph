@@ -4935,12 +4935,7 @@ export const effectiveTime = (version: Relation | Preference | DecisionTrace): D
  * @param end (string | undefined): an end the write's source version covers, from coveredEnds.
  * @return (boolean): true when prev is retired and the write reasserts it.
  */
-const reasserts = (
-  prev: Relation,
-  effective: Date,
-  retiredWithSource?: ReadonlySet<string>,
-  end?: string,
-): boolean =>
+const reasserts = (prev: Relation, effective: Date, retiredWithSource?: ReadonlySet<string>, end?: string): boolean =>
   !prev.is_current &&
   (prev.invalidated_at == null ||
     epochMicros(effective) >= epochMicros(prev.invalidated_at) ||
@@ -9163,6 +9158,7 @@ export async function returnedTargets(
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param sourceId (string | null): the source whose text is replaced, or null for none.
+ * @param version (string | null): the new version, which can be stored already with another time.
  * @param at (Date | null): the event time of the new version.
  * @param facts (ParsedExtraction): the facts the source's new text states.
  * @return (Map<string, string>): the last such end by relation id.
@@ -9171,13 +9167,14 @@ export async function coveredEnds(
   runner: Runner,
   ns: string,
   sourceId: string | null,
+  version: string | null,
   at: Date | null,
   facts: ParsedExtraction,
 ): Promise<Map<string, string>> {
   const ends = new Map<string, string>();
   if (sourceId === null || at === null) return ends;
   const rows = await versionNodes(runner, ns, sourceId);
-  const later = nextVersion(rows, "", at, historiesOf(rows));
+  const later = nextVersion(rows, version ?? "", at, historiesOf(rows));
   const stated = new Set(facts.relations.map((r) => r.id || ids.relationId(r.from_entity, r.type, r.to_entity)));
   for (const row of rows) {
     const end = fromIso(row.replaced_at);
