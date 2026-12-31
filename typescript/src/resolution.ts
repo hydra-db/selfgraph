@@ -3063,7 +3063,7 @@ export async function mergeEntities(
   const raw = new Map<string, Props[]>();
   for (const r of current) {
     const rows = await rowsOf(r.id);
-    raw.set(r.id, rows.length || r.source_count ? rows : [ops.handRow(r.properties)]);
+    raw.set(r.id, rows.length || r.source_count ? rows : [ops.handRow(r.properties, [], r.event_time)]);
   }
   const evidence = new Map([...raw].map(([rid, rows]) => [rid, rows.map(decodeEvidence)] as const));
   const own = await rowsOf(absorbedId);
@@ -3854,7 +3854,8 @@ const without = (entry: string, mergeId: string): string =>
  */
 function splitEvidence(rows: Props[], statement: string, mergeId: string, earlier: ReadonlySet<string>): Split {
   const out: Split = { carried: [], changed: [], emptied: [], sources: new Set() };
-  for (const row of rows) {
+  const edits = rows.filter((row) => row.source_version === ops.EDITED.source_version);
+  for (const row of rows.filter((r) => !edits.includes(r))) {
     const statements = ops.evidenceVia(row);
     const hand = ops.isHand(row);
     const hit = statements.filter((s) => carries(s, statement, earlier) || (hand && s.split(" ").includes(mergeId)));
@@ -3869,6 +3870,12 @@ function splitEvidence(rows: Props[], statement: string, mergeId: string, earlie
       else out.emptied.push(row.id as string);
     }
     if (rest.length) out.sources.add(row.source_id as string);
+  }
+  for (const row of out.carried.length ? edits : []) {
+    const back = ops.dedupList(ops.evidenceVia(row).map((s) => without(s, mergeId)));
+    out.carried.push([decodeEvidence(row), back, ops.evidenceValues(row)]);
+    if (out.sources.size) out.changed.push([row, back]);
+    else out.emptied.push(row.id as string);
   }
   return out;
 }
@@ -4155,7 +4162,7 @@ async function undoPreference(runner: Runner, ns: string, rec: MergeRecord, rw: 
  * @return ([string, Date, string] | undefined): the replacing version, when it replaced, and when the last replacement was stored, or undefined when any record stands.
  */
 async function withdrawal(runner: Runner, ns: string, given: Props[]): Promise<[string, Date, string] | undefined> {
-  const rows = given.filter((r) => r.source_version !== ops.ENDED.source_version || ops.handStands(r));
+  const rows = given.filter((r) => !ops.isHand(r) || ops.handStands(r));
   const stored = await ops.nodesById(
     runner,
     ns,
@@ -4620,7 +4627,7 @@ export async function unmerge(
     const rows = await ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", [rw.id]);
     const statement = statementOf(rw, rec.id);
     const split = splitEvidence(rows, statement, rec.id, earlier);
-    const stated = ops.statedValues(properties);
+    const stated = ops.statedValues(properties, [], eventTime);
     if (rw.dropped && rw.evidence_via.length) {
       split.carried = evidenceWithVia(rw).map(([ev, via]) => [ev, via, stated]);
     } else if (rw.dropped) {

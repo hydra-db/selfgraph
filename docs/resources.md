@@ -833,11 +833,14 @@ await graph.sources.erase("crm-export-2024");
   source states for it, or is dropped when none does, and a value written
   later by hand or by another source stays. The same goes for a preference's
   `strength`, `about_entity`, and properties, and a decision's `summary`,
-  `rationale`, and `outcome_entity`. Each evidence record keeps the
-  values its source stated, which is how erase tells them apart. A value a source
-  changed counts as its own only until then. Erase also cleans the relation
-  versions a tombstone keeps after a delete or a prune. Tombstones and changed
-  values stored by an earlier release stay as they are. Then it deletes
+  `rationale`, and `outcome_entity`. A relation's `event_time` that only this
+  source stated goes back to the start it had before, or to one another source
+  states, and its `max_count` endpoints are settled again from there. Each
+  evidence record keeps the values and the start its source stated, which is how
+  erase tells them apart. A value a source changed counts as its own only until
+  then. Erase also cleans the relation versions a tombstone keeps after a delete
+  or a prune, except for their `event_time`. Tombstones and changed values stored
+  by an earlier release stay as they are. Then it deletes
   the source's evidence, passages, versions, and the source itself, so `as_of`
   and `search` no longer see them. The
   `SourceEraseResult` carries the `DeleteResult` counts, `erased` (the ids of

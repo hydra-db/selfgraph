@@ -116,5 +116,6 @@ class Sources(Resource):
             reader = await self._c._reader()
             found = await _ops.erase_source(reader, self._c.namespace, source_id, self._c._caps(), dry_run=True)
         else:
+            await self._c._ensure_ready()
             found = await self._c._write(_ops.erase_source, source_id, self._c._caps())
         return SourceEraseResult(source_id=source_id, dry_run=dry_run, **found)

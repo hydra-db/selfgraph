@@ -2462,7 +2462,8 @@ async def merge_entities(
         ],
     )
     raw = {
-        r.id: await _evidence_rows(runner, ns, r.id) or ([] if r.source_count else [_ops.hand_row(r.properties)])
+        r.id: await _evidence_rows(runner, ns, r.id)
+        or ([] if r.source_count else [_ops.hand_row(r.properties, event_time=r.event_time)])
         for r in current
     }
     evidence = {rid: [decode_evidence(row) for row in rows] for rid, rows in raw.items()}
@@ -3459,6 +3460,7 @@ def _split_evidence(rows: list[dict[str, Any]], statement: str, merge_id: str, e
     an earlier merge moved before this one keeps that merge. Every other statement, stated directly, by another
     merge, or by another rewrite of this one, stays, so a row both kinds wrote is on both relations. The record of a
     hand write moves with any statement this merge carried, since a retype since then changes the rewrite's statement.
+    The record of hand updates keeps neither relation: it goes with what moves, and stays too when a source does.
 
     @param rows (list[dict[str, Any]]): the relation's stored evidence rows.
     @param statement (str): the rewrite's statement, from _statement_of.
@@ -3468,7 +3470,8 @@ def _split_evidence(rows: list[dict[str, Any]], statement: str, merge_id: str, e
         statements; the rows no statement backs any more; and the distinct sources of the rows that stay.
     """
     out = _Split()
-    for row in rows:
+    edits = [row for row in rows if row["source_version"] == _ops.EDITED.source_version]
+    for row in (r for r in rows if r not in edits):
         statements = _ops.evidence_via(row)
         hand = _ops.is_hand(row)
         hit = [s for s in statements if _carries(s, statement, earlier) or (hand and merge_id in s.split())]
@@ -3482,6 +3485,13 @@ def _split_evidence(rows: list[dict[str, Any]], statement: str, merge_id: str, e
                 out.emptied.append(row["id"])
         if rest:
             out.sources.add(row["source_id"])
+    for row in edits if out.carried else ():
+        back = _ops._dedup_list(_ops.via_of(m for m in s.split() if m != merge_id) for s in _ops.evidence_via(row))
+        out.carried.append((decode_evidence(row), back, _ops.evidence_values(row)))
+        if out.sources:
+            out.changed.append((row, back))
+        else:
+            out.emptied.append(row["id"])
     return out
 
 
@@ -3793,7 +3803,7 @@ async def _withdrawal(
     @return (tuple[str, datetime, datetime] | None): the replacing version, when it replaced, and when the last
         replacement was stored, or None when any record stands.
     """
-    rows = [r for r in rows if r["source_version"] != _ops.ENDED.source_version or _ops.hand_stands(r)]
+    rows = [r for r in rows if not _ops.is_hand(r) or _ops.hand_stands(r)]
     stored = await _ops._nodes_by_id(runner, ns, L_SOURCE_VERSION, _ops._dedup_list(r["source_version"] for r in rows))
     marks = [stored.get(r["source_version"], {}) for r in rows]
     if not marks or not all(m.get("replaced_by") for m in marks):
@@ -4164,7 +4174,7 @@ async def unmerge(
         rows = await _evidence_rows(runner, ns, rw.id)
         statement = _statement_of(rw, rec.id)
         split = _split_evidence(rows, statement, rec.id, earlier)
-        stated = _ops.stated_values(properties)
+        stated = _ops.stated_values(properties, event_time=event_time)
         if rw.dropped and rw.evidence_via:
             split.carried = [(ev, via, stated) for ev, via in _evidence_with_via(rw)]
         elif rw.dropped:
