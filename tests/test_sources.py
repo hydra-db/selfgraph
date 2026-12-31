@@ -485,7 +485,7 @@ def test_2128_sources_erase_takes_back_values_whose_evidence_an_earlier_write_re
     run(g.insert.facts(_stated(ssn=SSN), source_id="crm"))
     run(HIDDEN[how](g))
     run(g.sources.erase("crm"))
-    rows = [row.model_dump_json() for row in run(g.export_snapshot())]
+    rows = [row.model_dump_json() for row in run(g.export_snapshot(allow_inconsistent=True))]
     assert [row for row in rows if SSN in row] == []
     assert SSN not in run(g.diff("2000-01-01")).model_dump_json()
     assert any("2019" in row for row in rows)
@@ -510,7 +510,7 @@ def test_2128_sources_erase_takes_back_a_null_from_an_export_that_also_resolved_
     facts = {"entities": annie + bob, "exported_at": datetime.now(timezone.utc).isoformat()}
     assert run(g.insert.facts(facts, source_id="wiki")).merges
     run(g.sources.erase("crm"))
-    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
+    assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
     assert run(g.entities.get("person:bob")).properties == {"nickname": None}
     run(g.sources.erase("wiki"))
     assert [run(g.entities.get(f"person:{name}")).properties for name in ("ann", "bob")] == [{}, {}]
@@ -530,7 +530,7 @@ def test_2128_sources_erase_takes_back_a_changed_value_a_dedupe_or_a_merge_moved
     run(g.sources.erase("crm"))
     assert run(g.relations.get(kept.id)).properties == {"since": "2019"}
     assert "desk" not in run(g.entities.get("person:ann")).properties
-    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
+    assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
 
 
 def test_2128_sources_erase_goes_back_to_the_newest_value_left_in_a_tombstone():
@@ -540,7 +540,11 @@ def test_2128_sources_erase_goes_back_to_the_newest_value_left_in_a_tombstone():
     run(g.relations.delete(KNOWS_ID))
     for source, left in (("crm", ["1A", "2B", "2B"]), ("a-new", ["1A", "1A", "1A"]), ("z-old", [None] * 3)):
         run(g.sources.erase(source))
-        [tombstone] = [row.props for row in run(g.export_snapshot()) if "versions_json" in row.model_dump_json()]
+        [tombstone] = [
+            row.props
+            for row in run(g.export_snapshot(allow_inconsistent=True))
+            if "versions_json" in row.model_dump_json()
+        ]
         kept = [json.loads(v["properties_json"]).get("desk") for v in json.loads(tombstone["versions_json"])]
         assert kept == left
 
@@ -570,7 +574,7 @@ def test_2128_sources_erase_tells_an_earlier_value_from_the_same_one_written_lat
         else:
             run(g.entities.update("person:ann", properties={"desk": desk}))
             run(g.relations.update(KNOWS_ID, set_properties={"desk": desk}))
-    written = run(g.export_snapshot())
+    written = run(g.export_snapshot(allow_inconsistent=True))
     run(g.sources.erase("crm"))
     found = [v.properties.get("desk") for v in run(g.relations.versions(KNOWS_ID))]
     assert json.dumps(found[::-1]) == json.dumps(left)
@@ -579,7 +583,9 @@ def test_2128_sources_erase_tells_an_earlier_value_from_the_same_one_written_lat
     run(g.import_snapshot(written))
     run(g.relations.delete(KNOWS_ID))
     run(g.sources.erase("crm"))
-    [tombstone] = [row.props for row in run(g.export_snapshot()) if "versions_json" in row.model_dump_json()]
+    [tombstone] = [
+        row.props for row in run(g.export_snapshot(allow_inconsistent=True)) if "versions_json" in row.model_dump_json()
+    ]
     kept = [json.loads(v["properties_json"]).get("desk") for v in json.loads(tombstone["versions_json"])]
     assert kept[: len(left)] == left
 
@@ -602,7 +608,11 @@ def test_2128_sources_erase_leaves_no_value_once_every_source_that_stated_it_is_
             found = [v.properties["desk"] for v in run(g.relations.versions(KNOWS_ID))][::-1]
         assert found == left
         assert run(g.entities.get("person:ann")).properties["desk"] == left[-1]
-    assert not [row for row in run(g.export_snapshot()) if '"S8' in row.model_dump_json().replace("\\", "")]
+    assert not [
+        row
+        for row in run(g.export_snapshot(allow_inconsistent=True))
+        if '"S8' in row.model_dump_json().replace("\\", "")
+    ]
 
 
 def test_sources_erase_keeps_an_alias_another_source_spells_with_an_invisible_character():
@@ -1758,7 +1768,7 @@ def test_a_snapshot_keeps_the_record_of_a_hand_write_and_exported_facts_leave_it
     [works] = run(g.export_facts()).relations
     assert [e.source_id for e in works.evidence] == ["crm"]
     copy = fresh_graph("sources-hand-copy")
-    run(copy.import_snapshot(run(g.export_snapshot())))
+    run(copy.import_snapshot(run(g.export_snapshot(allow_inconsistent=True))))
     run(copy.sources.erase("crm"))
     assert _stored(copy) == (1, 1, 2)
 
@@ -1866,7 +1876,7 @@ def test_a_renamed_attribute_goes_back_to_the_value_each_writer_gave(first):
     run(g.maintenance.migrate_attributes("Person", "rename", from_key="title", to_key="role", dry_run=False))
     run(g.sources.erase("crm"))
     assert run(g.entities.get("person:ann")).properties == {"role": "cto"}
-    assert '"ceo"' not in str([row.model_dump() for row in run(g.export_snapshot())])
+    assert '"ceo"' not in str([row.model_dump() for row in run(g.export_snapshot(allow_inconsistent=True))])
 
 
 def test_an_entity_kept_only_for_a_relation_is_not_taken_for_a_hand_write():

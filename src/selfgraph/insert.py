@@ -7,14 +7,15 @@ import os
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date
 from functools import partial
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast, get_args
 
 from typing_extensions import Unpack
 
 from . import _ops
+from ._execution import _store_call
 from ._ops import _require_bool, _require_json_mapping, _require_optional_text, parse_time
 from ._redact import Redact, Redactor, redacted_warning, redactor
-from ._serde import L_SOURCE_VERSION, now
+from ._serde import L_EVIDENCE, L_SOURCE_VERSION, _stored_json, now
 from ._telemetry import counted
 from ._tracing import insert_attributes, sync_attributes, traced_method
 from .code._index import _held_sources, _retired
@@ -44,6 +45,7 @@ from .models import (
     SourceDiff,
     SyncedSource,
     SyncResult,
+    WaitingSource,
     _NoOptions,
     as_input,
     check_options,
@@ -95,7 +97,7 @@ class Insert:
         chunking: Chunking = "tokens",
         chunk_size: int | None = None,
         chunk_overlap: int | None = None,
-        facts: Extraction | Mapping[str, Any] | None = None,
+        facts: Extraction | Mapping[str, Any] | Literal["later"] | None = None,
         redact: Redact | None = None,
         force: bool = False,
         restate: bool = True,
@@ -216,7 +218,7 @@ class Insert:
         extraction: ExtractionTier | None = None,
         replace_source: bool = False,
         chunking: Chunking = "tokens",
-        facts: Extraction | Mapping[str, Any] | None = None,
+        facts: Extraction | Mapping[str, Any] | Literal["later"] | None = None,
         restated: bool = False,
         force: bool = False,
         restate: bool = True,
@@ -255,6 +257,17 @@ class Insert:
                 "restate needs replace_source and facts: it finishes a version written over several insert.text calls",
                 field="restate",
             )
+        later = isinstance(facts, str)
+        if later:
+            per_call = (instructions, prompts, schema, schema_mode, resolver, contradiction, extraction)
+            if facts != "later" or not restate or any(option is not None for option in per_call):
+                raise ValidationError(
+                    'facts takes the facts to store or "later", which uses the settings of the graph that builds them '
+                    "and no instructions, prompts, schema, schema_mode, resolver, contradiction, extraction, or "
+                    "restate",
+                    field="facts",
+                )
+            facts = None
         metadata = _require_json_mapping("metadata", metadata)
         event_time = parse_time(event_time, "event_time")
         text = normalize_source_text(text)
@@ -335,8 +348,22 @@ class Insert:
             current, stored = await self._version(source_id, version)
             held = current == [version] if replace_source else version in current
             same = version_fields(metadata, event_time) == applied_fields(stored)
-            if held and same and _fresh(stored, fingerprint):
+            if held and same and (await self._saved(stored, sizes) if later else _fresh(stored, fingerprint)):
                 return _unchanged(source_id, version, await self._kept(source_id) if replace_source else None)
+        if later:
+            return await self._c._apply_facts(
+                Extraction(),
+                source_id=source_id,
+                parsed_text=text,
+                media_type="text/plain",
+                metadata=metadata,
+                default_event_time=event_time,
+                warnings=redacted_warning(secrets, private),
+                replace_source=replace_source,
+                chunking=chunking,
+                sizes=sizes,
+                waits=True,
+            )
         document = ParsedDocument(text=text, media_type="text/plain", metadata=dict(metadata or {}))
         facts, found, hidden = _masked(await self._extract(extractor, document), rules)
         facts, missed = check_quotes(facts, source_id, text, chunking, sizes)
@@ -377,6 +404,27 @@ class Insert:
             held_facts=extractor.held_facts if isinstance(extractor, LLMExtractor) else (),
             sizes=sizes,
         )
+
+    @_store_call
+    @counted("insert.waiting")
+    async def waiting(self, **options: Unpack[_NoOptions]) -> list[WaitingSource]:
+        """List the sources insert.text saved with facts="later" whose facts still wait or failed, oldest save first.
+
+        Returns:
+            each source with its version, state, save time, and the error of a failed one.
+        """
+        check_options("insert.waiting", options, [])
+        rows = await _ops.waiting_versions(await self._c._reader(), self._c.namespace)
+        return [
+            WaitingSource(
+                source_id=row["source_id"],
+                source_version=row["id"],
+                state=row["facts_state"],
+                since=row["facts_since"],
+                error=_stored_json(row, "facts_json", {}, dict).get("error"),
+            )
+            for row in rows
+        ]
 
     async def _llm_facts(
         self, text: str, source_id: str
@@ -425,6 +473,22 @@ class Insert:
         reader = await self._c._reader()
         current = await _ops.current_versions(reader, self._c.namespace, source_id)
         return current, await reader.get_node(self._c.namespace, L_SOURCE_VERSION, version) or {}
+
+    async def _saved(self, stored: Mapping[str, Any], sizes: tuple[int, int] | None) -> bool:
+        """Tell whether a stored source version has its facts or waits for them, so saving it again adds nothing.
+
+        @param stored (Mapping[str, Any]): the stored version, empty when absent.
+        @param sizes (tuple[int, int] | None): the chunk size and overlap, or None for the defaults.
+        @return (bool): True for a waiting or failed version, and for a complete one with extracted facts, or with facts
+            given with the text, which leave evidence and no fingerprint.
+        """
+        if not stored or stored.get("incomplete"):
+            return _ops.waits(stored)
+        if (done := stored.get("extraction_fingerprint")) is not None:
+            return done not in {_fingerprint(None, "off", chunking, sizes) for chunking in get_args(Chunking)}
+        equals = {"source_id": stored["source_id"], "source_version": stored["id"]}
+        reader = await self._c._reader()
+        return bool(await reader.match_nodes(self._c.namespace, L_EVIDENCE, equals=equals, limit=1))
 
     async def _kept(self, source_id: str) -> SourceDiff:
         """Diff a source that a skipped replace_source insert keeps as it is: every current relation it states is kept.
