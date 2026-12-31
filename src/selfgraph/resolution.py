@@ -1790,7 +1790,9 @@ async def plan_resolution(
     for i, (ent, eid, _, ename) in enumerate(keyed):
         target, statement = (cast(str, entities[i].id), redirected[i]) if i in redirected else (eid, _ops.DIRECT)
         entity_via.setdefault(target, {})[statement] = None
-        said = {"properties": merge(None, ent.properties), "aliases": [*ent.aliases, ename]}
+        stated, took = merge(None, ent.properties), _ops._canon_props(entities[i].properties)
+        refused = {k: "" for k, v in stated.items() if k in took and not _ops._json_equal(took[k], v)}
+        said = {"properties": stated, "aliases": [*ent.aliases, ename], "again": refused}
         entity_stated[target] = _ops._add_values(entity_stated.get(target, {}), said)
     warnings: list[InsertWarning] = []
     via: dict[str, dict[str, None]] = {}
@@ -4334,14 +4336,16 @@ async def unmerge(
         outcome = await end(original.outcome_entity, rewritten.outcome_entity)
         steps = [restored.get(s, s) for s in rewritten.steps]
         current = await _ops.get_trace(runner, ns, rw.id)
-        if current is not None and not rw.existed:
-            if current.actor_entity != rewritten.actor_entity:
-                actor = current.actor_entity
-            if current.outcome_entity != rewritten.outcome_entity:
-                outcome = current.outcome_entity
+        same = rw.id == (original.id or _ids.decision_id(original.actor_entity, original.title))
+        own = current if same or not rw.existed else None
+        if own is not None:
+            if own.actor_entity != rewritten.actor_entity:
+                actor = own.actor_entity
+            if own.outcome_entity != rewritten.outcome_entity:
+                outcome = own.outcome_entity
         step_inputs = original.steps
-        if current is not None and not rw.existed:
-            current_steps = [restored.get(s.relation_id, s.relation_id) for s in current.steps]
+        if own is not None:
+            current_steps = [restored.get(s.relation_id, s.relation_id) for s in own.steps]
             if current_steps != steps:
                 step_inputs = current_steps
             steps = current_steps
@@ -4350,25 +4354,25 @@ async def unmerge(
         if not all([await _ops.relation_exists(runner, ns, s) for s in steps]):
             continue
         base = original
-        if current is not None and not rw.existed:
+        if own is not None:
             base = original.model_copy(
                 update={
-                    "title": current.title,
-                    "summary": current.summary,
-                    "rationale": current.rationale,
-                    "status": current.status,
-                    "event_time": current.event_time,
+                    "title": own.title,
+                    "summary": own.summary,
+                    "rationale": own.rationale,
+                    "status": own.status,
+                    "event_time": own.event_time,
                 }
             )
-            if _backed_elsewhere(rw, rec, siblings):
+            if not rw.existed and _backed_elsewhere(rw, rec, siblings):
                 handed.add((rw.kind, rw.id))
         later = rewritten.alternative_entities
         alternatives = [
             await end(o, later[i] if i < len(later) else None) for i, o in enumerate(original.alternative_entities)
         ]
         stored = _ops._dedup_list(rewritten.alternative_entities)
-        if current is not None and not rw.existed and current.alternative_entities != stored:
-            alternatives = list(current.alternative_entities)
+        if own is not None and own.alternative_entities != stored:
+            alternatives = list(own.alternative_entities)
         restored_steps = []
         for s in step_inputs:
             if s in dropped_sibling_ids and s not in orig_restored:
@@ -4405,7 +4409,7 @@ async def unmerge(
             alternative_entities=back.alternative_entities,
             status=back.status or "completed",
             event_time=back.event_time,
-            created_at=current.created_at if current is not None and not rw.existed else at,
+            created_at=own.created_at if own is not None else at,
             updated_at=at,
         )
         decisions.append(trace)
@@ -4417,7 +4421,7 @@ async def unmerge(
 
     left = [(rw, to) for rw, to in moved if rw.kind != "relation" and not rw.existed]
     await _move_evidence(runner, ns, {rw.id: to.id for rw, to in left if (rw.kind, rw.id) not in handed})
-    stated = {rw.id for rw in rec.rewrites if rw.kind == "preference"} | {to.id for _, to in moved}
+    stated = {rw.id for rw in rec.rewrites if rw.kind != "relation"} | {to.id for _, to in moved}
     stated.update(str(part.rw.original["id"]) for part in stances)
     await _ops.rename_stated_refs(runner, ns, stated, {rec.survivor_id: absorbed_id}, rec.id, True)
     for tid, found in left_behind:
