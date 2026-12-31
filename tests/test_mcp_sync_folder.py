@@ -23,6 +23,29 @@ def test_mcp_sync_folder_refuses_an_empty_globs_list(tmp_path, monkeypatch):
         assert run(srv.list_sources())["items"] == []
 
 
+def test_mcp_sync_folder_lets_the_records_of_each_file_go_once_it_knows_what_to_return(tmp_path, monkeypatch):
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "notes" / "a.md").write_text("Ann Lee works at Acme Corp.", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    held = []
+
+    async def watched(*args, **options):
+        result = await sync_files(*args, **options)
+        held.append([len(s.result.entities) + len(s.result.relations) for s in result.sources if s.result])
+        return result
+
+    with mcp_session(prefix="mcp-sync-brief") as srv:
+        monkeypatch.setattr(srv, "sync_files", watched)
+        [brief] = run(srv.sync_folder("notes"))["sources"]
+        assert held.pop(0) == [0]
+        assert (brief["result"]["entities"], brief["result"]["counts"]["relations"]) == (
+            ["thing:ann-lee", "thing:acme-corp"],
+            1,
+        )
+        [full] = run(srv.sync_folder("notes", force=True, full_result=True))["sources"]
+        assert held == [[3]] and [e["id"] for e in full["result"]["entities"]] == brief["result"]["entities"]
+
+
 def test_mcp_sync_folder_syncs_a_folder_inside_the_working_directory(tmp_path, monkeypatch):
     root = tmp_path / "project"
     (root / "notes").mkdir(parents=True)

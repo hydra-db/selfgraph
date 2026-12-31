@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { statSync } from "node:fs";
 
 import type { GraphAccess } from "./access.js";
@@ -158,6 +159,9 @@ export interface InsertExtractOptions {
   /** Mask private blocks and secrets in the text before extraction, as insert.text takes it. */
   redact?: Redact | null | undefined;
 }
+
+/** What a folder sync keeps of each insert result, so the records of all files are not held at once. */
+export const briefResult = new AsyncLocalStorage<(sourceId: string, result: InsertResult) => InsertResult>();
 
 const EXTRACT_KEYS = keysOf<InsertExtractOptions>({
   source_id: true,
@@ -1834,7 +1838,7 @@ export class Insert {
         status: current.length ? "updated" : "added",
         source_version: result.source_version,
         source_diff: result.source_diff,
-        result,
+        result: briefResult.getStore()?.(sourceId, result) ?? result,
         moved_from: null,
       });
       warnings.push(
