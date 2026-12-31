@@ -35,18 +35,17 @@ function expectSharedResults(ops: unknown, store: string): void {
     ["thing:berlin"],
     ["thing:berlin"],
   ]);
-  expect((ops as { same_day_source: unknown }).same_day_source).toEqual([
-    ["warn", ["company:acme"], []],
-    ["warn", ["company:globex"], ["fact_retired_by_source"]],
-    ["warn", ["company:globex"], []],
-    ["warn", ["company:initech"], ["fact_retired_by_source"]],
-    ["warn", ["company:initech"], ["company:acme"]],
-    ["supersede", ["company:acme"], []],
-    ["supersede", ["company:globex"], ["fact_retired_by_source"]],
-    ["supersede", ["company:globex"], []],
-    ["supersede", ["company:initech"], ["relation_superseded"]],
-    ["supersede", ["company:initech"], ["company:acme"]],
-  ]);
+  const [acme, globex, retired] = [["company:acme"], ["company:globex"], ["fact_retired_by_source"]];
+  const sameDay = (mode: string, undated: string[]) => [
+    [mode, acme, [true], []],
+    [mode, globex, [true], undated],
+    [mode, acme, [true], retired],
+    [mode, acme, [true], []],
+    [mode, globex, [true], undated],
+    [mode, acme, acme],
+  ];
+  const expected = [...sameDay("warn", retired), ...sameDay("supersede", ["relation_superseded"])];
+  expect((ops as { same_day_source: unknown }).same_day_source).toEqual(expected);
   const dec = ids.decisionId("person:jane-doe", "Pick HydraDB");
   const step = ids.stepId(dec, 0);
   expect((ops as { dec_retry: unknown }).dec_retry).toEqual({

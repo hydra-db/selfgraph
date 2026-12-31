@@ -643,9 +643,9 @@ async function finishSourceReplacement(
   const { source_id, source_version, base_evidence, created_at } = args;
   const spared = new Set(held);
   const kept = await ops.keepHeld(tx, ns, source_id, source_version, held, new Set(stale), base_evidence, created_at);
-  const [retired, notes, marks] =
+  const [retired, notes, marks, moved] =
     args.fresh || withheld || (args.incomplete && args.held === null)
-      ? [[], [], []]
+      ? [[], [], [], []]
       : await ops.replaceSource(
           tx,
           ns,
@@ -658,11 +658,7 @@ async function finishSourceReplacement(
           args.was_current,
         );
   let written = args.entities;
-  const displaced =
-    args.conflicts === "supersede"
-      ? await ops.endDisplaced(tx, ns, args.source_id, args.source_version, marks, args.created_at)
-      : [];
-  const gone = args.conflicts === "supersede" ? [...retired, ...displaced] : [];
+  const gone = args.conflicts === "supersede" ? [...retired, ...moved] : [];
   let relations = args.relations;
   if (gone.length) {
     relations = await ops.restoreStated(tx, ns, args.source_id, gone, relations, args.caps, args.created_at);
@@ -910,8 +906,10 @@ export class Insert {
       const maxCount = mode === "strict" && conflicts !== "off";
       const checked = await enforceSchema(tx, ns, resolved, activeSchema, mode, true, maxCount, null, true);
       const found = [...outdated, ...(extracted ? [] : ops.foldedWarnings(canonical))];
+      const replaced = source.replace_source ? source.source_id : null;
+      const ends = await ops.coveredEnds(tx, ns, replaced, start, resolved);
       if (mode === "strict" && conflicts === "warn")
-        await ops.requireMaxCount(tx, ns, caps, resolved.relations, start, createdAt);
+        await ops.requireMaxCount(tx, ns, caps, resolved.relations, start, createdAt, ends);
       await ops.requireRelationIdentities(tx, ns, resolved.relations);
       await ops.requirePreferenceIdentities(tx, ns, resolved.preferences);
       const check = { judged, caps, given: facts };
@@ -924,7 +922,7 @@ export class Insert {
           resolved.relations.map((rel) => [rel, []] as const),
           start,
           createdAt,
-          { contradiction: conflicts, caps, returned, dry_run: true },
+          { contradiction: conflicts, caps, returned, ends, dry_run: true },
         );
         judgment = await judgeContradictions(
           tx,
@@ -999,6 +997,7 @@ export class Insert {
         caps,
         warnings: found,
         returned,
+        ends,
         evidence_first: tracked,
         ...(via ? { via } : {}),
       });

@@ -4884,29 +4884,29 @@ async def _same_day_source(graph):
 
     @param graph (SelfGraph): the open graph whose store to use.
     @return (list): per contradiction mode, the current employers and warning codes after each version, then who a
-        read at the first save gives when a version dated the next day came between, now and as known before.
+        read at the first save gives, now and as known after the second.
     """
-
-    async def say(g, company, time):
-        rel = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": f"company:{company.lower()}"}
-        people = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": company}]
-        facts, source = {"entities": people, "relations": [rel]}, {"source_id": "note", "replace_source": True}
-        return await g.insert.text(f"Ann works at {company}.", facts=facts, event_time=time, **source)
-
+    source = {"source_id": "note", "replace_source": True}
     out = []
     for mode, options in (("warn", {}), ("supersede", {"schema": SUPERSEDE_SCHEMA, "contradiction": "supersede"})):
         g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_same_day_{mode}", **options)
-        day = None
-        for company, time in (("Acme", None), ("Globex", ""), ("Globex", ""), ("Initech", "T00:00:00.000001Z")):
-            result = await say(g, company, None if time is None else f"{day}{time}")
-            day = day or json_iso(result.created_at)[:10]
+        saved = []
+        for text, time in (
+            ("Acme", None),
+            ("Globex", None),
+            ("Acme again", ""),
+            ("Acme again", ""),
+            ("Globex too", "Z"),
+        ):
+            company = text.split(" ")[0]
+            rel = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": f"company:{company.lower()}"}
+            people = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": company}]
+            day = None if time is None else json_iso(saved[0])[:10] + (time and "T00:00:00.000001Z")
+            result = await g.insert.text(text, facts={"entities": people, "relations": [rel]}, event_time=day, **source)
+            saved.append(result.created_at)
             current = [r.to_entity for r in (await g.relations.list()).items]
-            out.append([mode, current, [w.code for w in result.warnings]])
-        g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_next_day_{mode}", **options)
-        at = (await say(g, "Acme", None)).created_at
-        known = (await say(g, "Globex", (at + timedelta(days=1)).date().isoformat())).created_at
-        await say(g, "Initech", at.date().isoformat())
-        reads = [await g.retrieve("Ann", as_of=at), await g.retrieve("Ann", as_of=at, known_at=known)]
+            out.append([mode, current, [r.is_current for r in result.relations], [w.code for w in result.warnings]])
+        reads = [await g.retrieve("Ann", as_of=saved[0], known_at=known) for known in (None, saved[1])]
         out.append([mode, *([r.to_entity for r in read.subgraph.relations] for read in reads)])
     return out
 
