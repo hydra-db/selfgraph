@@ -10,7 +10,7 @@ from typing import Any
 from . import _ops
 from . import ids as _ids
 from ._maintenance import evidence_at
-from ._ops import _require_clean_evidence
+from ._ops import _require_clean_evidence, clear_marks, failed_in_part
 from ._serde import (
     L_CHUNK,
     L_EVIDENCE,
@@ -27,7 +27,7 @@ from ._serde import (
     to_iso,
 )
 from ._unicode import casefold
-from .extraction.chunking import Chunking, chunk_by
+from .extraction.chunking import Chunk, Chunking, chunk_by
 from .models import Evidence, EvidenceInput, Extraction, InsertWarning, QuoteAlignment, QuoteCheck, QuoteDrift
 from .protocols import GraphPrimitives
 
@@ -112,7 +112,8 @@ async def record_source(
     sizes: tuple[int, int] | None = None,
     version: str | None = None,
     unfinished: bool = False,
-) -> tuple[str, list[Evidence]]:
+    waits: bool = False,
+) -> tuple[str, list[Evidence], dict[str, Any]]:
     """Write the source, content-addressed version, and chunks, leaving the version unlinked until link_version.
 
     @param runner (GraphPrimitives): the graph runner used to write nodes and relationships.
@@ -128,21 +129,27 @@ async def record_source(
     @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
     @param version (str | None): the version id from insert_version, or None for the one of the text.
     @param unfinished (bool): mark the version unfinished until link_version, so code.index resumes a stopped write.
-    @return (tuple[str, list[Evidence]]): the source version id and one source-level evidence (chunk_id None).
+    @param waits (bool): the text is saved without its facts, so the version is marked waiting for them.
+    @return (tuple[str, list[Evidence], dict[str, Any]]): the source version id, one source-level evidence (chunk_id
+        None), and the version row as written.
     """
     _ids._require_id_size("source", source_id)
     sv = version or _ids.text_version_id(source_id, parsed_text, sizes)
     source_node = _ids.source_node_id(source_id)
 
     await runner.upsert_node(ns, L_SOURCE, source_node, {"id": source_node, "ns": ns, "source_id": source_id})
+    split = chunk_by(parsed_text, chunking, sizes)
     stored = await runner.get_node(ns, L_SOURCE_VERSION, sv)
     marks = {k: True for k, held in (("incomplete", incomplete), ("unfinished", unfinished)) if held}
+    waiting = {}
+    if waits:
+        waiting = _waiting_fields(parsed_text, split, chunking, sizes, created_at, failed_in_part(stored or {}))
     if stored is None:
         await runner.upsert_node(
             ns,
             L_SOURCE_VERSION,
             sv,
-            {
+            stored := {
                 "id": sv,
                 "ns": ns,
                 "source_id": source_id,
@@ -150,13 +157,17 @@ async def record_source(
                 "created_at": to_iso(created_at),
                 **version_fields(metadata, event_time),
                 **marks,
+                **waiting,
             },
         )
+    elif waits:
+        stored = {**stored, **waiting, "extraction_fingerprint": None}
+        await runner.upsert_node(ns, L_SOURCE_VERSION, sv, stored)
     elif any(not stored.get(mark) for mark in marks):
-        await runner.upsert_node(ns, L_SOURCE_VERSION, sv, {**stored, **marks})
+        await runner.upsert_node(ns, L_SOURCE_VERSION, sv, stored := {**stored, **marks})
 
     chunks = []
-    for chunk in chunk_by(parsed_text, chunking, sizes):
+    for chunk in split:
         cid = _ids.chunk_id(sv, chunk.index)
         chunks.append(
             (
@@ -174,7 +185,7 @@ async def record_source(
         )
     await _write_chunks(runner, ns, sv, chunks)
 
-    return sv, [Evidence(source_id=source_id, source_version=sv, chunk_id=None)]
+    return sv, [Evidence(source_id=source_id, source_version=sv, chunk_id=None)], stored
 
 
 async def _write_chunks(runner: GraphPrimitives, ns: str, version: str, chunks: list[tuple[str, dict]]) -> None:
@@ -194,6 +205,28 @@ async def _write_chunks(runner: GraphPrimitives, ns: str, version: str, chunks: 
     await runner.create_edges(ns, L_SOURCE_VERSION, L_CHUNK, edges)
 
 
+def _waiting_fields(
+    text: str, chunks: list[Chunk], chunking: Chunking, sizes: tuple[int, int] | None, since: datetime, partial: bool
+) -> dict[str, Any]:
+    """Describe a text saved without its facts, with what a later build needs beyond the passages.
+
+    @param text (str): the text as stored.
+    @param chunks (list[Chunk]): its passages, in order.
+    @param chunking (Chunking): how it was split.
+    @param sizes (tuple[int, int] | None): the chunk size and overlap, or None for the defaults.
+    @param since (datetime): when it was saved.
+    @param partial (bool): the version holds the facts of an extraction that failed in part.
+    @return (dict[str, Any]): the version properties.
+    """
+    gaps, end = [], 0
+    for start, stop in [*((c.start_offset, c.end_offset) for c in chunks), (len(text), len(text))]:
+        if start > end:
+            gaps.append([end, text[end:start]])
+        end = max(end, stop)
+    settings = _dumps({"chunking": chunking, "gaps": gaps, "sizes": sizes, **({"partial": True} if partial else {})})
+    return {"incomplete": True, "facts_state": "waiting", "facts_since": to_iso(since), "facts_json": settings}
+
+
 async def link_version(
     runner: GraphPrimitives,
     ns: str,
@@ -202,6 +235,8 @@ async def link_version(
     fingerprint: str | None = None,
     incomplete: bool = False,
     fields: Mapping[str, str | None] | None = None,
+    waits: bool = False,
+    recorded: Mapping[str, Any] | None = None,
 ) -> None:
     """Stamp and link a recorded version to its source as the insert's last writes, so a failed insert is retried.
 
@@ -213,18 +248,26 @@ async def link_version(
     @param incomplete (bool): a chunk failed extraction; False clears the incomplete mark a failed chunk left.
     @param fields (Mapping[str, str | None] | None): the insert's version_fields, stored apart from the version's own
         when they differ from the last applied ones, so the same insert is seen as unchanged next time.
+    @param waits (bool): the text was saved without its facts, so the waiting mark stays.
+    @param recorded (Mapping[str, Any] | None): the row record_source wrote, for a held group that cannot read it.
     """
-    stored = await runner.get_node(ns, L_SOURCE_VERSION, version) or {}
+    stored = await runner.get_node(ns, L_SOURCE_VERSION, version) or recorded or {}
     changes = {
         **(
             {}
             if fingerprint in (None, stored.get("extraction_fingerprint"))
             else {"extraction_fingerprint": fingerprint}
         ),
-        **({"incomplete": None} if stored.get("incomplete") and not incomplete else {}),
-        **({"unfinished": None} if stored.get("unfinished") else {}),
+        **({"incomplete": None} if stored.get("incomplete") and not (incomplete or waits) else {}),
+        **({"unfinished": None} if stored.get("unfinished") and not waits else {}),
         **({} if fields in (None, applied_fields(stored)) else {"applied_json": json.dumps(fields, sort_keys=True)}),
     }
+    if stored.get("facts_state") is not None and not waits:
+        if incomplete:
+            changes |= {"facts_state": "failed"}
+        else:
+            await clear_marks(runner, ns, [{**stored, **changes}])
+            changes = {}
     if stored and changes:
         await runner.upsert_node(ns, L_SOURCE_VERSION, version, {**stored, **changes})
     props = {"ns": ns, "id": child_edge_id(R_HAS_VERSION, version), "revision": 1}

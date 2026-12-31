@@ -1302,6 +1302,8 @@ export interface Resolution {
   via?: Map<string, Set<string>>;
   /** The statements behind each entity's evidence, by entity id: direct, or the ids of the merges that redirected into it. */
   entity_via?: Map<string, Set<string>>;
+  /** What the inputs stated of each entity, by entity id, before a merge gave its target's values to them. */
+  entity_stated?: Map<string, ops.StatedValues>;
   /** Each dropped rewrite with the evidence its relation stated, which saveMerges completes with the insert's source evidence. */
   held?: Array<[MergeRewrite, ParsedRelationInput["evidence"]]>;
   /** Each fuzzy candidate, its target, another entity it also matched, and that match's confidence and reason, for mergeBridges. */
@@ -1984,9 +1986,13 @@ export async function planResolution(
   }
   if (!mapping.size) return { facts, merges: [], warnings: [] };
   const entityVia = new Map<string, Set<string>>();
-  for (const [i, { eid }] of keyed.entries()) {
+  const entityStated = new Map<string, ops.StatedValues>();
+  const merge = facts.exported_at === null ? ops.mergeProps : ops.overlayProps;
+  for (const [i, { ent, eid, ename }] of keyed.entries()) {
     const [target, statement] = redirected.get(i) ?? [eid, ops.DIRECT];
     entityVia.set(target, (entityVia.get(target) ?? new Set<string>()).add(statement));
+    const said = { properties: merge(null, ent.properties), aliases: [...ent.aliases, ename] };
+    entityStated.set(target, ops.addValues(entityStated.get(target) ?? {}, said));
   }
   const warnings: InsertWarning[] = [];
   const via = new Map<string, Set<string>>();
@@ -1998,6 +2004,7 @@ export async function planResolution(
     warnings,
     via,
     entity_via: entityVia,
+    entity_stated: entityStated,
     held,
     bridges,
   };
@@ -2035,6 +2042,7 @@ export function trimResolution(resolution: Resolution, kept: ParsedExtraction): 
     warnings,
     via: resolution.via,
     entity_via: resolution.entity_via,
+    entity_stated: resolution.entity_stated,
     held: resolution.held,
     bridges: (resolution.bridges ?? []).filter(([candidate]) => candidates.has(candidate)),
   };

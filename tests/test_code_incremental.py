@@ -95,6 +95,7 @@ def test_a_file_deleted_after_an_interrupted_index_is_retired(tmp_path, monkeypa
             tree(root, {name: "def twice(x):\n    return x * 2\n"})
             with monkeypatch.context() as patch:
                 patch.setattr(client, point, stop)
+                patch.setattr(EmbeddedStore, "hold_writes", lambda store: None)
                 async with SelfGraph(EmbeddedStore(path)) as graph:
                     with pytest.raises(RuntimeError, match="interrupted index"):
                         await graph.code.index(root)
