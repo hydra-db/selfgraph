@@ -989,20 +989,31 @@ function suite(spec: StoreSpec): void {
     expect(JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }))).not.toContain(SSN);
   });
 
-  it("drops a value only a replaced version still gave an undone merge (#2128)", async () => {
+  it.each([
+    ["pin", "before"],
+    ["pin", "after"],
+    ["x", null],
+  ])("takes what an undone merge left on a relation, not a value set by hand, %s %s (#2128)", async (key, edit) => {
     const g = open();
     await g.insert.facts(stated(), { source_id: "wiki" });
-    const say = async (source_id: string, name: string, pin: string) => {
-      const relations = [{ ...KNOWS, from_entity: `person:${name.toLowerCase()}`, properties: { pin } }];
-      await g.insert.text(`${name} ${pin}`, { source_id, facts: { ...person(name), relations }, replace_source: true });
-    };
-    for (const source of ["crm", "hr"]) await say(source, "Annie", SSN);
+    const relations = [{ ...KNOWS, from_entity: "person:annie", properties: { pin: SSN } }];
+    for (const source_id of ["crm", "hr"]) {
+      await g.insert.text("Annie", { source_id, facts: { ...person("Annie"), relations } });
+    }
     const { merges } = await g.entities.merge("person:ann", "person:annie");
-    await say("hr", "Ann", "1");
+    const facts = { relations: [{ ...KNOWS, properties: { [key]: "left" } }] };
+    await g.insert.text("Ann", { source_id: "hr", facts, replace_source: true });
+    const setByHand = () => g.relations.update(knowsId, { set_properties: { pin: SSN } });
+    if (edit === "before") await setByHand();
     await g.entities.unmerge(merges[0]!.id);
-    await say("hr", "Annie", "2");
-    await g.sources.erase("crm");
-    expect((await g.relations.versions(knowsId))[0]!.properties).toEqual({ since: "2019" });
+    if (edit === "after") await setByHand();
+    let pins: unknown[] = [];
+    for (const source of ["crm", "hr"]) {
+      await g.sources.erase(source);
+      pins = (await g.relations.versions(knowsId)).map((version) => version.properties.pin);
+      expect(pins[0]).toBe(edit ? SSN : undefined);
+    }
+    expect(pins.slice(1)).not.toContain(SSN);
   });
 
   it("does not bring back the record of an undone merge whose entity it deleted (#2128)", async () => {

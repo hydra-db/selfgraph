@@ -1044,19 +1044,26 @@ def test_2128_sources_erase_takes_back_a_value_an_undone_merge_left_with_a_resto
     assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
 
 
-def test_2128_sources_erase_drops_a_value_only_a_replaced_version_still_gave_an_undone_merge():
-    g = fresh_graph("sources-erase-undone-replaced")
+@pytest.mark.parametrize(("key", "edit"), [("pin", "before"), ("pin", "after"), ("x", None)])
+def test_2128_sources_erase_takes_what_an_undone_merge_left_on_a_relation_but_not_what_was_set_by_hand(key, edit):
+    g = fresh_graph(f"sources-erase-undone-edit-{edit}")
     run(g.insert.facts(_stated(), source_id="wiki"))
-    for source, name, pin in (("crm", "Annie", SSN), ("hr", "Annie", SSN), ("hr", "Ann", "1"), ("hr", "Annie", "2")):
-        if pin == "1":
-            merge = run(g.entities.merge("person:ann", "person:annie")).merges[0].id
-        if pin == "2":
+    knows = {**KNOWS, "from_entity": "person:annie", "properties": {"pin": SSN}}
+    for source in ("crm", "hr"):
+        run(g.insert.text("Annie", source_id=source, facts={**_person("Annie"), "relations": [knows]}))
+    merge = run(g.entities.merge("person:ann", "person:annie")).merges[0].id
+    said = {"relations": [{**KNOWS, "properties": {key: "left"}}]}
+    run(g.insert.text("Ann", source_id="hr", facts=said, replace_source=True))
+    for step in ("before", "unmerge", "after"):
+        if step == "unmerge":
             run(g.entities.unmerge(merge))
-        knows = {**KNOWS, "from_entity": f"person:{name.lower()}", "properties": {"pin": pin}}
-        facts = {**_person(name), "relations": [knows]}
-        run(g.insert.text(f"{name} {pin}", source_id=source, facts=facts, replace_source=True))
-    run(g.sources.erase("crm"))
-    assert run(g.relations.versions(KNOWS_ID))[0].properties == {"since": "2019"}
+        elif step == edit:
+            run(g.relations.update(KNOWS_ID, set_properties={"pin": SSN}))
+    for source in ("crm", "hr"):
+        run(g.sources.erase(source))
+        pins = [version.properties.get("pin") for version in run(g.relations.versions(KNOWS_ID))]
+        assert pins[0] == (SSN if edit else None)
+    assert SSN not in pins[1:]
 
 
 def test_2128_sources_erase_does_not_bring_back_the_record_of_an_undone_merge_whose_entity_it_deleted():

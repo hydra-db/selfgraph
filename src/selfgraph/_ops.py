@@ -3912,6 +3912,7 @@ def _stated_in_turn(
         _values_by_key gives them, and when their source changed each, or _OPEN, those stated last at the end.
     """
     said: dict[tuple[str, Any], list[tuple[str, str, dict[Hashable, Any], dict[Hashable, tuple[str, str]], str]]] = {}
+    out: list[tuple[str, str, dict[Hashable, Any], dict[Hashable, str]]] = []
     apart = set()
     rows = sorted(rows, key=_evidence_order)
     own: dict[tuple[str, Any], set[Hashable]] = {}
@@ -3932,10 +3933,12 @@ def _stated_in_turn(
                 for i, s in _ended(values, key).items()
             }
             spans[next(reversed(stated))] = at, _OPEN
-            said.setdefault((key, row.get("source_id")), []).append((at, first, stated, spans, rank))
             if values.get("moved"):
                 apart.add((key, row.get("source_id")))
-    out: list[tuple[str, str, dict[Hashable, Any], dict[Hashable, str]]] = []
+            if row.get("merge_id"):
+                out.append((rank, key, stated, dict.fromkeys(stated, at)))
+            else:
+                said.setdefault((key, row.get("source_id")), []).append((at, first, stated, spans, rank))
     for (key, source), records in said.items():
         if (key, source) in apart:
             out += [(rank, key, stated, {}) for _, _, stated, _, rank in records]
@@ -4001,10 +4004,10 @@ def _stated_until(
             end = math.inf if last is None or index == newest else last
             if index == newest and last is not None and (runs[key, newest][-1][0], key) in by_hand:
                 end = max((end for start, end in runs[key, newest] if (start, key) not in by_hand), default=0)
-            if starts and index != newest and (left := ends.get(index, _OPEN)) != _OPEN:
+            if starts and (left := ends.get(index, _OPEN)) != _OPEN:
                 own = [end for start, end in runs.get((key, index), []) if starts[start] <= left]
-                end = min(end, max(own, default=0))
-            until[index] = max(until.get(index, 0), end)
+                end = min(end, max(own, default=-1))
+            until[index] = max(until.get(index, -1), end)
         at = -1 if last is None else last
         if at >= backs.get(key, -1):
             backs[key], back = at, value
@@ -4021,8 +4024,8 @@ def _statements(evidence: Iterable[dict]) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     for row in sorted(evidence, key=_evidence_order):
         if evidence_values(row):
-            keys = ("id", "target_id", "source_id", "source_version", "created_at", "values_json")
-            kept = {key: row.get(key) for key in keys}
+            keys = ("id", "target_id", "source_id", "source_version", "created_at", "values_json", "merge_id")
+            kept = {key: row.get(key) for key in keys if key in row or key != "merge_id"}
             out.setdefault(row["target_id"], []).append(kept)
     return out
 
@@ -9523,26 +9526,10 @@ async def _unstate_deleted(runner: GraphPrimitives, ns: str, source_id: str) -> 
         await runner.upsert_nodes(ns, L_TOMBSTONE, batch)
 
 
-async def _undone_merges(runner: GraphPrimitives, ns: str, source_id: str) -> list[dict]:
-    """The merge records an unmerge undid, or began to, that had moved a source's evidence.
-
-    @param runner (GraphPrimitives): graph runner.
-    @param ns (str): namespace.
-    @param source_id (str): the source id.
-    @return (list[dict]): the stored merge record nodes.
-    """
-    return [
-        row
-        async for page in scan_nodes(runner, ns, L_MERGE)
-        for row in page
-        if source_id in _stored_json(row, "moved_json", {}, dict).get("sources", [])
-    ]
-
-
 def _cut_off(record: dict) -> bool:
     """Tell whether the unmerge of a merge record never finished, so its survivor may still hold what the merge added.
 
-    @param record (dict): the stored merge record node, from _undone_merges.
+    @param record (dict): the stored merge record node.
     @return (bool): True when it was cut off.
     """
     return record.get("reverted_at") is None or "cut_off" in _stored_json(record, "moved_json", {}, dict)
@@ -9558,8 +9545,8 @@ def _moved_rows(record: dict) -> list[dict]:
     rows = [{**row, "merge_id": record["id"]} for row in moved.get("rows", [])]
     if not rows or not _cut_off(record):
         return rows
-    back = moved["back"]
-    return rows + [{**row, "target_id": to} for target, to in back for row in rows if row["target_id"] == target]
+    back = [(to, row) for target, to in moved["back"] for row in rows if row["target_id"] == target]
+    return rows + [{**row, "target_id": to, "merge_id": None} for to, row in back]
 
 
 def _added_keys(record: dict) -> list[str]:
@@ -9576,7 +9563,7 @@ def _added_keys(record: dict) -> list[str]:
 def _moved_by_others(record: dict, source_id: str, at: str) -> dict | None:
     """Cut an undone merge record down to the values other sources gave, so erasing them later still finds those.
 
-    @param record (dict): the stored merge record node, from _undone_merges.
+    @param record (dict): the stored merge record node.
     @param source_id (str): the erased source.
     @param at (str): when a cut-off unmerge counts as undone, since the record can no longer be replayed.
     @return (dict | None): the record without the absorbed entity, or None when no other source gave a value.
@@ -9611,25 +9598,25 @@ async def _unstate_undone(runner: GraphPrimitives, ns: str, source_id: str, sour
     property sets it held while it was merged, for the keys it got from the merge, or from every set it holds when the
     unmerge was cut off, which may also have restored an original without moving its evidence back. A value another
     undone merge brought too stays while its source does, and that merge's record answers for the key from then on.
+    A value a relation took again later, by hand or from another statement, is not the merge's and stays.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param source_id (str): the erased source.
     @param source (Sequence[dict]): the erased source's versions as stored before the erase.
-    @return (list[dict]): the merge records, from _undone_merges.
+    @return (list[dict]): the records of the merges an unmerge undid, or began to, that had moved its evidence.
     """
-    undone = await _undone_merges(runner, ns, source_id)
+    marked = [row async for page in scan_nodes(runner, ns, L_MERGE) for row in page if row.get("moved_json")]
+    undone = [row for row in marked if source_id in _stored_json(row, "moved_json", {}, dict)["sources"]]
     rows = [row for record in undone for row in _moved_rows(record)]
     survivors = {record["survivor_id"] for record in undone}
     targets = _dedup_list([*sorted(survivors), *(row["target_id"] for row in rows)])
     records, touched = {record["id"]: record for record in undone}, set(targets)
-    if undone:
-        async for page in scan_nodes(runner, ns, L_MERGE):
-            for record in page:
-                near = [row for row in _moved_rows(record) if row["target_id"] in touched]
-                if near and record["id"] not in records:
-                    records[record["id"]] = record
-                    rows += near
+    for record in marked:
+        near = [row for row in _moved_rows(record) if row["target_id"] in touched]
+        if near and record["id"] not in records:
+            records[record["id"]] = record
+            rows += near
     held = {mid: record["survivor_id"] for mid, record in records.items() if not _cut_off(record)}
     stored = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", targets)
     others = [row for row in (*rows, *stored) if row["source_id"] != source_id]

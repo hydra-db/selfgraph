@@ -4238,7 +4238,8 @@ function statedInTurn(rows: readonly Props[], held: (key: string, when: string) 
       const spans: Said["spans"] = new Map();
       for (const [i, span] of endedOf(values, key)) spans.set(i, span ? [span[0] ?? first, span[1]] : [OPEN, OPEN]);
       spans.set(newest, [at, OPEN]);
-      source.records.push({ at, rank, first, key, stated, ended: new Map(), spans });
+      const ended = new Map(row.merge_id ? [...stated.keys()].map((index) => [index, at]) : []);
+      source.records.push({ at, rank, first, key, stated, ended, spans });
       source.apart ||= values.moved === true;
     }
   }
@@ -4311,11 +4312,11 @@ function statedUntil(
       const own = held.filter(([first]) => !byHand.get(first)?.has(key));
       if (own.at(-1) !== held.at(-1)) until = own.at(-1)?.[1] ?? 0;
       const left = ended.get(index) ?? OPEN;
-      if (starts.length && index !== newest && left !== OPEN) {
+      if (starts.length && left !== OPEN) {
         const own = (runs.get(key)!.get(index) ?? []).filter(([first]) => comparePy(starts[first]!, left) <= 0);
-        until = Math.min(until, own.at(-1)?.[1] ?? 0);
+        until = Math.min(until, own.at(-1)?.[1] ?? -1);
       }
-      entry.until.set(index, Math.max(entry.until.get(index) ?? 0, until));
+      entry.until.set(index, Math.max(entry.until.get(index) ?? -1, until));
     }
     if ((last ?? -1) >= entry.last) [entry.back, entry.last] = [value, last ?? -1];
   }
@@ -4330,10 +4331,9 @@ function statedUntil(
  */
 export function statementsOf(evidence: Iterable<Props>): Map<string, Props[]> {
   const out = new Map<string, Props[]>();
-  for (const { id, target_id, source_id, source_version, created_at, values_json } of [...evidence].sort(
-    evidenceOrder,
-  )) {
-    const kept = { id, target_id, source_id, source_version, created_at, values_json };
+  for (const row of [...evidence].sort(evidenceOrder)) {
+    const { id, target_id, source_id, source_version, created_at, values_json, merge_id } = row;
+    const kept = { id, target_id, source_id, source_version, created_at, values_json, merge_id };
     if (!Object.keys(evidenceValues(kept)).length) continue;
     out.set(target_id as string, [...(out.get(target_id as string) ?? []), kept]);
   }
@@ -10446,25 +10446,9 @@ export function movedOf(record: Props): MovedValues {
 }
 
 /**
- * The merge records an unmerge undid, or began to, that had moved a source's evidence.
- *
- * @param runner (Runner): the graph runner.
- * @param ns (string): the namespace.
- * @param sourceId (string): the source id.
- * @return (Promise<Props[]>): the stored merge record nodes.
- */
-async function undoneMerges(runner: Runner, ns: string, sourceId: string): Promise<Props[]> {
-  const found: Props[] = [];
-  for await (const page of scanNodes(runner, ns, L_MERGE)) {
-    found.push(...page.filter((row) => movedOf(row).sources.includes(sourceId)));
-  }
-  return found;
-}
-
-/**
  * Tell whether the unmerge of a merge record never finished, so its survivor may still hold what the merge added.
  *
- * @param record (Props): the stored merge record node, from undoneMerges.
+ * @param record (Props): the stored merge record node.
  * @return (boolean): true when it was cut off.
  */
 function cutOff(record: Props): boolean {
@@ -10482,7 +10466,7 @@ function movedRows(record: Props): Props[] {
   const rows = moved.rows.map((row): Props => ({ ...row, merge_id: idOf(record) }));
   if (!rows.length || !cutOff(record)) return rows;
   const restored = moved.back.flatMap(([target, original]) =>
-    rows.filter((row) => row.target_id === target).map((row) => ({ ...row, target_id: original })),
+    rows.filter((row) => row.target_id === target).map((row) => ({ ...row, target_id: original, merge_id: null })),
   );
   return [...rows, ...restored];
 }
@@ -10500,7 +10484,7 @@ const addedKeys = (record: Props): string[] =>
 /**
  * Cut an undone merge record down to the values other sources gave, so erasing them later still finds those.
  *
- * @param record (Props): the stored merge record node, from undoneMerges.
+ * @param record (Props): the stored merge record node.
  * @param sourceId (string): the erased source.
  * @param at (string): when a cut-off unmerge counts as undone, since the record can no longer be replayed.
  * @return (Props | null): the record without the absorbed entity, or null when no other source gave a value.
@@ -10538,29 +10522,28 @@ function movedByOthers(record: Props, sourceId: string, at: string): Props | nul
  * property sets it held while it was merged, for the keys it got from the merge, or from every set it holds when the
  * unmerge was cut off, which may also have restored an original without moving its evidence back. A value another
  * undone merge brought too stays while its source does, and that merge's record answers for the key from then on.
+ * A value a relation took again later, by hand or from another statement, is not the merge's and stays.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param sourceId (string): the erased source.
  * @param source (readonly Props[]): the erased source's versions as stored before the erase.
- * @return (Promise<Props[]>): the merge records, from undoneMerges.
+ * @return (Promise<Props[]>): the records of the merges an unmerge undid, or began to, that had moved its evidence.
  */
 async function unstateUndone(runner: Runner, ns: string, sourceId: string, source: readonly Props[]): Promise<Props[]> {
-  const undone = await undoneMerges(runner, ns, sourceId);
+  const marked: Props[] = [];
+  for await (const page of scanNodes(runner, ns, L_MERGE)) marked.push(...page.filter((row) => row.moved_json));
+  const undone = marked.filter((row) => movedOf(row).sources.includes(sourceId));
   const rows = undone.flatMap(movedRows);
   const survivors = new Set(undone.map((record) => record.survivor_id as string));
   const targets = dedupList([...[...survivors].sort(comparePy), ...rows.map((row) => row.target_id as string)]);
   const touched = new Set(targets);
   const records = new Map(undone.map((record) => [idOf(record), record]));
-  if (undone.length) {
-    for await (const page of scanNodes(runner, ns, L_MERGE)) {
-      for (const record of page) {
-        const near = movedRows(record).filter((row) => touched.has(row.target_id as string));
-        if (!near.length || records.has(idOf(record))) continue;
-        records.set(idOf(record), record);
-        rows.push(...near);
-      }
-    }
+  for (const record of marked) {
+    const near = movedRows(record).filter((row) => touched.has(row.target_id as string));
+    if (!near.length || records.has(idOf(record))) continue;
+    records.set(idOf(record), record);
+    rows.push(...near);
   }
   const micros = (value: unknown): number => epochMicros(fromIso(value as string)!);
   const finished = [...records].filter(([, record]) => !cutOff(record));
@@ -11017,11 +11000,8 @@ export async function eraseSource(
   await unstateRewrites(runner, ns, rows, others);
   await unstate(runner, ns, sourceId, rows, others, new Set([...shared, ...held]), stored);
   await unstateDeleted(runner, ns, sourceId);
-  const left = new Map<string, Props>();
-  for (const row of undone) {
-    const cut = movedByOthers(row, sourceId, toIso(known)!);
-    if (cut) left.set(idOf(row), cut);
-  }
+  const cut = undone.map((row) => movedByOthers(row, sourceId, toIso(known)!)).filter((row) => row !== null);
+  const left = new Map(cut.map((row) => [idOf(row), row]));
   await dropMerges(runner, ns, dedupList([...merges, ...undone.map(idOf)]), new Set(evidence), shared, left);
   const doomed: Array<[string, string[]]> = [
     [L_EVIDENCE, evidence],

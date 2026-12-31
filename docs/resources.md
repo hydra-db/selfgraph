@@ -844,8 +844,8 @@ await graph.sources.erase("crm-export-2024");
   unmerge copied to a restored relation, one a merge left on a fact that
   was then deleted or merged again, one left on the survivor when the
   absorbed entity was deleted since, which deletes the record of the merge, and
-  one the survivor went back to when another source was erased before the unmerge.
-  Tombstones, undone merges, and changed
+  one the survivor or its relation went back to when another source was erased,
+  replaced, or retired. Tombstones, undone merges, and changed
   values stored by an earlier release stay as they are. Then it deletes
   the source's evidence, passages, versions, and the source itself, so `as_of`
   and `search` no longer see them. The
