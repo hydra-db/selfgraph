@@ -10640,7 +10640,7 @@ async def _supersede_source(
             mark = {"replaced_at": to_iso(at), "replaced_by": by, "replacements_json": _dumps(history)}
             marks.append((row["id"], {**finished(row), **mark}))
         elif row["id"] != keep and row.get("unfinished"):
-            marks.append((row["id"], finished(row)))
+            marks.append((row["id"], finished(dict(marks).get(row["id"], row))))
     held = (await _source_support(runner, ns, source_id, head, candidates))[1] if restated else active
     counts = {
         rid: len({r["source_id"] for r in support.get(rid, []) if held(r) and not is_hand(r)}) for rid in candidates

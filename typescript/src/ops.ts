@@ -11715,7 +11715,9 @@ async function supersedeSource(
       history.push({ at: toIso(at), by, known_at: knownAt, until: null });
       const mark = { replaced_at: toIso(at), replaced_by: by, replacements_json: dumps(history) };
       marks.push([row.id as string, { ...finished(row), ...mark }]);
-    } else if (row.id !== keep && row.unfinished) marks.push([row.id as string, finished(row)]);
+    } else if (row.id !== keep && row.unfinished) {
+      marks.push([row.id as string, finished(new Map(marks).get(row.id as string) ?? row)]);
+    }
   }
   const held = restated ? (await sourceSupport(runner, ns, sourceId, head, candidates))[1] : active;
   const counts = new Map(

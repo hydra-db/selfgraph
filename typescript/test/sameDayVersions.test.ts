@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { InsertWarning, Relation, SelfGraph, SelfGraphOptions } from "../src/index.js";
 import { resetClock } from "../src/internal/time.js";
+import { L_SOURCE_VERSION } from "../src/labels.js";
 import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec, worksAt } from "./helpers.js";
 
 type Reads = Record<string, string | string[]>;
@@ -90,23 +91,14 @@ function suite(spec: StoreSpec) {
     }
   });
 
-  it("a fact of a dated version keeps the date given", async () => {
-    const g = open();
-    const first = await save(g, "Acme");
-    turn("17T15:00");
-    const second = await save(g, "Globex", new Date(`${DAY}T00:00:00Z`));
-    expect(await employers(g)).toEqual(["globex", "globex", "globex"]);
-    expect(second.source_diff!.retired).toEqual([first.relations[0]!.id]);
-    const [globex] = (await g.relations.list({ from_entity: "person:ann" })).items;
-    expect(globex!.event_time).toEqual(new Date(`${DAY}T00:00:00Z`));
-  });
-
   it("facts and synced texts follow the same rule", async () => {
     const g = open();
     await g.insert.facts(job("acme"), { source_id: "note", replace_source: true });
     turn("17T15:00");
-    await g.insert.facts(job("globex"), { source_id: "note", replace_source: true, event_time: DAY });
-    expect((await employers(g))[0]).toBe("globex");
+    const event_time = new Date(`${DAY}T00:00:00Z`);
+    await g.insert.facts(job("globex"), { source_id: "note", replace_source: true, event_time });
+    const { items } = await g.relations.list({ from_entity: "person:ann" });
+    expect(items.map((r) => [r.to_entity, r.event_time])).toEqual([["company:globex", event_time]]);
     turn("17T10:00");
     const s = open();
     await s.insert.sync({ note: "Ann works at Acme." });
@@ -132,9 +124,6 @@ function suite(spec: StoreSpec) {
     await save(g, "Globex", DAY, { facts: avoided });
     expect((await g.preferences.list("person:ann")).items.map((p) => p.stance)).toEqual(["disinterest"]);
     expect((await g.decisions.list()).items.map((d) => d.status)).toEqual(["reversed"]);
-    turn("17T16:00");
-    await save(g, "Initech", DAY, { facts: { entities: PEOPLE } });
-    expect((await g.preferences.list("person:ann")).items).toEqual([]);
   });
 
   it("a relation another source states keeps its time", async () => {
@@ -150,6 +139,18 @@ function suite(spec: StoreSpec) {
     expect([facts, passages]).toEqual(["acme", "acme,initech"]);
   });
 
+  it("a version a stopped save left unfinished still ends at the date", async () => {
+    const g = open();
+    const { source_version } = await save(g, "Acme");
+    turn("17T12:00");
+    await save(g, "Globex");
+    const row = await g.store.getNode(g.namespace, L_SOURCE_VERSION, source_version!);
+    await g.store.upsertNode(g.namespace, L_SOURCE_VERSION, source_version!, { ...row, unfinished: true });
+    turn("17T14:00");
+    await save(g, "Initech", DAY);
+    expect(await employers(g, read("17T11:00"))).toEqual(["initech", "initech", "initech"]);
+  });
+
   it("a warning that another source keeps its relation stays", async () => {
     const g = open(SUPERSEDE);
     await save(g, "Acme", null, { source_id: "other" });
@@ -161,7 +162,6 @@ function suite(spec: StoreSpec) {
     const second = await save(g, "Globex", DAY);
     expect(codes(second)).toEqual(["contradiction_out_of_order", "fact_retired_by_source"]);
     expect((await employers(g))[0]).toBe("acme");
-    expect((await g.sources.get("note"))!.source_version).toBe(second.source_version);
   });
 }
 

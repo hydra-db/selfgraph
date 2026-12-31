@@ -4915,21 +4915,14 @@ async def _same_day_source(graph):
     """Replace an undated source with versions dated the day it was saved, taken from its stored time.
 
     @param graph (SelfGraph): the open graph whose store to use.
-    @return (list): per contradiction mode, the current employers and warning codes after each version, then who a
-        read at the first save gives, now and as known after the second.
+    @return (list): per mode, the employers and warning codes after each version, then two reads at the first save.
     """
     source = {"source_id": "note", "replace_source": True}
     out = []
     for mode, options in (("warn", {}), ("supersede", {"schema": SUPERSEDE_SCHEMA, "contradiction": "supersede"})):
         g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_same_day_{mode}", **options)
         saved = []
-        for text, time in (
-            ("Acme", None),
-            ("Globex", None),
-            ("Acme again", ""),
-            ("Acme again", ""),
-            ("Globex too", "Z"),
-        ):
+        for text, time in (("Acme", None), ("Globex", None), *[("Acme again", "")] * 2, ("Globex too", "Z")):
             company = text.split(" ")[0]
             rel = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": f"company:{company.lower()}"}
             people = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": company}]
@@ -4938,8 +4931,9 @@ async def _same_day_source(graph):
             saved.append(result.created_at)
             current = [r.to_entity for r in (await g.relations.list()).items]
             out.append([mode, current, [r.is_current for r in result.relations], [w.code for w in result.warnings]])
-        reads = [await g.retrieve("Ann", as_of=saved[0], known_at=known) for known in (None, saved[1])]
-        out.append([mode, *([r.to_entity for r in read.subgraph.relations] for read in reads)])
+        for known in (None, saved[1]):
+            read = await g.retrieve("Ann", as_of=saved[0], known_at=known)
+            out.append([mode, [r.to_entity for r in read.subgraph.relations]])
     return out
 
 
