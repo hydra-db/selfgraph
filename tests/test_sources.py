@@ -650,6 +650,21 @@ def test_2128_sources_erase_takes_back_a_value_an_undone_merge_left_with_a_resto
     assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
 
 
+def test_2128_sources_erase_does_not_bring_back_the_record_of_an_undone_merge_whose_entity_it_deleted():
+    g = fresh_graph("sources-erase-undone-gone")
+    run(g.insert.facts(_stated(), source_id="wiki"))
+    run(g.insert.facts(_person("Zed", properties={"ssn": SSN}), source_id="crm"))
+    knows = {**KNOWS, "from_entity": "person:zed", "properties": {"pin": "1"}}
+    run(g.insert.facts({"relations": [knows]}, source_id="hr"))
+    run(g.entities.unmerge(run(g.entities.merge("person:ann", "person:zed")).merges[0].id))
+    for relation in run(g.relations.list(from_entity="person:zed")).items:
+        run(g.relations.delete(relation.id))
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:zed")) is None
+    assert run(g.entities.merges("person:ann")).items == []
+    assert [row for row in run(g.export_snapshot()) if SSN in row.model_dump_json()] == []
+
+
 @pytest.mark.parametrize("kind", ["entity", "relation"])
 def test_2128_sources_erase_takes_back_what_an_unmerge_left_on_what_a_new_type_moved(kind):
     g = fresh_graph(f"sources-erase-undone-{kind}-type")

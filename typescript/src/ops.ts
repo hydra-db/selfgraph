@@ -9843,7 +9843,7 @@ async function entitiesHeld(
  * @param merges (readonly string[]): the merge record ids.
  * @param skip (ReadonlySet<string>): evidence ids about to be deleted, left as they are.
  * @param named (ReadonlySet<string>): the preferences to check for an absorbed entity named before another one.
- * @param left (ReadonlyMap<string, Props>): what to write over a record, by id, instead of deleting it.
+ * @param left (ReadonlyMap<string, Props>): what to write over a stored record, by id, instead of deleting it.
  * @return (void): nothing.
  */
 async function dropMerges(
@@ -9886,7 +9886,8 @@ async function dropMerges(
     await renameStatedRefs(runner, ns, named, new Map([[absorbed_id as string, survivor_id as string]]));
   }
   for (const batch of batches(entries.map(idOf))) await runner.deleteNodes(ns, L_MERGE_ENTRY, batch);
-  for (const batch of batches([...left])) await runner.upsertNodes(ns, L_MERGE, batch);
+  const standing = [...left].filter(([id]) => records.has(id));
+  for (const batch of batches(standing)) await runner.upsertNodes(ns, L_MERGE, batch);
   const unwanted = [...records.keys()].filter((id) => !left.has(id));
   for (const batch of batches(unwanted)) await runner.deleteNodes(ns, L_MERGE, batch);
 }
@@ -10609,7 +10610,7 @@ export async function eraseSource(
   await unstate(runner, ns, rows, others, new Set([...shared, ...held]));
   await unstateDeleted(runner, ns, sourceId);
   const left = new Map<string, Props>();
-  for (const row of undone.filter((record) => !entities.includes(record.survivor_id as string))) {
+  for (const row of undone) {
     const cut = movedByOthers(row, sourceId, toIso(known)!);
     if (cut) left.set(idOf(row), cut);
   }

@@ -561,6 +561,20 @@ function suite(spec: StoreSpec): void {
     expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
   });
 
+  it("does not bring back the record of an undone merge whose entity it deleted (#2128)", async () => {
+    const g = open();
+    await g.insert.facts(stated(), { source_id: "wiki" });
+    await g.insert.facts(person("Zed", { properties: { ssn: SSN } }), { source_id: "crm" });
+    const relations = [{ ...KNOWS, from_entity: "person:zed", properties: { pin: "1" } }];
+    await g.insert.facts({ relations }, { source_id: "hr" });
+    await g.entities.unmerge((await g.entities.merge("person:ann", "person:zed")).merges[0]!.id);
+    for (const { id } of (await g.relations.list({ from_entity: "person:zed" })).items) await g.relations.delete(id);
+    await g.sources.erase("crm");
+    expect(await g.entities.get("person:zed")).toBeNull();
+    expect((await g.entities.merges("person:ann")).items).toEqual([]);
+    expect(JSON.stringify(await g.exportSnapshot())).not.toContain(SSN);
+  });
+
   it.each(["entity", "relation"])("takes back what an unmerge left before a new %s type (#2128)", async (kind) => {
     const g = open();
     await g.insert.facts(stated(), { source_id: "wiki" });

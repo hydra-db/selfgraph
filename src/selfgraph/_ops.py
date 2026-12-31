@@ -9048,7 +9048,7 @@ async def _drop_merges(
     @param merges (list[str]): the merge record ids.
     @param skip (set[str]): evidence ids about to be deleted, left as they are.
     @param targets (Collection[str]): the preferences to check for an absorbed entity named before another one.
-    @param left (Mapping[str, dict]): what to write over a record, by id, instead of deleting it.
+    @param left (Mapping[str, dict]): what to write over a stored record, by id, instead of deleting it.
     @return (None): nothing.
     """
     records, entries = await _reads(
@@ -9073,7 +9073,7 @@ async def _drop_merges(
             await rename_stated_refs(runner, ns, targets, {row["absorbed_id"]: row["survivor_id"]})
     for batch in _batches([row["id"] for row in entries]):
         await runner.delete_nodes(ns, L_MERGE_ENTRY, batch)
-    for batch in _batches(list(left.items())):
+    for batch in _batches([(mid, row) for mid, row in left.items() if mid in records]):
         await runner.upsert_nodes(ns, L_MERGE, batch)
     for batch in _batches([mid for mid in records if mid not in left]):
         await runner.delete_nodes(ns, L_MERGE, batch)
@@ -9664,8 +9664,7 @@ async def erase_source(
     await _unstate_rewrites(runner, ns, rows, others)
     await _unstate(runner, ns, rows, others, shared.union(held))
     await _unstate_deleted(runner, ns, source_id)
-    standing = [row for row in undone if row["survivor_id"] not in kinds["entity"]]
-    left = {row["id"]: cut for row in standing if (cut := _moved_by_others(row, source_id, cast(str, to_iso(known))))}
+    left = {row["id"]: cut for row in undone if (cut := _moved_by_others(row, source_id, cast(str, to_iso(known))))}
     await _drop_merges(runner, ns, _dedup_list([*merges, *(row["id"] for row in undone)]), set(evidence), shared, left)
     for label, ids in ((L_EVIDENCE, evidence), (L_CHUNK, [e["to_id"] for e in chunks]), (L_SOURCE_VERSION, versions)):
         for batch in _batches(ids):
