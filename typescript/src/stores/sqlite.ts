@@ -1225,20 +1225,21 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       const pairs = [
         ...new Map(
           rows
-            .flatMap(([, fromId, toId, props]) =>
-              props.id != null && props.revision != null && fromOk.has(fromId) && toOk.has(toId)
-                ? [[props.id, props.revision, fromId, toId] as const]
-                : [],
+            .filter(
+              ([, fromId, toId, props]) =>
+                props.id != null && props.revision != null && fromOk.has(fromId) && toOk.has(toId),
             )
-            .map((pair) => [versionKey(pair[0], pair[1], pair[2], pair[3]), pair]),
+            .map(([, , , props]) => [JSON.stringify([props.id, props.revision]), [props.id, props.revision]]),
         ).values(),
       ];
-      for (let i = 0; i < pairs.length; i += 200) {
-        const batch = pairs.slice(i, i + 200);
-        const values = batch.map(() => "(?, ?, ?, ?)").join(", ");
+      for (let i = 0; i < pairs.length; i += BATCH) {
+        const batch = pairs.slice(i, i + BATCH);
+        const wanted = batch.map(() => "(?, ?)").join(", ");
         for (const row of this.rows(
-          `SELECT sid, revision, from_id, to_id FROM edges WHERE ns = ? AND (sid, revision, from_id, to_id) IN (VALUES ${values})`,
-          [ns, ...batch.flat()],
+          `WITH wanted(sid, revision) AS (VALUES ${wanted}) ` +
+            "SELECT e.sid, e.revision, e.from_id, e.to_id FROM wanted CROSS JOIN edges AS e " +
+            "WHERE e.ns = ? AND e.sid = wanted.sid AND e.revision = wanted.revision",
+          [...batch.flat(), ns],
         ))
           held.add(versionKey(row.sid, row.revision, row.from_id as string, row.to_id as string));
       }

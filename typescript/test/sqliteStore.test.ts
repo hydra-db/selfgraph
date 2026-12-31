@@ -269,6 +269,38 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     await g.close();
   });
 
+  it("finds stored edge versions by id, not through every edge of their target", async () => {
+    const store = new SQLiteStore(":memory:");
+    const g = new SelfGraph(store, { namespace: "sq" });
+    const facts = {
+      entities: [
+        { type: "Company", name: "Acme" },
+        ...Array.from({ length: 30 }, (_, i) => ({ type: "Person", name: `P${i}` })),
+      ],
+      relations: Array.from({ length: 30 }, (_, i) => ({
+        from_entity: `person:p${i}`,
+        type: "WORKS_AT",
+        to_entity: "company:acme",
+      })),
+    };
+    await g.insert.facts(facts, { source_id: "a" });
+    const seen = await recorded(store, async () => {
+      await g.insert.facts(facts, { source_id: "b" });
+    });
+    const reads = seen.filter(([sql]) => /^(SELECT|WITH)\b.*\bedges\b/s.test(sql));
+    expect(reads.length).toBeGreaterThan(0);
+    for (const [sql, params] of reads) {
+      const plan = (store as unknown as RawSqlite).db
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...params)
+        .map((row) => row.detail)
+        .join(" ");
+      expect(plan).not.toContain("edges_to");
+    }
+    expect((await g.relations.list({ limit: 100 })).items).toHaveLength(30);
+    await g.close();
+  });
+
   it("reads each new evidence record of a named entity once in search and retrieve", async () => {
     const g = new SelfGraph(new SQLiteStore(join(dir, "hub.sqlite")), { namespace: "hub" });
     const original = g.store.matchNodes.bind(g.store);

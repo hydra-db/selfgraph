@@ -859,6 +859,24 @@ def test_sqlite_label_scans_read_the_label_index():
     run(g.close())
 
 
+def test_sqlite_finds_stored_edge_versions_by_id_not_through_every_edge_of_their_target():
+    store = SQLiteStore(":memory:")
+    g = SelfGraph(store=store, namespace="sq")
+    people = [{"type": "Person", "name": f"P{i}"} for i in range(30)]
+    links = [{"from_entity": f"person:p{i}", "type": "WORKS_AT", "to_entity": "company:acme"} for i in range(30)]
+    facts = {"entities": [{"type": "Company", "name": "Acme"}, *people], "relations": links}
+    run(g.insert.facts(facts, source_id="a"))
+    with _recorded(store) as seen:
+        run(g.insert.facts(facts, source_id="b"))
+    reads = [(sql, params) for sql, params in seen if sql.startswith(("SELECT", "WITH")) and "edges" in sql]
+    assert reads
+    for sql, params in reads:
+        plan = " ".join(row[3] for row in store._conn.execute(f"EXPLAIN QUERY PLAN {sql}", params))
+        assert "edges_to" not in plan, (sql, plan)
+    assert len(run(g.relations.list(limit=100)).items) == 30
+    run(g.close())
+
+
 def test_sqlite_search_and_retrieve_read_each_new_evidence_record_of_a_named_entity_once(tmp_path):
     g = SelfGraph(store=SQLiteStore(str(tmp_path / "hub.sqlite")), namespace="hub")
     real, seen = g.store.match_nodes, []

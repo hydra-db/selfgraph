@@ -1180,16 +1180,17 @@ class SQLiteStore(AutoCommitStore):
                 and to_id in to_ok
             }
             held: set[tuple[Any, Any, str, str]] = set()
-            pairs = list(versioned)
-            for i in range(0, len(pairs), 200):
-                batch = pairs[i : i + 200]
-                marks = ", ".join("(?, ?, ?, ?)" for _ in batch)
+            pairs = list(dict.fromkeys(key[:2] for key in versioned))
+            for i in range(0, len(pairs), _BATCH):
+                batch = pairs[i : i + _BATCH]
+                wanted = ", ".join("(?, ?)" for _ in batch)
                 held.update(
                     (r["sid"], r["revision"], r["from_id"], r["to_id"])
                     for r in self._fetch(
-                        "SELECT sid, revision, from_id, to_id FROM edges "
-                        f"WHERE ns = ? AND (sid, revision, from_id, to_id) IN (VALUES {marks})",
-                        [ns, *(value for pair in batch for value in pair)],
+                        f"WITH wanted(sid, revision) AS (VALUES {wanted}) "
+                        "SELECT e.sid, e.revision, e.from_id, e.to_id FROM wanted CROSS JOIN edges AS e "
+                        "WHERE e.ns = ? AND e.sid = wanted.sid AND e.revision = wanted.revision",
+                        [*chain.from_iterable(batch), ns],
                     )
                 )
             updates: list[tuple] = []
