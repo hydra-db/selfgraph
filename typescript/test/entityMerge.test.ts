@@ -471,22 +471,24 @@ function suite(spec: StoreSpec) {
       const job = { from_entity: ADA, type: "WORKS_AT", to_entity: company, ...start };
       return g.insert.text(`${source} says so.`, { source_id: source, facts: { relations: [job] } });
     };
-    const cases: Array<[number | undefined, string]> = [
-      [2019, ACME_W],
-      [undefined, ACME],
+    type Year = number | undefined;
+    const cases: Array<[typeof ONE_EMPLOYER | null, Year, Year, [string, string, Year], string[]]> = [
+      [ONE_EMPLOYER, 2019, 2024, ["s3", ACME, undefined], [ACME_W]],
+      [ONE_EMPLOYER, undefined, 2024, ["s3", ACME, undefined], [ACME]],
+      [null, 2019, undefined, ["s1", ACME, 2019], [ACME, ACME_W]],
     ];
-    for (const [start, employer] of cases) {
+    for (const [schema, start, other, again, employers] of cases) {
       for (const merging of [false, true]) {
-        const g = open({ resolver: "exact", schema: ONE_EMPLOYER, contradiction: "supersede" });
+        const g = open({ resolver: "exact", schema, contradiction: "supersede" });
         await g.insert.facts({ entities: ENTITIES });
         await says(g, "s1", ACME, start);
-        await says(g, "s2", ACME_W, 2024);
+        await says(g, "s2", ACME_W, other);
         await g.sources.retire("s1");
         const merge = merging ? (await g.entities.merge(ACME, ACME_W)).merges[0]! : null;
-        await says(g, "s3", ACME);
+        await says(g, ...again);
         if (merge) await g.entities.unmerge(merge.id);
         const current = (await g.relations.list({ from_entity: ADA })).items;
-        expect(current.map((r) => r.to_entity)).toEqual([employer]);
+        expect(current.map((r) => r.to_entity).sort()).toEqual(employers);
       }
     }
   });

@@ -6125,6 +6125,7 @@ async def upsert_relations(
     warnings: list[InsertWarning] | None = None,
     via: list[list[list[str]]] | None = None,
     returned: Collection[str] = frozenset(),
+    resaved: Collection[str] = (),
     dry_run: bool = False,
     values: list[list[Mapping[str, Any]]] | None = None,
     replaces: Mapping[str, str | None] | None = None,
@@ -6163,6 +6164,8 @@ async def upsert_relations(
     @param returned (Collection[str]): the ids the source states again after its current text dropped them (see
         returned_targets); one a rival retired comes back even when nothing about it changed,
         starting at the write when its stored start is before that retirement.
+    @param resaved (Collection[str]): the ids retired along with a source version that is current again, which come
+        back as they do when its text is saved again.
     @param dry_run (bool): compute relation versions without writing them.
     @param values (list[list[Mapping[str, Any]]] | None): for each input, each evidence record's stated values (see
         stated_values); None records each input's own properties.
@@ -6227,7 +6230,7 @@ async def upsert_relations(
     moved: dict[str, None] = {}
     starts = {rid: default_event_time if rel.event_time is None else rel.event_time for rid, _, rel, _ in keyed}
     starts.update(await _corrected_relations(runner, ns, stored, starts))
-    retired_with_source = await _retired_with_source(runner, ns, stored)
+    retired_with_source = await _retired_with_source(runner, ns, stored) | set(resaved)
     for rid, rtype, rel, _ in keyed:
         named = starts[rid]
         edge = current.get(rid)

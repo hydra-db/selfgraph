@@ -4132,7 +4132,9 @@ async function stateAgain(
       };
       await ops.upsertRelations(runner, ns, [[parseOrThrow(RelationInput, stated, "relation"), []]], null, now(), {
         ...settling,
+        warnings: [],
         returned: new Set(returns ? [relationId] : []),
+        resaved: returns && edge.props.invalidated_by === row.source_version ? [relationId] : [],
       });
     }
   }

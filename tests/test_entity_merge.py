@@ -547,18 +547,22 @@ def test_unmerge_settles_what_a_source_stated_since_as_it_would_without_the_merg
             job["event_time"] = f"{year}-01-01T00:00:00Z"
         run(g.insert.text(f"{source} says so.", source_id=source, facts={"relations": [job]}))
 
-    for start, employer in ((2019, ACME_INC), (None, ACME)):
+    for schema, start, other, again, employers in (
+        (ONE_EMPLOYER, 2019, 2024, ("s3", ACME), [ACME_INC]),
+        (ONE_EMPLOYER, None, 2024, ("s3", ACME), [ACME]),
+        (None, 2019, None, ("s1", ACME, 2019), [ACME, ACME_INC]),
+    ):
         for merging in (False, True):
-            g = fresh_graph("merge", resolver="exact", schema=ONE_EMPLOYER, contradiction="supersede")
+            g = fresh_graph("merge", resolver="exact", schema=schema, contradiction="supersede")
             run(g.insert.facts({"entities": FACTS["entities"]}))
             says(g, "s1", ACME, start)
-            says(g, "s2", ACME_INC, 2024)
+            says(g, "s2", ACME_INC, other)
             run(g.sources.retire("s1"))
             merge = run(g.entities.merge(ACME, ACME_INC)).merges[0] if merging else None
-            says(g, "s3", ACME)
+            says(g, *again)
             if merge:
                 run(g.entities.unmerge(merge.id))
-            assert [r.to_entity for r in run(g.relations.list(from_entity=ADA)).items] == [employer]
+            assert sorted(r.to_entity for r in run(g.relations.list(from_entity=ADA)).items) == employers
 
 
 def test_unmerge_moves_nothing_back_when_the_moved_relation_was_deleted_and_stated_again():

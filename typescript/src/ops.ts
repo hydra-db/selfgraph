@@ -4954,14 +4954,20 @@ const bySource = (by: unknown): boolean => typeof by === "string" && by.startsWi
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param stored (Map<string, EdgeRow>): the stored edge rows keyed by relation id.
+ * @param resaved (readonly string[]): the ids retired along with one that is current again, which are listed too.
  * @return (Promise<Set<string>>): the relation ids retired along with a self-retired source version.
  */
-async function retiredWithSource(runner: Runner, ns: string, stored: Map<string, EdgeRow>): Promise<Set<string>> {
+async function retiredWithSource(
+  runner: Runner,
+  ns: string,
+  stored: Map<string, EdgeRow>,
+  resaved: readonly string[] = [],
+): Promise<Set<string>> {
   const retired = [...stored.entries()].filter(
     ([, edge]) => !edge.props.is_current && bySource(edge.props.invalidated_by),
   );
   const ids = dedupList(retired.map(([, edge]) => edge.props.invalidated_by as string));
-  if (ids.length === 0) return new Set();
+  if (ids.length === 0) return new Set(resaved);
   const rows = await nodesById(runner, ns, L_SOURCE_VERSION, ids);
   const marks = new Map<string, readonly [Date | null, Date | null]>();
   for (const [vid, row] of rows) {
@@ -4971,7 +4977,7 @@ async function retiredWithSource(runner: Runner, ns: string, stored: Map<string,
     const known = last?.by === vid ? fromIso(last.known_at) : null;
     marks.set(vid, [fromIso(row.replaced_at), known]);
   }
-  const matched = new Set<string>();
+  const matched = new Set(resaved);
   for (const [rid, edge] of retired) {
     const mark = marks.get(edge.props.invalidated_by as string);
     if (mark === undefined || mark[0] === null) continue;
@@ -5832,6 +5838,8 @@ export interface ContradictionOptions {
   values?: ReadonlyArray<readonly StatedValues[]>;
   /** The ids the source states again after its current text dropped them (see returnedTargets); one a rival retired comes back even when nothing about it changed, starting at the write when its stored start is before that retirement. */
   returned?: ReadonlySet<string>;
+  /** The ids retired along with a source version that is current again, which come back as they do when its text is saved again. */
+  resaved?: readonly string[];
   /** Each stored relation the caller is about to delete to the input id it moves to, or undefined when nothing replaces it. One counts toward max_count only when it joins a relation that was already current, so the endpoint keeps the place it held. */
   replaces?: ReadonlyMap<string, string | undefined>;
   /** The evidence moves from other relations (see planEvidence). */
@@ -6600,7 +6608,7 @@ export async function upsertRelations(
   const moved = new Set<string>();
   const starts = new Map(keyed.map((k) => [k.rid, k.rel.event_time ?? defaultEventTime ?? null] as const));
   for (const [rid, start] of await correctedRelations(runner, ns, stored, starts)) starts.set(rid, start);
-  const retiredWithSourceIds = await retiredWithSource(runner, ns, stored);
+  const retiredWithSourceIds = await retiredWithSource(runner, ns, stored, options.resaved);
   for (const { rid, rtype, rel } of keyed) {
     const named = starts.get(rid)!;
     let edge = current.get(rid);

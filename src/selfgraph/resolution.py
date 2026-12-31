@@ -3762,6 +3762,7 @@ async def _state_again(
             contradiction=contradiction,
             caps=caps,
             returned={relation_id} if returns else (),
+            resaved={relation_id} if returns and edge["props"].get("invalidated_by") == row["source_version"] else (),
         )
 
 
