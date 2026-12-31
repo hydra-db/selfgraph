@@ -66,6 +66,7 @@ under Unreleased here.
 
 ### Fixed
 
+- An edit or a retirement of a source no longer reads all the evidence of an entity that many sources state, and neither does the next insert that names it ([what still grows](docs/resources.md#evidence)). Text backfilled with an earlier `event_time` no longer counts in the `source_count` of an entity that the source's current text does not name, a backfill no longer miscounts a source with more than one current text, and a sync stopped while it moved a renamed source no longer leaves a wrong `source_count` (#2154).
 - `insert.sync`, and `insert.text` with `replace_source`, no longer report a source as unchanged while an edit that was stopped part way is still stored, also when it stops during the sync. Putting the earlier text or facts back, with `insert.facts` too, now removes the stopped edit's text from `search` and retires its relations. The source is extracted once more (#2238).
 - A text that only names the `<private>` tag in inline code keeps what comes after it. Before, everything after the tag was masked. The `redacted` warning also says how much of the text the private blocks hide (#2237).
 - Opposite preference stances in one insert rank by effective time. When the times differ, `InsertResult.preferences` now includes the older stance too (#2151).

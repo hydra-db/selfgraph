@@ -6393,6 +6393,41 @@ async def placeholders(graph):
     return to_jsonable(out)
 
 
+async def source_edits(graph):
+    """Edit and retire sources of an entity 18 sources state, and read its count and witness after each write.
+
+    @param graph (SelfGraph): an open graph.
+    @return (list): the stored count, and the count and evidence of each witness, after each write.
+    """
+
+    def save(i, text="about Acme.", names=("Acme",), **options):
+        facts = {"entities": [{"type": "Company", "name": name} for name in names]}
+        options = {"replace_source": True, **options}
+        return graph.insert.text(f"T{i} {text}", source_id=f"n{i}", facts=facts, **options)
+
+    for i in range(18):
+        await save(i)
+    out = []
+    for work in (
+        lambda: save(1, "edited."),
+        lambda: save(1),
+        lambda: save(2, "alone.", ("Globex",)),
+        lambda: save(2, "long ago.", event_time="2001-01-01"),
+        lambda: graph.sources.retire("n5"),
+        lambda: save(5),
+        lambda: save(8, "long ago.", replace_source=False, event_time="2001-01-01"),
+        lambda: save(8, "older.", ("Globex",), event_time="2001-01-01"),
+        lambda: save(2, "alone."),
+        lambda: graph.sources.retire("n6"),
+        lambda: graph.sources.retire("n7"),
+    ):
+        await work()
+        hub = await graph.entities.get("company:acme")
+        marks = await graph.store.match_nodes(graph.namespace, "SourceCountWitness")
+        out.append([hub.source_count, [[m["target_id"], m["count"], m["evidence"]] for m in marks]])
+    return out
+
+
 async def unmerge(graph):
     """Unmerge a merge with no source while another merge with a source shares the survivor's relation.
 
@@ -10147,6 +10182,8 @@ async def main():
             result = await supersede(graph)
         elif cmd == "unmerge":
             result = await unmerge(graph)
+        elif cmd == "source_edits":
+            result = await source_edits(graph)
         elif cmd == "code":
             result = await code_graph(graph)
         elif cmd == "code_remote":

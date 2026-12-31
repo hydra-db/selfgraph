@@ -1614,7 +1614,7 @@ async def _drop_witnesses(runner: GraphPrimitives, ns: str, targets: list[str]) 
         await runner.delete_nodes(ns, L_SOURCE_COUNT, batch)
 
 
-async def _witnessed(runner: GraphPrimitives, ns: str, held: Mapping[str, int]) -> set[str]:
+async def _witnessed(runner: GraphPrimitives, ns: str, held: Mapping[str, int]) -> dict[str, list[str]]:
     """List the targets whose stored source count the write that last raised it finished, so it can be added to.
 
     A write that raises a target's count first stores a witness with the new count and the evidence it adds; one that
@@ -1625,12 +1625,80 @@ async def _witnessed(runner: GraphPrimitives, ns: str, held: Mapping[str, int]) 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param held (Mapping[str, int]): each target's stored source count.
-    @return (set[str]): the targets whose stored count is whole.
+    @return (dict[str, list[str]]): the evidence ids in the witness of each target whose stored count is whole.
     """
     stored = await _nodes_by_id(runner, ns, L_SOURCE_COUNT, [_witness_id(t) for t in held])
     marks = {t: m for t in held if (m := stored.get(_witness_id(t))) and m.get("count") == held[t]}
     found = await _nodes_by_id(runner, ns, L_EVIDENCE, _dedup_list(e for m in marks.values() for e in m["evidence"]))
-    return {t for t, m in marks.items() if all(e in found for e in m["evidence"])}
+    return {t: m["evidence"] for t, m in marks.items() if all(e in found for e in m["evidence"])}
+
+
+class SourceCounts(NamedTuple):
+    counts: dict[str, int]
+    evidence: dict[str, list[str]]
+
+
+async def lock_hubs(runner: GraphPrimitives, ns: str, ids: Iterable[str]) -> tuple[SourceCounts, set[str]]:
+    """Lock the entities among some ids that _WITNESS_FROM or more sources state, so no other writer changes their
+    counts until this write commits, and read which of the counts are whole (see _witnessed).
+
+    Fifteen or more other sources still state an entity with a whole count, so no edit of one source retires it.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param ids (Iterable[str]): the candidate ids, of any kind.
+    @return (tuple[SourceCounts, set[str]]): the whole counts with the evidence their witnesses name, and the ids of
+        every such entity, whole or not.
+    """
+    nodes = await _nodes_by_id(runner, ns, L_ENTITY, sorted(set(ids)))
+    hubs = [eid for eid in sorted(nodes) if (nodes[eid].get("source_count") or 0) >= _WITNESS_FROM]
+    if hubs:
+        await _lock_nodes(runner, ns, L_ENTITY, hubs)
+        if getattr(runner, "lock_refreshes_reads", True) is not False:
+            nodes = await _nodes_by_id(runner, ns, L_ENTITY, hubs)
+    counts = {eid: nodes[eid].get("source_count") or 0 for eid in hubs if eid in nodes}
+    whole = await _witnessed(runner, ns, {eid: n for eid, n in counts.items() if n >= _WITNESS_FROM})
+    return SourceCounts({eid: counts[eid] for eid in whole}, whole), set(hubs)
+
+
+async def keep_witnesses(
+    runner: GraphPrimitives, ns: str, counted: SourceCounts, marks: Collection[tuple[str, dict]] = ()
+) -> None:
+    """Store the witnesses of the counts a write changed or kept, as its last step, so the next write that names the
+    target does not read all its evidence.
+
+    The version marks and the counts are read back first. A store that queues writes then has them stored, and a count
+    another path changed since gets no witness.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param counted (SourceCounts): the counts, and the evidence to name for each target to store a witness for.
+    @param marks (Collection[tuple[str, dict]]): the version marks the counts rely on, already written.
+    @return (None): nothing.
+    """
+    due = [t for t, n in counted.counts.items() if n >= _WITNESS_FROM and t in counted.evidence]
+    if not due:
+        return
+    versions = await _nodes_by_id(runner, ns, L_SOURCE_VERSION, [sid for sid, _ in marks])
+    if any(sid not in versions or versions[sid].get("replaced_by") != row.get("replaced_by") for sid, row in marks):
+        return
+    stored = await _nodes_by_id(runner, ns, L_ENTITY, due)
+    rows = [
+        (
+            _witness_id(t),
+            {
+                "id": _witness_id(t),
+                "ns": ns,
+                "target_id": t,
+                "count": counted.counts[t],
+                "evidence": counted.evidence[t],
+            },
+        )
+        for t in due
+        if stored.get(t, {}).get("source_count") == counted.counts[t]
+    ]
+    for batch in _batches(rows):
+        await runner.upsert_nodes(ns, L_SOURCE_COUNT, batch)
 
 
 async def _held_sources(
@@ -8276,8 +8344,9 @@ async def returned_targets(
         return set()
     stated = relation_ids(facts.relations)
     stated |= {p.id or _ids.preference_id(p.subject_entity, p.stance, p.key, p.value_entity) for p in facts.preferences}
-    rows = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", sorted(stated.difference(prior)))
-    return {row["target_id"] for row in rows if row["source_id"] == source_id}
+    dropped = sorted(stated.difference(prior))
+    rows = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", dropped, equals={"source_id": source_id})
+    return {row["target_id"] for row in rows}
 
 
 async def resaved_targets(
@@ -8637,7 +8706,7 @@ async def replace_source(
     known: datetime,
     restated: bool = False,
     was_current: bool = False,
-) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]:
+) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]:
     """Make one version of a source replace its others: mark them replaced_at and replaced_by, so retrieval stops
     quoting them, and retire the current relations and preferences among some candidates whose every evidence record
     is from one of them, as a newer fact retires one: invalidated_at is set and nothing is deleted. Such a decision
@@ -8659,8 +8728,9 @@ async def replace_source(
         at the insert's effective time even when its evidence is from the version just recorded, as when the text is
         unchanged but what it yields is not.
     @param was_current (bool): the kept version was linked and current before recording it again.
-    @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]): the retired relation ids, one warning
-        per decision, and the version marks still to write last.
+    @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]): the retired relation ids,
+        one warning per decision, the version marks still to write last, and the counts to pass to keep_witnesses once
+        they are written.
     """
     stored = None if restated else await runner.get_node(ns, L_SOURCE_VERSION, version)
     if stored is not None and stored.get("replaced_by") is None:
@@ -8691,11 +8761,64 @@ async def revive_version(
         history[-1].update(until=to_iso(known), valid_until=to_iso(at))
     mark = {**row, "replaced_at": None, "replaced_by": None, "replacements_json": _dumps(history)}
     targets = await _version_targets(runner, ns, source_id, version)
+    whole, hubs = await lock_hubs(runner, ns, targets)
     await _drop_witnesses(runner, ns, targets)
-    support = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", targets)
-    live = await _live_sources(runner, ns, support, {version: mark})
-    await _write_source_counts(runner, ns, {target: len(live.get(target, ())) for target in targets})
+    counted = await _restored_counts(runner, ns, source_id, targets, whole, {version: mark})
+    await _write_source_counts(runner, ns, counted.counts)
     await runner.upsert_node(ns, L_SOURCE_VERSION, version, mark)
+    await keep_witnesses(runner, ns, _only(counted, hubs), [(version, mark)])
+
+
+def _only(counted: SourceCounts, ids: Collection[str]) -> SourceCounts:
+    """Keep the counts of some targets.
+
+    @param counted (SourceCounts): the counts.
+    @param ids (Collection[str]): the ids to keep.
+    @return (SourceCounts): the counts of those targets.
+    """
+    return SourceCounts({t: n for t, n in counted.counts.items() if t in ids}, counted.evidence)
+
+
+async def _restored_counts(
+    runner: GraphPrimitives,
+    ns: str,
+    source_id: str,
+    targets: list[str],
+    whole: SourceCounts,
+    marks: Mapping[str, dict],
+    read: Mapping[str, list[dict]] | None = None,
+) -> SourceCounts:
+    """Count the live sources of targets as they are once some version marks of one source are stored, reading only
+    that source's evidence of a target with a whole count.
+
+    The write that brings a replaced version back may first have added evidence to it and counted the source for that.
+    The witness then names the evidence, so all evidence of that target is read instead. The evidence returned leaves
+    out the source's own, so a witness that names evidence of a replaced version is only ever from such a write.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_id (str): the source whose versions change.
+    @param targets (list[str]): the entity and relation ids.
+    @param whole (SourceCounts): the whole counts, from lock_hubs.
+    @param marks (Mapping[str, dict]): the unwritten version rows by id.
+    @param read (Mapping[str, list[dict]] | None): the evidence rows the caller already read, by target id.
+    @return (SourceCounts): each target's count, and stored evidence of its other sources, if known.
+    """
+    held = [t for t in targets if t in whole.counts]
+    own = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", held, equals={"source_id": source_id})
+    before, after = await _live_sources(runner, ns, own), await _live_sources(runner, ns, own, marks)
+    unsure = {r["target_id"] for r in own if r["id"] in whole.evidence[r["target_id"]]}.difference(before)
+    rest = [t for t in targets if t not in whole.counts or t in unsure]
+    read = read or {}
+    support = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", [t for t in rest if t not in read])
+    support += [row for rows in read.values() for row in rows]
+    live = await _live_sources(runner, ns, support, marks)
+    counts = {t: len(live.get(t, ())) for t in rest}
+    counts.update((t, whole.counts[t] - (t in before) + (t in after)) for t in held if t not in unsure)
+    evidence = {t: [] for t in rest} | {r["target_id"]: [r["id"]] for r in support if r["source_id"] != source_id}
+    mine = {r["id"] for r in own}
+    evidence.update((t, [e for e in whole.evidence[t] if e not in mine]) for t in held if t not in unsure)
+    return SourceCounts(counts, evidence)
 
 
 async def restated_by_held(runner: GraphPrimitives, ns: str, ids: Iterable[str], facts: Sequence[HeldFact]) -> set[str]:
@@ -9004,7 +9127,7 @@ async def remove_source(
     if resumes:
         await runner.upsert_nodes(ns, L_SOURCE_VERSION, [(row["id"], {**row, "unfinished": True}) for row in rows])
     stale = await source_targets(runner, ns, source_id)
-    retired, warnings, marks = await _supersede_source(
+    retired, warnings, marks, counted = await _supersede_source(
         runner, ns, source_id, None, current[-1], stale, at, known, erased=erased
     )
     await _resettle_retired(runner, ns, retired, caps, known, partial(_stated_elsewhere, runner, ns, source_id))
@@ -9013,6 +9136,7 @@ async def remove_source(
         warnings += (await withdraw_values(runner, ns, source_id, marks, known))[1]
     if marks:
         await runner.upsert_nodes(ns, L_SOURCE_VERSION, marks)
+    await keep_witnesses(runner, ns, counted, marks)
     return retired, warnings
 
 
@@ -9521,10 +9645,10 @@ async def erase_source(
     await _unstate(runner, ns, rows, others, shared.union(held))
     await _unstate_deleted(runner, ns, source_id)
     await _drop_merges(runner, ns, merges, set(evidence), shared)
+    await _drop_witnesses(runner, ns, sorted(shared.union(held)))
     for label, ids in ((L_EVIDENCE, evidence), (L_CHUNK, [e["to_id"] for e in chunks]), (L_SOURCE_VERSION, versions)):
         for batch in _batches(ids):
             await runner.delete_nodes(ns, label, batch)
-    await _drop_witnesses(runner, ns, sorted(shared.union(held)))
     await runner.delete_node(ns, L_SOURCE, node_id)
     return counts
 
@@ -9996,6 +10120,8 @@ async def _end_backfill(
     histories: Mapping[str, list[dict[str, Any]]],
     at: datetime,
     known: datetime,
+    stated: list[str],
+    whole: Collection[str],
 ) -> None:
     """End the relations of a backfilled source version, and of the version it cuts short, where their windows end.
 
@@ -10008,15 +10134,17 @@ async def _end_backfill(
     @param histories (Mapping[str, list[dict[str, Any]]]): each version's decoded replacements_json, by id.
     @param at (datetime): when the backfilled version takes effect.
     @param known (datetime): the timestamp of the write.
+    @param stated (list[str]): the ids the backfilled version has evidence on.
+    @param whole (Collection[str]): the ids other sources are known to state still (see lock_hubs).
     @return (None): nothing.
     """
     later = _next_version(rows, keep, at, histories)
     if later is None:
         return
-    stated = await _version_targets(runner, ns, source_id, keep)
-    support, active = await _source_support(runner, ns, source_id, head, stated)
+    unsure = [rid for rid in stated if rid not in whole]
+    support, active = await _source_support(runner, ns, source_id, head, unsure)
     retirements = []
-    for rid in stated:
+    for rid in unsure:
         if any(map(active, support.get(rid, []))):
             continue
         edge = await runner.get_current_edge(ns, rid)
@@ -10085,11 +10213,11 @@ async def _supersede_source(
     restated: bool = False,
     was_current: bool = False,
     erased: Collection[str] = (),
-) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]:
+) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]:
     """Retire the candidates no current evidence supports, mark every version of the source but one replaced, and
-    recount the sources of each candidate, counting the kept version's evidence even when restated, and, when the kept
-    version was replaced before, of each of its targets. The version marks are returned unwritten, for the caller to
-    write last.
+    recount the sources of each candidate and, when the kept version was replaced before or is backfilled, of each of
+    its targets, as they are with the marks stored. The version marks are returned unwritten, for
+    the caller to write last, and then the source count witnesses this drops.
 
     A relation or preference is retired at the effective time, and a decision is marked reversed. One written by hand
     stays, and a preference a retired opposite stance superseded comes back when still stated.
@@ -10106,8 +10234,9 @@ async def _supersede_source(
     @param was_current (bool): the kept version was linked and current before recording it again.
     @param erased (Collection[str]): the ids of the preferences about to be deleted for good, which no longer count as
         having held until they were retired.
-    @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]]]): the retired relation ids, one warning per
-        decision, and the version marks still to write last.
+    @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]): the retired relation ids,
+        one warning per decision, the version marks still to write last, and the counts to pass to keep_witnesses once
+        they are written.
     """
     rows = await _version_nodes(runner, ns, source_id)
     histories = {row["id"]: _stored_json(row, "replacements_json", [], list) for row in rows}
@@ -10118,8 +10247,12 @@ async def _supersede_source(
         head = next((row["id"] for row in rows if row["id"] != keep and row.get("replaced_by") is None), None)
 
     candidates = sorted(set(stale))
-    await _drop_witnesses(runner, ns, candidates)
-    support, active = await _source_support(runner, ns, source_id, head, candidates, restated)
+    returns = historical_marks is not None or any(r["id"] == keep and r.get("replaced_by") is not None for r in rows)
+    revived = await _version_targets(runner, ns, source_id, keep) if keep is not None and returns else []
+    whole, hubs = await lock_hubs(runner, ns, [*candidates, *revived])
+    await _drop_witnesses(runner, ns, _dedup_list([*candidates, *revived]))
+    unsure = [rid for rid in candidates if rid not in whole.counts]
+    support, active = await _source_support(runner, ns, source_id, head, unsure, restated)
     if keep is None:
         reason = f"source {source_id} was removed"
     elif restated:
@@ -10129,7 +10262,7 @@ async def _supersede_source(
     retired: list[str] = []
     retirements: list[tuple[dict, str, datetime]] = []
     warnings: list[InsertWarning] = []
-    unstated = [rid for rid in candidates if not any(map(active, support.get(rid, [])))]
+    unstated = [rid for rid in unsure if not any(map(active, support.get(rid, [])))]
     hand = await _written_by_hand(runner, ns, unstated, support)
     unstated = [rid for rid in unstated if rid not in hand]
     traces = await _nodes_by_id(runner, ns, L_TRACE, unstated)
@@ -10200,7 +10333,7 @@ async def _supersede_source(
         warnings.append(InsertWarning(code="fact_retired_by_source", message=f"relation {rid} was retired: {reason}"))
     await retire_relations(runner, ns, retirements, known)
     if keep is not None and historical_marks is not None:
-        await _end_backfill(runner, ns, source_id, keep, head, rows, histories, at, known)
+        await _end_backfill(runner, ns, source_id, keep, head, rows, histories, at, known, revived, whole.counts.keys())
     await _restore_stances(
         runner, ns, stances, partial(_source_support, runner, ns, source_id, head, restated=restated), at, known, erased
     )
@@ -10219,20 +10352,11 @@ async def _supersede_source(
             marks.append((row["id"], {**finished(row), **mark}))
         elif row["id"] != keep and row.get("unfinished"):
             marks.append((row["id"], finished(row)))
-    held = (await _source_support(runner, ns, source_id, head, candidates))[1] if restated else active
-    counts = {
-        rid: len({r["source_id"] for r in support.get(rid, []) if held(r) and not is_hand(r)}) for rid in candidates
-    }
-    if keep is not None and any(row["id"] == keep and row.get("replaced_by") is not None for row in rows):
-        revived = await _version_targets(runner, ns, source_id, keep)
-        await _drop_witnesses(runner, ns, revived)
-        restored = sorted(set(revived) - counts.keys())
-        live = await _live_sources(
-            runner, ns, await _nodes_where(runner, ns, L_EVIDENCE, "target_id", restored), dict(marks)
-        )
-        counts.update((target, len(live.get(target, ()))) for target in restored)
-    await _write_source_counts(runner, ns, counts)
-    return retired, warnings, marks
+    targets = _dedup_list([*candidates, *revived])
+    read = {rid: support.get(rid, []) for rid in unsure}
+    counted = await _restored_counts(runner, ns, source_id, targets, whole, dict(marks), read)
+    await _write_source_counts(runner, ns, counted.counts)
+    return retired, warnings, marks, _only(counted, hubs)
 
 
 async def _ensure_profile(runner: GraphPrimitives, ns: str, subject_id: str, created_at: datetime) -> str:

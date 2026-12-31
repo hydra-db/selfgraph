@@ -682,9 +682,9 @@ async function finishSourceReplacement(
   const { source_id, source_version, base_evidence, created_at } = args;
   const spared = new Set(held);
   const kept = await ops.keepHeld(tx, ns, source_id, source_version, held, new Set(stale), base_evidence, created_at);
-  const [retired, notes, marks] =
+  const [retired, notes, marks, counted]: Awaited<ReturnType<typeof ops.replaceSource>> =
     args.fresh || withheld || (args.incomplete && args.held === null)
-      ? [[], [], []]
+      ? [[], [], [], { counts: new Map(), evidence: new Map() }]
       : await ops.replaceSource(
           tx,
           ns,
@@ -718,6 +718,7 @@ async function finishSourceReplacement(
     notes.push(...certified);
     await tx.upsertNodes(ns, L_SOURCE_VERSION, marks);
   }
+  if (args.replace) await ops.keepWitnesses(tx, ns, counted, marks);
   const sorted = (keep: (id: string) => boolean) => [...produced].filter(keep).sort(comparePy);
   return [
     written,

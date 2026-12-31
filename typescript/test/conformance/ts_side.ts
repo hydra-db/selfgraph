@@ -9887,6 +9887,40 @@ export const SUPERSEDE_SCHEMA: Schema = {
 };
 
 /**
+ * Edit and retire sources of an entity 18 sources state, and read its count and witness after each write.
+ *
+ * @param graph (SelfGraph): an open graph.
+ * @return (Promise<unknown[]>): the stored count, and the count and evidence of each witness, after each write.
+ */
+export async function sourceEdits(graph: SelfGraph): Promise<unknown[]> {
+  const save = (i: number, text = "about Acme.", name = "Acme", options: object = {}) => {
+    const facts = { entities: [{ type: "Company", name }] };
+    return graph.insert.text(`T${i} ${text}`, { source_id: `n${i}`, facts, replace_source: true, ...options });
+  };
+  for (let i = 0; i < 18; i++) await save(i);
+  const out: unknown[] = [];
+  for (const work of [
+    () => save(1, "edited."),
+    () => save(1),
+    () => save(2, "alone.", "Globex"),
+    () => save(2, "long ago.", "Acme", { event_time: "2001-01-01" }),
+    () => graph.sources.retire("n5"),
+    () => save(5),
+    () => save(8, "long ago.", "Acme", { replace_source: false, event_time: "2001-01-01" }),
+    () => save(8, "older.", "Globex", { event_time: "2001-01-01" }),
+    () => save(2, "alone."),
+    () => graph.sources.retire("n6"),
+    () => graph.sources.retire("n7"),
+  ]) {
+    await work();
+    const hub = await graph.entities.get("company:acme");
+    const marks = await graph.store.matchNodes(graph.namespace, "SourceCountWitness");
+    out.push([hub!.source_count, marks.map((m) => [m.target_id, m.count, m.evidence])]);
+  }
+  return out;
+}
+
+/**
  * Unmerge a merge with no source while another merge with a source shares the survivor's relation.
  *
  * @param graph (SelfGraph): a graph with the default resolver.
