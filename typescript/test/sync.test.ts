@@ -1235,7 +1235,22 @@ function suite(spec: StoreSpec): void {
     expect(chunks.map((c) => [c.text, lf.slice(c.start_offset as number, c.end_offset as number)])).toEqual([[lf, lf]]);
   });
 
-  it("reads no more evidence to add a text when more texts name its entities", async () => {
+  it("reads all evidence to drop an alias only for a stored source", async () => {
+    const ann = (...aliases: string[]) => ({ entities: [{ type: "Person", name: "Ann", aliases }] });
+    const left = open();
+    const save = (text: string, facts: ReturnType<typeof ann>) =>
+      left.insert.text(text, { source_id: "a", facts, replace_source: true });
+    await save("one", ann());
+    const real = left.store.upsertNodes.bind(left.store);
+    left.store.upsertNodes = async (ns, label, ...rest) => {
+      if (label === "Evidence") throw new Error("stopped");
+      return real(ns, label, ...rest);
+    };
+    await expect(save("two", ann("Annie"))).rejects.toThrow("stopped");
+    left.store.upsertNodes = real;
+    await save("three", ann());
+    expect((await left.entities.get("person:ann"))?.aliases).toEqual([]);
+
     const read: number[] = [];
     for (const size of [40, 80]) {
       const g = open({ extraction: "regex" });

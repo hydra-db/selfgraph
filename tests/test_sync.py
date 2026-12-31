@@ -1124,7 +1124,26 @@ def test_a_new_file_edited_after_a_cut_off_move_is_extracted(monkeypatch):
     assert not run(g.relations.versions(likes))[0].is_current
 
 
-def test_adding_a_text_reads_no_more_evidence_when_more_texts_name_its_entities():
+def test_only_a_stored_source_reads_all_evidence_to_drop_an_alias():
+    def ann(*aliases):
+        return {"entities": [{"type": "Person", "name": "Ann", "aliases": list(aliases)}]}
+
+    g = fresh_graph("sync-stopped")
+    run(g.insert.text("one", source_id="a", facts=ann(), replace_source=True))
+    real = g.store.upsert_nodes
+
+    async def stops(ns, label, *args, **options):
+        if label == "Evidence":
+            raise RuntimeError("stopped")
+        return await real(ns, label, *args, **options)
+
+    g.store.upsert_nodes = stops
+    with pytest.raises(RuntimeError, match="stopped"):
+        run(g.insert.text("two", source_id="a", facts=ann("Annie"), replace_source=True))
+    g.store.upsert_nodes = real
+    run(g.insert.text("three", source_id="a", facts=ann(), replace_source=True))
+    assert run(g.entities.get("person:ann")).aliases == []
+
     read = []
     for size in (40, 80):
         g = fresh_graph("sync-many", extraction="regex")
