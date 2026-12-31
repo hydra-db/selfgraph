@@ -3,11 +3,14 @@ from __future__ import annotations
 import asyncio
 import json
 import random
+from contextlib import contextmanager, suppress
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
 from selfgraph import Extraction, KuzuStore, SelfGraph, SQLiteStore, ValidationError, preference_id, relation_id
+from selfgraph._ops import DECISION_CLEARABLE, PREFERENCE_CLEARABLE
 from selfgraph._serde import json_iso, now
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -17,6 +20,15 @@ ONE_CITY = {
     "entities": [{"name": "Team"}, {"name": "City"}],
     "relations": [{"type": "LEADS_TO", "from": {"types": ["Team"], "max_count": 1}}],
 }
+STOPPED = ["x One later > y Two later > z Active later > w Done later", "x Likes > x Dislikes stopped > x Likes later"]
+PREFERENCE = preference_id("person:ann", "preference", "city", "city:oslo")
+CLEARED = [*(f"preferences {f}" for f in PREFERENCE_CLEARABLE), *(f"decisions {f}" for f in DECISION_CLEARABLE)]
+CLEARABLE = {
+    **VALUES["texts"]["Likes"],
+    "preferences": [{**VALUES["texts"]["Likes"]["preferences"][0], "about_entity": "team:core"}],
+    "decisions": [{**VALUES["texts"]["Done"]["decisions"][0], "actor_entity": "team:core", "summary": "s"}],
+}
+CLEARABLE["decisions"][0]["alternative_entities"] = ["city:oslo"]
 LATEST = {"schema": ONE_CITY, "contradiction": "supersede"}
 
 
@@ -266,30 +278,198 @@ def test_a_late_text_keeps_a_strict_max_count_after_another_source_withdrew_its_
     asyncio.run(main())
 
 
+async def edit(graph: SelfGraph, what: str) -> None:
+    """Change one value by hand."""
+    knows = relation_id("team:core", "KNOWS", "city:oslo")
+    if what in ("size", "unset"):
+        await graph.entities.update("team:core", **({"properties": {"size": 7}} if what == "size" else UNSET))
+    elif what == "strength":
+        await graph.preferences.update(preference_id("person:ann", "preference", "city", "city:oslo"), strength=0.5)
+    elif what in ("status", "rationale"):
+        await graph.decisions.update("decision:go", **{what: "reversed"})
+    elif what == "rome":
+        await graph.relations.create("team:core", "LEADS_TO", "city:rome")
+    elif what == "decision":
+        await graph.insert.facts(VALUES["texts"]["Done"])
+    elif what == "correct":
+        await graph.relations.correct(knows, event_time="2024-02-01")
+    else:
+        await graph.relations.update(knows, set_properties={"desk": 7})
+
+
+UNSET = {"remove_properties": ["size"]}
+
+
+@pytest.mark.parametrize("cleared", CLEARED)
+def test_a_value_cleared_by_hand_stays_cleared_when_a_late_text_has_a_date(cleared):
+    kind, field = cleared.split()
+
+    class Reads:
+        async def extract(self, document):
+            return Extraction.model_validate(CLEARABLE)
+
+    async def after(late: bool) -> list:
+        async with SelfGraph(SQLiteStore(":memory:"), extractor=Reads()) as graph:
+            await graph.insert.text("first", source_id="x", event_time="2024-03-01")
+            options = {"source_id": "y", "event_time": "2024-05-01"}
+            await graph.insert.text("second", facts="later" if late else None, **options)
+            fid = "decision:go" if kind == "decisions" else PREFERENCE
+            await getattr(graph, kind).update(fid, clear=[field])
+            if late:
+                await graph.insert.text("second", **options)
+            row = (await getattr(graph, kind).list()).items[0]
+            values = row.model_dump(exclude={"created_at", "updated_at", "revision", "status_history", "corrections"})
+            assert not values[field], field
+            return values
+
+    assert asyncio.run(after(True)) == asyncio.run(after(False))
+
+
 async def values_of(graph: SelfGraph) -> list:
     """Every value a reader sees, without the time of a fact that has no date."""
+
+    def dated(fact):
+        return fact.event_time if fact.event_time and fact.event_time.year < 2025 else None
+
     found = [(e.id, e.properties, e.source_count) for e in (await graph.entities.list()).items]
     for r in (await graph.relations.list()).items:
-        found.append((r.id, r.properties, r.source_count, r.event_time and r.event_time.year < 2025 and r.event_time))
-    return [*found, *((p.id, p.strength) for p in (await graph.preferences.list("person:ann")).items)]
+        found.append((r.id, r.properties, r.source_count, dated(r)))
+    found += [(p.id, p.strength, dated(p)) for p in (await graph.preferences.list("person:ann")).items]
+    decisions = (await graph.decisions.list()).items
+    return [
+        *found,
+        *((d.id, d.title, d.status, d.outcome_entity, d.rationale, d.actor_entity, dated(d)) for d in decisions),
+    ]
 
 
-async def values_after(steps: str, late: bool) -> list:
-    """Run the steps and build what waits, and list the values."""
+async def values_after(steps: str, late: bool, store=None, stop: int = 0) -> tuple[list, int]:
+    """Run the steps and build what waits, and list the values. With stop set, that write of a step marked "stopped"
+    fails, or of the build when there is none."""
 
     class Reads:
         async def extract(self, document):
             return Extraction.model_validate(VALUES["texts"][document.text])
 
-    async with SelfGraph(SQLiteStore(":memory:"), extractor=Reads(), **LATEST) as graph:
+    done = 0
+    async with SelfGraph(store or SQLiteStore(":memory:"), extractor=Reads(), **LATEST) as graph:
+
+        def stopping(write):
+            async def run(*args, **kwargs):
+                nonlocal done
+                done += 1
+                if done == stop:
+                    raise RuntimeError("stopped")
+                return await write(*args, **kwargs)
+
+            return run
+
+        @contextmanager
+        def failing(active: bool):
+            with pytest.MonkeyPatch.context() as patch, suppress(RuntimeError):
+                for name in ("upsert_node", "upsert_nodes", "create_edges", "update_current_edge") if active else ():
+                    patch.setattr(graph.store, name, stopping(getattr(graph.store, name)))
+                yield
+
         for source, what, *later in (step.split() for step in steps.split(" > ")):
-            options = {"facts": "later" if late and "later" in later else None, "force": "force" in later}
-            await graph.insert.text(what, source_id=source, replace_source=True, **options)
+            if source == "hand":
+                await edit(graph, what)
+            elif source == "retire":
+                await graph.sources.retire(what)
+            else:
+                options = {"facts": "later" if late and "later" in later else None, "force": "force" in later}
+                with failing("stopped" in later):
+                    await graph.insert.text(what, source_id=source, replace_source=True, **options)
+        with failing("stopped" not in steps):
+            await finish(graph, None)
         await finish(graph, None)
-        return await values_of(graph)
+        return await values_of(graph), done
 
 
 @pytest.mark.parametrize("steps", VALUES["steps"])
 def test_a_late_text_keeps_every_value_given_since_its_save(steps):
-    late, normal = (asyncio.run(values_after(steps, late)) for late in (True, False))
+    late, normal = (asyncio.run(values_after(steps, late))[0] for late in (True, False))
     assert late == normal
+
+
+@pytest.mark.parametrize("steps", STOPPED)
+def test_a_write_that_stops_between_a_value_and_its_evidence_is_not_taken_for_a_hand_edit(steps, monkeypatch):
+    pytest.importorskip("kuzu")
+    monkeypatch.setattr("selfgraph.insert._CLAIM_FOR", timedelta(0), raising=False)
+
+    async def main():
+        want, writes = await values_after(steps, True, KuzuStore(":memory:"))
+        for stop in range(1, writes + 1):
+            assert (await values_after(steps, True, KuzuStore(":memory:"), stop))[0] == want, stop
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("then", ["edit", "erase"])
+def test_an_edit_or_erase_after_a_stopped_build_leaves_no_alias_and_the_right_counts(then):
+    pytest.importorskip("kuzu")
+    texts = {"one": ["person:ann USES tool:saw", "alias Annie"], "two": ["person:ann USES tool:saw"]}
+
+    class Reads:
+        async def extract(self, document):
+            return stated(texts[document.text])
+
+    async def after(stop: int) -> tuple[list, int]:
+        store, done = KuzuStore(":memory:"), 0
+        async with SelfGraph(store, extractor=Reads()) as graph:
+
+            def stopping(write):
+                async def run(*args, **kwargs):
+                    nonlocal done
+                    done += 1
+                    if done == stop:
+                        raise RuntimeError("stopped")
+                    return await write(*args, **kwargs)
+
+                return run
+
+            await graph.insert.text("two", source_id="y")
+            await graph.insert.text("one", source_id="x", facts="later")
+            with pytest.MonkeyPatch.context() as patch, suppress(RuntimeError):
+                for name in ("upsert_node", "upsert_nodes", "create_edges", "update_current_edge"):
+                    patch.setattr(store, name, stopping(getattr(store, name)))
+                await finish(graph, None)
+            if then == "edit":
+                await graph.insert.text("two", source_id="x", replace_source=True)
+            else:
+                await graph.sources.erase("x")
+            ann = await graph.entities.get("person:ann")
+            return [
+                ann.aliases,
+                ann.source_count,
+                *(r.source_count for r in (await graph.relations.list()).items),
+            ], done
+
+    async def main():
+        want = [[], 2, 2] if then == "edit" else [[], 1, 1]
+        found, writes = await after(0)
+        assert found == want and writes > 10
+        assert [stop for stop in range(1, writes + 1) if (await after(stop))[0] != want] == []
+
+    asyncio.run(main())
+
+
+def test_erase_locks_its_source_before_it_reads_evidence_that_a_build_may_add(monkeypatch):
+    async def main():
+        calls = []
+        async with SelfGraph(SQLiteStore(":memory:"), extractor=City()) as graph:
+            await graph.insert.text("Oslo", source_id="x")
+            read = graph.store.match_nodes
+
+            async def match_nodes(ns, label, *args, **kwargs):
+                calls.append(label)
+                return await read(ns, label, *args, **kwargs)
+
+            async def lock_keys(ns, keys):
+                calls.append("lock")
+
+            monkeypatch.setattr(graph.store, "match_nodes", match_nodes)
+            monkeypatch.setattr(graph.store, "lock_keys", lock_keys, raising=False)
+            await graph.sources.erase("x")
+        assert calls.index("lock") < calls.index("Evidence")
+
+    asyncio.run(main())

@@ -419,6 +419,32 @@ function settingsChanged(
 
 type StoredBefore = Map<string, [DecisionTrace | null, boolean]>;
 
+/** When a text says its decisions: at its save, or now (null) when it replaces other current texts of its source. */
+const decidedAt = (saidAt: Date | null, replaces: boolean, had: readonly string[], version: string | null) =>
+  replaces && had.some((id) => id !== version) ? null : saidAt;
+
+/**
+ * Add the fields that a text built late changes of a decision to the values it states, for its evidence.
+ *
+ * @param saidAt (Date | null): when the text was saved, or null for any other insert, which adds nothing.
+ * @param values (Map<string, JsonObject>): the values by fact id.
+ * @param tid (string): the decision id.
+ * @param before ([DecisionTrace | null, boolean] | undefined): the decision as stored before, or undefined when a person wrote it, which stays as it is.
+ * @param dec (ParsedDecisionTraceInput): the decision to write.
+ */
+function addBuilt(
+  saidAt: Date | null,
+  values: Map<string, JsonObject>,
+  tid: string,
+  before: [DecisionTrace | null, boolean] | undefined,
+  dec: ParsedDecisionTraceInput,
+): void {
+  if (saidAt !== null && before) values.set(tid, { ...ops.builtFields(before[0], dec), ...values.get(tid) });
+}
+
+/** The decision values to record over the stated ones: those a normal insert took, none for a text written late. */
+const takenBy = <T>(saidAt: Date | null, taken: ReadonlyMap<string, T>) => (saidAt === null ? [...taken] : []);
+
 /**
  * Merge an inserted decision over the stored one, keeping the stored values the insert may not replace: those of one written by hand that a source states, and those keepDecision keeps.
  *
@@ -434,6 +460,7 @@ type StoredBefore = Map<string, [DecisionTrace | null, boolean]>;
  * @param addsOnly (boolean): the graph's inserts may not change a stored decision.
  * @param before (StoredBefore): each decision of this insert as stored before it, and whether only its sources reversed it; added to, so a repeated id is judged by what was stored.
  * @param refused (Set<string>): receives the id of a decision written by hand, which keeps every value.
+ * @param saidAt (Date | null): when the text was saved, for a decision written only now.
  * @return ([ParsedDecisionTraceInput & { status: Status }, InsertWarning[]]): the decision to write, and its warnings.
  */
 async function overStored(
@@ -449,6 +476,7 @@ async function overStored(
   addsOnly: boolean,
   before: StoredBefore,
   refused: Set<string>,
+  saidAt: Date | null,
 ): Promise<[ParsedDecisionTraceInput & { status: Status }, InsertWarning[]]> {
   const stored = await ops.getTrace(tx, ns, tid);
   if (sourceId !== null && stored !== null && epochMicros(stored.created_at) !== epochMicros(createdAt)) {
@@ -458,11 +486,15 @@ async function overStored(
       return kept;
     }
   }
-  const revived = stored !== null && (await ops.reversedBySource(tx, ns, stored));
+  const change = saidAt === null ? undefined : stored?.status_history.at(-1);
+  const last = stored !== null && change ? { ...stored, updated_at: change.at } : stored;
+  const revived = last !== null && (await ops.reversedBySource(tx, ns, last, saidAt !== null));
   if (!before.has(tid)) before.set(tid, [stored, revived]);
   const [held, wasRevived] = before.get(tid)!;
   const merged = restated(dec, stored, defaultEventTime, revived);
-  const [kept, notes] = ops.keepDecision(merged, held, wasRevived, exportedAt, addsOnly);
+  const late = saidAt === null || held === null ? new Set<string>() : await ops.decisionSince(tx, ns, held, saidAt);
+  if (wasRevived && late.delete("status")) merged.status = held!.status_history.at(-1)!.status;
+  const [kept, notes] = ops.keepDecision(merged, held, wasRevived, exportedAt, addsOnly, late);
   const same =
     kept.outcome_entity === merged.outcome_entity && deepEqual(kept.alternative_entities, merged.alternative_entities);
   const [written, dropped] = dropChosen(kept, tid, stored, same ? original : undefined);
@@ -755,7 +787,7 @@ async function finishSourceReplacement(
  * @param source (Provenance): the source and provenance fields.
  * @param facts (ParsedExtraction): the resolved facts.
  * @param resolution (Resolution | null): the resolution the insert planned.
- * @param check ({ judged: boolean; caps: ReadonlyMap<string, unknown>; given: ParsedExtraction; saidAt: Date | null }): the contradiction check, which reads what the insert writes, and the facts as given, and when the text of facts written only now was saved.
+ * @param check ({ judged: boolean; caps: ReadonlyMap<string, unknown>; given: ParsedExtraction; saidAt: Date | null; had: readonly string[] }): the contradiction check, which reads what the insert writes, and the facts as given, and when the text of facts written only now was saved, with the source's current versions.
  * @return (Promise<[Set<string>, boolean, Set<string>, boolean]>): the ids the source's current versions support, true for a source first stated by this insert, what ops.returnedTargets lists, and whether to mark the version.
  */
 async function sourceState(
@@ -764,7 +796,13 @@ async function sourceState(
   source: Provenance,
   facts: ParsedExtraction,
   resolution: Resolution | null,
-  check: { judged: boolean; caps: ReadonlyMap<string, unknown>; given: ParsedExtraction; saidAt: Date | null },
+  check: {
+    judged: boolean;
+    caps: ReadonlyMap<string, unknown>;
+    given: ParsedExtraction;
+    saidAt: Date | null;
+    had: readonly string[];
+  },
 ): Promise<[Set<string>, boolean, Set<string>, boolean]> {
   const replaced = source.replace_source ? source.source_id : null;
   const prior = replaced === null ? new Set<string>() : await ops.sourceTargets(tx, ns, replaced);
@@ -777,6 +815,8 @@ async function sourceState(
     if (await ops.firstStatement(tx, ns, replaced, facts, source.warnings)) return [prior, true, new Set(), tracked];
   }
   const again = check.saidAt === null ? replaced : source.source_id;
+  if (source.source_id !== null)
+    await ops.recountSources(tx, ns, await ops.leftByBuild(tx, ns, source.source_id, check.had));
   const known = stopped || check.saidAt !== null ? new Set<string>() : prior;
   const returned = await ops.returnedTargets(tx, ns, again, known, facts, check.saidAt);
   const id = source.source_id;
@@ -975,7 +1015,7 @@ export class Insert {
         await ops.requireMaxCount(tx, ns, caps, resolved.relations, start, createdAt, saidAt);
       await ops.requireRelationIdentities(tx, ns, resolved.relations);
       await ops.requirePreferenceIdentities(tx, ns, resolved.preferences);
-      const check = { judged, caps, given: facts, saidAt };
+      const check = { judged, caps, given: facts, saidAt, had };
       const [prior, fresh, returned, tracked] = await sourceState(tx, ns, source, resolved, resolution, check);
       let judgment: ((at: Date) => Promise<InsertWarning[]>) | null = null;
       if (judged && llm !== null) {
@@ -1029,6 +1069,7 @@ export class Insert {
             ] as const,
         ),
       );
+      const first = tracked || saidAt !== null;
       const stating = baseEvidence.length ? [...baseEvidence] : [ops.HAND];
       let entities = await ops.upsertEntities(
         tx,
@@ -1043,7 +1084,8 @@ export class Insert {
         await candidateMarks(tx, ns, source.source_id, resolution),
         source.source_id !== null,
         facts.exported_at,
-        tracked,
+        first,
+        saidAt,
       );
       report(0);
       if (missing?.length) {
@@ -1060,7 +1102,7 @@ export class Insert {
         warnings: found,
         returned,
         unfinished: prior,
-        evidence_first: tracked,
+        evidence_first: first,
         said_at: saidAt,
         ...(via ? { via } : {}),
       });
@@ -1069,6 +1111,12 @@ export class Insert {
 
       const values = ops.statedFacts(resolved.preferences, resolved.decisions);
       const byHand = await ops.handFacts(tx, ns, [...values.keys()], baseEvidence);
+      const early = async (targets: Iterable<string>) => {
+        const stating = new Set(first ? targets : []);
+        await ops.writeHandFacts(tx, ns, byHand, stating);
+        await ops.recordEvidence(tx, ns, stating, baseEvidence, createdAt);
+      };
+      await early(ops.statedFacts(resolved.preferences, []).keys());
       const written = await ops.upsertPreferences(
         tx,
         ns,
@@ -1089,6 +1137,7 @@ export class Insert {
       const earlier: StoredBefore = new Map();
       const taken: typeof values = new Map();
       const refused = new Set<string>();
+      const decided = decidedAt(saidAt, source.replace_source, had, version);
       for (const given of resolved.decisions) {
         const tid = given.id || ids.decisionId(given.actor_entity, given.title);
         await tx.lockNode(ns, L_TRACE, tid);
@@ -1105,9 +1154,12 @@ export class Insert {
           this.graph.adds_only,
           earlier,
           refused,
+          decided,
         );
         taken.set(tid, { ...taken.get(tid), ...ops.takenValues(given, dec) });
+        addBuilt(saidAt, values, tid, earlier.get(tid), dec);
         found.push(...notes);
+        await early([tid]);
         decisions.push(
           await ops.upsertTrace(tx, ns, {
             tid,
@@ -1134,7 +1186,10 @@ export class Insert {
       ]);
       const through = mergedRefs(resolution, refused);
       const given = new Map(
-        [...values, ...taken].map(([id, v]) => [id, ops.saying(v, createdAt, since.get(id), through.get(id))]),
+        [...values, ...takenBy(saidAt, taken)].map(([id, v]) => [
+          id,
+          ops.saying(v, createdAt, since.get(id), through.get(id)),
+        ]),
       );
       await ops.recordEvidence(tx, ns, stated, baseEvidence, createdAt, given);
 
