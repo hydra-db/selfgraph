@@ -330,7 +330,7 @@ def test_records_with_no_evidence_are_marked_unsourced():
     assert [labels for _, labels, _ in marks(run(graph.retrieve("cache leak")))] == [[], [], [], []]
 
 
-def test_schemaless_rivals_date_newest_first_and_independent_decisions_stay_undated():
+def test_schemaless_rivals_stay_undated_and_current_decisions_date_newest_first():
     graph = fresh_graph("context-dated-rivals")
     entities = [
         {"type": "Service", "name": "Billing"},
@@ -351,9 +351,9 @@ def test_schemaless_rivals_date_newest_first_and_independent_decisions_stay_unda
     )
     run(
         graph.decisions.create(
-            "Keep Postgres",
+            "Move to CockroachDB",
             id="decision:new",
-            outcome_entity="database:postgres",
+            outcome_entity="database:cockroachdb",
             event_time="2026-12-01T00:00:00Z",
         )
     )
@@ -361,14 +361,14 @@ def test_schemaless_rivals_date_newest_first_and_independent_decisions_stay_unda
     assert res.conflicts == []
     rel_lines = [r.text for r in res.context_records if r.kind == "relation"]
     assert rel_lines == [
-        "Billing -[RUNS_ON]-> CockroachDB (since 2026-12-01)",
-        "Billing -[RUNS_ON]-> Postgres (since 2026-11-01)",
+        "Billing -[RUNS_ON]-> CockroachDB",
+        "Billing -[RUNS_ON]-> Postgres",
     ]
     assert all("conflict" not in r.labels for r in res.context_records if r.kind == "relation")
     dec_lines = [r.text for r in res.context_records if r.kind == "decision"]
     assert dec_lines == [
-        "Decision: Keep Postgres; outcome Postgres",
-        "Decision: Use Postgres; outcome Postgres",
+        "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01",
+        "Decision: Use Postgres; outcome Postgres; since 2026-11-01",
     ]
     before = run(graph.retrieve("what database does Billing run on", as_of="2026-11-15T00:00:00Z"))
     assert [r.text for r in before.context_records if r.kind == "relation"] == ["Billing -[RUNS_ON]-> Postgres"]

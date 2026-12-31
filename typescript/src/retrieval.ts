@@ -1944,79 +1944,10 @@ function effectiveDate(version: Relation | Preference | DecisionTrace): string {
  * @param decisions (readonly DecisionTrace[]): the collected decisions.
  * @return (Set<string>): decision ids whose prompt line includes their effective date.
  */
-function rivalRelationIds(relations: readonly Relation[]): Set<string> {
-  const groups = new Map<string, Relation[]>();
-  for (const r of relations) {
-    const key = JSON.stringify([r.from_entity, r.type]);
-    const held = groups.get(key);
-    if (held === undefined) groups.set(key, [r]);
-    else held.push(r);
-  }
-  const found = new Set<string>();
-  for (const held of groups.values()) {
-    if (new Set(held.map((r) => r.to_entity)).size < 2) continue;
-    if (new Set(held.map((r) => epochMicros(ops.effectiveTime(r)))).size < 2) continue;
-    for (const r of held) found.add(r.id);
-  }
-  return found;
-}
-
-/**
- * Find current decisions that compete with another current decision.
- *
- * @param decisions (readonly DecisionTrace[]): the collected decisions.
- * @param relations (readonly Relation[]): the collected relations.
- * @param conflicted (ReadonlySet<string>): relation and preference ids marked as conflicts.
- * @param rivalIds (ReadonlySet<string>): relation ids in schemaless rival groups.
- * @return (Set<string>): decision ids whose prompt line includes their effective date.
- */
-function datedDecisionIds(
-  decisions: readonly DecisionTrace[],
-  relations: readonly Relation[],
-  conflicted: ReadonlySet<string>,
-  rivalIds: ReadonlySet<string>,
-): Set<string> {
+function datedDecisionIds(decisions: readonly DecisionTrace[]): Set<string> {
   const active = decisions.filter((d) => d.status !== "reversed");
-  const relationById = new Map(relations.map((r) => [r.id, r]));
-  const contested = new Set(rivalIds);
-  for (const r of relations) if (conflicted.has(r.id)) contested.add(r.id);
-  const stepCompetes = (a: DecisionTrace, b: DecisionTrace): boolean =>
-    a.steps.some((x) =>
-      b.steps.some((y) => {
-        const left = relationById.get(x.relation_id);
-        const right = relationById.get(y.relation_id);
-        return (
-          x.relation_id !== y.relation_id &&
-          left !== undefined &&
-          right !== undefined &&
-          contested.has(x.relation_id) &&
-          contested.has(y.relation_id) &&
-          left.from_entity === right.from_entity &&
-          left.type === right.type
-        );
-      }),
-    );
-  const dated = new Set<string>();
-  for (let i = 0; i < active.length; i++) {
-    for (let j = i + 1; j < active.length; j++) {
-      const a = active[i]!;
-      const b = active[j]!;
-      const sharedActor =
-        a.actor_entity !== null &&
-        a.actor_entity === b.actor_entity &&
-        a.outcome_entity !== null &&
-        b.outcome_entity !== null &&
-        a.outcome_entity !== b.outcome_entity;
-      const crossOutcome =
-        (a.outcome_entity !== null && b.alternative_entities.includes(a.outcome_entity)) ||
-        (b.outcome_entity !== null && a.alternative_entities.includes(b.outcome_entity));
-      if (sharedActor || crossOutcome || stepCompetes(a, b)) {
-        dated.add(a.id);
-        dated.add(b.id);
-      }
-    }
-  }
-  return dated;
+  if (active.length < 2) return new Set();
+  return new Set(active.map((d) => d.id));
 }
 
 /**
@@ -4666,8 +4597,7 @@ async function assemble(
   const seedRank = new Map(seedIds.map((id, i) => [id, i]));
   const rankOf = (id: string): number => seedRank.get(id) ?? seedRank.size;
   const lacking = (id: string): number => (unsourced.has(id) ? 1 : 0);
-  const rivalRelations = rivalRelationIds(relations);
-  const datedRelations = new Set([...conflicted, ...rivalRelations]);
+  const datedRelations = conflicted;
   const relRank = (r: Relation): [number, number, number, number, number, number, number] => {
     const a = distOf(r.from_entity);
     const b = distOf(r.to_entity);
@@ -4723,7 +4653,7 @@ async function assemble(
     (late.has(p.subject_entity) ? last : records).push(record("preference", p.id, line, labels));
   }
 
-  const datedDecisions = datedDecisionIds(decisions, relations, conflicted, rivalRelations);
+  const datedDecisions = datedDecisionIds(decisions);
   const unmarkedDecision = (d: DecisionTrace): number => (datedDecisions.has(d.id) ? 0 : 1);
   const newestDecision = (d: DecisionTrace): number =>
     datedDecisions.has(d.id) ? -epochMicros(ops.effectiveTime(d)) : 0;
