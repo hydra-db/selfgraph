@@ -168,9 +168,9 @@ export const EvidenceSchema = z.object({
 });
 
 export interface Entity {
-  /** Warnings this write raised; empty on a read. */
+  /** Warnings this write call raised; empty when the record is read back. */
   warnings: InsertWarning[];
-  /** What this write did; null on a read. */
+  /** What this write did to the record; null when the record is read back. */
   outcome: Outcome | null;
   /** The deterministic id, type:name in slug form. */
   id: string;
@@ -201,11 +201,11 @@ export interface Entity {
 export interface Certification {
   /** Who certified the relation. */
   by: string;
-  /** When the certification took effect. */
+  /** When it took effect. */
   at: Date;
-  /** When the certification ended; null while it is in force. */
+  /** When it ended; null while in force. */
   until: Date | null;
-  /** Why the relation was certified, if a reason was given. */
+  /** Why, if a reason was given. */
   note: string | null;
 }
 
@@ -230,9 +230,9 @@ export interface StatusChange {
 export type EndReason = "ended" | "superseded" | "judge" | "source";
 
 export interface Relation {
-  /** Warnings this write raised; empty on a read. */
+  /** Warnings this write call raised; empty when the record is read back. */
   warnings: InsertWarning[];
-  /** What this write did; null on a read. */
+  /** What this write did to the record; null when the record is read back. */
   outcome: Outcome | null;
   /** The deterministic id, the same for every version. */
   id: string;
@@ -296,9 +296,9 @@ export interface CorrectedRelation {
 }
 
 export interface Preference {
-  /** Warnings this write raised; empty on a read. */
+  /** Warnings this write call raised; empty when the record is read back. */
   warnings: InsertWarning[];
-  /** What this write did; null on a read. */
+  /** What this write did to the record; null when the record is read back. */
   outcome: Outcome | null;
   /** The deterministic id, the same for every version. */
   id: string;
@@ -362,9 +362,9 @@ export interface DecisionStep {
 }
 
 export interface DecisionTrace {
-  /** Warnings this write raised; empty on a read. */
+  /** Warnings this write call raised; empty when the record is read back. */
   warnings: InsertWarning[];
-  /** What this write did; null on a read. */
+  /** What this write did to the record; null when the record is read back. */
   outcome: Outcome | null;
   /** The deterministic id, from the actor and title. */
   id: string;
