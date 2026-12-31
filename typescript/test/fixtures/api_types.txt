@@ -1398,6 +1398,7 @@ type unexported PassageRow
 type unexported PropertyVersion
   .properties: JsonObject
   .until: string
+  .by_hand?: string[] | undefined
 type unexported Provenance
   .source_id: string | null
   .parsed_text: string | null
