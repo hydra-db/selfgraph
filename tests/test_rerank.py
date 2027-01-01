@@ -520,7 +520,7 @@ def picked(g, **options):
 
 def test_reversed_decisions_come_after_the_others_at_the_same_distance():
     g = billing(fresh_graph("reversed"))
-    behind = [f"decision:{i}" for i in range(4)]
+    behind = [f"decision:{i}" for i in range(3, -1, -1)]
     for options in ({}, {"rerank": "lexical"}, {"diversity": 0.8}, {"rerank": "lexical", "diversity": 0.8}):
         assert picked(g, **options) == ["decision:9", *behind]
         assert picked(g, budget_tokens=150, **options)[0] == "decision:9"

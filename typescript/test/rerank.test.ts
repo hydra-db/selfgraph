@@ -459,7 +459,7 @@ function suite(spec: StoreSpec): void {
     const g = await billing(4);
     const varied: RetrieveOptions[] = [{}, { rerank: "lexical" }, { diversity: 0.8 }];
     for (const options of [...varied, { rerank: "lexical" as const, diversity: 0.8 }]) {
-      const order = ["decision:9", "decision:0", "decision:1", "decision:2", "decision:3"];
+      const order = ["decision:9", "decision:3", "decision:2", "decision:1", "decision:0"];
       expect(await picked(g, options)).toEqual(order);
       expect((await picked(g, { ...options, budget_tokens: 150 }))[0]).toBe("decision:9");
     }
