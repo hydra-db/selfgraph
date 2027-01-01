@@ -328,12 +328,12 @@ it.skipIf(sqlite === undefined)("opens a read-only 0.4.0 file without the read_o
   const old = new SelfGraph(releasedStore(path), { namespace: "ans" });
   await old.insert.facts(person("Ann"));
   await old.close();
-  chmodSync(path, 0o444);
+  chmodSync(path, 0o400);
   try {
     const g = new SelfGraph(new SQLiteStore(path), { namespace: "ans" });
     expect((await g.checkAnswerable("x", { terms: ["Ann"] })).missing).toEqual([]);
     await g.close();
   } finally {
-    chmodSync(path, 0o644);
+    chmodSync(path, 0o600);
   }
 });
