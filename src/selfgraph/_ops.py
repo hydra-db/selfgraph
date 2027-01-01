@@ -5003,8 +5003,9 @@ def _stretches(versions: Iterable[Relation]) -> list[_Stretch]:
 
     @param versions (Iterable[Relation]): every version of the relation.
     @return (list[_Stretch]): the stretches in time order, each ranked by its newest statement. A stretch with a
-        later version, which another relation ended, names the version that holds its end, since a late fact can move
-        it. An end set by hand, by a source, or on a certified version stays, so its stretch names none.
+        later version, or with an end that moved before, which another relation ended, names the version that holds
+        its end, since a late fact can move it. An end set by hand, by a source, or on a certified version stays, so
+        its stretch names none.
     """
     ordered = sorted(map(_first_end, versions), key=lambda v: v.revision)
     points = sorted(
@@ -5024,7 +5025,7 @@ def _stretches(versions: Iterable[Relation]) -> list[_Stretch]:
             and closing.invalidated_by is not None
             and not _by_source(closing.invalidated_by)
             and closing.certified_at is None
-            and closing.revision < ordered[-1].revision
+            and (closing.revision < ordered[-1].revision or any(c.invalidated_at for c in closing.corrections))
         )
         found.append(_Stretch(picked.id, start, end, effective_time(picked), closing if movable else None))
     return found
@@ -5113,11 +5114,9 @@ async def _settle_stretches(
     if not earlier or caps is None:
         return
     places = {rid: _cap_slots(caps, e["type"], e["from_id"], e["to_id"]) for rid, e in newest.items()}
-    shared = [newest[rid] for rid in _dedup_list(s.rid for s in earlier) if len(places[rid]) > 1]
-    others = await _endpoint_edges(
-        runner, ns, caps, [(e["type"], e["from_id"], e["to_id"]) for e in shared], every, seen
-    )
-    for rid, edge in others.items():
+    returned = [newest[rid] for rid in _dedup_list(s.rid for s in earlier) if len(places[rid]) > 1]
+    shared = [(e["type"], e["from_id"], e["to_id"]) for e in returned]
+    for rid, edge in (await _endpoint_edges(runner, ns, caps, shared, every, seen)).items():
         newest.setdefault(rid, edge)
         places[rid] = _cap_slots(caps, edge["type"], edge["from_id"], edge["to_id"])
         if rid not in deleted:
@@ -5181,6 +5180,7 @@ class Contradictions:
         self._ended: dict[str, tuple[str, datetime]] = {}
         self._where: dict[str, dict[tuple[str, str, str], None]] = {}
         self._order: dict[str, int] = {}
+        self.late: set[str] = set()
         self._dirty: dict[tuple[str, str, str], int] = {}
         self._certified = {rel.id for rel in current if rel.certified_at is not None}
         for rel in history:
@@ -5285,7 +5285,34 @@ class Contradictions:
         """
         by = newer[limit - 1][1]
         at = newer[limit - 1][0][0]
-        return self._overlap_before(newer, limit, old, windows, at) or (by, at)
+        by, at = self._overlap_before(newer, limit, old, windows, at) or (by, at)
+        withdrawn = self._withdrawn(old) if old in self.late and self.returned else []
+        if not withdrawn:
+            return by, at
+        windows = {**windows, **{rid: self._fact_windows(rid) for _, rid in withdrawn}}
+        return self._overlap_before(sorted([*newer, *withdrawn]), limit, old, windows, at) or (by, at)
+
+    def _withdrawn(self, old: str) -> list[tuple[tuple, str]]:
+        """Find the newer relations at a relation's endpoints that held a place until a source retired them.
+
+        Only a relation in late counts them, so one that a retirement itself brings back keeps its place.
+
+        @param old (str): the relation that may be displaced.
+        @return (list[tuple[tuple, str]]): their ranks and ids.
+        """
+        mine = self._versions[old]
+
+        def places(rel: Relation) -> set[tuple[str, str, str]]:
+            return {key for key, _ in _cap_slots(self._caps, rel.type, rel.from_entity, rel.to_entity)}
+
+        return [
+            ((effective_time(versions[-1]), _NEVER, 0), rid)
+            for rid, versions in self._versions.items()
+            if _by_source(versions[-1].invalidated_by)
+            and _run_start(versions) > _run_start(mine)
+            and effective_time(versions[-1]) > effective_time(mine[-1])
+            and places(versions[-1]) & places(mine[-1])
+        ]
 
     def _overlap_before(
         self,
@@ -5497,6 +5524,8 @@ class Contradictions:
                 )
             warnings.append(InsertWarning(code="contradiction", message=message))
         order = self._order.setdefault(rid, len(self._order) + 1)
+        if not restored:
+            self.late.add(rid)
         for key, _ in slots:
             self._seat(key, rid, (*rank, 0 if restored else order))
         return warnings
@@ -5968,16 +5997,9 @@ async def resettle_endpoints(
     await _lock_nodes(runner, ns, L_ENTITY, ends)
     every: dict[str, list[dict]] = {}
     found = await _endpoint_edges(runner, ns, caps, [(e["type"], e["from_id"], e["to_id"]) for e in moved], every)
-    settle_earlier = partial(
-        _settle_stretches,
-        runner,
-        ns,
-        [(e["type"], e["from_id"], e["to_id"]) for e in [*moved, *back]],
-        caps,
-        at,
-        deleted=() if deleting is None else {e["props"]["id"] for e in moved},
-        only_moved=kept or in_place,
-    )
+    spots = [(e["type"], e["from_id"], e["to_id"]) for e in [*moved, *back]]
+    lost = [] if deleting is None else [e["props"]["id"] for e in moved]
+    settle_earlier = partial(_settle_stretches, runner, ns, spots, caps, at, deleted=lost, only_moved=kept or in_place)
     members: dict[tuple[str, str, str], set[str]] = {}
     for edge in [*moved, *found.values()]:
         for key, _ in _cap_slots(caps, edge["type"], edge["from_id"], edge["to_id"]):
@@ -6016,6 +6038,8 @@ async def resettle_endpoints(
             tracker.admit(
                 rel.id, rel.type, rel.from_entity, rel.to_entity, tracker.rank(rel, restored=True), restored=True
             )
+            if not kept:
+                tracker.late.add(rel.id)
         ended, _ = tracker.settle()
     candidates = [e["props"]["id"] for e in stale] if deleting is not None else []
     withdrawn = []
@@ -8369,17 +8393,11 @@ def _corrections_json(corrections: Iterable[Correction]) -> str:
     @param corrections (Iterable[Correction]): the corrections, oldest first.
     @return (str): the stored JSON.
     """
-    return _dumps(
-        [
-            {
-                "event_time": to_iso(c.event_time),
-                "at": to_iso(c.at),
-                **({"invalidated_at": to_iso(c.invalidated_at)} if c.invalidated_at else {}),
-                **({"invalidated_by": c.invalidated_by} if c.invalidated_at else {}),
-            }
-            for c in corrections
-        ]
-    )
+    stored = []
+    for c in corrections:
+        moved = {"invalidated_at": to_iso(c.invalidated_at), "invalidated_by": c.invalidated_by}
+        stored.append({"event_time": to_iso(c.event_time), "at": to_iso(c.at), **(moved if c.invalidated_at else {})})
+    return _dumps(stored)
 
 
 async def _write_correction(

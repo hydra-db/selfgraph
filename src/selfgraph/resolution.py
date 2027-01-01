@@ -4482,6 +4482,9 @@ async def unmerge(
     judged += await _ops.retired_since(runner, ns, touched, caps, rec.created_at)
     judged = list({e["props"]["id"]: e for e in judged}.values())
     await _ops.resettle_endpoints(runner, ns, gone, caps, at, in_place=True, back=judged)
+    ends = [(e["type"], e["from_id"], e["to_id"]) for e in touched]
+    ends += [(r.type, r.from_entity, r.to_entity) for r in relations]
+    await _ops._settle_stretches(runner, ns, ends, caps, at, only_moved=True)
     recounted = _ops._dedup_list([absorbed_id, rec.survivor_id, *restored.values(), *restored])
     entity.source_count = (await _ops.recount_sources(runner, ns, recounted))[absorbed_id]
     if moved:
