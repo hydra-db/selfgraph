@@ -698,11 +698,11 @@ export interface WaitingSource {
   source_id: string;
   /** The version whose facts are not built. */
   source_version: string;
-  /** waiting for its first extraction, or failed when a part of the last one failed. */
+  /** waiting for `insert.build_facts`, or failed, which it repeats only with `retry_failed`. */
   state: "waiting" | "failed";
   /** When `insert.text` saved the text. */
   since: Date;
-  /** Why the last extraction failed, when it is known. */
+  /** Why the last build of a failed source failed. */
   error: string | null;
 }
 

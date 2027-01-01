@@ -120,9 +120,7 @@ async def facts_of(graph: SelfGraph) -> tuple:
 
 
 async def finish(graph: SelfGraph, limit: int | None) -> None:
-    for saved in (await graph.insert.waiting())[:limit]:
-        version = await graph.store.get_node(graph.namespace, "Chunk", f"{saved.source_version}:chunk:0")
-        await graph.insert.text(version["text"], source_id=saved.source_id)
+    await graph.insert.build_facts(limit=limit)
 
 
 def standing(steps: list[str]) -> list[str]:

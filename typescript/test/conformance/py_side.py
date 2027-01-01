@@ -6306,10 +6306,10 @@ async def chunk_sizes(graph):
 
 
 async def facts_later(graph):
-    """Save texts without their facts, list them, refuse what a later extraction would lose, then insert them again.
+    """Save texts without their facts, list them, refuse what a build would lose, then build them.
 
     @param graph (SelfGraph): the graph whose store holds the isolated case.
-    @return (dict): the marks each save stores, what waits, what the second insert leaves, and the errors.
+    @return (dict): the marks each save stores, what waits and what a build returns and leaves, and the errors.
     """
     g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_facts_later", extraction="regex")
     quoted = (
@@ -6329,14 +6329,15 @@ async def facts_later(graph):
         marks[name] = [row.get(key) for key in ("incomplete", "facts_state", "facts_json", "extraction_fingerprint")]
         marks[name].append(row["facts_since"] == row["created_at"])
     waiting = [[w.source_id, w.source_version, w.state, w.error] for w in await g.insert.waiting()]
-    for name in ("gaps", "sized"):
-        await g.insert.text(source_id=name, **saves[name])
+    built = await g.insert.build_facts()
     after = await g.store.match_nodes(g.namespace, "SourceVersion")
     return to_jsonable(
         {
             "marks": marks,
             "waiting": waiting,
-            "left": [w.source_id for w in await g.insert.waiting()],
+            "built": [[s.source_id, s.status, s.source_version] for s in built.sources],
+            "warnings": [[w.code, w.source_id] for w in built.warnings],
+            "left": await g.insert.waiting(),
             "relations": sorted([r.id, r.revision, r.source_count] for r in (await g.relations.list()).items),
             "after": sorted([v["id"], v.get("facts_state"), v.get("incomplete"), v.get("facts_json")] for v in after),
             "errors": [
@@ -6344,6 +6345,9 @@ async def facts_later(graph):
                 await error_of(g.insert.text("a", source_id="a", facts="later", schema_mode="warn")),
                 await error_of(g.insert.text("a", source_id="a", facts="later", resolver="exact")),
                 await error_of(g.insert.text("a", source_id="a", facts="later", extraction="regex")),
+                await error_of(g.insert.build_facts(limit=0)),
+                await error_of(g.insert.build_facts(retry_failed=1)),
+                await error_of(SelfGraph(store=g.store, namespace=g.namespace, extraction="off").insert.build_facts()),
             ],
         }
     )

@@ -1065,18 +1065,7 @@ for (const source of await graph.insert.waiting()) {
   were saved. The list is stored with the texts, so a process that stops loses
   nothing.
 - Inserting or syncing the same text again extracts it as usual and ends the
-  wait. A relation or preference then counts from the save, not from this insert.
-  So a fact that another source withdrew meanwhile is current, since this text
-  still states it, and an old text does not replace a newer fact that contradicts
-  it. With `contradiction="llm"`, the LLM is not asked about a fact that was
-  stated after the save, so both can stay current. A fact that you delete by hand
-  while its text waits comes back.
-  Properties, dates, and decision fields that a newer text or a person set stay,
-  with two exceptions: a value that only repeats what the graph already had can
-  be replaced, and a newer decision without a status counts as `completed`.
-- A text that you replace before its facts are written is never read. So when it
-  dropped a fact that the next text states again, the fact counts as stated all
-  along, and one that replaced it meanwhile stays.
+  wait.
 - With `replace_source`, the facts of the old text are retired at once, together
   with the text. The source has no facts until the new ones are written, but
   the graph never states what the text no longer says.
@@ -1093,8 +1082,70 @@ for (const source of await graph.insert.waiting()) {
 
 An older version of SelfGraph can read and write a graph with waiting sources.
 It finds their texts, and extracts one when it inserts the same text. To go back
-to an older version, insert what waits first, or leave it: a source that waits is
+to an older version, build what waits first, or leave it: a source that waits is
 a stored text without facts. The feature adds no table, index, or label.
+
+### Building the facts of saved texts
+
+`insert.build_facts` extracts the texts that `insert.text` saved with
+`facts="later"` and writes their facts, one source per write, in the order they
+were saved:
+
+```python
+result = await graph.insert.build_facts()
+print([(s.source_id, s.status) for s in result.sources])
+```
+
+```typescript
+const result = await graph.insert.buildFacts();
+console.log(result.sources.map((s) => [s.source_id, s.status]));
+```
+
+It returns the same result type as `insert.sync`. When it returns with no
+`failed` source and no `limit`, every source that waited has its facts, and the
+current facts are those of normal inserts, apart from the differences below.
+Nothing runs in the background: your process decides when to call it.
+
+- **Changes while a source waits.** A text that was replaced, retired, erased, or
+  inserted the normal way gets no facts from the build, even when that happens
+  during its extraction.
+- **Failures.** A source whose extraction fails gets the state `failed` and a
+  [`facts_failed`](errors.md#facts_failed) warning. Later calls leave it out
+  unless `retry_failed` is set, so no call pays for the same failure again
+  unasked. An LLM error that every source would hit (`llm_auth_failed`,
+  `llm_model_not_found`, `missing_package`) and any store error are raised, and
+  the rest keep waiting. The graph stores the message of a failed source, also of
+  one where only a part of the text failed, cut to 300 characters. Secrets in it
+  are always [masked](#redacting-secrets) first, by the built-in patterns and
+  those of the graph, also with `redact` off.
+- **Several builds.** Two builds that run at once extract each waiting text twice.
+  Its facts are written once.
+- **Times.** A fact with no date of its own starts when it is built, as in any
+  insert. Pass `event_time` when you save the text to give its facts an earlier
+  start.
+- **What happened since the save.** Apart from the differences below, the build
+  leaves the current facts that a normal insert at the save time would have left.
+  A fact that another source stated and withdrew meanwhile is current, since this
+  text still states it. A fact that contradicts a newer one (a `max_count`, or an
+  opposite preference stance) does not replace it. A fact ended by hand stays
+  ended, and a property, a date, or a field of a decision that a person or a newer
+  text changed since the save keeps its new value.
+
+Some differences from an insert at the save time remain. A newer text that repeats
+a date or a value the graph already had, also with `force`, changes nothing that
+the build could see, so it can count as older. So does a hand edit that sets the
+value that is already there. When a newer text states a
+decision, the decision keeps its stored title, status, actor, alternatives, steps,
+and date, also those that the newer text leaves out.
+A fact or entity that you delete by hand while its text waits comes back with the
+build, as with any later insert that states it. When a text repeats a fact while
+the text that contradicts it waits, the repeat counts as the newer statement. A
+certification by hand ends when the build adds a value to the relation, as with
+any insert that changes it. And with `contradiction="llm"`, the build does not ask
+the LLM about a fact that was stated after the save, so an old fact and a newer
+one it contradicts can both be current. When a source is edited twice while it
+waits, the build never reads the text in between. So when the first edit drops a
+fact and the second states it again, the fact counts as stated all along.
 
 ### References to entities not yet inserted
 

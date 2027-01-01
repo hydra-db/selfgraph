@@ -408,6 +408,7 @@ WarningCode = Literal[
     "stored_kept",
     "type_not_stored",
     "code_root_changed",
+    "facts_failed",
 ]
 WARNING_HINTS: dict[str, str] = {
     "unknown_entity_type": (
@@ -540,6 +541,11 @@ WARNING_HINTS: dict[str, str] = {
         "character, a new file that is empty, or a directory or file whose name is not valid UTF-8 or holds a "
         "control character, and left its sources as they are. Fix its permissions, save the file as UTF-8 text, add "
         "text to it, or rename it, or narrow `--glob` to leave a file out."
+    ),
+    "facts_failed": (
+        "`insert.build_facts` could not extract the facts of a source, so the source keeps its text and its passages "
+        "but none of its facts. The message names the source and the failure. Fix the cause, then call "
+        "`insert.build_facts` with `retry_failed` set; without it, a failed source is left out."
     ),
     "source_failed": (
         "`insert.sync` could not sync a source, so it was left as it is and `remove_missing` retired nothing in that "

@@ -10047,8 +10047,8 @@ export async function firstStatement(
 /**
  * Tell whether a stored source version still waits for its facts.
  *
- * The mark counts only with the incomplete mark, which every insert of the text clears, so facts that an older version
- * of SelfGraph wrote end the wait too.
+ * The mark counts only with the incomplete mark, which every insert of the text clears, so facts that a version of
+ * SelfGraph without insert.build_facts wrote end the wait too.
  *
  * @param row (Props | null | undefined): the version row, or null when absent.
  * @return (boolean): true for a version saved with facts "later" that nothing has written the facts of, or whose extraction failed.
@@ -10108,14 +10108,96 @@ export async function clearMarks(runner: Runner, ns: string, rows: Props[]): Pro
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
+ * @param settled (boolean): list the versions that have the mark and wait no more instead: replaced ones, and ones a version of SelfGraph without insert.build_facts wrote the facts of.
  * @return (Props[]): the version rows, by save time and then id.
  */
-export async function waitingVersions(runner: Runner, ns: string): Promise<Props[]> {
+export async function waitingVersions(runner: Runner, ns: string, settled = false): Promise<Props[]> {
   const any_of = { facts_state: ["waiting", "failed"] };
-  const listed = await scan(nodeListing(runner, ns, L_SOURCE_VERSION, { any_of }), BATCH);
-  const rows = listed.filter((row) => waits(row) && (row.replaced_by ?? null) === null);
+  const read = (id_gt: string | null, limit: number) =>
+    runner.matchNodes(ns, L_SOURCE_VERSION, { any_of, id_gt, limit });
+  const rows: Props[] = [];
+  for await (const page of keyset(read, BATCH)) {
+    rows.push(...page.filter((row) => (waits(row) && (row.replaced_by ?? null) === null) !== settled));
+  }
   const key = (row: Props) => [row.facts_since as string, row.id as string] as const;
   return rows.sort((a, b) => comparePy(key(a)[0], key(b)[0]) || comparePy(key(a)[1], key(b)[1]));
+}
+
+/**
+ * Take the waiting mark off the versions that wait no more, so a finished graph keeps no trace of it.
+ *
+ * A version that stops waiting only after its source could be locked keeps the mark until the next call.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ */
+export async function clearSettled(runner: Runner, ns: string): Promise<void> {
+  const sourceOf = (row: Props) => ids.sourceNodeId(row.source_id as string);
+  const sources = new Set((await waitingVersions(runner, ns, true)).map(sourceOf));
+  await lockKeys(runner, ns, sources);
+  const rows = await waitingVersions(runner, ns, true);
+  await clearMarks(
+    runner,
+    ns,
+    rows.filter((row) => sources.has(sourceOf(row))),
+  );
+}
+
+/**
+ * Read a version again and tell whether the same save of it still waits for its facts.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param row (Props): the version row as the build read it.
+ * @return (Props | null): the row now, or null when it was built, replaced, retired, erased, or saved again since.
+ */
+export async function stillWaits(runner: Runner, ns: string, row: Props): Promise<Props | null> {
+  const stored = (await versionsOf(runner, ns, row.source_id as string)).find((v) => v.id === row.id);
+  const current = stored !== undefined && waits(stored) && (stored.replaced_by ?? null) === null;
+  return current && stored.facts_since === row.facts_since ? stored : null;
+}
+
+/**
+ * Rebuild the text of a waiting version from its passages and the pieces no passage holds.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param row (Props): the version row.
+ * @return (string): the text as it was saved.
+ */
+export async function waitingText(runner: Runner, ns: string, row: Props): Promise<string> {
+  const chunks = await runner.childNodes(ns, L_SOURCE_VERSION, row.id as string, R_HAS_CHUNK, L_CHUNK);
+  const { gaps } = loadsStored<{ gaps: [number, string][] }>(row, "facts_json", { gaps: [] });
+  const pieces = [
+    ...chunks.map((c) => [c.start_offset as number, c.end_offset as number, [...(c.text as string)]] as const),
+    ...gaps.map(([at, gap]) => [at, at + [...gap].length, [...gap]] as const),
+  ].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let text = "";
+  let length = 0;
+  for (const [start, end, piece] of pieces) {
+    if (end <= length) continue;
+    text += piece.slice(piece.length - (end - Math.max(start, length))).join("");
+    length = end;
+  }
+  return text;
+}
+
+/**
+ * Record why the facts of a waiting version were not built, so no later build repeats it unasked.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param row (Props): the version row as the build read it; a version that no longer waits stays as it is.
+ * @param error (string): the summary of the error.
+ */
+export async function failFacts(runner: Runner, ns: string, row: Props, error: string): Promise<boolean> {
+  await lockKeys(runner, ns, [ids.sourceNodeId(row.source_id as string)]);
+  const stored = await stillWaits(runner, ns, row);
+  if (stored === null) return false;
+  const settings = dumps({ ...loadsStored<JsonObject>(stored, "facts_json", {}), error });
+  const props = { ...stored, facts_state: "failed", facts_json: settings };
+  await runner.upsertNode(ns, L_SOURCE_VERSION, row.id as string, props);
+  return true;
 }
 
 /**

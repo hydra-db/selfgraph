@@ -923,6 +923,13 @@ rest of the folder still syncs.
 The MCP `sync_folder` tool also skips a linked file that leads outside the
 server's working directory.
 
+#### `facts_failed`
+
+`insert.build_facts` could not extract the facts of a source, so the source
+keeps its text and its passages but none of its facts. The message names the
+source and the failure. Fix the cause, then call `insert.build_facts` with
+`retry_failed` set; without it, a failed source is left out.
+
 #### `source_failed`
 
 `insert.sync` could not sync a source, so it was left as it is and

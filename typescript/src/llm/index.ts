@@ -21,6 +21,7 @@ import { sleep } from "../internal/time.js";
 import { addUsage } from "../internal/tracing.js";
 import { LLM_DEFAULTS, LLMConfig, type ParsedLLMConfig, parseOrThrow } from "../models.js";
 import type { Embedder, LLMClient, Provider, Reranker } from "../protocols.js";
+import { type Redactor, redactor } from "../redact.js";
 import { typeName } from "../validate.js";
 
 type Factory = (settings: Record<string, unknown>) => (modelId: string) => unknown;
@@ -156,40 +157,43 @@ export function rateLimited(exc: unknown): boolean {
 }
 
 /**
- * Summarize an error as "ErrorType: first line", unwrapping retry wrappers, stripping ANSI codes, masking a base_url, and capping the length; a connection error anywhere in the chain reads as its root cause, such as "connection refused 127.0.0.1:11434".
+ * Summarize an error as "ErrorType: first line", unwrapping retry wrappers, stripping ANSI codes, masking a base_url and secrets, and capping the length; a connection error anywhere in the chain reads as its root cause, such as "connection refused 127.0.0.1:11434".
  *
  * @param exc (unknown): the thrown value.
  * @param baseUrl (string | null | undefined): the LLM base_url, whose credentials are masked wherever the provider quotes it.
+ * @param rules (Redactor | null | undefined): what masks secrets, or nothing for the shared patterns.
  * @return (string): the one-line summary.
  */
-export function summarizeError(exc: unknown, baseUrl?: string | null): string {
+export function summarizeError(exc: unknown, baseUrl?: string | null, rules?: Redactor | null): string {
   const tries = (exc as { llm_tries?: unknown } | null)?.llm_tries;
-  const text = summary(exc, baseUrl);
+  const text = summary(exc, baseUrl, rules ?? redactor(true)!);
   return Number.isInteger(tries) ? `${text} (after ${tries} ${tries === 1 ? "try" : "tries"})` : text;
 }
 
 /**
- * Summarize an error as "ErrorType: first line", without the number of tries.
+ * Summarize an error as "ErrorType: first line", without the number of tries. Secrets are masked before the cut, which could leave a part of a key that no pattern finds.
  *
  * @param exc (unknown): the thrown value.
  * @param baseUrl (string | null | undefined): the LLM base_url, whose credentials are masked wherever the provider quotes it.
+ * @param rules (Redactor): what masks secrets.
  * @return (string): the one-line summary.
  */
-function summary(exc: unknown, baseUrl?: string | null): string {
+function summary(exc: unknown, baseUrl: string | null | undefined, rules: Redactor): string {
   const err = lastAttempt(exc);
   const failure = connectionFailure(err);
   if (failure) return redactUri(failure, baseUrl);
   const name = err instanceof Error ? err.name : typeof err;
   const message = err instanceof Error ? err.message : String(err);
   const first =
-    message
-      .replace(ANSI, "")
+    rules
+      .mask(message.replace(ANSI, ""))[0]
       .split("\n")
       .map((l) => l.trim())
       .find(Boolean) ?? "";
-  const line = !first || /:[\s.]*$/.test(first) ? errorReason(err).replace(ANSI, "") : first;
+  const line = !first || /:[\s.]*$/.test(first) ? rules.mask(errorReason(err).replace(ANSI, ""))[0] : first;
   const text = redactUrls(redactUri(`${name}: ${line}`, baseUrl));
-  return text.length <= SUMMARY_LIMIT ? text : `${text.slice(0, SUMMARY_LIMIT - 3)}...`;
+  const points = [...text];
+  return points.length <= SUMMARY_LIMIT ? text : `${points.slice(0, SUMMARY_LIMIT - 3).join("")}...`;
 }
 
 /**

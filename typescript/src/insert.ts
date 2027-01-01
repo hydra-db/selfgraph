@@ -2,10 +2,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { statSync } from "node:fs";
 
 import type { GraphAccess } from "./access.js";
-import { CHUNKINGS, type Chunking, chunkSizes, requireChunking } from "./chunking.js";
+import { CHUNKINGS, type Chunking, chunkSizes, requireChunking, requireCount } from "./chunking.js";
 import { heldSources, retiredNotes } from "./code/index.js";
 import { judgeContradictions } from "./contradiction.js";
-import { ExtractionError, errorMessage, SelfGraphError, ValidationError } from "./errors.js";
+import { ExtractionError, errorMessage, SelfGraphError, StoreError, ValidationError } from "./errors.js";
 import { NERExtractor, NoExtractor } from "./extraction/basic.js";
 import { FALLBACK_TYPE, LLMExtractor } from "./extraction/extractor.js";
 import * as ids from "./ids.js";
@@ -131,7 +131,7 @@ export interface InsertTextOptions {
   chunk_size?: number | null | undefined;
   /** The tokens consecutive chunks share, null for min(64, chunk_size / 4) rounded down. */
   chunk_overlap?: number | null | undefined;
-  /** Entities, relations, preferences, and decisions to store with the text instead of extracting them; evidence without a source_id cites source_id. Facts whose extraction_fingerprint matches this call's extraction settings are stored as an extraction of the text, so a later insert.text or sync of the same text finds it unchanged. "later" saves the text, which search and retrieve then find, and leaves its facts to a later insert of the same text. */
+  /** Entities, relations, preferences, and decisions to store with the text instead of extracting them; evidence without a source_id cites source_id. Facts whose extraction_fingerprint matches this call's extraction settings are stored as an extraction of the text, so a later insert.text or sync of the same text finds it unchanged. "later" saves the text, which search and retrieve then find, and leaves its facts to insert.build_facts. */
   facts?: FactsInput | "later" | null | undefined;
   /** Mask private blocks and secrets in the text and evidence quotes: true for the shared patterns, false for none, or extra regular expressions. Defaults to the graph's setting. */
   redact?: Redact | null | undefined;
@@ -253,6 +253,16 @@ export interface SyncOptions {
 }
 
 const SYNC_PAGE = 100;
+
+export interface BuildFactsOptions {
+  /** The most sources to build, null for all that wait now. */
+  limit?: number | null | undefined;
+  /** Build the failed sources again too. */
+  retry_failed?: boolean | undefined;
+}
+
+const BUILD_KEYS = keysOf<BuildFactsOptions>({ limit: true, retry_failed: true });
+
 const STOPS_SYNC = new Set(["llm_auth_failed", "llm_model_not_found", "missing_package"]);
 const SYNC_KEYS = keysOf<SyncOptions>({
   remove_missing: true,
@@ -360,6 +370,51 @@ function fingerprint(
  */
 function fresh(stored: Props | null, settings: string): boolean {
   return !stored?.incomplete && stored?.extraction_fingerprint === settings;
+}
+
+/**
+ * Refuse a facts option that is a text other than "later", or one with settings that a later build would not see.
+ *
+ * @param options (InsertTextOptions): the call's options.
+ */
+export function requireLater(options: InsertTextOptions): void {
+  if (options.facts == null) return;
+  const { instructions, prompts, schema, schema_mode, resolver, contradiction, extraction } = options;
+  const perCall = [instructions, prompts, schema, schema_mode, resolver, contradiction, extraction];
+  const restate = !("restate" in options) || options.restate !== false;
+  if (options.facts !== "later" || !restate || perCall.some((option) => option != null)) {
+    throw new ValidationError(
+      'facts takes the facts to store or "later", which uses the settings of the graph that builds them and no instructions, prompts, schema, schema_mode, resolver, contradiction, extraction, or restate',
+      { field: "facts" },
+    );
+  }
+}
+
+/**
+ * Lock a source for the rest of a transaction, then run the guard of the write.
+ *
+ * @param tx (GraphPrimitives): the transaction.
+ * @param ns (string): the namespace.
+ * @param sourceId (string | null): the source, or null for a write without one, which locks nothing.
+ * @param guard (((tx: GraphPrimitives) => Promise<void>) | undefined): the check; what it throws cancels the write.
+ * @return (Promise<void>): nothing.
+ */
+async function lockSource(
+  tx: GraphPrimitives,
+  ns: string,
+  sourceId: string | null,
+  guard: ((tx: GraphPrimitives) => Promise<void>) | undefined,
+): Promise<void> {
+  if (sourceId === null) return;
+  await ops.lockKeys(tx, ns, [ids.sourceNodeId(sourceId)]);
+  await guard?.(tx);
+}
+
+class NotWaiting extends Error {}
+
+/** What a build of a saved text passes on: the check run in its transaction. */
+interface LateBuild {
+  guard: (tx: GraphPrimitives) => Promise<void>;
 }
 
 /**
@@ -668,6 +723,8 @@ export interface Provenance {
   stopped?: boolean;
   /** The text is saved without its facts, which a later build writes. */
   waits?: boolean;
+  /** Write the passages of the text; false when the save that waits stored them. */
+  rechunk?: boolean;
 }
 
 /**
@@ -828,6 +885,18 @@ async function sourceState(
 }
 
 /**
+ * Summarize why a chunk of a text failed, masked and cut as the error of a text that failed whole.
+ *
+ * @param warnings (readonly InsertWarning[]): what the extraction reported.
+ * @param rules (Redactor | null): what masks secrets, or null for the shared patterns.
+ * @return (string | null): the first failure, or null without one.
+ */
+function partialError(warnings: readonly InsertWarning[], rules: Redactor | null): string | null {
+  const failed = warnings.find((w) => w.code === "extraction_partial_failure" && w.chunk_id !== null);
+  return failed === undefined ? null : summarizeError(new ExtractionError(failed.message), null, rules);
+}
+
+/**
  * Revive the version of a text that was saved again without replace_source after it was replaced.
  *
  * @param runner (GraphPrimitives): the graph runner.
@@ -939,7 +1008,7 @@ export class Insert {
    * @param extracted (boolean): the facts came from extraction, so strict mode drops what is off schema instead of throwing.
    * @param extraction (string | null): the extraction tier that ran, named in the result's tiers, or null when nothing was extracted.
    * @param placeholders (boolean): store a placeholder for each entity reference the graph does not hold yet.
-   * @param guard ((tx: GraphPrimitives) => Promise<void>): run in the transaction before replace_source replaces anything; what it throws cancels the write.
+   * @param guard ((tx: GraphPrimitives) => Promise<void>): run in the transaction before anything is written; what it throws cancels the write.
    * @return (InsertResult): the insert result.
    */
   async apply(
@@ -978,10 +1047,7 @@ export class Insert {
           kinds.reduce((n, items) => n + items.length, 0),
         );
       };
-      if (source.replace_source && source.source_id !== null) {
-        await ops.lockKeys(tx, ns, [ids.sourceNodeId(source.source_id)]);
-        await guard?.(tx);
-      }
+      await lockSource(tx, ns, source.source_id, guard);
       const had = source.source_id === null ? [] : await ops.currentVersions(tx, ns, source.source_id);
       const { source_id: id, parsed_text: body, sizes = null, replace_source: replace } = source;
       const version = id === null ? null : await insertVersion(tx, ns, id, body, sizes, facts, replace);
@@ -1243,7 +1309,8 @@ export class Insert {
         const { source_id: linked, fingerprint = null, waits } = source;
         const fields = versionFields(source.metadata, source.default_event_time);
         const partly = incomplete || withheld;
-        await linkVersion(tx, ns, linked, sourceVersion, fingerprint, partly, fields, waits, recorded);
+        const error = partialError(source.warnings, this.setup.redact);
+        await linkVersion(tx, ns, linked, sourceVersion, fingerprint, partly, fields, waits, recorded, error);
       }
       log(
         `inserted ${entities.length} entities, ${relations.length} relations, ${preferences.length} preferences, ${decisions.length} decisions (source=${pyStr(source.source_id)})`,
@@ -1371,6 +1438,7 @@ export class Insert {
    * @param options (InsertTextOptions): the insert.text options.
    * @param restated (boolean): the text restates its whole source, so replace_source retires what it no longer yields even when the text is unchanged.
    * @param rules (Redactor | null): masks the text and evidence quotes before anything else reads them.
+   * @param build (LateBuild | null): set when the facts of a saved text are built.
    * @return (InsertResult): what was inserted.
    */
   private tracedText(
@@ -1378,11 +1446,12 @@ export class Insert {
     options: InsertTextOptions,
     restated: boolean,
     rules: Redactor | null,
+    build: LateBuild | null = null,
   ): Promise<InsertResult> {
     return traced(
       "selfgraph.insert.text",
       { "selfgraph.namespace": this.graph.namespace },
-      () => this.extractText(text, options, restated, rules),
+      () => this.extractText(text, options, restated, rules, build),
       insertAttributes,
     );
   }
@@ -1487,6 +1556,7 @@ export class Insert {
    * @param options (InsertTextOptions): the insert.text options.
    * @param restated (boolean): the text restates its whole source, as tracedText takes it.
    * @param rules (Redactor | null): masks the text and evidence quotes, as tracedText takes it.
+   * @param build (LateBuild | null): set when the facts of a saved text are built, as tracedText takes it.
    * @return (InsertResult): what was inserted.
    */
   private async extractText(
@@ -1494,6 +1564,7 @@ export class Insert {
     options: InsertTextOptions,
     restated: boolean,
     rules: Redactor | null,
+    build: LateBuild | null = null,
   ): Promise<InsertResult> {
     let text = given;
     if (typeof text !== "string") throw new ValidationError(`text must be a string, got ${typeName(text)}`);
@@ -1522,16 +1593,7 @@ export class Insert {
       );
     }
     const later = typeof options.facts === "string";
-    if (later) {
-      const { instructions, prompts, schema, schema_mode, resolver, contradiction, extraction } = options;
-      const perCall = [instructions, prompts, schema, schema_mode, resolver, contradiction, extraction];
-      if (options.facts !== "later" || !restate || perCall.some((option) => option != null)) {
-        throw new ValidationError(
-          'facts takes the facts to store or "later", which uses the settings of the graph that builds them and no instructions, prompts, schema, schema_mode, resolver, contradiction, extraction, or restate',
-          { field: "facts" },
-        );
-      }
-    }
+    if (later) requireLater(options);
     requireJsonMapping("metadata", options.metadata);
     if (options.resolver != null) this.resolverFor(options.resolver);
     if (options.extraction != null) this.extractionFor(options.extraction);
@@ -1675,6 +1737,7 @@ export class Insert {
         held_titles: extractor instanceof LLMExtractor ? extractor.heldTitles : new Set(),
         held_facts: extractor instanceof LLMExtractor ? extractor.heldFacts : [],
         sizes,
+        rechunk: build === null,
       },
       activeSchema,
       options.schema_mode ?? null,
@@ -1682,6 +1745,8 @@ export class Insert {
       options.contradiction ?? null,
       true,
       tier,
+      false,
+      build?.guard,
     );
   }
 
@@ -1699,6 +1764,107 @@ export class Insert {
       since: fromIso(row.facts_since as string)!,
       error: loadsStored<{ error?: string }>(row, "facts_json", {}).error ?? null,
     }));
+  }
+
+  /** Refuse a build on a graph that extracts nothing. */
+  private requireExtraction(): void {
+    if (this.setup.extractor === null && this.setup.extraction === "off") {
+      throw new ValidationError("build_facts needs a graph that extracts, and this one has extraction off");
+    }
+  }
+
+  /**
+   * Extract and write the facts of the sources saved with facts "later", in the order they were saved.
+   *
+   * Each source is one write, and the graph is complete when the call returns with no failed source and no limit. A
+   * source whose extraction fails is marked failed and left out of later calls unless retry_failed is set. An error
+   * every source would hit (llm_auth_failed, llm_model_not_found, missing_package) and any store error stop the call
+   * and leave the rest waiting. A source built, replaced, retired, or erased in the meantime is left out.
+   *
+   * @param options - The most sources to build, and whether to build failed ones again.
+   * @returns Each built or failed source with its insert result, and every warning.
+   */
+  async buildFacts(options: BuildFactsOptions = {}): Promise<SyncResult> {
+    checkOptions("insert.build_facts", options, BUILD_KEYS);
+    const { limit = null, retry_failed: retryFailed = false } = options;
+    requireBool("retry_failed", retryFailed);
+    if (limit !== null) requireCount("limit", limit, 1, true);
+    this.requireExtraction();
+    return this.graph.tracked(async () => {
+      await this.graph.ensureReady();
+      const settled = await this.graph.read((store, ns) => ops.waitingVersions(store, ns, true));
+      if (settled.length) await this.graph.write((tx, ns) => ops.clearSettled(tx, ns));
+      const rows = await this.graph.read((store, ns) => ops.waitingVersions(store, ns));
+      const todo = rows.filter((row) => retryFailed || row.facts_state === "waiting").slice(0, limit ?? undefined);
+      const out: SyncResult = { sources: [], warnings: [] };
+      for (const row of todo) {
+        const [source, warnings] = await this.settle(row, this.build(row));
+        if (source !== null) out.sources.push(source);
+        out.warnings.push(...warnings);
+      }
+      return out;
+    });
+  }
+
+  /**
+   * Wait for one build, and mark its version failed when the extraction failed.
+   *
+   * @param row (Props): the version row.
+   * @param build (Promise<InsertResult>): its build.
+   * @return ([SyncedSource | null, InsertWarning[]]): the built or failed source, null when it no longer waits, and its warnings; throws what stops the whole call.
+   */
+  private async settle(row: Props, build: Promise<InsertResult>): Promise<[SyncedSource | null, InsertWarning[]]> {
+    const source = {
+      source_id: row.source_id as string,
+      source_version: row.id as string,
+      source_diff: null,
+      moved_from: null,
+    };
+    try {
+      const result = await build;
+      const failed = result.warnings.some((w) => w.code === "extraction_partial_failure" && w.chunk_id !== null);
+      return [{ ...source, status: failed ? "failed" : "added", result }, result.warnings];
+    } catch (exc) {
+      if (exc instanceof NotWaiting) return [null, []];
+      if (!(exc instanceof SelfGraphError) || exc instanceof StoreError || STOPS_SYNC.has(exc.code)) throw exc;
+      const error = summarizeError(exc, null, this.setup.redact);
+      if (!(await this.graph.write((tx, ns) => ops.failFacts(tx, ns, row, error)))) return [null, []];
+      const warning = insertWarning("facts_failed", `the facts of ${source.source_id} were not built: ${error}`);
+      return [{ ...source, status: "failed", result: null }, [{ ...warning, source_id: source.source_id }]];
+    }
+  }
+
+  /**
+   * Extract one waiting version and write its facts, unless it stopped waiting before the write.
+   *
+   * @param row (Props): the version row.
+   * @return (InsertResult): what was inserted; throws NotWaiting when there is nothing to build any more.
+   */
+  private async build(row: Props): Promise<InsertResult> {
+    const guard = async (tx: GraphPrimitives) => {
+      if ((await ops.stillWaits(tx, this.graph.namespace, row)) === null) throw new NotWaiting();
+    };
+    const text = await this.graph.read(async (store, ns) => {
+      await guard(store);
+      return ops.waitingText(store, ns, row);
+    });
+    const settings = loadsStored<{ chunking?: Chunking; sizes?: [number, number] | null }>(row, "facts_json", {});
+    const [chunk_size, chunk_overlap] = settings.sizes ?? [null, null];
+    const sourceId = row.source_id as string;
+    if (ids.textVersionId(sourceId, text, chunkSizes(chunk_size, chunk_overlap)) !== row.id) {
+      throw new ExtractionError("the stored passages do not give back the saved text; insert the text again");
+    }
+    const given = appliedFields(row);
+    const options: InsertTextOptions = {
+      source_id: sourceId,
+      event_time: given.event_time,
+      metadata: loadsStored<JsonObject>(given, "metadata_json", {}),
+      chunking: settings.chunking,
+      chunk_size,
+      chunk_overlap,
+      force: true,
+    };
+    return this.tracedText(text, options, false, null, { guard });
   }
 
   /**

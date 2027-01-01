@@ -262,7 +262,7 @@ export function estimateTokens(text: string): number {
  * @param value (unknown): the value to check.
  * @param minimum (number): the smallest accepted value.
  */
-function requireCount(field: string, value: unknown, minimum: number, named = false): asserts value is number {
+export function requireCount(field: string, value: unknown, minimum: number, named = false): asserts value is number {
   requireInt(field, value);
   if (value < minimum) {
     throw new ValidationError(`${field} must be at least ${minimum}, got ${value}`, named ? { field } : {});

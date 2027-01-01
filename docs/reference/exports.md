@@ -38,11 +38,11 @@ exported name appears on no page, or when a mark here is wrong.
 
 | Name | What it is |
 |------|------------|
-| `InsertTextOptions`, `InsertFactsOptions`, `InsertExtractOptions`, `SyncOptions` (TypeScript) | The options of `insert.text`, `insert.facts`, `insert.extract`, and `insert.sync` ([inserting](../inserting.md)). |
+| `InsertTextOptions`, `InsertFactsOptions`, `InsertExtractOptions`, `SyncOptions`, `BuildFactsOptions` (TypeScript) | The options of `insert.text`, `insert.facts`, `insert.extract`, `insert.sync`, and `insert.buildFacts` ([inserting](../inserting.md)). |
 | `RelationInput`, `PreferenceInput`, `EvidenceInput`, `CertificationInput` | The relation, preference, evidence, and certification items of facts ([from facts](../inserting.md#from-facts)). |
 | `FactsInput`, `ParsedExtraction`, `ParsedRelationInput`, `ParsedPreferenceInput`, `ParsedDecisionTraceInput`, `ParsedEvidenceInput` (TypeScript) | Facts as `insert.facts` takes them, and the zod output types of `Extraction` and its items. |
 | `HeldFact` | An extracted fact whose quote failed the check, listed in `InsertResult.held` ([with an LLM](../inserting.md#with-an-llm)). |
-| `SyncResult`, `SyncedSource` | The result of a folder sync and one file of it ([keeping a folder in sync](../inserting.md#keeping-a-folder-in-sync)). |
+| `SyncResult`, `SyncedSource` | The result of a folder sync or of `insert.build_facts`, and one source of it ([keeping a folder in sync](../inserting.md#keeping-a-folder-in-sync)). |
 | `WaitingSource` | A source saved without its facts ([saving a text before its facts](../inserting.md#saving-a-text-before-its-facts)). |
 | `SyncStatus` (TypeScript) | The status of a `SyncedSource`. |
 | `DEFAULT_PROMPTS`, `PromptTemplate`, `ExtractionPrompts`, `ExtractionInstructions` | The built-in extraction prompts, one template, the overrides, and the domain guidance ([custom prompts](../inserting.md#custom-prompts)). |

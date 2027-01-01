@@ -15,6 +15,9 @@ type src/index.ts AnswerabilityReport
   .ambiguities: TermAmbiguity[]
   .note: string | null
   .truncated?: boolean | undefined
+type src/index.ts BuildFactsOptions
+  .limit?: number | null | undefined
+  .retry_failed?: boolean | undefined
 type src/index.ts Certification
   .by: string
   .at: Date
@@ -1424,6 +1427,7 @@ type unexported Provenance
   .progress?: ((done: number, total: number) => unknown) | null | undefined
   .stopped?: boolean | undefined
   .waits?: boolean | undefined
+  .rechunk?: boolean | undefined
 type unexported RelationCap
   .canonical: string
   .types: readonly string[]

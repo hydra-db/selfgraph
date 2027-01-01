@@ -87,7 +87,7 @@ export async function insertVersion(
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
- * @param args ({ source_id: string; parsed_text: string | null; media_type: string; metadata: JsonObject | null; created_at: Date; event_time?: Date | null; chunking?: Chunking; incomplete?: boolean; sizes?: [number, number] | null; version?: string | null; unfinished?: boolean; waits?: boolean; code_index?: boolean }): the source id, parsed text, or null for insert.facts, media type, metadata, insert timestamp (content stored before keeps every field of its first insert), the time the content took effect, "markdown" chunking to split on headings and store each chunk's section, whether a chunk failed extraction, which marks the version incomplete until linkVersion, the chunk size and overlap from chunkSizes, or null for the defaults, the version id from insertVersion, or null for the one of the text, whether to mark the version unfinished until linkVersion, so code.index resumes a stopped write, whether the text is saved without its facts, which marks the version waiting for them, and whether code.index writes the version, which is marked its own unless another insert wrote it too; any other insert takes that mark off until the version is replaced or retired, so the index never replaces or retires what it stored.
+ * @param args ({ source_id: string; parsed_text: string | null; media_type: string; metadata: JsonObject | null; created_at: Date; event_time?: Date | null; chunking?: Chunking; incomplete?: boolean; sizes?: [number, number] | null; version?: string | null; unfinished?: boolean; waits?: boolean; code_index?: boolean; rechunk?: boolean }): the source id, parsed text, or null for insert.facts, media type, metadata, insert timestamp (content stored before keeps every field of its first insert), the time the content took effect, "markdown" chunking to split on headings and store each chunk's section, whether a chunk failed extraction, which marks the version incomplete until linkVersion, the chunk size and overlap from chunkSizes, or null for the defaults, the version id from insertVersion, or null for the one of the text, whether to mark the version unfinished until linkVersion, so code.index resumes a stopped write, whether the text is saved without its facts, which marks the version waiting for them, and whether code.index writes the version, which is marked its own unless another insert wrote it too; any other insert takes that mark off until the version is replaced or retired, so the index never replaces or retires what it stored, and false for rechunk when the passages are stored already.
  * @return ([string, Evidence[], Props]): the source version id, the base evidence, and the version row as written.
  */
 export async function recordSource(
@@ -107,6 +107,7 @@ export async function recordSource(
     unfinished?: boolean;
     waits?: boolean;
     code_index?: boolean;
+    rechunk?: boolean;
   },
 ): Promise<[string, Evidence[], Props]> {
   const sourceId = args.source_id;
@@ -115,10 +116,12 @@ export async function recordSource(
   const sv = args.version ?? ids.textVersionId(sourceId, text, args.sizes ?? null);
   const sourceNode = ids.sourceNodeId(sourceId);
 
-  await runner.upsertNode(ns, L_SOURCE, sourceNode, { id: sourceNode, ns, source_id: sourceId });
+  if (args.rechunk !== false) {
+    await runner.upsertNode(ns, L_SOURCE, sourceNode, { id: sourceNode, ns, source_id: sourceId });
+  }
   const { chunking = "tokens", sizes = null } = args;
   await loadTokenizer();
-  const split = chunkBy(text, chunking, sizes);
+  const split = args.rechunk === false ? [] : chunkBy(text, chunking, sizes);
   let stored = await runner.getNode(ns, L_SOURCE_VERSION, sv);
   const shared = stored?.code_index === false && (stored.replaced_by ?? null) === null;
   const marks = {
@@ -153,6 +156,8 @@ export async function recordSource(
     await runner.upsertNode(ns, L_SOURCE_VERSION, sv, stored);
   }
 
+  const evidence = [evidenceOf({ source_id: sourceId, source_version: sv, chunk_id: null })];
+  if (args.rechunk === false) return [sv, evidence, stored];
   const chunks: NodeRow[] = split.map((chunk) => {
     const cid = ids.chunkId(sv, chunk.index);
     return [
@@ -170,7 +175,7 @@ export async function recordSource(
   });
   await writeChunks(runner, ns, sv, chunks);
 
-  return [sv, [evidenceOf({ source_id: sourceId, source_version: sv, chunk_id: null })], stored];
+  return [sv, evidence, stored];
 }
 
 /**
@@ -247,6 +252,7 @@ export function appliedFields(stored: Props | null): { event_time: string | null
  * @param fields (object | null): the insert's versionFields, stored apart from the version's own when they differ from the last applied ones, so the same insert is seen as unchanged next time.
  * @param waits (boolean): the text was saved without its facts, so the waiting mark stays.
  * @param recorded (Props | null): the row recordSource wrote, for a held group that cannot read it.
+ * @param error (string | null): why a chunk failed, kept with the failed state of a source that waited.
  */
 export async function linkVersion(
   runner: GraphPrimitives,
@@ -258,6 +264,7 @@ export async function linkVersion(
   fields: ReturnType<typeof versionFields> | null = null,
   waits = false,
   recorded: Props | null = null,
+  error: string | null = null,
 ): Promise<void> {
   const stored = (await runner.getNode(ns, L_SOURCE_VERSION, version)) ?? recorded;
   let changes: Props = {
@@ -271,8 +278,10 @@ export async function linkVersion(
       : { applied_json: pyJsonDumps(fields, { sortKeys: true }) }),
   };
   if (stored !== null && (stored.facts_state ?? null) !== null && !waits) {
-    if (incomplete) changes = { ...changes, facts_state: "failed" };
-    else {
+    if (incomplete) {
+      const settings = { ...loadsStored<JsonObject>(stored, "facts_json", {}, "object"), error };
+      changes = { ...changes, facts_state: "failed", facts_json: dumps(settings) };
+    } else {
       await ops.clearMarks(runner, ns, [{ ...stored, ...changes }]);
       changes = {};
     }

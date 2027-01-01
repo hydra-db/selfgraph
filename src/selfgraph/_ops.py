@@ -9215,8 +9215,8 @@ async def only_current_versions(runner: GraphPrimitives, ns: str, source_ids: li
 def waits(row: Mapping[str, Any]) -> bool:
     """Tell whether a stored source version still waits for its facts.
 
-    The mark counts only with the incomplete mark, which every insert of the text clears, so facts that an older
-    version of SelfGraph wrote end the wait too.
+    The mark counts only with the incomplete mark, which every insert of the text clears, so facts that a version of
+    SelfGraph without insert.build_facts wrote end the wait too.
 
     @param row (Mapping[str, Any]): the version row, empty when absent.
     @return (bool): True for a version saved with facts="later" that nothing has written the facts of, or whose
@@ -9262,16 +9262,84 @@ async def clear_marks(runner: GraphPrimitives, ns: str, rows: list[dict]) -> Non
     await runner.upsert_nodes(ns, L_SOURCE_VERSION, bare)
 
 
-async def waiting_versions(runner: GraphPrimitives, ns: str) -> list[dict]:
+async def waiting_versions(runner: GraphPrimitives, ns: str, settled: bool = False) -> list[dict]:
     """List the current source versions saved without their facts, whose facts still wait or failed, oldest save first.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
+    @param settled (bool): list the versions that have the mark and wait no more instead: replaced ones, and ones a
+        version of SelfGraph without insert.build_facts wrote the facts of.
     @return (list[dict]): the version rows, by save time and then id.
     """
     fetch = partial(runner.match_nodes, ns, L_SOURCE_VERSION, any_of={"facts_state": ["waiting", "failed"]})
-    rows = [row for row in await _paged(fetch, page=_BATCH) if waits(row) and row.get("replaced_by") is None]
+    pages = _keyset(lambda after, limit: fetch(id_gt=after, limit=limit), page=_BATCH)
+    rows = [r async for page in pages for r in page if (waits(r) and r.get("replaced_by") is None) != settled]
     return sorted(rows, key=lambda row: (row["facts_since"], row["id"]))
+
+
+async def clear_settled(runner: GraphPrimitives, ns: str) -> None:
+    """Take the waiting mark off the versions that wait no more, so a finished graph keeps no trace of it.
+
+    A version that stops waiting only after its source could be locked keeps the mark until the next call.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @return (None): nothing.
+    """
+    sources = {_ids.source_node_id(row["source_id"]) for row in await waiting_versions(runner, ns, settled=True)}
+    await lock_keys(runner, ns, sources)
+    rows = await waiting_versions(runner, ns, settled=True)
+    await clear_marks(runner, ns, [row for row in rows if _ids.source_node_id(row["source_id"]) in sources])
+
+
+async def still_waits(runner: GraphPrimitives, ns: str, row: dict) -> dict | None:
+    """Read a version again and tell whether the same save of it still waits for its facts.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param row (dict): the version row as the build read it.
+    @return (dict | None): the row now, or None when it was built, replaced, retired, erased, or saved again since.
+    """
+    rows = {v["id"]: v for v in await _versions(runner, ns, row["source_id"])}
+    stored = rows.get(row["id"], {})
+    same = waits(stored) and stored.get("replaced_by") is None and stored["facts_since"] == row["facts_since"]
+    return stored if same else None
+
+
+async def waiting_text(runner: GraphPrimitives, ns: str, row: dict) -> str:
+    """Rebuild the text of a waiting version from its passages and the pieces no passage holds.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param row (dict): the version row.
+    @return (str): the text as it was saved.
+    """
+    chunks = await runner.child_nodes(ns, L_SOURCE_VERSION, row["id"], R_HAS_CHUNK, L_CHUNK)
+    pieces = [(c["start_offset"], c["end_offset"], c["text"]) for c in chunks]
+    pieces += [(at, at + len(gap), gap) for at, gap in _stored_json(row, "facts_json", {}, dict)["gaps"]]
+    text = ""
+    for start, end, piece in sorted(pieces):
+        if end > len(text):
+            text += piece[len(piece) - (end - max(start, len(text))) :]
+    return text
+
+
+async def fail_facts(runner: GraphPrimitives, ns: str, row: dict, error: str) -> bool:
+    """Record why the facts of a waiting version were not built, so no later build repeats it unasked.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param row (dict): the version row as the build read it.
+    @param error (str): the summary of the error.
+    @return (bool): False when the version no longer waits, which stays as it is.
+    """
+    await lock_keys(runner, ns, [_ids.source_node_id(row["source_id"])])
+    stored = await still_waits(runner, ns, row)
+    if stored is not None:
+        settings = {**_stored_json(stored, "facts_json", {}, dict), "error": error}
+        props = {**stored, "facts_state": "failed", "facts_json": _dumps(settings)}
+        await runner.upsert_node(ns, L_SOURCE_VERSION, row["id"], props)
+    return stored is not None
 
 
 async def retired_entities(runner: GraphPrimitives, ns: str, ids: list[str]) -> set[str]:
