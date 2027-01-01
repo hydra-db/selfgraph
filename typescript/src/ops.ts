@@ -1312,6 +1312,7 @@ const FACT_FIELDS: Record<FactKind, readonly string[]> = {
   decision: ["summary", "rationale", "outcome_entity"],
 };
 export const REF_FIELDS: readonly string[] = ["about_entity", "outcome_entity"];
+const TIMED_FIELDS = ["title", "steps", "actor_entity", "alternative_entities", "status", "event_time"];
 
 /**
  * The own fields and property values a preference or decision gives, a property under the key properties.<name>.
@@ -1462,7 +1463,7 @@ export async function writeHandFacts(
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param target (string): the preference or decision id.
- * @param values (JsonObject): the values set, as factValues gives them, null for one cleared.
+ * @param values (JsonObject): the values set, as factValues gives them, null for one cleared and for any other field, of which only the time is kept.
  * @param at (string): the update's timestamp.
  * @param since (string): when the target was last written, which an update that changes nothing is not.
  * @return (Promise<void>): nothing.
@@ -2851,6 +2852,41 @@ export async function dropWithdrawnAliases(
 }
 
 /**
+ * Find the newer properties of stored entities, as givenSince does.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param saidAt (Date | null): when the text was saved, or null for a normal insert, which has none.
+ * @param keyed (ReadonlyArray<{ eid: string; ent: ParsedEntityInput }>): the entities stated.
+ * @param stored (ReadonlyMap<string, Entity>): the stored ones.
+ * @param raw (ReadonlyMap<string, Props>): their rows.
+ * @param merge (object): merges stated properties over stored ones.
+ * @return (Promise<Map<string, Set<string>>>): the keys of the newer values, by entity id.
+ */
+async function newerEntityValues(
+  runner: Runner,
+  ns: string,
+  saidAt: Date | null,
+  keyed: ReadonlyArray<{ eid: string; ent: ParsedEntityInput }>,
+  stored: ReadonlyMap<string, Entity>,
+  raw: ReadonlyMap<string, Props>,
+  merge: typeof mergeProps,
+): Promise<Map<string, Set<string>>> {
+  const past = new Map<string, [string, JsonObject][]>();
+  for (const { eid, ent } of saidAt === null ? [] : keyed) {
+    const held = stored.get(eid)?.properties;
+    if (!held || deepEqual(merge(held, ent.properties), held)) continue;
+    const history = loadsStored<PropertyVersion[]>(raw.get(eid)!, "history_json", [], "array");
+    const starts = [raw.get(eid)!.created_at as string, ...history.map((h) => h.until)];
+    past.set(
+      eid,
+      [...history.map((h) => h.properties), held].map((values, i) => [starts[i]!, values]),
+    );
+  }
+  return saidAt === null ? new Map() : (await givenSince(runner, ns, past, saidAt))[0];
+}
+
+/**
  * Insert-semantics upsert of many entities: keep stored names, record new surface forms as aliases, merge the rest.
  *
  * A stored placeholder takes the input's type, name, aliases, external ids, and properties, and loses its mark.
@@ -2884,6 +2920,7 @@ export async function upsertEntities(
   sourced: boolean | null = null,
   exportedAt: Date | null = null,
   evidenceFirst = false,
+  saidAt: Date | null = null,
 ): Promise<Entity[]> {
   const merge = exportedAt !== null ? overlayProps : mergeProps;
   const byHand = sourced === false && exportedAt === null;
@@ -2924,6 +2961,8 @@ export async function upsertEntities(
     },
   );
 
+  const newer = await newerEntityValues(runner, ns, saidAt, keyed, stored, raw, merge);
+
   const current = new Map(stored);
   const writes = new Map<string, Props>();
   const out: Entity[] = [];
@@ -2954,7 +2993,7 @@ export async function upsertEntities(
       const name = cleanText(prev.name) || ename;
       const aliases = aliasList(name, [...prev.aliases, ...ent.aliases, ename]);
       const externalIds = { ...prev.external_ids, ...ent.external_ids };
-      const properties = merge(prev.properties, ent.properties);
+      const properties = merge(prev.properties, without(ent.properties, newer.get(eid)));
       if (
         etype === prev.type &&
         name === prev.name &&
@@ -3200,13 +3239,14 @@ export async function keepNewer(
 /**
  * Keep a stored decision's values over an insert that may not replace them.
  *
- * A decision written after the facts were exported keeps every field. Otherwise an insert that only adds may fill an empty field, and bring back a decision its sources dropped, but not change a value.
+ * A decision written after the facts were exported keeps every field, and one written after a text was saved keeps the newer ones over that text. Otherwise an insert that only adds may fill an empty field, and bring back a decision its sources dropped, but not change a value.
  *
  * @param dec (T): the decision to write, already merged over the stored one.
  * @param stored (DecisionTrace | null): the trace as stored before the insert, or null when it is new.
  * @param revived (boolean): the stored trace was reversed only because its sources stopped stating it.
  * @param exportedAt (Date | null): when the facts were exported, or null.
  * @param addsOnly (boolean): the graph's inserts may not change a stored decision.
+ * @param late (ReadonlySet<string>): the fields newer than a text whose facts are written only now (see decisionSince).
  * @return ([T, InsertWarning[]]): the decision to write, with a "stored_kept" warning when a stored value was kept over another.
  */
 export function keepDecision<T extends ParsedDecisionTraceInput>(
@@ -3215,39 +3255,124 @@ export function keepDecision<T extends ParsedDecisionTraceInput>(
   revived: boolean,
   exportedAt: Date | null,
   addsOnly: boolean,
+  late: ReadonlySet<string> = new Set(),
 ): [T, InsertWarning[]] {
   if (stored === null) return [dec, []];
   const newer = exportedAt !== null && epochMicros(stored.updated_at) > epochMicros(exportedAt);
-  if (!newer && !addsOnly) return [dec, []];
+  if (!newer && !addsOnly && !late.size) return [dec, []];
   const given: Record<string, unknown> = {
     ...dec,
     title: ids.normalizeText(dec.title),
     alternative_entities: dedupList(dec.alternative_entities),
   };
-  const held = {
-    title: stored.title,
-    steps: stored.steps.map((s) => s.relation_id),
-    actor_entity: stored.actor_entity,
-    summary: stored.summary,
-    rationale: stored.rationale,
-    outcome_entity: stored.outcome_entity,
-    alternative_entities: stored.alternative_entities,
-    status: stored.status,
-    event_time: stored.event_time,
-  };
+  const held = decisionFields(stored);
   const plain = (value: unknown) => (value instanceof Date ? toIso(value) : value);
-  const empty = (value: unknown) => value === null || (Array.isArray(value) && value.length === 0);
   const kept = Object.entries(held).filter(
     ([name, value]) =>
       !(name === "status" && revived && !newer) &&
       !deepEqual(plain(given[name]), plain(value)) &&
-      (newer || !empty(value)),
+      (newer || late.has(name) || (addsOnly && !isEmpty(value))),
   );
   if (!kept.length) return [dec, []];
   const fields = kept.map(([name]) => name);
-  const message = `decision ${stored.id} keeps its stored ${fields.join(", ")}, because the core tool profile cannot change a stored decision`;
+  const why = late.size
+    ? "it was written after this text was saved"
+    : "the core tool profile cannot change a stored decision";
+  const message = `decision ${stored.id} keeps its stored ${fields.join(", ")}, because ${why}`;
   const warning = newer ? storedKept("decision", stored.id, fields) : insertWarning("stored_kept", message);
   return [{ ...dec, ...Object.fromEntries(kept) }, [warning]];
+}
+
+const isEmpty = (value: unknown) => value == null || (Array.isArray(value) && !value.length);
+
+/** The values of a stored decision that an insert may give, by field name. */
+const decisionFields = (trace: DecisionTrace): Record<string, unknown> => ({
+  title: trace.title,
+  steps: trace.steps.map((s) => s.relation_id),
+  actor_entity: trace.actor_entity,
+  summary: trace.summary,
+  rationale: trace.rationale,
+  outcome_entity: trace.outcome_entity,
+  alternative_entities: trace.alternative_entities,
+  status: trace.status,
+  event_time: trace.event_time,
+});
+
+/**
+ * List the fields of a stored decision that are newer than a text whose facts are written only now.
+ *
+ * A hand edit since makes the fields it set newer, and a text saved since those it states. Its evidence does not tell
+ * which of the title, actor, alternatives, steps, status, and event time it states, so each one with a value counts,
+ * unless a build set it after that text was saved.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param trace (DecisionTrace): the stored decision.
+ * @param at (Date): when the text was saved.
+ * @return (Promise<Set<string>>): the field names.
+ */
+export async function decisionSince(runner: Runner, ns: string, trace: DecisionTrace, at: Date): Promise<Set<string>> {
+  const rows = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", [trace.id]);
+  const versions = await evidenceVersions(runner, ns, rows);
+  const held = Object.entries(decisionFields(trace)).flatMap(([name, value]) => (isEmpty(value) ? [] : [name]));
+  const newer = new Set(!rows.length && isAfter(toIso(trace.updated_at), at) ? held : []);
+  const told = rows.map(
+    (row) => [versions.get((row.source_version as string) ?? ""), evidenceValues(row).said ?? {}] as const,
+  );
+  const built = new Map<string, number>();
+  for (const [version, said] of told) {
+    for (const name of version === undefined ? [] : TIMED_FIELDS.filter((field) => said[field])) {
+      built.set(name, Math.max(epochMicros(fromIso(said[name]!.at(-1)![1])!), built.get(name) ?? 0));
+    }
+  }
+  for (const [version, said] of told) {
+    const saved = version === undefined ? null : lastSaved(version);
+    const since = saved !== null && saved > epochMicros(at);
+    for (const [name, several] of Object.entries(said))
+      if (since || (saved === null && several.some((statement) => isAfter(statement[1], at)))) newer.add(name);
+    for (const name of since ? held : [])
+      if (TIMED_FIELDS.includes(name) && (built.get(name) ?? 0) < saved!) newer.add(name);
+  }
+  return newer;
+}
+
+/**
+ * List the fields of a decision that a text built late changes, of which its evidence only keeps the time.
+ *
+ * @param held (DecisionTrace | null): the decision as stored before, or null when it is new.
+ * @param dec (ParsedDecisionTraceInput): the decision to write.
+ * @return (Record<string, null>): the names of those whose value the evidence does not keep.
+ */
+export function builtFields(held: DecisionTrace | null, dec: ParsedDecisionTraceInput): Record<string, null> {
+  const old: Record<string, unknown> = held === null ? {} : decisionFields(held);
+  const names = TIMED_FIELDS.filter((name) => {
+    const value = dec[name as keyof ParsedDecisionTraceInput];
+    return !isEmpty(value) && !deepEqual(value, old[name]);
+  });
+  return Object.fromEntries(names.map((name) => [name, null]));
+}
+
+/**
+ * Leave the values that are newer in the graph out of a preference written late.
+ *
+ * @param pref (ParsedPreferenceInput): the preference as its text states it.
+ * @param newer (ReadonlySet<string> | undefined): the keys of the newer values, "" for its date.
+ * @param edges (readonly EdgeRow[]): the stored versions, oldest first.
+ * @return (ParsedPreferenceInput): the preference to write.
+ */
+function withoutNewer(
+  pref: ParsedPreferenceInput,
+  newer: ReadonlySet<string> | undefined,
+  edges: readonly EdgeRow[],
+): ParsedPreferenceInput {
+  if (!newer?.size) return pref;
+  const out: ParsedPreferenceInput = { ...pref };
+  if (newer.has("strength")) out.strength = null;
+  if (newer.has("about_entity")) out.about_entity = null;
+  const names = new Set([...newer].filter((k) => k.startsWith("properties.")).map((k) => k.slice(11)));
+  out.properties = (without(pref.properties, names) ?? {}) as ParsedPreferenceInput["properties"];
+  if (newer.has("")) out.event_time = preferenceOf(edges.at(-1)!).event_time;
+  return out;
 }
 
 /**
@@ -6821,17 +6946,196 @@ async function saidBefore(
   const byHand = rows.filter(isHand).map((row) => fromIso(row.direct_at ?? row.created_at));
   byHand.push(...undated.filter((rival) => !stated.has(rival.id)).map((rival) => rival.created_at));
   if (byHand.some(later)) return true;
-  return [...(await evidenceVersions(runner, ns, rows)).values()].some((version) => {
-    const silent = version.replaced_by || waits(version);
-    const back = silent
-      ? []
-      : loadsStored<Array<Record<string, string | null>>>(version, "replacements_json", [], "array");
-    return [version.created_at as string, ...back.map((r) => r.until)].some((time) => time && later(fromIso(time)));
-  });
+  return [...(await evidenceVersions(runner, ns, rows)).values()].some(
+    (version) => lastSaved(version) > epochMicros(at),
+  );
+}
+
+/**
+ * When a text was saved, or came back and is current with its facts, from when those count as stated.
+ *
+ * @param version (Props): the source version row.
+ * @return (number): the time in microseconds.
+ */
+function lastSaved(version: Props): number {
+  const silent = version.replaced_by || waits(version);
+  const back = silent ? [] : replacementsOf(version).map((r) => r.until);
+  return Math.max(...[version.created_at as string, ...back].map((time) => (time ? epochMicros(fromIso(time)!) : 0)));
 }
 
 const replacementsOf = (version: Props) =>
   loadsStored<Array<{ known_at: string; until: string | null }>>(version, "replacements_json", [], "array");
+
+const isAfter = (time: string | null | undefined, at: Date): boolean =>
+  Boolean(time) && epochMicros(fromIso(time)!) > epochMicros(at);
+
+/** The values a stored fact had, oldest first, each with when it was written; a relation has its date under "". */
+type Past = ReadonlyMap<string, ReadonlyArray<readonly [string, JsonObject]>>;
+
+/**
+ * Find the values of stored facts that are newer than a text whose facts are written only now.
+ *
+ * A value is newer when a text saved since states it, or when it changed since and no source explains the change, so a
+ * person made it. A change that a withdrawn text left is neither, nor is the date a fact that came back got.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param stored (Past): the values each fact had.
+ * @param at (Date): when the text was saved.
+ * @return (Promise<[Map<string, Set<string>>, Map<string, JsonObject>, ReadonlySet<string>]>): the keys of the newer values, by fact id, what texts withdrawn since left of its values, and the texts that replaced one but have no facts yet.
+ */
+async function givenSince(
+  runner: Runner,
+  ns: string,
+  stored: Past,
+  at: Date,
+): Promise<[Map<string, Set<string>>, Map<string, JsonObject>, ReadonlySet<string>]> {
+  const rows = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", [...stored.keys()]);
+  const versions = await evidenceVersions(runner, ns, rows);
+  const undone = new Set([...versions.values()].flatMap((v) => replacementsOf(v).map((r) => r.known_at)));
+  const newer = new Map([...stored.keys()].map((tid) => [tid, new Set<string>()]));
+  const told = new Map<string, boolean>();
+  for (const row of rows) {
+    const values = evidenceValues(row);
+    const keys = newer.get(row.target_id as string)!;
+    const start = (row.direct_at ?? row.created_at ?? "") as string;
+    const times = new Map(Object.keys(values.properties ?? {}).map((k) => [k, [start, values.again?.[k] ?? start]]));
+    for (const [k, said] of Object.entries(values.said ?? {}))
+      times.set(
+        k,
+        said.map((statement) => statement[1]),
+      );
+    const version = versions.get((row.source_version as string) ?? "");
+    const since = version !== undefined && lastSaved(version) > epochMicros(at);
+    for (const [k, several] of times) {
+      const counts = version === undefined ? several.some((time) => isAfter(time, at)) : since;
+      if (counts && (!version?.replaced_by || values.said)) keys.add(k);
+    }
+    for (const time of version === undefined ? [] : [row.created_at as string, ...[...times.values()].flat()]) {
+      const key = JSON.stringify([row.target_id, time]);
+      told.set(key, told.get(key) || (since && time === row.created_at));
+    }
+  }
+  for (const [tid, sets] of stored) {
+    for (const [i, [when, values]] of sets.entries()) {
+      const writer = told.get(JSON.stringify([tid, when]));
+      if ((undone.has(when) && !writer) || !isAfter(when, at)) continue;
+      const old = sets[i - 1]?.[1] ?? {};
+      if (writer === undefined && i === 0) newer.get(tid)!.add("");
+      for (const key of new Set([...Object.keys(old), ...Object.keys(values)])) {
+        if (key === "" && values[key] === when) continue;
+        const counts = writer === undefined || (writer && key === "" && values[key]);
+        if (counts && !deepEqual(old[key] ?? null, values[key] ?? null)) newer.get(tid)!.add(key);
+      }
+    }
+  }
+  const active = (row: Props) => !versions.get(row.source_version as string)?.replaced_by;
+  const unbuilt = await unbuiltTexts(runner, ns, versions.values(), at);
+  const withdrawn = (v: Props) =>
+    v.replaced_by &&
+    (unbuilt.has(v.replaced_by as string) || !isAfter(toIso(at), fromIso(replacementsOf(v).at(-1)!.known_at)!));
+  const ended = new Map([...versions].filter(([, v]) => withdrawn(v)));
+  const left = new Map<string, JsonObject>();
+  for (const [tid, sets] of ended.size ? stored : []) {
+    const backing = rows.filter((row) => row.target_id === tid).sort(evidenceOrder);
+    const dated = sets.map(([when, { "": _, ...values }]) => [fromIso(when)!, values] as const);
+    left.set(tid, valuesLeft(dated, ended, backing, versions, active));
+  }
+  return [newer, left, unbuilt];
+}
+
+/**
+ * Tell whether a late statement can change a stored fact, so that its evidence is read (see givenSince).
+ *
+ * @param edges (readonly EdgeRow[]): every version.
+ * @param values (JsonObject | null | undefined): the values stated.
+ * @param start (Date | null | undefined): the date stated.
+ * @return (boolean): false when it is current with those values and that date, and no source ever withdrew it.
+ */
+function alters(
+  edges: readonly EdgeRow[],
+  values: JsonObject | null | undefined,
+  start: Date | null | undefined,
+): boolean {
+  const newest = newestEdge(edges)!;
+  const held = isPreferenceType(newest.type) ? preferenceOf(newest) : relationOf(newest);
+  const stored = "stance" in held ? factValues("preference", held) : held.properties;
+  const same = Object.entries(values ?? {}).every(([key, value]) => deepEqual(stored[key] ?? null, value));
+  const dated = start == null || toIso(start) === toIso(held.event_time);
+  return !(held.is_current && same && dated) || edges.some((edge) => bySource(edge.props.invalidated_by));
+}
+
+/**
+ * Find the newer values of stored relations, as givenSince does.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param stored (ReadonlyMap<string, EdgeRow>): the newest version of each stored relation.
+ * @param given (ReadonlyArray<{ rid: string; rel: ParsedRelationInput }>): the relations stated.
+ * @param starts (ReadonlyMap<string, Date | null>): the date each is given.
+ * @param at (Date | null): when the text was saved, or null for a normal insert, which has none.
+ * @return (ReturnType<typeof givenSince>): what givenSince finds.
+ */
+async function newerRelationValues(
+  runner: Runner,
+  ns: string,
+  stored: ReadonlyMap<string, EdgeRow>,
+  given: ReadonlyArray<{ rid: string; rel: Pick<ParsedRelationInput, "properties"> }>,
+  starts: ReadonlyMap<string, Date | null>,
+  at: Date | null,
+): ReturnType<typeof givenSince> {
+  const past = new Map<string, [string, JsonObject][]>();
+  const versions = at === null ? new Map() : await relationVersions(runner, ns, [...stored.keys()]);
+  for (const { rid, rel } of given) {
+    const edges: EdgeRow[] = versions.get(rid) ?? [];
+    if (!edges.length || !alters(edges, rel.properties, starts.get(rid))) continue;
+    const sorted = [...edges].sort((a, b) => revisionOf(a) - revisionOf(b));
+    past.set(
+      rid,
+      sorted.map(relationOf).flatMap((r) => datedValues(r, r.properties)),
+    );
+  }
+  return at === null || !past.size ? [new Map(), new Map(), new Set()] : givenSince(runner, ns, past, at);
+}
+
+/**
+ * Pick the start of a stored relation an insert states: a late write keeps a newer date, and the one from before its source left.
+ *
+ * @param named (Date | null): the date the text gives.
+ * @param props (Props): the properties of the newest stored version.
+ * @param newer (ReadonlySet<string> | undefined): the keys of its newer values, "" for the date.
+ * @param at (Date | null): when the text was saved, or null for a normal insert.
+ * @param unbuilt (ReadonlySet<string>): texts without their facts, as withdrawnSince takes them.
+ * @param inherited (Date | null): the start a statement without a date takes.
+ * @return (Date | null): the start.
+ */
+function startStated(
+  named: Date | null,
+  props: Props,
+  newer: ReadonlySet<string> | undefined,
+  at: Date | null,
+  unbuilt: ReadonlySet<string>,
+  inherited: Date | null,
+): Date | null {
+  const stored = fromIso(props.event_time as string | null | undefined);
+  if (newer?.has("") || (named === null && withdrawnSince(props, at, unbuilt))) return stored;
+  return named ?? inherited;
+}
+
+/**
+ * Tell whether a fact ended because its source withdrew it at some time or later.
+ *
+ * @param props (Props): the properties of the newest stored version.
+ * @param at (Date | null | undefined): the time, or nothing for never.
+ * @param unbuilt (ReadonlySet<string>): texts without their facts, whose saves count too.
+ * @return (boolean): true when it ended so.
+ */
+function withdrawnSince(props: Props, at: Date | null | undefined, unbuilt: ReadonlySet<string>): boolean {
+  const by = props.invalidated_by as string | null | undefined;
+  const known = fromIso(props.invalidated_known_at as string | null | undefined);
+  if (at == null || known === null || !bySource(by)) return false;
+  return unbuilt.has(by!) || epochMicros(known) >= epochMicros(at);
+}
 
 /**
  * List the texts that replaced some versions and wait for their first facts, as one saved twice does.
@@ -6852,6 +7156,22 @@ async function unbuiltTexts(runner: Runner, ns: string, versions: Iterable<Props
   const had = new Set(earlier.map((row) => row.source_version));
   return new Set(waiting.filter((id) => !had.has(id)));
 }
+
+/**
+ * List the values of a stored version for givenSince, with its date under an empty key, corrections included.
+ *
+ * @param version (Relation | Preference): the version.
+ * @param values (JsonObject): its other values.
+ * @return ([string, JsonObject][]): the values, each with when they were written.
+ */
+function datedValues(version: Relation | Preference, values: JsonObject): [string, JsonObject][] {
+  const starts = [version.created_at, ...version.corrections.map((c) => c.at)];
+  const dates = [...version.corrections.map((c) => c.event_time), version.event_time];
+  return starts.map((at, i) => [toIso(at)!, { ...values, "": toIso(dates[i] ?? null) }]);
+}
+
+const without = (values: Props | null | undefined, keys: ReadonlySet<string> | undefined): Props | null | undefined =>
+  values && keys?.size ? Object.fromEntries(Object.entries(values).filter(([k]) => !keys.has(k))) : values;
 
 /**
  * Give a relation written late, and the rivals it meets, the starts that rank them as an insert at the save would.
@@ -6889,7 +7209,10 @@ async function placeLate(
     tracker.admit(other, ...ends, tracker.rank(rival), effectiveTime(rival), certified);
   }
   const said = tracker.shareSlot(edge, edge) ? { said_at: toIso(late.said_at) } : {};
-  const older = (edge.props.event_time ?? null) === null && (await saidBefore(runner, ns, rivals, late.said_at));
+  const start = edge.props.event_time ?? null;
+  const same = rivals.filter((r) => start !== null && toIso(effectiveTime(r)) === start);
+  const compared = start === null ? rivals : same.map((r) => ({ ...r, event_time: null }));
+  const older = await saidBefore(runner, ns, compared, late.said_at);
   return { ...edge, props: { ...edge.props, ...said, ...(older ? { created_at: toIso(late.said_at) } : {}) } };
 }
 
@@ -7110,6 +7433,8 @@ export async function upsertRelations(
   const moved = new Set<string>();
   for (const [rid, start] of await correctedRelations(runner, ns, stored, starts)) starts.set(rid, start);
   const retiredWithSourceIds = await retiredWithSource(runner, ns, stored, options.resaved);
+  const saidAt = options.said_at ?? null;
+  const [newer, left, unbuilt] = await newerRelationValues(runner, ns, stored, keyed, starts, saidAt);
   for (const { rid, rtype, rel } of keyed) {
     const named = starts.get(rid)!;
     let edge = current.get(rid);
@@ -7135,11 +7460,12 @@ export async function upsertRelations(
       const prev = relationOf(edge);
       if (!prev.is_current && prev.invalidated_at == null) requireUnshared(claims.get(rid)!, rid, "relation");
       const returns = named === null && !prev.is_current && options.returned?.has(rid) === true;
-      eventTime = named ?? inheritedStart(prev, options.contradiction, returns, createdAt);
+      const inherited = inheritedStart(prev, options.contradiction, returns, createdAt);
+      eventTime = startStated(named, edge.props, newer.get(rid), saidAt, unbuilt, inherited);
       const effective = eventTime ?? createdAt;
       const stands = await standsLate(runner, ns, edge.props, options.said_at, named);
       const sources = await relationSourceCount(runner, ns, prev, counts);
-      const mergedProperties = mergeProps(prev.properties, rel.properties);
+      const mergedProperties = mergeProps(left.get(rid) ?? prev.properties, without(rel.properties, newer.get(rid)));
       let reassert = stands ?? reasserts(prev, effective, retiredWithSourceIds);
       const unchanged = deepEqual(prev.properties, mergedProperties) && toIso(prev.event_time) === toIso(eventTime);
       if (
@@ -12353,6 +12679,27 @@ async function supersedeSource(
 }
 
 /**
+ * List the facts with evidence from a text that still waits, as a build that stopped left.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): its source.
+ * @param versions (readonly string[]): the ids of the source's current versions.
+ * @return (Promise<string[]>): the ids.
+ */
+export async function leftByBuild(
+  runner: Runner,
+  ns: string,
+  sourceId: string,
+  versions: readonly string[],
+): Promise<string[]> {
+  const waiting = [...(await nodesById(runner, ns, L_SOURCE_VERSION, [...versions]))].filter(([, row]) => waits(row));
+  const left = waiting.map(([id]) => id);
+  const rows = await nodesWhere(runner, ns, L_EVIDENCE, "source_version", left, { source_id: sourceId });
+  return [...new Set(rows.map((row) => row.target_id as string))].sort(comparePy);
+}
+
+/**
  * Count the live sources of entities and relations from their stored evidence, and store what changed.
  *
  * A retired relation keeps the count it was retired with.
@@ -12548,9 +12895,10 @@ export async function settlePreference(
   for (let old of rivals) {
     if (!opposes(old, pref) || !pref.is_current) continue;
     if (saidAt !== null) old = await rivalBefore(runner, ns, old, pref.id);
+    const same = pref.event_time !== null && toIso(pref.event_time) === toIso(old.event_time);
     const wins =
-      saidAt !== null && pref.event_time === null
-        ? await saidBefore(runner, ns, [old], saidAt)
+      saidAt !== null && (pref.event_time === null || same)
+        ? await saidBefore(runner, ns, [same ? { ...old, event_time: null } : old], saidAt)
         : effectiveTime(old).getTime() > effectiveTime(pref).getTime();
     const [newer, older] = wins ? [old, pref] : [pref, old];
     const ended = { is_current: false, invalidated_by: newer.id };
@@ -12801,12 +13149,19 @@ export async function requirePreferenceIdentities(
  * @param ns (string): the namespace.
  * @param pref (Preference): the retired preference.
  * @param sourceId (string | null): the source of an undated statement written after the retirement, or null.
+ * @param at (Date): the time of the statement, as its own evidence may be stored already.
  * @return (boolean): true when the source never stated it before, or the preference that retired it was deleted.
  */
-async function standsAgain(runner: Runner, ns: string, pref: Preference, sourceId: string | null): Promise<boolean> {
+async function standsAgain(
+  runner: Runner,
+  ns: string,
+  pref: Preference,
+  sourceId: string | null,
+  at: Date,
+): Promise<boolean> {
   if (sourceId !== null) {
-    const equals = { target_id: pref.id, source_id: sourceId };
-    if (!(await runner.matchNodes(ns, L_EVIDENCE, { equals, limit: 1 })).length) return true;
+    const rows = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", [pref.id], { source_id: sourceId });
+    if (!rows.some((row) => epochMicros(fromIso(row.created_at as string)!) < epochMicros(at))) return true;
   }
   return pref.invalidated_by != null && !(await preferenceExists(runner, ns, pref.invalidated_by));
 }
@@ -12888,7 +13243,7 @@ async function nextPreference(
     !(named === null && returned.has(pid)) &&
     !bySource(base.invalidated_by) &&
     (named === null || named.getTime() <= base.invalidated_at.getTime()) &&
-    !(settle && (await standsAgain(runner, ns, base, undated)))
+    !(settle && (await standsAgain(runner, ns, base, undated, saidAt ?? createdAt)))
   ) {
     if (
       settle &&
@@ -13097,8 +13452,21 @@ async function writePreferenceBatch(
     p.value_entity,
     props,
   ];
-  for (const [pid, pref] of kept) {
+  const past = new Map<string, [string, JsonObject][]>();
+  for (const [pid, edges] of saidAt === null ? [] : versions) {
+    edges.sort((a, b) => revisionOf(a) - revisionOf(b));
+    const given = kept.get(pid)!;
+    const date = given.event_time ?? defaultEventTime;
+    if (!edges.length || !alters(edges, factValues("preference", given), date)) continue;
+    past.set(
+      pid,
+      edges.map(preferenceOf).flatMap((p) => datedValues(p, factValues("preference", p))),
+    );
+  }
+  const newer = saidAt === null || !past.size ? null : (await givenSince(runner, ns, past, saidAt))[0];
+  for (const [pid, given] of kept) {
     const edges = versions.get(pid) ?? [];
+    const pref = withoutNewer(given, newer?.get(pid), edges);
     const [base, props] = await nextPreference(
       runner,
       ns,
@@ -13106,7 +13474,7 @@ async function writePreferenceBatch(
       pref,
       edges,
       claims.get(pid)!,
-      defaultEventTime,
+      newer?.get(pid)?.has("") ? null : defaultEventTime,
       createdAt,
       settle,
       returned,
@@ -13726,13 +14094,22 @@ export async function getTrace(runner: Runner, ns: string, tid: string): Promise
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
  * @param trace (DecisionTrace): the stored decision.
+ * @param late (boolean): for a text built late, false also when a text saved after that replacement states it, since a repeated status leaves no other trace.
  * @return (Promise<boolean>): true when it is reversed and was last written when a version of one of its sources was replaced.
  */
-export async function reversedBySource(runner: Runner, ns: string, trace: DecisionTrace): Promise<boolean> {
+export async function reversedBySource(
+  runner: Runner,
+  ns: string,
+  trace: DecisionTrace,
+  late = false,
+): Promise<boolean> {
   if (trace.status !== "reversed") return false;
   const rows = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", [trace.id]);
   const stated = new Set(rows.map((row) => row.source_version));
-  return [...(await evidenceVersions(runner, ns, rows)).values()].some((version) =>
+  const versions = [...(await evidenceVersions(runner, ns, rows)).values()];
+  const ended = epochMicros(trace.updated_at);
+  if (late && versions.some((version) => !version.replaced_by && lastSaved(version) > ended)) return false;
+  return versions.some((version) =>
     loads<Array<Record<string, string | null>>>(version.replacements_json, []).some(
       (r) =>
         fromIso(r.known_at!)!.getTime() === trace.updated_at.getTime() && (r.by === version.id || !stated.has(r.by)),
@@ -14193,8 +14570,9 @@ export async function updateTrace(
     event_time: pick("event_time", existing.event_time),
     created_at: now(),
   });
-  const own = FACT_FIELDS.decision.filter((k) => k in fields || cleared.has(k as keyof UpdateTraceFields));
-  const values = Object.fromEntries(own.map((k) => [k, written[k as keyof DecisionTrace]])) as JsonObject;
+  const own = (k: string) => (FACT_FIELDS.decision.includes(k) ? written[k as keyof DecisionTrace] : null);
+  const changed = [...Object.keys(fields).filter((k) => k !== "clear"), ...cleared];
+  const values = Object.fromEntries(changed.map((k) => [k, own(k)])) as JsonObject;
   const at = toIso(written.updated_at)!;
   await editHandFact(runner, ns, tid, values, at, at);
   return written;

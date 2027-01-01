@@ -1071,7 +1071,9 @@ for (const source of await graph.insert.waiting()) {
   it. With `contradiction="llm"`, the LLM is not asked about a fact that was
   stated after the save, so both can stay current. A fact that you delete by hand
   while its text waits comes back.
-  Decisions, properties, and dates do not follow this yet: the last insert wins.
+  Properties, dates, and decision fields that a newer text or a person set stay,
+  with two exceptions: a value that only repeats what the graph already had can
+  be replaced, and a newer decision without a status counts as `completed`.
 - A text that you replace before its facts are written is never read. So when it
   dropped a fact that the next text states again, the fact counts as stated all
   along, and one that replaced it meanwhile stays.
