@@ -198,6 +198,7 @@ selfgraph.DecisionTrace: class(_ShortRepr)
   .created_at: datetime
   .event_time: datetime | None = None
   .id: str
+  .model_fields_set: property
   .outcome: Literal['created', 'updated', 'unchanged'] | None = None
   .outcome_entity: str | None = None
   .rationale: str | None = None
@@ -290,6 +291,7 @@ selfgraph.Entity: class(_ShortRepr)
   .created_at: datetime
   .external_ids: dict[str, str] = factory
   .id: str
+  .model_fields_set: property
   .name: str
   .outcome: Literal['created', 'updated', 'unchanged'] | None = None
   .placeholder: bool = False
@@ -623,6 +625,7 @@ selfgraph.InsertResult: class(_ShortRepr)
   .entities: list[Entity] = factory
   .held: list[HeldFact] = factory
   .merges: list[MergeRecord] = factory
+  .model_fields_set: property
   .outcomes: dict[str, dict[str, int]] = factory
   .preferences: list[Preference] = factory
   .relations: list[Relation] = factory
@@ -938,6 +941,7 @@ selfgraph.Preference: class(_ShortRepr)
   .invalidated_reason: Literal['ended', 'superseded', 'judge', 'source'] | None = None
   .is_current: bool
   .key: str
+  .model_fields_set: property
   .outcome: Literal['created', 'updated', 'unchanged'] | None = None
   .profile_id: str
   .properties: dict[str, JsonValue] = factory
@@ -1077,6 +1081,7 @@ selfgraph.Relation: class(_ShortRepr)
   .invalidated_known_at: datetime | None = None
   .invalidated_reason: Literal['ended', 'superseded', 'judge', 'source'] | None = None
   .is_current: bool
+  .model_fields_set: property
   .outcome: Literal['created', 'updated', 'unchanged'] | None = None
   .properties: dict[str, JsonValue] = factory
   .relevance: float | None = None
@@ -1162,6 +1167,7 @@ selfgraph.RetrievalResult: class(_ShortRepr)
   .evidence: list[ContextEvidence] | None = None
   .hubs: list[str] = factory
   .max_nodes_reached: bool = False
+  .model_fields_set: property
   .omitted_records: int = 0
   .query: str
   .reason: str | None = None
@@ -1199,6 +1205,7 @@ selfgraph.RevisedPreference: class(Preference)
   .invalidated_reason: Literal['ended', 'superseded', 'judge', 'source'] | None = None
   .is_current: bool
   .key: str
+  .model_fields_set: property
   .outcome: Literal['created', 'updated', 'unchanged'] | None = None
   .profile_id: str
   .properties: dict[str, JsonValue] = factory
@@ -1223,6 +1230,7 @@ selfgraph.RevisedRelation: class(Relation)
   .invalidated_known_at: datetime | None = None
   .invalidated_reason: Literal['ended', 'superseded', 'judge', 'source'] | None = None
   .is_current: bool
+  .model_fields_set: property
   .outcome: Literal['created', 'updated', 'unchanged'] | None = None
   .properties: dict[str, JsonValue] = factory
   .relevance: float | None = None
@@ -1330,6 +1338,7 @@ selfgraph.SearchPassage: class(BaseModel)
   .text: str
 selfgraph.SearchResult: class(_ShortRepr)
   .hits: list[SearchHit] = factory
+  .model_fields_set: property
   .query: str
   .reason: str | None = None
   .tiers: dict[str, str] = factory

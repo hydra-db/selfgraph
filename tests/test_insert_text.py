@@ -504,17 +504,24 @@ def test_a_name_a_text_repeats_is_turned_into_an_id_once(monkeypatch):
 
 
 def test_the_records_of_a_result_share_one_set_of_field_names_until_one_changes():
+    def held(record):
+        return record.__pydantic_fields_set__
+
     g = fresh_graph("shared-fields", extraction="regex")
     result = run(g.insert.text("Ann Lee met Bob Jones. Bob Jones met Cy Young."))
     ann, bob, cy = result.entities
-    assert ann.model_fields_set is bob.model_fields_set is cy.model_fields_set
-    assert result.relations[0].model_fields_set is result.relations[1].model_fields_set
-    names = set(bob.model_fields_set)
+    assert held(ann) is held(bob) is held(cy)
+    assert held(result.relations[0]) is held(result.relations[1])
+    names = set(held(bob))
     ann.warnings = []
     copy = bob.model_copy(update={"warnings": []})
     assert ann.model_fields_set == copy.model_fields_set == names | {"warnings"}
-    assert bob.model_fields_set == cy.model_fields_set == names
+    assert held(bob) == held(cy) == names
     assert "warnings" in ann.model_dump(exclude_unset=True) and "warnings" not in bob.model_dump(exclude_unset=True)
+    bob.model_fields_set.discard("name")
+    assert "name" not in bob.model_dump(exclude_unset=True) and "name" in cy.model_dump(exclude_unset=True)
+    later = run(g.insert.text("Dan Moss met Eve Hart.")).entities[0]
+    assert held(cy) == held(later) == names
 
 
 def test_basic_extraction_is_logged_once_per_graph_but_warned_on_every_insert(caplog):

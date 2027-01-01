@@ -620,6 +620,18 @@ class _ShortRepr(BaseModel):
         names = self.__pydantic_fields_set__
         object.__setattr__(self, "__pydantic_fields_set__", _FIELD_SETS.setdefault(frozenset(names), names))
 
+    @property
+    def model_fields_set(self) -> set[str]:
+        """The names of the fields that were set, in a set of the record's own, so a caller can change it.
+
+        @return (set[str]): the names.
+        """
+        names = self.__pydantic_fields_set__
+        if _FIELD_SETS.get(frozenset(names)) is names:
+            names = set(names)
+            object.__setattr__(self, "__pydantic_fields_set__", names)
+        return names
+
     def __setattr__(self, name: str, value: Any) -> None:
         """Set an attribute, first giving the record a set of its own when that adds a name to a shared one.
 
