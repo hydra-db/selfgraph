@@ -160,7 +160,7 @@ def test_diagrams_refuse_a_retrieve_result(draw):
 
 
 def test_graphml_renders_walks_subgraphs_and_escapes_xml():
-    start = entity("thing:a", 'A & <B> "C" \'D\' \x01\u202e')
+    start = entity("thing:a", "A & <B> \"C\" 'D' \x01\u202e\ufffe\uffff")
     end = entity("thing:b", "Bob")
     edge = Relation(
         id="relation:1",
@@ -176,7 +176,7 @@ def test_graphml_renders_walks_subgraphs_and_escapes_xml():
     root = ET.fromstring(xml_text)
     assert root.tag == "{http://graphml.graphdrawing.org/xmlns}graphml"
     assert "truncated: the walk was cut short" in xml_text
-    assert 'key="d_name">A &amp; &lt;B&gt; &quot;C&quot; &apos;D&apos; \\u0001\\u202e</data>' in xml_text
+    assert 'key="d_name">A &amp; &lt;B&gt; &quot;C&quot; &apos;D&apos; \\u0001\\u202e\\ufffe\\uffff</data>' in xml_text
     assert 'key="d_role">start</data>' in xml_text
     assert 'key="d_role">finish</data>' in xml_text
     self_xml = neighbors_graphml(PathResult(start=end, end=end, found=True))
@@ -217,7 +217,7 @@ def test_cli_exports_bounded_type_and_query_diagrams_and_accepts_empty_graph(cap
     assert whole_dot.startswith("digraph {") and "Engine (Machine)" in whole_dot
     whole_graphml = printed(g, ["export", "graphml"], capsys)
     assert ET.fromstring(whole_graphml).tag == "{http://graphml.graphdrawing.org/xmlns}graphml"
-    assert "<data key=\"d_name\">Engine</data>" in whole_graphml
+    assert '<data key="d_name">Engine</data>' in whole_graphml
     typed = printed(g, ["export", "mermaid", "-", "--type", "Person", "--depth", "1", "--max-nodes", "2"], capsys)
     assert "Ada (Person)" in typed and "Bob (Person)" in typed and "Engine (Machine)" not in typed
     only_seed = printed(g, ["export", "mermaid", "-", "--type", "Person", "--depth", "1", "--max-nodes", "1"], capsys)

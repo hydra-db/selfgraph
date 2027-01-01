@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 
 from ._payload import escape_hidden
 from .errors import ValidationError
@@ -12,7 +13,7 @@ DIAGRAM_FORMATS = ("json", "mermaid", "dot", "graphml")
 _MERMAID_UNSAFE = re.compile(r'["#&<>()\[\]{}|`\x00-\x1f\x7f\u2028\u2029]')
 _DOT_UNSAFE = re.compile(r'[\\"\n\r]')
 _DOT_CODES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r"}
-_XML_UNSAFE = re.compile(r'[&<>"\'\x00-\x08\x0b\x0c\x0e-\x1f]')
+_XML_UNSAFE = re.compile(r'[&<>"\'\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]')
 _XML_CODES = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;"}
 _GRAPHML_KEYS = (
     '  <key id="d_entity_id" for="node" attr.name="entity_id" attr.type="string"/>',
@@ -102,16 +103,16 @@ def _render_graphml(
     entities: list[Entity],
     names: dict[str, str],
     edges: list[Relation],
-    note_lines: list[str] = (),
-    ends: list[tuple[str, str]] = (),
+    note_lines: Sequence[str] = (),
+    ends: Sequence[tuple[str, str]] = (),
 ) -> str:
     """Render entities and edges in id order as a directed GraphML 1.0 document.
 
     @param entities (list[Entity]): entities in id order.
     @param names (dict[str, str]): map from entity id to node id.
     @param edges (list[Relation]): relations in id order.
-    @param note_lines (list[str]): optional XML comment lines.
-    @param ends (list[tuple[str, str]]): optional (role, entity_id) markers.
+    @param note_lines (Sequence[str]): optional XML comment lines.
+    @param ends (Sequence[tuple[str, str]]): optional (role, entity_id) markers.
     @return (str): the GraphML XML document.
     """
     lines = [

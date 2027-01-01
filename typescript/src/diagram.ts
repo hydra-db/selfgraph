@@ -15,8 +15,8 @@ export type GraphHtmlData = Subgraph &
 const MERMAID_UNSAFE = /["#&<>()[\]{}|`\x00-\x1f\x7f\u2028\u2029]/g;
 const DOT_UNSAFE = /[\\"\n\r]/g;
 const DOT_CODES: Record<string, string> = { "\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r" };
-// biome-ignore lint/suspicious/noControlCharactersInRegex: XML 1.0 forbids control characters below 0x20 except tab, LF, CR
-const XML_UNSAFE = /[&<>"'\x00-\x08\x0b\x0c\x0e-\x1f]/g;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: XML 1.0 forbids control characters below 0x20 (except tab, LF, CR) and U+FFFE/U+FFFF
+const XML_UNSAFE = /[&<>"'\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g;
 const XML_CODES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" };
 const GRAPHML_KEYS = [
   '  <key id="d_entity_id" for="node" attr.name="entity_id" attr.type="string"/>',

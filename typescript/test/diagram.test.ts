@@ -330,13 +330,15 @@ describe("diagram labels", () => {
   });
 
   it("renders GraphML for walks and subgraphs and escapes XML", () => {
-    const start = entity("thing:a", "A & <B> \"C\" 'D' \x01\u202e");
+    const start = entity("thing:a", "A & <B> \"C\" 'D' \x01\u202e\ufffe\uffff");
     const end = entity("thing:b", "Bob");
     const walk: PathResult = { start, end, found: true, steps: [], truncated: true };
     const xmlText = neighborsGraphml(walk);
     expect(xmlText).toContain('<graphml xmlns="http://graphml.graphdrawing.org/xmlns">');
     expect(xmlText).toContain("truncated: the walk was cut short");
-    expect(xmlText).toContain('key="d_name">A &amp; &lt;B&gt; &quot;C&quot; &apos;D&apos; \\u0001\\u202e</data>');
+    expect(xmlText).toContain(
+      'key="d_name">A &amp; &lt;B&gt; &quot;C&quot; &apos;D&apos; \\u0001\\u202e\\ufffe\\uffff</data>',
+    );
     expect(xmlText).toContain('key="d_role">start</data>');
     expect(xmlText).toContain('key="d_role">finish</data>');
     expect(neighborsGraphml({ start: end, end, found: true, steps: [] })).toContain('key="d_role">start,finish</data>');
