@@ -4074,7 +4074,6 @@ def _passage_cap(facts: list[ContextRecord], number: int | None, budget_tokens: 
     @param facts (list[ContextRecord]): the graph records to keep space for.
     @param number (int | None): the highest citation number a fact can get, or None when records are not numbered.
     @param budget_tokens (int): the context's token budget.
-    @param read (set[str]): filled with the ids of the records counted.
     @return (int): the most tokens for passages.
     """
     share = budget_tokens - budget_tokens * _PASSAGE_BUDGET_PERCENT // 100
@@ -4082,7 +4081,6 @@ def _passage_cap(facts: list[ContextRecord], number: int | None, budget_tokens: 
     for fact in facts:
         if wanted >= share:
             break
-        read.add(fact.id)
         line = prompt_line(fact, number)
         wanted += max(context_tokens(line) + 1, context_tokens(line + "\n"))
     return budget_tokens - min(share, wanted)
