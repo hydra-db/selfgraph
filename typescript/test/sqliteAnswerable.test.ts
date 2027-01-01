@@ -229,3 +229,44 @@ it.skipIf(sqlite === undefined)(
     expect(report.verdict).toBe("answerable");
   },
 );
+
+it.skipIf(sqlite === undefined)("keeps an open 0.4.0 graph working beside a newer one", async () => {
+  const path = join(dir, "shared.sqlite");
+  const released = (sql: string): string => sql.replaceAll("entity_terms_v5", "entity_terms_v4");
+  const store = new SQLiteStore(path);
+  const inner = store as unknown as {
+    execute(sql: string, ...rest: unknown[]): unknown;
+    schemaNames(): Set<unknown>;
+  };
+  const execute = inner.execute.bind(store);
+  const schemaNames = inner.schemaNames.bind(store);
+  inner.execute = (sql, ...rest) => execute(released(sql), ...rest);
+  inner.schemaNames = () =>
+    new Set([...schemaNames()].map((name) => String(name).replace("entity_terms_v4", "entity_terms_v5")));
+  const old = new SelfGraph(store, { namespace: "ans" });
+  const person = (name: string, aliases: string[] = []) => ({ entities: [{ name, type: "Person", aliases }] });
+  for (const name of ["Ann", "Bob"]) await old.insert.facts(person(name), { source_id: name });
+  const fresh = new SelfGraph(new SQLiteStore(path), { namespace: "ans" });
+  expect((await fresh.checkAnswerable("x", { terms: ["Ann", "Bob"] })).missing).toEqual([]);
+  await old.insert.facts(person("Cid"));
+  await fresh.insert.facts(person("Dee"));
+  for (const g of [old, fresh]) {
+    expect((await g.checkAnswerable("x", { terms: ["Ann", "Bob", "Cid", "Dee"] })).missing).toEqual([]);
+  }
+  const db = new sqlite.DatabaseSync(path);
+  const ids = (table: string): unknown[] =>
+    db
+      .prepare(`SELECT DISTINCT id FROM ${table} ORDER BY id`)
+      .all()
+      .map((r) => r.id);
+  await fresh.sources.erase("Ann");
+  expect(ids("entity_terms_v4")).toEqual(["person:bob", "person:cid", "person:dee"]);
+  expect(ids("entity_terms_v4_dirty")).toEqual([]);
+  await fresh.insert.facts(person("Bob", ["Robert"]));
+  expect(ids("entity_terms_v4")).toEqual(["person:cid", "person:dee"]);
+  expect(ids("entity_terms_v4_dirty")).toEqual(["person:bob"]);
+  expect((await old.checkAnswerable("x", { terms: ["Ann", "Robert"] })).missing).toEqual(["Ann"]);
+  db.close();
+  await old.close();
+  await fresh.close();
+});

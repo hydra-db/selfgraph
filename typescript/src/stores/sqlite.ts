@@ -72,11 +72,33 @@ const KEY_SCHEMA = [
 const dirty = (row: string): string =>
   `INSERT INTO entity_terms_v5_dirty(ns, id) SELECT ${row}.ns, ${row}.id WHERE NOT EXISTS ` +
   `(SELECT 1 FROM entity_terms_v5_dirty WHERE ns = ${row}.ns AND id = ${row}.id);`;
-const TERMS = [
-  ...["entity_terms", "entity_terms_v2", "entity_terms_v3", "entity_terms_v4", "entity_terms_v5"].flatMap((name) => [
+const RELEASED_TERMS = "entity_terms_v4";
+const RELEASED_NAMES = ["", "_dirty", "_insert", "_update", "_delete"].map((part) => `${RELEASED_TERMS}${part}`);
+const releasedDirty = (row: string): string => dirty(row).replaceAll("entity_terms_v5", RELEASED_TERMS);
+const releasedDrop = (part: string): string =>
+  `DELETE FROM ${RELEASED_TERMS}${part} WHERE ns = OLD.ns AND id = OLD.id;`;
+const KEEP_RELEASED = [
+  `DROP TRIGGER ${RELEASED_TERMS}_update`,
+  `DROP TRIGGER ${RELEASED_TERMS}_delete`,
+  `CREATE TRIGGER ${RELEASED_TERMS}_update AFTER UPDATE ON nodes WHEN OLD.label = '${L_ENTITY}' OR NEW.label = ` +
+    `'${L_ENTITY}' BEGIN ${releasedDrop("")} ${releasedDirty("OLD")} ${releasedDirty("NEW")} END`,
+  `CREATE TRIGGER ${RELEASED_TERMS}_delete AFTER DELETE ON nodes WHEN OLD.label = '${L_ENTITY}' ` +
+    `BEGIN ${releasedDrop("")} ${releasedDrop("_dirty")} END`,
+];
+
+/**
+ * Write the statements that remove answer-key tables and their triggers.
+ *
+ * @param names (string[]): the table names.
+ * @return (string[]): the statements, which do nothing for a table that does not exist.
+ */
+const dropTermsNamed = (...names: string[]): string[] =>
+  names.flatMap((name) => [
     ...["", "_dirty"].map((part) => `DROP TABLE IF EXISTS ${name}${part}`),
     ...["insert", "update", "delete"].map((event) => `DROP TRIGGER IF EXISTS ${name}_${event}`),
-  ]),
+  ]);
+const TERMS = [
+  ...dropTermsNamed("entity_terms", "entity_terms_v2", "entity_terms_v3", "entity_terms_v5"),
   "CREATE TABLE entity_terms_v5(ns TEXT NOT NULL, key TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, key, id)) " +
     "WITHOUT ROWID",
   "CREATE INDEX entity_terms_v5_id ON entity_terms_v5(ns, id)",
@@ -739,9 +761,12 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
 
   /**
    * Create the answer-key table, filled from the stored entities, and the triggers that mark changed entities.
+   * The table of the last release stays for its open graphs, and its rows go when their entity changes.
    */
   private createTerms(): void {
-    for (const stmt of TERMS) this.write(stmt);
+    const names = this.schemaNames();
+    const released = RELEASED_NAMES.every((name) => names.has(name)) ? KEEP_RELEASED : dropTermsNamed(RELEASED_TERMS);
+    for (const stmt of [...released, ...TERMS]) this.write(stmt);
     for (const row of this.rows("SELECT ns, id, doc FROM nodes WHERE label = ?", [L_ENTITY])) {
       this.writeTerms(row.ns as string, new Map([[row.id as string, JSON.parse(row.doc as string) as Props]]));
     }

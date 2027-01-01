@@ -73,17 +73,35 @@ _DIRTY = (
     "INSERT INTO entity_terms_v5_dirty(ns, id) SELECT {0}.ns, {0}.id WHERE NOT EXISTS "
     "(SELECT 1 FROM entity_terms_v5_dirty WHERE ns = {0}.ns AND id = {0}.id);"
 )
+_RELEASED_TERMS = "entity_terms_v4"
+_RELEASED_NAMES = frozenset(f"{_RELEASED_TERMS}{part}" for part in ("", "_dirty", "_insert", "_update", "_delete"))
+_RELEASED_DIRTY = _DIRTY.replace("entity_terms_v5", _RELEASED_TERMS)
+_RELEASED_DROP = f"DELETE FROM {_RELEASED_TERMS}{{0}} WHERE ns = OLD.ns AND id = OLD.id;"
+_KEEP_RELEASED = (
+    f"DROP TRIGGER {_RELEASED_TERMS}_update",
+    f"DROP TRIGGER {_RELEASED_TERMS}_delete",
+    f"CREATE TRIGGER {_RELEASED_TERMS}_update AFTER UPDATE ON nodes WHEN OLD.label = '{L_ENTITY}' OR NEW.label = "
+    f"'{L_ENTITY}' BEGIN {_RELEASED_DROP.format('')} {_RELEASED_DIRTY.format('OLD')} "
+    f"{_RELEASED_DIRTY.format('NEW')} END",
+    f"CREATE TRIGGER {_RELEASED_TERMS}_delete AFTER DELETE ON nodes WHEN OLD.label = '{L_ENTITY}' "
+    f"BEGIN {_RELEASED_DROP.format('')} {_RELEASED_DROP.format('_dirty')} END",
+)
+
+
+def _drop_terms_named(*names: str) -> tuple[str, ...]:
+    """Write the statements that remove answer-key tables and their triggers.
+
+    @param names (str): the table names.
+    @return (tuple[str, ...]): the statements, which do nothing for a table that does not exist.
+    """
+    return (
+        *(f"DROP TABLE IF EXISTS {name}{part}" for name in names for part in ("", "_dirty")),
+        *(f"DROP TRIGGER IF EXISTS {name}_{event}" for name in names for event in ("insert", "update", "delete")),
+    )
+
+
 _TERMS = (
-    *(
-        f"DROP TABLE IF EXISTS {name}{part}"
-        for name in ("entity_terms", "entity_terms_v2", "entity_terms_v3", "entity_terms_v4", "entity_terms_v5")
-        for part in ("", "_dirty")
-    ),
-    *(
-        f"DROP TRIGGER IF EXISTS {name}_{event}"
-        for name in ("entity_terms", "entity_terms_v2", "entity_terms_v3", "entity_terms_v4", "entity_terms_v5")
-        for event in ("insert", "update", "delete")
-    ),
+    *_drop_terms_named("entity_terms", "entity_terms_v2", "entity_terms_v3", "entity_terms_v5"),
     "CREATE TABLE entity_terms_v5(ns TEXT NOT NULL, key TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, key, id)) "
     "WITHOUT ROWID",
     "CREATE INDEX entity_terms_v5_id ON entity_terms_v5(ns, id)",
@@ -772,8 +790,12 @@ class SQLiteStore(AutoCommitStore):
         self._worded = names >= _WORD_NAMES
 
     def _create_terms(self) -> None:
-        """Create the answer-key table, filled from the stored entities, and the triggers that mark changed entities."""
-        for stmt in _TERMS:
+        """Create the answer-key table, filled from the stored entities, and the triggers that mark changed entities.
+
+        The table of the last release stays for its open graphs, and its rows go when their entity changes.
+        """
+        released = _KEEP_RELEASED if self._schema_names() >= _RELEASED_NAMES else _drop_terms_named(_RELEASED_TERMS)
+        for stmt in (*released, *_TERMS):
             self._execute(stmt)
         for row in self._fetch("SELECT ns, id, doc FROM nodes WHERE label = ?", (L_ENTITY,)):
             self._write_terms(row["ns"], {row["id"]: json.loads(row["doc"])})

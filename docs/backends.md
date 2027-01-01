@@ -280,6 +280,9 @@ same ids and records as every other store.
   node table note each entity any writer adds, changes, or deletes, older
   releases included, and the next `check_answerable` updates their rows first.
   A read-only file with such notes pending reads every entity.
+  A file from release 0.4.0 also keeps that release's `entity_terms_v4` table,
+  so a 0.4.0 graph that has the file open goes on working. The rows of an
+  entity leave that table when the entity changes or is deleted.
 - A word index (`passage_chunks_v3`, `passage_words_v3`, `passage_orders_v3`,
   `passage_vocabulary_v3`, `passage_parts_v3`) holds the word stems of each chunk, so `search` and
   `retrieve` without `as_of` read only the words a question uses instead of
