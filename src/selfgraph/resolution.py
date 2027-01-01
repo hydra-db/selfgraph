@@ -3893,7 +3893,9 @@ async def _state_again(
         if ends:
             if ended["is_current"] and not any(s.since <= at and (s.until is None or s.until > at) for s in spells):
                 dropped = await _note_write(runner, ns, merge_id)
-                await _ops.retire_relations(runner, ns, [(edge, spell.ended_by, _parse_iso(spell.ended_at))], dropped)
+                await _ops.retire_relations(
+                    runner, ns, [(edge, spell.ended_by, _parse_iso(cast(str, spell.ended_at)))], dropped
+                )
                 if contradiction == "supersede":
                     await _ops.restore_stated(runner, ns, "", [relation_id], [], caps, dropped)
             continue
