@@ -540,29 +540,104 @@ def test_unmerge_keeps_a_relation_that_came_back_only_while_a_current_source_sta
         assert [v.is_current for v in versions] == ([True, False] if kept in expected else [False])
 
 
-def test_unmerge_settles_what_a_source_stated_since_as_it_would_without_the_merge():
-    def says(g, source, company, year=None):
+@pytest.mark.parametrize(
+    "schema, start, other, since, expected",
+    [
+        pytest.param(ONE_EMPLOYER, 2019, 2024, [("s3", ACME)], [(ACME_INC, 2024)], id="undated"),
+        pytest.param(ONE_EMPLOYER, None, 2024, [("s3", ACME)], [(ACME, None)], id="undated over undated"),
+        pytest.param(ONE_EMPLOYER, 2019, 2024, [("s3", ACME, 2024)], [(ACME, 2024)], id="dated"),
+        pytest.param(None, 2019, 2024, [("s3", ACME, 2024)], [(ACME, 2024), (ACME_INC, 2024)], id="dated, no limit"),
+        pytest.param(None, 2019, None, [("s1", ACME, 2019)], [(ACME, 2019), (ACME_INC, None)], id="saved again"),
+        pytest.param(None, None, None, [("s1", GLOBEX)], [(ACME_INC, None), (GLOBEX, None)], id="saved without it"),
+        pytest.param(None, 2019, 2024, [("s3", ACME), ("s3", None)], [(ACME_INC, 2024)], id="dropped, same text"),
+        pytest.param(
+            None,
+            2024,
+            2024,
+            [("s3", ACME), ("s3", None, None, "v2"), ("s3", ACME, 2024)],
+            [(ACME_INC, 2024)],
+            id="dropped and dated before that",
+        ),
+        pytest.param(
+            ONE_EMPLOYER,
+            2019,
+            2024,
+            [("s3", ACME, 2024), ("s3", None, None, "v2"), ("s4", ACME)],
+            [(ACME_INC, instant().year)],
+            id="dropped after it took the place",
+        ),
+        pytest.param(
+            None, 2019, 2024, [("s1",), ("s3", ACME, 2024)], [(ACME, 2024), (ACME_INC, 2024)], id="first source erased"
+        ),
+    ],
+)
+def test_unmerge_settles_what_a_source_stated_since_as_it_would_without_the_merge(
+    schema, start, other, since, expected
+):
+    def says(g, source, company, year=None, text="v1"):
         job = {"from_entity": ADA, "type": "WORKS_AT", "to_entity": company}
         if year:
             job["event_time"] = f"{year}-01-01T00:00:00Z"
-        run(g.insert.text(f"{source} says so.", source_id=source, facts={"relations": [job]}))
+        facts = {"relations": [job] if company else []}
+        run(g.insert.text(f"{source} says {text}.", source_id=source, facts=facts, replace_source=True))
 
-    for schema, start, other, again, employers in (
-        (ONE_EMPLOYER, 2019, 2024, ("s3", ACME), [ACME_INC]),
-        (ONE_EMPLOYER, None, 2024, ("s3", ACME), [ACME]),
-        (None, 2019, None, ("s1", ACME, 2019), [ACME, ACME_INC]),
-    ):
-        for merging in (False, True):
-            g = fresh_graph("merge", resolver="exact", schema=schema, contradiction="supersede")
-            run(g.insert.facts({"entities": FACTS["entities"]}))
-            says(g, "s1", ACME, start)
-            says(g, "s2", ACME_INC, other)
-            run(g.sources.retire("s1"))
-            merge = run(g.entities.merge(ACME, ACME_INC)).merges[0] if merging else None
-            says(g, *again)
-            if merge:
-                run(g.entities.unmerge(merge.id))
-            assert sorted(r.to_entity for r in run(g.relations.list(from_entity=ADA)).items) == employers
+    for merging in (False, True):
+        g = fresh_graph("merge", resolver="exact", schema=schema, contradiction="supersede")
+        run(g.insert.facts({"entities": FACTS["entities"]}))
+        says(g, "s1", ACME, start)
+        says(g, "s2", ACME_INC, other)
+        run(g.sources.retire("s1"))
+        merge = run(g.entities.merge(ACME, ACME_INC)).merges[0] if merging else None
+        for source, *stated in since:
+            if stated:
+                says(g, source, *stated)
+            else:
+                run(g.sources.erase(source))
+        if merge:
+            run(g.entities.unmerge(merge.id))
+        jobs = run(g.relations.list(from_entity=ADA)).items
+        assert sorted((r.to_entity, r.event_time and r.event_time.year) for r in jobs) == expected
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
+@pytest.mark.parametrize(
+    "since, expected",
+    [([(ACME, "v1")], ACME), ([(ACME, "v1"), (None, "v2"), (ACME, "v3")], ACME_INC)],
+    ids=["stated", "dropped and stated"],
+)
+def test_an_unmerge_cut_off_at_any_write_settles_what_a_source_stated_since_on_a_retry(monkeypatch, since, expected):
+    def says(g, source, company, year, text="v1"):
+        job = {"from_entity": ADA, "type": "WORKS_AT", "to_entity": company, "event_time": f"{year}-01-01"}
+        facts = {"relations": [job] if company else []}
+        run(g.insert.text(f"{source} says {text}.", source_id=source, facts=facts, replace_source=True))
+
+    def merged():
+        g = fresh_graph("merge", resolver="exact", schema=ONE_EMPLOYER, contradiction="supersede")
+        run(g.insert.facts({"entities": FACTS["entities"]}))
+        says(g, "s1", ACME, 2019)
+        says(g, "s2", ACME_INC, 2024)
+        run(g.sources.retire("s1"))
+        merge = run(g.entities.merge(ACME, ACME_INC)).merges[0]
+        for company, text in since:
+            says(g, "s3", company, 2024, text)
+        return g, merge
+
+    g, merge = merged()
+    with cut_store_write(g, monkeypatch) as writes:
+        run(g.entities.unmerge(merge.id))
+    whole = _histories(g)
+    assert [row[2] for row in whole if row[4]] == [expected]
+    for cut in range(len(writes)):
+        g, merge = merged()
+        with cut_store_write(g, monkeypatch, cut), pytest.raises(ConnectionError):
+            run(g.entities.unmerge(merge.id))
+        try:
+            run(g.entities.unmerge(merge.id))
+        except ValidationError as exc:
+            assert exc.code == "merge_reverted"
+        current = [row[2] for row in _histories(g) if row[4]]
+        assert current == [expected], f"cut at write {cut}: {writes[cut]}"
+        run(g.close())
 
 
 def test_unmerge_moves_nothing_back_when_the_moved_relation_was_deleted_and_stated_again():
