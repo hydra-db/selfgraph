@@ -513,6 +513,26 @@ function suite(spec: StoreSpec) {
     },
   );
 
+  it("settles a source the merge carried when its record kept no starts and it unmerges", async () => {
+    const g = open({ resolver: "exact" });
+    await g.insert.facts({ entities: ENTITIES });
+    await saysJobs(g, "s1 acme, s2 acme-widgets");
+    await g.sources.retire("s1");
+    const merge = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
+    await saysJobs(g, "s2 acme");
+    const rows = await g.store.matchNodes(g.namespace, "Evidence", { equals: { source_id: "s2" } });
+    const older = rows.filter((r) => r.target_id === relationId(ADA, "WORKS_AT", ACME));
+    expect(older.length).toBe(1);
+    await g.store.upsertNodes(
+      g.namespace,
+      "Evidence",
+      older.map((r) => [r.id as string, { ...r, values_json: null }]),
+    );
+    await saysJobs(g, "s2 acme");
+    await g.entities.unmerge(merge.id);
+    expect(await jobsNow(g)).toBe("acme -, acme-widgets -");
+  });
+
   it.each([
     ["stated", "s3 acme 2024", "acme 2024"],
     ["dropped after it took the place", "s3 acme 2024, s3 - - v2, s4 acme", `acme-widgets ${thisYear}`],

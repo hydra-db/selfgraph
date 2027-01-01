@@ -608,6 +608,29 @@ def test_unmerge_settles_what_a_source_stated_since_as_it_would_without_the_merg
         }
 
 
+def test_unmerge_settles_a_source_the_merge_carried_when_its_record_kept_no_starts():
+    g = fresh_graph("merge", resolver="exact")
+    run(g.insert.facts({"entities": FACTS["entities"]}))
+
+    def says(source, company):
+        facts = {"relations": [{"from_entity": ADA, "type": "WORKS_AT", "to_entity": company}]}
+        run(g.insert.text(f"{source} says v1.", source_id=source, facts=facts, replace_source=True))
+
+    says("s1", ACME)
+    says("s2", ACME_INC)
+    run(g.sources.retire("s1"))
+    merge = run(g.entities.merge(ACME, ACME_INC)).merges[0]
+    says("s2", ACME)
+    rows = run(g.store.match_nodes(g.namespace, "Evidence", equals={"source_id": "s2"}))
+    older = [
+        (r["id"], {**r, "values_json": None}) for r in rows if r["target_id"] == relation_id(ADA, "WORKS_AT", ACME)
+    ]
+    run(g.store.upsert_nodes(g.namespace, "Evidence", older))
+    says("s2", ACME)
+    run(g.entities.unmerge(merge.id))
+    assert sorted(r.to_entity for r in run(g.relations.list(from_entity=ADA)).items) == [ACME, ACME_INC]
+
+
 @pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
 @pytest.mark.parametrize(
     "since, expected",

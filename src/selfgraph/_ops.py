@@ -1971,7 +1971,8 @@ async def _plan_evidence(
             elif target in stating and DIRECT in statements and not hand:
                 said, back = stated_starts(stored[evid]), target in returned
                 since = max((to_iso(holds.created_at) if holds else None) or "", had.get("dropped", [""])[-1])
-                if back or DIRECT in new_via or said[-1][0] != to_iso(stating[target]) or said[-1][1] < since:
+                last = said[-1] if said else None
+                if back or DIRECT in new_via or not last or last[0] != to_iso(stating[target]) or last[1] < since:
                     given = {**given, "starts": [*said, [to_iso(stating[target]), to_iso(at)]]}
                     given |= {"returned": [to_iso(at)]} if back else {}
             more = _add_values(given, had) if moving else _add_values(had, given, taken)
