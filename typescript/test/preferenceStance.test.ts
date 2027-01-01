@@ -564,6 +564,50 @@ function suite(spec: StoreSpec) {
     expect(await currentIds(g)).toEqual([old.preferences[0]!.id]);
   });
 
+  it.each([
+    { call: "text", held: false },
+    { call: "text", held: true },
+    { call: "facts", held: false },
+    { call: "facts", held: true },
+  ])(
+    "keeps the date of an earlier opposite stance a replaced source states ($call, held $held)",
+    async ({ call, held }) => {
+      const g = open();
+      await seed(g);
+      const liked = { ...pref, stance: "preference" as const, event_time: "2024-06-01" };
+      const avoided = { ...pref, stance: "disinterest" as const, event_time: "2024-01-01" };
+      const state = (source_id: string, ...given: (typeof liked | typeof avoided)[]) => {
+        const facts = { preferences: given };
+        if (call === "facts") return g.insert.facts(facts, { source_id, replace_source: true });
+        return g.insert.text(`${source_id} ${given[0]!.stance}`, { source_id, facts, replace_source: true });
+      };
+      const current = async () =>
+        (await g.preferences.list("person:soham", { key: "database" })).items.map((p) => [
+          p.stance,
+          p.event_time?.toISOString().slice(0, 10),
+        ]);
+      const dropped = { key: "editor" };
+      await state("other", { ...avoided, ...dropped }, ...(held ? [avoided] : []));
+      await state("x", liked, { ...liked, ...dropped });
+      const replaced = await state("x", avoided);
+      const [back] = (await g.preferences.list("person:soham", dropped)).items;
+      expect([back!.stance, back!.event_time]).toEqual(["disinterest", replaced.created_at]);
+      expect(await current()).toEqual([["disinterest", "2024-01-01"]]);
+      expect((await state("x", avoided)).warnings).toEqual([]);
+      expect(await current()).toEqual([["disinterest", "2024-01-01"]]);
+      const shown: string[][] = [];
+      for (const as_of of ["2024-03-01", "2024-08-01"])
+        shown.push(
+          (await g.retrieve("Soham", { as_of })).subgraph.preferences
+            .filter((p) => p.key === "database")
+            .map((p) => p.stance),
+        );
+      expect(shown).toEqual([["disinterest"], ["preference"]]);
+      await state("y", liked);
+      expect(await current()).toEqual([["preference", "2024-06-01"]]);
+    },
+  );
+
   it("writes an older opposite stance that arrives late as history and keeps the newer one current", async () => {
     const g = open();
     await seed(g);

@@ -10425,11 +10425,12 @@ async def _restore_stances(
     at: datetime | None,
     known: datetime,
     erased: Collection[str] = (),
+    version: str | None = None,
 ) -> list[str]:
     """Bring back the opposite stances some retired or deleted preferences had superseded that are still stated.
 
     One comes back as a new current revision that starts when the preference that superseded it was retired, or at its
-    own start when that preference was deleted or is erased.
+    own start when that preference was deleted or is erased, or when the source version being written states it.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -10439,6 +10440,7 @@ async def _restore_stances(
     @param known (datetime): the timestamp of the write.
     @param erased (Collection[str]): the ids of the preferences about to be deleted for good, which no longer count as
         having held until they were retired.
+    @param version (str | None): the source version being written, or None when none is.
     @return (list[str]): the ids of the preferences that came back.
     """
     stale = await _stale_stances(runner, ns, retired)
@@ -10449,6 +10451,7 @@ async def _restore_stances(
     hand = await _written_by_hand(runner, ns, ids, rows)
     held = [e["props"] for e in retired if e["props"]["id"] not in erased]
     ends = {p["id"]: from_iso(p.get("invalidated_at")) or at for p in held} if at else {}
+    stated = {pid for pid in ids if version and any(r["source_version"] == version for r in rows.get(pid, []))}
     restored = [
         (
             edge["type"],
@@ -10458,7 +10461,10 @@ async def _restore_stances(
                 **edge["props"],
                 "revision": _revision(edge) + 1,
                 "event_time": to_iso(
-                    max(effective_time(_preference_of(edge)), ends.get(edge["props"].get("invalidated_by"), _NEVER))
+                    max(
+                        effective_time(_preference_of(edge)),
+                        _NEVER if edge["props"]["id"] in stated else ends.get(edge["props"]["invalidated_by"], _NEVER),
+                    )
                 ),
                 "created_at": to_iso(known),
                 "is_current": True,
@@ -10776,9 +10782,8 @@ async def _supersede_source(
         await _drop_statements(runner, ns, [r for rid in unsure for r in support.get(rid, [])], by, known)
     if keep is not None and historical_marks is not None:
         await _end_backfill(runner, ns, source_id, keep, head, rows, histories, at, known, revived, whole.counts.keys())
-    await _restore_stances(
-        runner, ns, stances, partial(_source_support, runner, ns, source_id, head, restated=restated), at, known, erased
-    )
+    still = partial(_source_support, runner, ns, source_id, head, restated=restated)
+    await _restore_stances(runner, ns, stances, still, at, known, erased, keep)
     marks = historical_marks or []
     for row in rows if historical_marks is None else []:
         history = histories[row["id"]]

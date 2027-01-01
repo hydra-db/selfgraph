@@ -737,6 +737,42 @@ def test_one_insert_replacing_a_source_keeps_the_older_stance_for_delete():
     assert [p.id for p in run(g.preferences.list("person:soham")).items] == [old.id]
 
 
+@pytest.mark.parametrize("call", ["text", "facts"])
+@pytest.mark.parametrize("held", [False, True])
+def test_a_replaced_source_that_states_an_earlier_opposite_stance_keeps_its_date(call, held):
+    g = new_graph()
+    seed(g)
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    liked = {**pref, "event_time": "2024-06-01"}
+    avoided = {**pref, "stance": "disinterest", "event_time": "2024-01-01"}
+
+    def state(source, *given):
+        facts = {"preferences": list(given)}
+        if call == "facts":
+            return run(g.insert.facts(facts, source_id=source, replace_source=True))
+        text = f"{source} {given[0].get('stance', 'preference')}"
+        return run(g.insert.text(text, source_id=source, facts=facts, replace_source=True))
+
+    def current():
+        listed = run(g.preferences.list("person:soham", key="database")).items
+        return [(p.stance, str(p.event_time.date())) for p in listed]
+
+    dropped = {"key": "editor"}
+    state("other", {**avoided, **dropped}, *([avoided] if held else []))
+    state("x", liked, {**liked, **dropped})
+    replaced = state("x", avoided)
+    [back] = run(g.preferences.list("person:soham", key="editor")).items
+    assert (back.stance, back.event_time) == ("disinterest", replaced.created_at)
+    assert current() == [("disinterest", "2024-01-01")]
+    assert state("x", avoided).warnings == []
+    assert current() == [("disinterest", "2024-01-01")]
+    shown = {day: run(g.retrieve("Soham", as_of=day)).subgraph.preferences for day in ("2024-03-01", "2024-08-01")}
+    held_then = [[p.stance for p in found if p.key == "database"] for found in shown.values()]
+    assert held_then == [["disinterest"], ["preference"]]
+    state("y", liked)
+    assert current() == [("preference", "2024-06-01")]
+
+
 def test_an_older_opposite_stance_arriving_late_is_written_as_history_and_keeps_the_newer_one_current():
     g = new_graph()
     seed(g)

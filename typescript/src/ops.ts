@@ -11573,7 +11573,7 @@ export async function reinstateStances(
  * Bring back the opposite stances some retired or deleted preferences had superseded that are still stated.
  *
  * One comes back as a new current revision that starts when the preference that superseded it was retired, or at its
- * own start when that preference was deleted or is erased.
+ * own start when that preference was deleted or is erased, or when the source version being written states it.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -11583,6 +11583,7 @@ export async function reinstateStances(
  * @param known (Date): the timestamp of the write.
  * @param erased (ReadonlySet<string>): the ids of the preferences about to be deleted for good, which no longer count
  *   as having held until they were retired.
+ * @param version (string | null): the source version being written, or null when none is.
  * @return (string[]): the ids of the preferences that came back.
  */
 async function restoreStances(
@@ -11593,6 +11594,7 @@ async function restoreStances(
   at: Date | null,
   known: Date,
   erased: ReadonlySet<string> = new Set(),
+  version: string | null = null,
 ): Promise<string[]> {
   const stale = await staleStances(runner, ns, retired);
   if (!stale.length) return [];
@@ -11606,7 +11608,8 @@ async function restoreStances(
     const pid = idOf(edge.props);
     if (!hand.has(pid) && !(rows.get(pid) ?? []).some(active)) continue;
     const start = effectiveTime(preferenceOf(edge));
-    const when = ends.get(edge.props.invalidated_by as string) ?? start;
+    const stated = version !== null && (rows.get(pid) ?? []).some((r) => r.source_version === version);
+    const when = (stated ? undefined : ends.get(edge.props.invalidated_by as string)) ?? start;
     const props = {
       ...edge.props,
       revision: revisionOf(edge) + 1,
@@ -11968,6 +11971,7 @@ async function supersedeSource(
     at,
     known,
     erased,
+    keep,
   );
   const marks = historicalMarks ?? [];
   for (const row of historicalMarks === null ? rows : []) {
