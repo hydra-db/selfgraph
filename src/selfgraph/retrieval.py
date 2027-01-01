@@ -3052,19 +3052,29 @@ def _fact_ranks(
     return ranks
 
 
-async def _passage_index(graph: SelfGraph, ns: str, terms: set[str], as_of: AsOf | None) -> PassageIndex | None:
-    """Read the query's words from the store's index of current passages, when it keeps one.
+async def _passage_index(
+    graph: SelfGraph, ns: str, terms: set[str], as_of: AsOf | None
+) -> tuple[PassageSource, PassageIndex] | None:
+    """Read the query's words from the store's index of passages, when it keeps one.
 
     @param graph (SelfGraph): the open graph to read.
     @param ns (str): the namespace to read.
     @param terms (set[str]): the query stems.
-    @param as_of (AsOf | None): the point in time read, which only a scan can serve, or None for now.
-    @return (PassageIndex | None): the current chunks and the query stems each holds, or None to scan the passages.
+    @param as_of (AsOf | None): the point in time read, or None for now.
+    @return (tuple[PassageSource, PassageIndex] | None): where to read more words, and the quotable chunks with the
+        query stems each holds, or None to scan the passages.
     """
-    read = getattr(graph.store, "passage_index", None)
-    if read is None or as_of is not None:
+    source: Any = graph.store
+    if as_of is not None:
+        read_at = getattr(source, "passages_at", None)
+        if read_at is None:
+            return None
+        pages = _ops.scan_nodes(source, ns, L_SOURCE_VERSION)
+        source = read_at({v["id"] async for page in pages for v in page if _quotable(v, as_of)})
+    elif getattr(source, "passage_index", None) is None:
         return None
-    return await read(ns, sorted(terms))
+    index = await source.passage_index(ns, sorted(terms))
+    return None if index is None else (source, index)
 
 
 async def _look_again(look: Callable[[], Awaitable[_Found]]) -> _Found:
@@ -3093,9 +3103,9 @@ async def _passage_source(
     @param sources (Collection[str] | None): read only the versions of these sources, or None for all.
     @return (tuple[PassageSource, PassageIndex]): where to read more words, and the index for the query stems.
     """
-    index = await _passage_index(graph, ns, terms, as_of) if sources is None and not _lone_terms(terms) else None
-    if index is not None:
-        return cast(PassageSource, graph.store), index
+    found = await _passage_index(graph, ns, terms, as_of) if sources is None and not _lone_terms(terms) else None
+    if found is not None:
+        return found
     scan = _PassageScan(graph, ns, as_of, sources)
     return scan, await scan.passage_index(ns, sorted(terms))
 
@@ -4991,8 +5001,8 @@ async def _passage_hits(
     lone = _lone_terms(terms)
 
     async def indexed() -> list[SearchHit] | None:
-        index = None if lone or sources is not None else await _passage_index(graph, ns, terms, as_of)
-        return index and await _indexed_hits(graph, ns, index, query_tokens, k, pairs, explain)
+        found = None if lone or sources is not None else await _passage_index(graph, ns, terms, as_of)
+        return found and await _indexed_hits(graph, ns, found[1], query_tokens, k, pairs, explain)
 
     if (ranked := await _look_again(indexed)) is not None:
         return ranked

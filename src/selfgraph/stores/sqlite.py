@@ -38,6 +38,7 @@ from ..retrieval import (
     PassageIndex,
     PassageRow,
     PassageRows,
+    PassageSource,
     answer_keys,
     holds_spelling,
     passage_words,
@@ -73,31 +74,41 @@ _DIRTY = (
     "INSERT INTO entity_terms_v6_dirty(ns, id) SELECT {0}.ns, {0}.id WHERE NOT EXISTS "
     "(SELECT 1 FROM entity_terms_v6_dirty WHERE ns = {0}.ns AND id = {0}.id);"
 )
+_RELEASED_TERMS = "entity_terms_v4"
+_RELEASED_NAMES = frozenset(f"{_RELEASED_TERMS}{part}" for part in ("", "_dirty", "_insert", "_update", "_delete"))
+_RELEASED_DIRTY = _DIRTY.replace("entity_terms_v6", _RELEASED_TERMS)
+_RELEASED_DROP = f"DELETE FROM {_RELEASED_TERMS}{{0}} WHERE ns = OLD.ns AND id = OLD.id;"
+_RELEASED_UNKEPT = (
+    f"SELECT 1 AS x FROM sqlite_master WHERE name = '{_RELEASED_TERMS}_delete' "
+    f"AND instr(sql, 'DELETE FROM {_RELEASED_TERMS} ') = 0"
+)
+_KEEP_RELEASED = (
+    f"DROP TRIGGER IF EXISTS {_RELEASED_TERMS}_update",
+    f"DROP TRIGGER IF EXISTS {_RELEASED_TERMS}_delete",
+    f"CREATE TRIGGER {_RELEASED_TERMS}_update AFTER UPDATE ON nodes WHEN OLD.label = '{L_ENTITY}' OR NEW.label = "
+    f"'{L_ENTITY}' BEGIN {_RELEASED_DROP.format('')} {_RELEASED_DIRTY.format('OLD')} "
+    f"{_RELEASED_DIRTY.format('NEW')} END",
+    f"CREATE TRIGGER {_RELEASED_TERMS}_delete AFTER DELETE ON nodes WHEN OLD.label = '{L_ENTITY}' "
+    f"BEGIN {_RELEASED_DROP.format('')} {_RELEASED_DROP.format('_dirty')} END",
+    f"DELETE FROM {_RELEASED_TERMS} WHERE (ns, id) IN (SELECT ns, id FROM {_RELEASED_TERMS}_dirty)",
+    f"DELETE FROM {_RELEASED_TERMS}_dirty WHERE (ns, id) NOT IN (SELECT ns, id FROM nodes)",
+)
+
+
+def _drop_terms_named(*names: str) -> tuple[str, ...]:
+    """Write the statements that remove answer-key tables and their triggers.
+
+    @param names (str): the table names.
+    @return (tuple[str, ...]): the statements, which do nothing for a table that does not exist.
+    """
+    return (
+        *(f"DROP TABLE IF EXISTS {name}{part}" for name in names for part in ("", "_dirty")),
+        *(f"DROP TRIGGER IF EXISTS {name}_{event}" for name in names for event in ("insert", "update", "delete")),
+    )
+
+
 _TERMS = (
-    *(
-        f"DROP TABLE IF EXISTS {name}{part}"
-        for name in (
-            "entity_terms",
-            "entity_terms_v2",
-            "entity_terms_v3",
-            "entity_terms_v4",
-            "entity_terms_v5",
-            "entity_terms_v6",
-        )
-        for part in ("", "_dirty")
-    ),
-    *(
-        f"DROP TRIGGER IF EXISTS {name}_{event}"
-        for name in (
-            "entity_terms",
-            "entity_terms_v2",
-            "entity_terms_v3",
-            "entity_terms_v4",
-            "entity_terms_v5",
-            "entity_terms_v6",
-        )
-        for event in ("insert", "update", "delete")
-    ),
+    *_drop_terms_named("entity_terms", "entity_terms_v2", "entity_terms_v3", "entity_terms_v5", "entity_terms_v6"),
     "CREATE TABLE entity_terms_v6(ns TEXT NOT NULL, key TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, key, id)) "
     "WITHOUT ROWID",
     "CREATE INDEX entity_terms_v6_id ON entity_terms_v6(ns, id)",
@@ -681,13 +692,21 @@ class SQLiteStore(AutoCommitStore):
     def _schema_names(self) -> set[str]:
         return {r["name"] for r in self._fetch("SELECT name FROM sqlite_master")}
 
+    def _released_unkept(self, names: set[str]) -> bool:
+        """Tell whether the answer-key table of the last release still keeps the rows of changed and erased entities.
+
+        @param names (set[str]): the table, index, and trigger names.
+        @return (bool): True when its triggers have to be replaced, never for a read-only file.
+        """
+        return not self._read_only and names >= _RELEASED_NAMES and bool(self._fetch(_RELEASED_UNKEPT))
+
     def _ensure_schema(self) -> set[str]:
         """Create any missing tables and indexes, skipping optional ones on a read-only file, and key earlier entities.
 
         @return (set[str]): the table and index names, read without the write lock when none is missing.
         """
         names = self._schema_names()
-        if names >= _SCHEMA_NAMES | _TERM_NAMES | _WORD_NAMES:
+        if names >= _SCHEMA_NAMES | _TERM_NAMES | _WORD_NAMES and not self._released_unkept(names):
             return names
         with self._atomic():
             for stmt in _SCHEMA:
@@ -707,6 +726,13 @@ class SQLiteStore(AutoCommitStore):
             if _TERM_NAMES - self._schema_names():
                 try:
                     self._create_terms()
+                except StoreError as exc:
+                    if exc.code != "read_only_store":
+                        raise
+            if self._released_unkept(self._schema_names()):
+                try:
+                    for stmt in _KEEP_RELEASED:
+                        self._execute(stmt)
                 except StoreError as exc:
                     if exc.code != "read_only_store":
                         raise
@@ -787,8 +813,12 @@ class SQLiteStore(AutoCommitStore):
         self._worded = names >= _WORD_NAMES
 
     def _create_terms(self) -> None:
-        """Create the answer-key table, filled from the stored entities, and the triggers that mark changed entities."""
-        for stmt in _TERMS:
+        """Create the answer-key table, filled from the stored entities, and the triggers that mark changed entities.
+
+        The table of the last release stays for its open graphs, unless a part of it is missing.
+        """
+        released = () if self._schema_names() >= _RELEASED_NAMES else _drop_terms_named(_RELEASED_TERMS)
+        for stmt in (*released, *_TERMS):
             self._execute(stmt)
         for row in self._fetch("SELECT ns, id, doc FROM nodes WHERE label = ?", (L_ENTITY,)):
             self._write_terms(row["ns"], {row["id"]: json.loads(row["doc"])})
@@ -1008,12 +1038,25 @@ class SQLiteStore(AutoCommitStore):
         if self._passages is not None and self._passages[0] == state:
             return self._passages[1]
         self._passages = None
-        sql = f"SELECT no, id, version, identity, quoted, body, length {_CURRENT}"
-        rows = PassageRows((r[0], PassageRow(*r)) for r in self._execute(sql, (ns, ns)))
-        more = self._execute("SELECT 1 FROM passage_chunks_v4 LIMIT 1 OFFSET ?", (2 * len(rows),))
-        rows.others = more.fetchone() is not None
+        rows = self._passage_rows(_CURRENT, (ns, ns))
         if settled and len(rows) <= _PASSAGE_CACHE:
             self._passages = state, rows
+        return rows
+
+    def _passage_rows(
+        self, chosen: str, params: tuple[str, ...], versions: Collection[str] | None = None
+    ) -> PassageRows:
+        """Read some chunks of the word index.
+
+        @param chosen (str): the SQL that names them, from its FROM on.
+        @param params (tuple[str, ...]): what the SQL binds.
+        @param versions (Collection[str] | None): keep only the chunks of these source versions, or None for all.
+        @return (PassageRows): the chunks by number.
+        """
+        found = self._execute(f"SELECT no, id, version, identity, quoted, body, length {chosen}", params)
+        rows = PassageRows((r[0], PassageRow(*r)) for r in found if versions is None or r[2] in versions)
+        more = self._execute("SELECT 1 FROM passage_chunks_v4 LIMIT 1 OFFSET ?", (2 * len(rows),))
+        rows.others = more.fetchone() is not None
         return rows
 
     async def passage_index(self, ns: str, words: list[str]) -> PassageIndex | None:
@@ -1023,16 +1066,39 @@ class SQLiteStore(AutoCommitStore):
         @param words (list[str]): the word stems.
         @return (PassageIndex | None): the chunks and the counts, or None to read every chunk instead.
         """
+        return await self._words_of(ns, words, partial(self._current_passages, ns), (_CURRENT, (ns, ns)))
+
+    def passages_at(self, versions: Collection[str]) -> PassageSource:
+        """Read the word index for the chunks of some source versions instead of the current ones.
+
+        @param versions (Collection[str]): the source version ids, those that could be quoted at some time.
+        @return (PassageSource): where to read them, for one search or retrieve.
+        """
+        return _PassagesOf(self, versions)
+
+    async def _words_of(
+        self, ns: str, words: list[str], rows: Callable[[bool], PassageRows], chosen: tuple[str, tuple[str, ...]]
+    ) -> PassageIndex | None:
+        """Read the word index, or give None for good once a newer release removed it to build its own.
+
+        @param ns (str): namespace.
+        @param words (list[str]): the word stems.
+        @param rows (Callable[[bool], PassageRows]): reads the wanted chunks, told whether what it reads may be kept.
+        @param chosen (tuple[str, tuple[str, ...]]): the SQL that names those chunks or more, and what it binds.
+        @return (PassageIndex | None): the chunks and the counts, or None to read every chunk instead.
+        """
         try:
-            return await self._read_index(ns, words) if self._worded else None
+            return await self._read_index(ns, words, rows, chosen) if self._worded else None
         except StoreError as exc:
             if "no such table: passage_" not in str(exc):
                 raise
             self._worded = False
             return None
 
-    async def _read_index(self, ns: str, words: list[str]) -> PassageIndex | None:
-        """Read the chunks of the source versions no newer one replaced, and where some word stems stand in them.
+    async def _read_index(
+        self, ns: str, words: list[str], rows: Callable[[bool], PassageRows], chosen: tuple[str, tuple[str, ...]]
+    ) -> PassageIndex | None:
+        """Read the wanted chunks, and where some word stems stand in them.
 
         Each batch waits its turn in the write queue, so it never joins a transaction of another task, whose rollback
         would take the indexed rows along. Writes run between the batches of the chunks that waited at the start. One
@@ -1041,6 +1107,8 @@ class SQLiteStore(AutoCommitStore):
 
         @param ns (str): namespace.
         @param words (list[str]): the word stems.
+        @param rows (Callable[[bool], PassageRows]): reads the wanted chunks, told whether what it reads may be kept.
+        @param chosen (tuple[str, tuple[str, ...]]): the SQL that names those chunks or more, and what it binds.
         @return (PassageIndex | None): the chunks and the counts, or None when the word index is missing or stale.
         """
 
@@ -1051,8 +1119,8 @@ class SQLiteStore(AutoCommitStore):
             with self._snapshot() as settled:
                 if batches():
                     return None
-                chunks = self._current_passages(ns, settled)
-                own, params = (f" AND +chunk IN (SELECT no {_CURRENT})", (ns, ns)) if chunks.others else ("", ())
+                chunks = rows(settled)
+                own, params = (f" AND +chunk IN (SELECT no {chosen[0]})", chosen[1]) if chunks.others else ("", ())
                 held: dict[str, dict[int, tuple[int, int]]] = {}
                 for word, number in self._word_numbers(words).items():
                     sql = f"SELECT chunk, first, n FROM passage_words_v4 WHERE part {_PARTS} AND word = ?{own}"
@@ -1082,6 +1150,19 @@ class SQLiteStore(AutoCommitStore):
         @param most (int): stop reading a name's chunks after one more than this.
         @return (list[set[int]]): the chunk numbers per name.
         """
+        return await self._holders(ns, names, most)
+
+    async def _holders(
+        self, ns: str, names: list[list[str]], most: int, rows: PassageRows | None = None
+    ) -> list[set[int]]:
+        """Find the chunks of the word index that hold every word of a name, from its rarest word's rows.
+
+        @param ns (str): namespace.
+        @param names (list[list[str]]): each name's word stems, at least one.
+        @param most (int): stop reading a name's chunks after one more than this.
+        @param rows (PassageRows | None): the chunks to look among, or None for the current ones.
+        @return (list[set[int]]): the chunk numbers per name.
+        """
         counted = f"SELECT count(*) FROM (SELECT 1 FROM passage_words_v4 WHERE part {_PARTS} AND word = ? LIMIT 1000)"
         holding = f"SELECT w.chunk FROM passage_words_v4 w WHERE w.part {_PARTS} AND w.word = ?"
         also = (
@@ -1094,7 +1175,9 @@ class SQLiteStore(AutoCommitStore):
 
         def read() -> list[set[int]]:
             with self._snapshot():
-                kept = self._passages if self._passages is not None and self._passages[0] == self._state(ns) else None
+                kept = rows
+                if kept is None and self._passages is not None and self._passages[0] == self._state(ns):
+                    kept = self._passages[1]
                 numbers = self._word_numbers({w for name in names for w in name})
                 paired = {word for name in names if len(name) > 1 for word in name}
                 held = {w: self._execute(counted, (no,)).fetchone()[0] for w, no in numbers.items() if w in paired}
@@ -1106,13 +1189,15 @@ class SQLiteStore(AutoCommitStore):
                         continue
                     words = [numbers[word] for word in sorted(name, key=lambda word: (held.get(word, 0), word))]
                     sql = f"{holding}{also * (len(words) - 1)}"
-                    rows = self._execute(sql, words) if kept else self._execute(sql + current, [*words, ns])
-                    for (no,) in rows:
-                        if kept is None or no in kept[1]:
+                    found_in = (
+                        self._execute(sql, words) if kept is not None else self._execute(sql + current, [*words, ns])
+                    )
+                    for (no,) in found_in:
+                        if kept is None or no in kept:
                             chunks.add(no)
                             if len(chunks) > most:
                                 break
-                    rows.close()
+                    found_in.close()
                 return found
 
         return await self._off(read)
@@ -1848,3 +1933,44 @@ def _reset_after_fork() -> None:
 
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_reset_after_fork)
+
+
+class _PassagesOf:
+    """The word index of a store, read for the chunks of chosen source versions, for one search or retrieve."""
+
+    def __init__(self, store: SQLiteStore, versions: Collection[str]) -> None:
+        self._store, self._versions = store, versions
+        self._rows = PassageRows()
+
+    async def passage_index(self, ns: str, words: list[str]) -> PassageIndex | None:
+        """Read the chunks of the chosen source versions and where some word stems stand in them.
+
+        @param ns (str): namespace.
+        @param words (list[str]): the word stems.
+        @return (PassageIndex | None): the chunks and the counts, or None to read every chunk instead.
+        """
+        stored = "FROM passage_chunks_v4 WHERE ns = ?", (ns,)
+        index = await self._store._words_of(
+            ns, words, lambda _: self._store._passage_rows(*stored, self._versions), stored
+        )
+        if index is not None:
+            self._rows = index[0]
+        return index
+
+    async def passage_orders(self, chunks: list[int]) -> dict[int, bytes]:
+        """Read the stem order of some chunks.
+
+        @param chunks (list[int]): the chunk numbers, from passage_index.
+        @return (dict[int, bytes]): each chunk's stem ids in text order.
+        """
+        return await self._store.passage_orders(chunks)
+
+    async def passage_holders(self, ns: str, names: list[list[str]], most: int) -> list[set[int]]:
+        """Find the chunks passage_index read that hold every word of a name.
+
+        @param ns (str): namespace.
+        @param names (list[list[str]]): each name's word stems, at least one.
+        @param most (int): stop reading a name's chunks after one more than this.
+        @return (list[set[int]]): the chunk numbers per name.
+        """
+        return await self._store._holders(ns, names, most, self._rows)

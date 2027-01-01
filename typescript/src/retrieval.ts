@@ -3121,22 +3121,31 @@ async function chunkTexts(
 }
 
 /**
- * Read the query's words from the store's index of current passages, when it keeps one.
+ * Read the query's words from the store's index of passages, when it keeps one.
  *
  * @param store (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace to read.
  * @param terms (Set<string>): the query stems.
- * @param asOf (ops.AsOf | null): the point in time read, which only a scan can serve, or null for now.
- * @return (PassageIndex | null): the current chunks and the query stems each holds, or null to scan the passages.
+ * @param asOf (ops.AsOf | null): the point in time read, or null for now.
+ * @return ([PassageSource, PassageIndex] | null): where to read more words, and the quotable chunks with the query stems each holds, or null to scan the passages.
  */
 async function passageIndex(
   store: GraphPrimitives,
   ns: string,
   terms: Set<string>,
   asOf: ops.AsOf | null,
-): Promise<PassageIndex | null> {
-  if (store.passageIndex == null || asOf !== null) return null;
-  return store.passageIndex(ns, [...terms].sort(comparePy));
+): Promise<[PassageSource, PassageIndex] | null> {
+  if ((asOf === null ? store.passageIndex : store.passagesAt) == null) return null;
+  let source = store as PassageSource;
+  if (asOf !== null) {
+    const versions = new Set<string>();
+    for await (const page of ops.scanNodes(store, ns, L_SOURCE_VERSION)) {
+      for (const v of page) if (quotable(v, asOf)) versions.add(v.id as string);
+    }
+    source = store.passagesAt!(versions);
+  }
+  const index = await source.passageIndex(ns, [...terms].sort(comparePy));
+  return index && [source, index];
 }
 
 /** The quotable passages of a store that keeps no word index, read and counted for one retrieve. */
@@ -3265,8 +3274,8 @@ async function passageSource(
   asOf: ops.AsOf | null,
   sources: ReadonlySet<string> | null,
 ): Promise<[PassageSource, PassageIndex]> {
-  const index = sources === null && !loneTerms(terms).length ? await passageIndex(store, ns, terms, asOf) : null;
-  if (index !== null) return [store as PassageSource, index];
+  const found = sources === null && !loneTerms(terms).length ? await passageIndex(store, ns, terms, asOf) : null;
+  if (found !== null) return found;
   const scan = new PassageScan(store, ns, asOf, sources);
   return [scan, await scan.passageIndex(ns, [...terms])];
 }
@@ -5718,8 +5727,8 @@ async function passageHits(
   }
   const lone = loneTerms(terms);
   const ranked = await lookAgain(async () => {
-    const index = lone.length || sources !== null ? null : await passageIndex(store, ns, terms, asOf);
-    return index && indexedHits(store, ns, index, queryTokens, k, pairs, explain);
+    const found = lone.length || sources !== null ? null : await passageIndex(store, ns, terms, asOf);
+    return found && indexedHits(store, ns, found[1], queryTokens, k, pairs, explain);
   });
   if (ranked !== null) return ranked;
   let stats: CorpusStats | null = null;

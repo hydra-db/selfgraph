@@ -28,7 +28,7 @@ import { LANGUAGES, languageFor, tables } from "../../src/code/languages.js";
 import { available, parseFile } from "../../src/code/parse.js";
 import { checkedSource, remoteName } from "../../src/code/remote.js";
 import { resolve } from "../../src/code/resolve.js";
-import { graphHtml, subgraphDot, subgraphMermaid } from "../../src/diagram.js";
+import { graphHtml, subgraphDot, subgraphGraphml, subgraphMermaid } from "../../src/diagram.js";
 import { diffTimeline } from "../../src/diff.js";
 import {
   connectionReason,
@@ -89,6 +89,7 @@ import {
   Neo4jStore,
   NotFoundError,
   neighborsDot,
+  neighborsGraphml,
   neighborsMermaid,
   PgHydraDBStore,
   SelfGraph,
@@ -9104,7 +9105,7 @@ async function diagrams(graph: SelfGraph): Promise<string[][]> {
   const lost = await g.findPath(bmp, "thing:bob", { direction: "out" });
   const path = await g.findPath("thing:bob", astral);
   path.start.name += String.fromCodePoint(10, 13, 0x2028);
-  return [near, path, lost].map((r) => [neighborsMermaid(r), neighborsDot(r)]);
+  return [near, path, lost].map((r) => [neighborsMermaid(r), neighborsDot(r), neighborsGraphml(r)]);
 }
 
 /**
@@ -11048,6 +11049,7 @@ export async function determinism(): Promise<object> {
     context,
     subgraph_mermaid: subgraphMermaid(retrieved.subgraph),
     subgraph_dot: subgraphDot(retrieved.subgraph),
+    subgraph_graphml: subgraphGraphml(retrieved.subgraph),
     graph_html: graphHtml({ entities: [], relations: [], preferences: [], decisions: [] }),
     embedding_seeds: scores.map((seed) => [seed.id, seed.score]),
     embedding_texts,

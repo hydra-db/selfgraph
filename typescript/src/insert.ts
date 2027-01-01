@@ -755,7 +755,7 @@ async function finishSourceReplacement(
  * @param source (Provenance): the source and provenance fields.
  * @param facts (ParsedExtraction): the resolved facts.
  * @param resolution (Resolution | null): the resolution the insert planned.
- * @param check ({ judged: boolean; caps: ReadonlyMap<string, unknown>; given: ParsedExtraction }): the contradiction check, which reads what the insert writes, and the facts as given.
+ * @param check ({ judged: boolean; caps: ReadonlyMap<string, unknown>; given: ParsedExtraction; saidAt: Date | null }): the contradiction check, which reads what the insert writes, and the facts as given, and when the text of facts written only now was saved.
  * @return (Promise<[Set<string>, boolean, Set<string>, boolean]>): the ids the source's current versions support, true for a source first stated by this insert, what ops.returnedTargets lists, and whether to mark the version.
  */
 async function sourceState(
@@ -764,7 +764,7 @@ async function sourceState(
   source: Provenance,
   facts: ParsedExtraction,
   resolution: Resolution | null,
-  check: { judged: boolean; caps: ReadonlyMap<string, unknown>; given: ParsedExtraction },
+  check: { judged: boolean; caps: ReadonlyMap<string, unknown>; given: ParsedExtraction; saidAt: Date | null },
 ): Promise<[Set<string>, boolean, Set<string>, boolean]> {
   const replaced = source.replace_source ? source.source_id : null;
   const prior = replaced === null ? new Set<string>() : await ops.sourceTargets(tx, ns, replaced);
@@ -773,10 +773,12 @@ async function sourceState(
   if (stopped) await ops.recountSources(tx, ns, [...prior].sort(comparePy));
   const tracked = stopped !== undefined && !source.waits;
   const plain = source.restated && source.fingerprint == null && !check.judged && !check.caps.size && !prior.size;
-  if (plain && !(resolution && changedFacts(resolution))) {
+  if (plain && check.saidAt === null && !(resolution && changedFacts(resolution))) {
     if (await ops.firstStatement(tx, ns, replaced, facts, source.warnings)) return [prior, true, new Set(), tracked];
   }
-  const returned = await ops.returnedTargets(tx, ns, replaced, stopped ? new Set() : prior, facts);
+  const again = check.saidAt === null ? replaced : source.source_id;
+  const known = stopped || check.saidAt !== null ? new Set<string>() : prior;
+  const returned = await ops.returnedTargets(tx, ns, again, known, facts, check.saidAt);
   const id = source.source_id;
   if (!source.replace_source && id !== null) {
     const version = await insertVersion(tx, ns, id, source.parsed_text, source.sizes ?? null, check.given, false);
@@ -940,6 +942,11 @@ export class Insert {
         await ops.lockKeys(tx, ns, [ids.sourceNodeId(source.source_id)]);
         await guard?.(tx);
       }
+      const had = source.source_id === null ? [] : await ops.currentVersions(tx, ns, source.source_id);
+      const { source_id: id, parsed_text: body, sizes = null, replace_source: replace } = source;
+      const version = id === null ? null : await insertVersion(tx, ns, id, body, sizes, facts, replace);
+      const before = version === null ? null : await tx.getNode(ns, L_SOURCE_VERSION, version);
+      const saidAt = ops.savedAt(before, had, source.waits);
       const missing: string[] | undefined = placeholders ? [] : undefined;
       const valid = await ops.validateFacts(
         tx,
@@ -965,10 +972,10 @@ export class Insert {
       const checked = await enforceSchema(tx, ns, resolved, activeSchema, mode, true, maxCount, null, true);
       const found = [...outdated, ...(extracted ? [] : ops.foldedWarnings(canonical))];
       if (mode === "strict" && conflicts === "warn")
-        await ops.requireMaxCount(tx, ns, caps, resolved.relations, start, createdAt);
+        await ops.requireMaxCount(tx, ns, caps, resolved.relations, start, createdAt, saidAt);
       await ops.requireRelationIdentities(tx, ns, resolved.relations);
       await ops.requirePreferenceIdentities(tx, ns, resolved.preferences);
-      const check = { judged, caps, given: facts };
+      const check = { judged, caps, given: facts, saidAt };
       const [prior, fresh, returned, tracked] = await sourceState(tx, ns, source, resolved, resolution, check);
       let judgment: ((at: Date) => Promise<InsertWarning[]>) | null = null;
       if (judged && llm !== null) {
@@ -978,7 +985,7 @@ export class Insert {
           resolved.relations.map((rel) => [rel, []] as const),
           start,
           createdAt,
-          { contradiction: conflicts, caps, returned, dry_run: true },
+          { contradiction: conflicts, caps, returned, dry_run: true, said_at: saidAt },
         );
         judgment = await judgeContradictions(
           tx,
@@ -988,16 +995,12 @@ export class Insert {
           caps,
           createdAt,
           new Map(resolved.entities.map((ent) => [ent.id || ids.entityId(ent.type, ent.name), ent.name])),
+          saidAt,
         );
       }
       let sourceVersion: string | null = null;
       let baseEvidence: Evidence[] = [];
       let recorded: Props | null = null;
-      const had = source.source_id === null ? [] : await ops.currentVersions(tx, ns, source.source_id);
-
-      const { source_id: id, parsed_text: body, sizes = null, replace_source: replace } = source;
-      const version = id === null ? null : await insertVersion(tx, ns, id, body, sizes, facts, replace);
-      const before = version === null ? null : await tx.getNode(ns, L_SOURCE_VERSION, version);
       const stored =
         replace === true && id !== null && !fresh && (await tx.nodeExists(ns, L_SOURCE, ids.sourceNodeId(id)));
       const restates = source.restated === true && before !== null;
@@ -1058,6 +1061,7 @@ export class Insert {
         returned,
         unfinished: prior,
         evidence_first: tracked,
+        said_at: saidAt,
         ...(via ? { via } : {}),
       });
       if (judgment !== null) found.push(...(await judgment(createdAt)));
@@ -1075,6 +1079,7 @@ export class Insert {
         true,
         returned,
         source.source_id,
+        saidAt,
       );
       const preferences = await reviseRestated(tx, ns, source.source_id, written, createdAt);
       report(2);
