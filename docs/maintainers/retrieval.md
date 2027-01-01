@@ -123,8 +123,9 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
    a query word, then the newest by effective time. Conflicted relations, those
    at an endpoint over a schema `max_count`, show `(since YYYY-MM-DD)`.
    Schemaless rivals stay undated. When more than one current (non-reversed)
-   decision is shown, every current decision shows `; since YYYY-MM-DD` and
-   sorts newest first by effective time. Reversed decisions stay undated.
+   decision is found, each of them shows `; since YYYY-MM-DD`, also when the
+   budget leaves only one. Among decisions with the same distance and evidence,
+   the newest by effective time comes first. Reversed decisions stay undated.
 
 **Cost.** Seeding scores every entity, with no cap. The first query reads every
 entity once and keeps each one's folded text, token count, and stem counts on the

@@ -244,9 +244,10 @@ A preference with an `about_entity` names it after the key, such as
 
 Conflicted relations, those at an endpoint over a schema `max_count`, show
 `(since YYYY-MM-DD)`. Schemaless rival relations stay undated. When more than
-one current (non-reversed) decision is shown, every current decision shows
-`; since YYYY-MM-DD` and sorts newest first by effective time. Reversed
-decisions stay undated.
+one current (non-reversed) decision is found, each of them shows
+`; since YYYY-MM-DD`, also when the budget leaves only one. Among decisions
+with the same distance and evidence, the newest by effective time comes first.
+Reversed decisions stay undated.
 
 `conflicts` is sorted by endpoint, type, then side, and each `relations` list
 by id. Nothing is stored, so a later `supersede` write, a delete, or a source

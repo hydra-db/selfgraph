@@ -2353,21 +2353,21 @@ def _dated_decisions(decisions: Iterable[DecisionTrace]) -> set[str]:
 
 def _decision_rank(
     d: DecisionTrace, dist: dict[str, int], unsourced: Collection[str], dated: Collection[str]
-) -> tuple[int, bool, bool, float]:
+) -> tuple[int, bool, bool, int]:
     """Rank a decision by entity distance, trust, and effective time.
 
     @param d (DecisionTrace): the decision.
     @param dist (dict[str, int]): each entity's closeness rank to the query.
     @param unsourced (Collection[str]): decision ids without evidence.
     @param dated (Collection[str]): current decision ids that include their effective date.
-    @return (tuple[int, bool, bool, float]): the decision's sort keys.
+    @return (tuple[int, bool, bool, int]): the decision's sort keys.
     """
     marked = d.id in dated
     return (
         _nearest(d, dist),
         d.id in unsourced,
         not marked,
-        -_ops.effective_time(d).timestamp() if marked else 0.0,
+        -_ops._micros(_ops.effective_time(d)) if marked else 0,
     )
 
 
@@ -4069,7 +4069,7 @@ async def _assemble(
 
     dated_relations = conflicted
 
-    def rel_rank(r: Relation) -> tuple[int, int, int, bool, bool, bool, float]:
+    def rel_rank(r: Relation) -> tuple[int, int, int, bool, bool, bool, int]:
         a, b = dist.get(r.from_entity, far), dist.get(r.to_entity, far)
         seed = min(seed_rank.get(r.from_entity, unseeded), seed_rank.get(r.to_entity, unseeded))
         unnamed = not _named(r.type, terms)
@@ -4080,7 +4080,7 @@ async def _assemble(
             r.certified_at is None,
             r.id in unsourced,
             unnamed,
-            -_ops.effective_time(r).timestamp(),
+            -_ops._micros(_ops.effective_time(r)),
         )
 
     ordered = sorted(relations, key=rel_rank)
