@@ -112,7 +112,8 @@ export async function recordSource(
   const sourceId = args.source_id;
   ids.requireIdSize("source", sourceId);
   const text = args.parsed_text ?? "";
-  const sv = args.version ?? ids.textVersionId(sourceId, text, args.sizes ?? null);
+  const digest = ids.textDigest(text, args.sizes ?? null);
+  const sv = args.version ?? ids.sourceVersionId(sourceId, digest);
   const sourceNode = ids.sourceNodeId(sourceId);
 
   await runner.upsertNode(ns, L_SOURCE, sourceNode, { id: sourceNode, ns, source_id: sourceId });
@@ -140,6 +141,7 @@ export async function recordSource(
       source_id: sourceId,
       media_type: args.media_type,
       created_at: toIso(args.created_at),
+      ...(text && { text_digest: digest }),
       ...versionFields(args.metadata, args.event_time),
       ...marks,
       ...waiting,
@@ -334,6 +336,58 @@ function canMove(old: readonly Props[], next: readonly Props[], source: string, 
 }
 
 /**
+ * Store the textDigest of versions an earlier release wrote without one, so findMoves can look them up.
+ *
+ * @param runner (GraphPrimitives): the graph runner.
+ * @param ns (string): the namespace.
+ * @param digests (ReadonlyMap<string, string>): by source id, the textDigest of its current text.
+ * @return (Promise<void>): nothing.
+ */
+export async function storeDigests(
+  runner: GraphPrimitives,
+  ns: string,
+  digests: ReadonlyMap<string, string>,
+): Promise<void> {
+  await ops.lockKeys(
+    runner,
+    ns,
+    Array.from(digests.keys(), (s) => ids.sourceNodeId(s)),
+  );
+  const wanted = new Map([...digests].map(([s, digest]) => [ids.sourceVersionId(s, digest), digest]));
+  const nodes = await ops.nodesById(runner, ns, L_SOURCE_VERSION, [...wanted.keys()]);
+  const rows = Array.from(nodes, ([k, node]): NodeRow => [k, { ...node, text_digest: wanted.get(k)! }]);
+  if (rows.length) await runner.upsertNodes(ns, L_SOURCE_VERSION, rows);
+}
+
+type Held = readonly [sourceId: string, live: Set<string>];
+
+/**
+ * Look up the gone sources that may hold a text, by the digest stored on their versions.
+ *
+ * @param old (ReadonlyMap<string, Props[]>): the version rows of the gone sources.
+ * @param held (readonly Held[]): the gone sources with the ids of their unreplaced versions.
+ * @return ((digest: string) => Held[]): gives the sources stored with that textDigest, and those an earlier release stored without one.
+ */
+function nearBy(old: ReadonlyMap<string, Props[]>, held: readonly Held[]): (digest: string) => Held[] {
+  const byDigest = new Map<unknown, Held[]>();
+  const undigested: Held[] = [];
+  for (const entry of held) {
+    const rows = old.get(entry[0])!.filter((row) => entry[1].has(row.id as string));
+    const kept = new Set(rows.map((row) => row.text_digest));
+    if ([...kept].some((digest) => typeof digest !== "string")) {
+      undigested.push(entry);
+      continue;
+    }
+    for (const digest of kept) {
+      const same = byDigest.get(digest) ?? [];
+      same.push(entry);
+      byDigest.set(digest, same);
+    }
+  }
+  return (digest) => [...(byDigest.get(digest) ?? []), ...undigested];
+}
+
+/**
  * Match each new source to the one gone source that held its text, when no other source has that text.
  *
  * A gone source with evidence recorded by hand does not match, since that evidence has no version to move with. Nor does
@@ -365,10 +419,13 @@ export async function findMoves(
   const next = await versionsBySource(runner, ns, [...digests.keys()]);
   const given = new Map<string, number>();
   for (const digest of digests.values()) given.set(digest, (given.get(digest) ?? 0) + 1);
+  const near = nearBy(old, held);
   for (const [sourceId, digest] of digests) {
     const rows = next.get(sourceId) ?? [];
     if (given.get(digest)! > 1 || rows.some((r) => !r.replaced_by && !r.replacements_json)) continue;
-    const found = held.filter(([s, live]) => live.has(ids.sourceVersionId(s, digest))).map(([s]) => s);
+    const found = near(digest)
+      .filter(([s, live]) => live.has(ids.sourceVersionId(s, digest)))
+      .map(([s]) => s);
     if (found.length !== 1) continue;
     const from = found[0]!;
     const source = ids.sourceVersionId(from, digest);
@@ -490,9 +547,10 @@ export async function moveSource(
   const targetId = ids.sourceVersionId(next, digest);
   const rows = await versionsBySource(runner, ns, [old, next]);
   const [held, taken] = [old, next].map((id) => (rows.get(id) ?? []).map(ops.finished)) as [Props[], Props[]];
-  const source = held.find((r) => r.id === sourceId);
-  const target = taken.find((r) => r.id === targetId) ?? null;
-  if (source === undefined) return false;
+  const digested = (r: Props | undefined): Props | null => (r ? { ...r, text_digest: digest } : null);
+  const source = digested(held.find((r) => r.id === sourceId));
+  const target = digested(taken.find((r) => r.id === targetId));
+  if (source === null) return false;
   if (target !== null && !target.replaced_by && source.replaced_by === targetId) return true;
   if (!canMove(held, taken, sourceId, targetId)) return false;
   if (await holdsMore(runner, ns, old, sourceId, target)) return false;

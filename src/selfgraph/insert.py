@@ -52,7 +52,7 @@ from .models import (
     check_options,
     tool_signatures,
 )
-from .provenance import applied_fields, check_quotes, find_moves, move_source, version_fields
+from .provenance import applied_fields, check_quotes, find_moves, move_source, store_digests, version_fields
 from .resolution import EntityResolver, ResolverMode
 from .schema import ContradictionMode, Schema, SchemaMode, as_schema, require_schema_for_mode
 from .tiers import ExtractionTier
@@ -654,6 +654,7 @@ class Insert:
             synced: list[SyncedSource] = []
             warnings: list[InsertWarning] = []
             changed: list[str] = []
+            undigested: dict[str, str] = {}
             stop: SelfGraphError | None = None
             given = sorted(
                 (source_id, normalize_source_text(text)) for source_id, text in sources.items() if text is not None
@@ -700,6 +701,8 @@ class Insert:
                 whole = old is None and same and not force and fresh(source_id, stored)
                 if whole and (stored is only or not await self._stopped([source_id])):
                     synced.append(SyncedSource(source_id=source_id, status="unchanged", source_version=version))
+                    if not stored.get("text_digest"):
+                        undigested[source_id] = text_digest(masked, sizes)
                     continue
                 if dry_run and old is None:
                     status = "updated" if current else "added"
@@ -760,13 +763,9 @@ class Insert:
             if changed:
                 warnings.append(_settings_changed(changed, extractor, tier, chunking, sizes))
             key = folder or ""
-            kept = [s.source_id for s in synced if s.status != "removed"]
-            reader = await self._c._reader()
-            stale = await _ops.unsynced_sources(reader, ns, kept, key, path)
-            if not stale and await self._c._schema_pending(reader):
-                stale = kept[:1]
-            for batch in [] if dry_run else _ops._batches(stale):
-                await self._c._in_tx(partial(_ops.mark_synced, ns=ns, source_ids=batch, folder=key, path=path))
+            if not dry_run:
+                kept = [s.source_id for s in synced if s.status != "removed"]
+                await self._mark_synced(kept, undigested, key, path)
             if stop is not None:
                 raise stop
             if remove_missing and not any(s.status == "failed" for s in synced):
@@ -785,6 +784,24 @@ class Insert:
                 for source_id in (source_id for source_id in missing if source_id in live):
                     await self._remove(source_id, synced, warnings, active, contradiction, dry_run)
             return SyncResult(sources=sorted(synced, key=lambda s: s.source_id), warnings=warnings)
+
+    async def _mark_synced(self, kept: list[str], undigested: dict[str, str], folder: str, path: str | None) -> None:
+        """Store what the next sync of a folder looks up, on the sources that do not hold it yet.
+
+        @param kept (list[str]): the source ids of the sync that were not removed.
+        @param undigested (dict[str, str]): the text_digest of each unchanged source stored without one.
+        @param folder (str): the folder key.
+        @param path (str | None): the directory the sync read the sources from.
+        @return (None): nothing.
+        """
+        reader, ns = await self._c._reader(), self._c.namespace
+        stale = await _ops.unsynced_sources(reader, ns, kept, folder, path)
+        if not stale and await self._c._schema_pending(reader):
+            stale = kept[:1]
+        for batch in _ops._batches(stale):
+            await self._c._in_tx(partial(_ops.mark_synced, ns=ns, source_ids=batch, folder=folder, path=path))
+        for pairs in _ops._batches(list(undigested.items())):
+            await self._c._in_tx(partial(store_digests, ns=ns, digests=dict(pairs)))
 
     async def _moves(
         self,
