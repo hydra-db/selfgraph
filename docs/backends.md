@@ -283,6 +283,15 @@ same ids and records as every other store.
   node table note each entity any writer adds, changes, or deletes, older
   releases included, and the next `check_answerable` updates their rows first.
   A read-only file with such notes pending reads every entity.
+- Ten small indexes hold only the rows with a field that few rows have, such as
+  the `subject_entity` of a preference or the `merge_to` mark of an unfinished
+  merge. They keep `preferences.list`, `entities.merge`, `entities.delete`,
+  `entities.retype`, and a sync of a small folder from reading every row. A new
+  file has them from the start. A file from an earlier release gets each one when
+  a call first needs it, unless another process is writing, the file is open
+  read-only, or it is larger than 2 GB. The call then reads every row, as before.
+  A row with broken JSON stops no write, and while a namespace holds one, a filter
+  on a field it may hide reads every row, as before.
 - A word index (`passage_chunks_v4`, `passage_words_v4`, `passage_orders_v4`,
   `passage_vocabulary_v4`, `passage_parts_v4`) holds the word stems of each chunk, so `search` and
   `retrieve` without `as_of` read only the words a question uses instead of
