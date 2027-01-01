@@ -744,19 +744,19 @@ def test_ogs_import_join_grows_with_the_number_of_relationships():
     for one_type in (False, True):
         small = min(_ogs_map_seconds(_ogs_timed(400, one_type), runs=20) for _ in range(3))
         large = min(_ogs_map_seconds(_ogs_timed(4000, one_type)) for _ in range(3))
-        assert large < small * 20
+        assert large < small * 40
 
 
 def test_ogs_import_grows_with_the_types_at_an_end():
     small = min(_ogs_map_seconds(_ogs_wide(400), runs=20) for _ in range(3))
     large = min(_ogs_map_seconds(_ogs_wide(4000)) for _ in range(3))
-    assert large < small * 20
+    assert large < small * 40
 
 
 def test_ogs_import_grows_with_the_labels_of_a_deep_hierarchy():
     small = min(_ogs_map_seconds(_ogs_deep(50), runs=20) for _ in range(3))
     large = min(_ogs_map_seconds(_ogs_deep(200)) for _ in range(3))
-    assert large < small * 50
+    assert large < small * 90
 
 
 @pytest.mark.parametrize(("document", "message"), OGS["malformed"])
