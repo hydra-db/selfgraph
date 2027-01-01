@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ids } from "../src/index.js";
 import { bySource, live, mask, pyAsync, roundFloats, specs, ts } from "./conformance/helpers.js";
-import { dump, write } from "./conformance/ts_side.js";
+import { dump, saveOrBuild, write } from "./conformance/ts_side.js";
 import { storeTimeout, uniqueNs } from "./helpers.js";
 
 const FILE_STORES = new Set(["kuzu", "sqlite", "ladybug"]);
@@ -115,6 +115,36 @@ function expectSharedResults(ops: unknown, store: string): void {
 
 describe.skipIf(!specs.length)("cross-language conformance with the Python SDK", () => {
   for (const { name: store } of specs) {
+    it(
+      `builds the same facts whichever SDK saved the text: ${store}`,
+      async () => {
+        const run = (sdk: string, ns: string, step: "later_save" | "later_build") =>
+          sdk === "py" ? pyAsync(step, store, ns) : ts(store, ns, (g) => saveOrBuild(g, step));
+        const graphs = [];
+        for (const [saver, builder] of ["py py", "py ts", "ts py", "ts ts"].map((pair) => pair.split(" "))) {
+          const ns = uniqueNs(`conf_later_${store}`);
+          await run(saver!, ns, "later_save");
+          expect(await run(builder!, ns, "later_build"), `${saver} saves, ${builder} builds`).toHaveLength(5);
+          expect(await ts(store, ns, (g) => g.insert.waiting())).toEqual([]);
+          graphs.push(
+            await ts(store, ns, async (g) => {
+              const rows = await Promise.all(
+                ["Entity", "Evidence", "SourceVersion", "Chunk"].map((label) => g.store.matchNodes(ns, label, {})),
+              );
+              const found = rows.map((some) => some.map((row) => ({ ...row, created_at: 0, updated_at: 0, ns: 0 })));
+              const relations = (await g.relations.list()).items.map((r) => [r.id, r.revision, r.source_count]);
+              return found
+                .map((some) => some.sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1)))
+                .concat(relations.sort() as never);
+            }),
+          );
+        }
+        expect(JSON.stringify(graphs[0])).toContain("service-4");
+        for (const other of graphs.slice(1)) expect(other).toEqual(graphs[0]);
+      },
+      storeTimeout(store, 120_000),
+    );
+
     it.skipIf(!live.get(store))(
       `${store}: Python and TypeScript read, write, and agree on the same graph`,
       async () => {

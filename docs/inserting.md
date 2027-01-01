@@ -1106,6 +1106,23 @@ It returns the same result type as `insert.sync`. When it returns with no
 current facts are those of normal inserts, apart from the differences below.
 Nothing runs in the background: your process decides when to call it.
 
+- **Several at once.** `at_once` extracts that many texts at the same time, which
+  saves most of the wait with an LLM. The facts are still written one source at a
+  time in the order the texts were saved, so the graph is the same. The default is
+  1, because each text already runs up to `llm_concurrency` LLM calls per pass
+  and your provider's rate limit applies to all of them together. A custom
+  extractor must allow calls that overlap.
+- **Several processes.** Before an LLM or a custom extractor reads a source, the
+  build claims it for 10 minutes, so two builds do not pay for it twice. A build
+  stops at a source that another build holds, with a
+  [`facts_claimed`](errors.md#facts_claimed) warning, and never waits for it. So
+  the save order holds, and a second build adds no speed: use `at_once`. A build
+  that stops gives its claims back, after a last wait in TypeScript for the texts
+  it is still reading, where Python cancels them. After a crash, the sources it
+  was reading and the ones saved after them wait until its claims end. The clocks
+  of machines that share a graph must agree to well within that time; if they do
+  not, or if one text takes longer, a source may be extracted twice, but its facts
+  are written once.
 - **Changes while a source waits.** A text that was replaced, retired, erased, or
   inserted the normal way gets no facts from the build, even when that happens
   during its extraction.
@@ -1114,12 +1131,13 @@ Nothing runs in the background: your process decides when to call it.
   unless `retry_failed` is set, so no call pays for the same failure again
   unasked. An LLM error that every source would hit (`llm_auth_failed`,
   `llm_model_not_found`, `missing_package`) and any store error are raised, and
-  the rest keep waiting. The graph stores the message of a failed source, also of
-  one where only a part of the text failed, cut to 300 characters. Secrets in it
-  are always [masked](#redacting-secrets) first, by the built-in patterns and
-  those of the graph, also with `redact` off.
-- **Several builds.** Two builds that run at once extract each waiting text twice.
-  Its facts are written once.
+  the rest keep waiting. Three failures in a row stop the call with a
+  [`build_stopped`](errors.md#build_stopped) warning, so a provider that is down
+  costs a few calls and not one per source. With `retry_failed`, a source that had
+  failed before does not count, so each one is tried once per call. The graph stores the message of a
+  failed source, also of one where only a part of the text failed, cut to 300
+  characters. Secrets in it are always [masked](#redacting-secrets) first, by the
+  built-in patterns and those of the graph, also with `redact` off.
 - **Times.** A fact with no date of its own starts when it is built, as in any
   insert. Pass `event_time` when you save the text to give its facts an earlier
   start.

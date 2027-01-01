@@ -2225,6 +2225,7 @@ class SelfGraph:
         chunking: Chunking = "tokens",
         sizes: tuple[int, int] | None = None,
         extraction: object = None,
+        turn: asyncio.Event | None = None,
     ) -> Extractor:
         """Choose the extractor for one insert: custom, then the one of the extraction tier, then the fallback.
 
@@ -2235,6 +2236,8 @@ class SelfGraph:
         @param chunking (Chunking): how the LLM extractor splits the text, the same way the source is stored.
         @param sizes (tuple[int, int] | None): the chunk size and overlap from chunk_sizes, or None for the defaults.
         @param extraction (object): the per-call extraction tier, or None for the graph's.
+        @param turn (asyncio.Event | None): set when the texts before this one are written, which the extractor waits
+            for before it asks which names are stored; None to ask at once.
         @return (Extractor): the extractor.
         """
         if self._extractor is not None:
@@ -2259,15 +2262,18 @@ class SelfGraph:
             source_id=source_id,
             chunking=chunking,
             sizes=sizes,
-            stored=self._stored_names,
+            stored=partial(self._stored_names, turn=turn),
         )
 
-    async def _stored_names(self, names: list[str]) -> list[str]:
+    async def _stored_names(self, names: list[str], turn: asyncio.Event | None = None) -> list[str]:
         """Keep the names a stored entity has as its name or an alias, folded the way a Thing merges into it.
 
         @param names (list[str]): the names to look up.
+        @param turn (asyncio.Event | None): waited for before the look, or None.
         @return (list[str]): the names some stored entity matches.
         """
+        if turn is not None:
+            await turn.wait()
         found = []
         for name in names:
             try:

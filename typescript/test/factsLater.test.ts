@@ -1,5 +1,12 @@
-import { expect, it } from "vitest";
-import { ExtractionError, type Extractor, SelfGraph, type SelfGraphOptions, ValidationError } from "../src/index.js";
+import { expect, it, vi } from "vitest";
+import {
+  ExtractionError,
+  type Extractor,
+  type LLMClient,
+  SelfGraph,
+  type SelfGraphOptions,
+  ValidationError,
+} from "../src/index.js";
 import { clearSettled, waitingVersions } from "../src/ops.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
@@ -364,6 +371,195 @@ await forEachStore("insert.text with facts later", (spec: StoreSpec) => {
       await expect(call).rejects.toThrow(expect.objectContaining({ field: "facts" }));
     }
     await expect(fresh({ extraction: "off" }).insert.buildFacts()).rejects.toThrow(ValidationError);
+    const none = graph.insert.buildFacts({ at_once: 0 });
+    await expect(none).rejects.toThrow(expect.objectContaining({ code: "invalid_argument", field: "at_once" }));
+  });
+
+  const save = async (graph: SelfGraph, count: number) => {
+    for (let i = 0; i < count; i++) {
+      await graph.insert.text(`Item ${i} is here`, { source_id: `s${i}`, facts: "later" });
+    }
+  };
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  const schema = {
+    entities: [{ name: "Person" }, { name: "Product" }, { name: "Project" }],
+    relations: [{ type: "OWNS", from: { types: ["Person"] }, to: { types: ["Product"] } }],
+  };
+  /** Answers slowest for the first text, the only one that says Atlas is a project. */
+  const atlas = () => {
+    const count = { running: 0, most: 0 };
+    const llm: LLMClient = {
+      generate: async ({ user, output }) => {
+        const kind = Object.keys((output as unknown as { shape: object }).shape)[0]!;
+        const number = user.split("Item ").at(-1)!.split(" ")[0];
+        if (kind === "entities") count.most = Math.max(count.most, ++count.running);
+        await sleep(number === "0" ? 300 : 20);
+        if (kind === "entities") count.running--;
+        const entities = [{ type: "Person", name: `Owner ${number}` }];
+        if (number === "0") entities.push({ type: "Project", name: "Atlas" });
+        const relations = [{ from_name: `Owner ${number}`, type: "OWNS", to_name: "Atlas" }];
+        return output.parse({ [kind]: { entities, relations }[kind] ?? [] });
+      },
+    };
+    return { llm, count };
+  };
+
+  it.each([false, true])("extracts several texts at once and gives the serial graph, schema %s", async (typed) => {
+    const graphs = [];
+    for (const at_once of [1, 4]) {
+      const { llm, count } = atlas();
+      const graph = fresh({ llm, ...(typed && { schema }) });
+      await save(graph, 8);
+      const done = await graph.insert.buildFacts({ at_once });
+      expect(done.sources.map((s) => s.source_id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7].map((i) => `s${i}`));
+      expect(count.most > 1).toBe(at_once > 1);
+      expect(count.most).toBeLessThanOrEqual(at_once);
+      graphs.push(await dump(graph));
+    }
+    expect(graphs[0]).toEqual(graphs[1]);
+  });
+
+  it("writes the graph of one build when two run at once", async () => {
+    const graphs = [];
+    for (const builders of [1, 2]) {
+      const options = { llm: atlas().llm, schema };
+      const graph = fresh(options);
+      await save(graph, 8);
+      const builds = Array.from({ length: builders }, () => beside(graph, options).insert.buildFacts({ at_once: 2 }));
+      const done = await Promise.all(builds);
+      expect(done.flatMap((result) => result.sources)).toHaveLength(8);
+      const codes = done.flatMap((result) => result.warnings.map((w) => w.code));
+      expect(codes.filter((code) => code === "facts_claimed")).toHaveLength(builders - 1);
+      expect(new Set((await graph.relations.list()).items.map((r) => r.to_entity))).toEqual(new Set(["project:atlas"]));
+      graphs.push(await dump(graph));
+    }
+    expect(graphs[0]).toEqual(graphs[1]);
+  });
+
+  it("extracts each source once when two builds run", async () => {
+    const extractor = new Counting(() => sleep(30));
+    const graph = fresh({ extractor });
+    await save(graph, 12);
+    const builds = [graph, beside(graph, { extractor })].map((g) => g.insert.buildFacts({ at_once: 2 }));
+    const done = await Promise.all(builds);
+    expect(extractor.calls).toBe(12);
+    expect(done.flatMap((result) => result.sources)).toHaveLength(12);
+  });
+
+  it("leaves a claimed source to its build until the claim ends, and writes nothing after losing it", async () => {
+    let takeOver = async (): Promise<unknown> => null;
+    const slow = fresh({ extractor: new Counting(() => takeOver()) });
+    const fast = beside(slow, { extractor: new Counting() });
+    await save(slow, 1);
+    const real = Date.now;
+    const seen: unknown[] = [];
+    takeOver = async () => {
+      const { sources, warnings } = await fast.insert.buildFacts();
+      const [row] = await slow.store.matchNodes(slow.namespace, "SourceVersion", {});
+      const until = new Date(row!.facts_claimed_until as string).toISOString().slice(0, 23);
+      seen.push(sources, warnings.length, warnings[0]?.code, warnings[0]?.source_id);
+      seen.push(warnings[0]?.message.includes(`until ${until}`));
+      vi.useFakeTimers({ now: real() + 11 * 60_000, toFake: ["Date"] });
+      seen.push((await fast.insert.buildFacts()).sources.length);
+    };
+    try {
+      expect((await slow.insert.buildFacts()).sources).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(seen).toEqual([[], 1, "facts_claimed", "s0", true, 1]);
+    expect(await slow.insert.waiting()).toEqual([]);
+  });
+
+  it("stops at a source another build took over or tries again", async () => {
+    let broken = true;
+    const inner = { run: async (_: string): Promise<unknown> => null };
+    const graph = fresh({
+      extractor: new Counting(async (text) => {
+        if (broken && text.startsWith("Item 0")) throw new ExtractionError("cannot read this one");
+        await inner.run(text);
+      }),
+    });
+    await save(graph, 1);
+    await graph.insert.buildFacts();
+    await save(graph, 3);
+    broken = false;
+    const stopped = { sources: [], warnings: [expect.objectContaining({ code: "facts_claimed", source_id: "s0" })] };
+    const plain = beside(graph, { extractor: new Counting() });
+    inner.run = async (text) => text.startsWith("Item 0") && expect(await plain.insert.buildFacts()).toEqual(stopped);
+    const done = (await graph.insert.buildFacts({ retry_failed: true })).sources;
+    expect(done.map((source) => source.status)).toEqual(["added", "added", "added"]);
+
+    const slow = fresh({ extractor: new Counting((text) => inner.run(text)) });
+    await save(slow, 3);
+    inner.run = async (text) => {
+      if (!text.startsWith("Item 0")) return;
+      const [row] = (await slow.store.matchNodes(slow.namespace, "SourceVersion", {})).filter(
+        (version) => version.source_id === "s0",
+      );
+      const taken = { ...row!, facts_claim: "another" };
+      await slow.store.upsertNodes(slow.namespace, "SourceVersion", [[row!.id as string, taken]]);
+    };
+    expect(await slow.insert.buildFacts({ at_once: 2 })).toEqual(stopped);
+    expect([(await states(slow)).length, await ends(slow)]).toEqual([3, []]);
+  });
+
+  it("reaches every failed source with retry_failed", async () => {
+    let broken = 4;
+    const extractor = new Counting(async (text) => {
+      if (Number(text.split(" ")[1]) < broken) throw new ExtractionError("cannot read this one");
+    });
+    const graph = fresh({ extractor });
+    await save(graph, 4);
+    expect((await graph.insert.buildFacts()).warnings.at(-1)!.code).toBe("build_stopped");
+    await graph.insert.buildFacts();
+    broken = 3;
+    const done = await graph.insert.buildFacts({ retry_failed: true });
+    expect(done.sources.map((s) => s.status)).toEqual(["failed", "failed", "failed", "added"]);
+    expect(done.warnings.map((w) => w.code)).toEqual(Array(3).fill("facts_failed"));
+  });
+
+  it("ends the running extractions before a stopped build gives its claims back", async () => {
+    let running = 0;
+    const extractor = new Counting(async (text) => {
+      if (text.startsWith("Item 0")) throw new ExtractionError("no key", { code: "llm_auth_failed" });
+      running++;
+      await sleep(50);
+      running--;
+    });
+    const graph = fresh({ extractor });
+    await save(graph, 3);
+    await expect(graph.insert.buildFacts({ at_once: 3 })).rejects.toThrow("no key");
+    expect([extractor.calls, running]).toEqual([3, 0]);
+  });
+
+  it.each([
+    [1, 3],
+    [8, 8],
+  ])("stops after three failures in a row, %i at once", async (at_once, calls) => {
+    const extractor = new Counting(async () => {
+      await sleep(10);
+      throw new ExtractionError("provider is down");
+    });
+    const graph = fresh({ extractor });
+    await save(graph, 20);
+    const done = await graph.insert.buildFacts({ at_once });
+    expect(extractor.calls).toBe(calls);
+    expect(done.warnings.map((w) => w.code)).toEqual([...Array(3).fill("facts_failed"), "build_stopped"]);
+    expect((await graph.insert.waiting()).filter((w) => w.state === "waiting")).toHaveLength(17);
+    extractor.before = async () => null;
+    expect((await graph.insert.buildFacts({ at_once })).sources).toHaveLength(17);
+  });
+
+  it.each([1, 8])("does not stop after three failures with nothing left to build, %i at once", async (at_once) => {
+    const fail = async () => {
+      throw new ExtractionError("provider is down");
+    };
+    const graph = fresh({ extractor: new Counting(fail) });
+    await save(graph, 3);
+    const done = await graph.insert.buildFacts({ at_once });
+    expect(done.warnings.map((w) => w.code)).toEqual(Array(3).fill("facts_failed"));
   });
 
   it("reads no more evidence in a build when more texts name the same fact", async () => {

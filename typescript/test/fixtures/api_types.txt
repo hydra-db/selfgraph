@@ -17,6 +17,7 @@ type src/index.ts AnswerabilityReport
   .truncated?: boolean | undefined
 type src/index.ts BuildFactsOptions
   .limit?: number | null | undefined
+  .at_once?: number | undefined
   .retry_failed?: boolean | undefined
 type src/index.ts Certification
   .by: string

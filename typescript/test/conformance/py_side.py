@@ -6329,7 +6329,7 @@ async def facts_later(graph):
         marks[name] = [row.get(key) for key in ("incomplete", "facts_state", "facts_json", "extraction_fingerprint")]
         marks[name].append(row["facts_since"] == row["created_at"])
     waiting = [[w.source_id, w.source_version, w.state, w.error] for w in await g.insert.waiting()]
-    built = await g.insert.build_facts()
+    built = await g.insert.build_facts(at_once=2)
     after = await g.store.match_nodes(g.namespace, "SourceVersion")
     return to_jsonable(
         {
@@ -6346,11 +6346,29 @@ async def facts_later(graph):
                 await error_of(g.insert.text("a", source_id="a", facts="later", resolver="exact")),
                 await error_of(g.insert.text("a", source_id="a", facts="later", extraction="regex")),
                 await error_of(g.insert.build_facts(limit=0)),
+                await error_of(g.insert.build_facts(at_once=0)),
                 await error_of(g.insert.build_facts(retry_failed=1)),
                 await error_of(SelfGraph(store=g.store, namespace=g.namespace, extraction="off").insert.build_facts()),
             ],
         }
     )
+
+
+async def save_or_build(graph, step):
+    """Save five texts without their facts, or build what waits, two at once, on a file the other SDK reads too.
+
+    @param graph (SelfGraph): the graph.
+    @param step (str): "later_save" or "later_build".
+    @return (list[str]): the source ids saved or built, in order.
+    """
+    if step == "later_build":
+        return [s.source_id for s in (await graph.insert.build_facts(at_once=2)).sources]
+    texts = {
+        f"s{i}": f"# Caf\u00e9 {i}\n\n# Owners\n\nMara Lind \U0001f600 owns Service {i} in Zurich." for i in range(5)
+    }
+    for sid, text in texts.items():
+        await graph.insert.text(text, source_id=sid, facts="later", chunking="markdown")
+    return list(texts)
 
 
 async def passage_seeds(graph):
@@ -10360,6 +10378,8 @@ async def main():
             result = await unmerge(graph)
         elif cmd == "source_edits":
             result = await source_edits(graph)
+        elif cmd.startswith("later_"):
+            result = await save_or_build(graph, cmd)
         elif cmd == "code":
             result = await code_graph(graph)
         elif cmd == "code_remote":

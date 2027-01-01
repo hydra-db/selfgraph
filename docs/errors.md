@@ -923,6 +923,23 @@ rest of the folder still syncs.
 The MCP `sync_folder` tool also skips a linked file that leads outside the
 server's working directory.
 
+#### `facts_claimed`
+
+`insert.build_facts` stopped at a source that another build holds, one that
+still runs or one that was stopped, as by a crash. The sources saved after it
+keep waiting, since the facts are written in the order of the saves. The message
+says when it is free again, at most 10 minutes after that build took it. Call
+`insert.build_facts` again then; `insert.waiting` lists what still waits.
+
+#### `build_stopped`
+
+`insert.build_facts` stopped after three failed sources in a row, since a
+provider that is down would fail and charge for every source. A source that had
+failed before does not count, so `retry_failed` tries each one again. The sources
+it did not try keep waiting. Fix the cause the `facts_failed` warnings name, then
+call `insert.build_facts` again, with `retry_failed` set to build the failed ones
+too.
+
 #### `facts_failed`
 
 `insert.build_facts` could not extract the facts of a source, so the source
