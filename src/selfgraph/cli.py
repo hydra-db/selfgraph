@@ -20,6 +20,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Generator, Iterator, Mapping, Sequence
+from contextlib import nullcontext
 from contextvars import ContextVar
 from operator import attrgetter, itemgetter
 from pathlib import Path
@@ -28,7 +29,16 @@ from typing import Any, NoReturn, TextIO, TypeVar, cast, get_args
 
 from . import _ops
 from ._context import CONTEXT_FORMATS
-from ._diagram import DIAGRAM_FORMATS, graph_html, neighbors_dot, neighbors_mermaid, subgraph_dot, subgraph_mermaid
+from ._diagram import (
+    DIAGRAM_FORMATS,
+    graph_html,
+    neighbors_dot,
+    neighbors_graphml,
+    neighbors_mermaid,
+    subgraph_dot,
+    subgraph_graphml,
+    subgraph_mermaid,
+)
 from ._diff import _field, timeline_view
 from ._human import (
     COLORS,
@@ -88,7 +98,7 @@ from .errors import (
 from .extraction.chunking import CHUNKINGS
 from .ids import _has_surrogate
 from .llm.base import summarize_error
-from .mcp.server import bounded_code_index, bounded_impact, bounded_sync, require_read
+from .mcp.server import BriefResults, bounded_code_index, bounded_impact, bounded_sync, require_read
 from .models import (
     TIMELINE_CHANGES,
     CodeIndexResult,
@@ -769,7 +779,7 @@ async def _drawn(walk, args: argparse.Namespace):
     """Await a neighbors or path walk and render it as --format asks: the result as JSON, or a diagram's text.
 
     @param walk (Awaitable[NeighborsResult | PathResult]): the walk.
-    @param args (argparse.Namespace): the parsed command, whose format is json, mermaid, or dot.
+    @param args (argparse.Namespace): the parsed command, whose format is json, mermaid, dot, or graphml.
     @return (NeighborsResult | PathResult | _Text): the result, or its diagram.
     """
     result = await walk
@@ -777,6 +787,8 @@ async def _drawn(walk, args: argparse.Namespace):
         return result
     if args.format == "mermaid":
         return _Text(_mermaid_note(args, neighbors_mermaid(result), "--limit"))
+    if args.format == "graphml":
+        return _Text(neighbors_graphml(result))
     return _Text(neighbors_dot(result))
 
 
@@ -1261,7 +1273,7 @@ async def _export_facts(graph, args):
 
 
 async def _diagram_export(graph, args):
-    """Export a namespace, type neighborhood, or retrieval subgraph as Mermaid or DOT.
+    """Export a namespace, type neighborhood, or retrieval subgraph as Mermaid, DOT, or GraphML.
 
     @param graph (SelfGraph): the graph.
     @param args (argparse.Namespace): diagram export arguments.
@@ -1283,6 +1295,8 @@ async def _diagram_export(graph, args):
     text = (
         _mermaid_note(args, subgraph_mermaid(subgraph), "--max-nodes")
         if args.format == "mermaid"
+        else subgraph_graphml(subgraph)
+        if args.format == "graphml"
         else subgraph_dot(subgraph)
     )
     if args.file in (None, "-"):
@@ -1724,7 +1738,8 @@ async def _watch(graph, args) -> AsyncIterator[str]:
         gone = seen is not None and args.remove_missing and bool(seen.keys() - found.keys())
         if seen is None or changed or gone:
             try:
-                result = await _sync_files(graph, args, folder, scan, changed)
+                with BriefResults().taking():
+                    result = await _sync_files(graph, args, folder, scan, changed)
                 if seen is None:
                     await _still_current(graph, args, folder, scan)
             except Exception as exc:  # noqa: BLE001
@@ -1757,9 +1772,11 @@ async def _sync(graph, args):
     _check_watch(args)
     if not args.watch:
         scan = scan_folder(folder, [sync_glob(pattern) for pattern in args.glob or SYNC_GLOBS])
-        result = await _sync_files(graph, args, folder, scan, scan.found.keys())
+        brief = BriefResults()
+        with nullcontext() if args.full_result else brief.taking():
+            result = await _sync_files(graph, args, folder, scan, scan.found.keys())
         await _still_current(graph, args, folder, scan)
-        return bounded_sync(to_jsonable(result), args.full_result)
+        return brief.fill(bounded_sync(to_jsonable(result), args.full_result))
     async for line in _watch(graph, args):
         print(line, flush=True)
 
@@ -2046,7 +2063,7 @@ def _add_walk(p: argparse.ArgumentParser) -> None:
         "--format",
         choices=DIAGRAM_FORMATS,
         default="json",
-        help="print JSON, or a mermaid or dot diagram (default json)",
+        help="print JSON, or a mermaid, dot, or graphml diagram (default json)",
     )
 
 
@@ -2485,7 +2502,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
     ex = sub.add_parser("export", help="export the graph").add_subparsers(dest="target", required=True)
-    for diagram_format in ("mermaid", "dot"):
+    for diagram_format in ("mermaid", "dot", "graphml"):
         diagram = ex.add_parser(diagram_format, help=f"export a namespace or subgraph as {diagram_format}")
         diagram.add_argument("file", nargs="?", help="the file to write, or '-' or none for stdout")
         diagram.add_argument(
@@ -3710,7 +3727,8 @@ async def _build_first_graph(settings: GraphSettings, cwd: str | None) -> tuple[
         if docs.is_dir():
             scan = scan_folder(docs, [sync_glob(pattern) for pattern in SYNC_GLOBS])
             options = build_parser().parse_args(["sync", "docs"])
-            result = await _sync_files(graph, options, docs, scan, scan.found.keys())
+            with BriefResults().taking():
+                result = await _sync_files(graph, options, docs, scan, scan.found.keys())
             synced = all(source.status != "failed" for source in result.sources)
             lines.append(f"docs: {len(result.sources)} files")
         calls = await graph.relations.list(type="CALLS", limit=MAX_PAGE_LIMIT)

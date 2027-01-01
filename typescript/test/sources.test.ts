@@ -2213,6 +2213,57 @@ function suite(spec: StoreSpec): void {
     );
     expect((await g.relations.list()).items.map((r) => r.to_entity)).toEqual(["company:globex"]);
   });
+
+  it("erases a property value restored by resaving an earlier source text", async () => {
+    const e = { name: "Ada", type: "Person" };
+    const g = open();
+    await g.insert.text("kept", { source_id: "b", facts: { entities: [e] } });
+    await g.insert.text("first", { source_id: "a", facts: { entities: [{ ...e, properties: { role: "first" } }] } });
+    await g.insert.text("second", {
+      source_id: "a",
+      replace_source: true,
+      facts: { entities: [{ ...e, properties: { role: "second" } }] },
+    });
+    await g.insert.text("first", { source_id: "a", replace_source: true });
+    await g.sources.erase("a");
+
+    const ent = await g.entities.get("person:ada");
+    const facts = JSON.stringify(await g.exportFacts());
+    const snap = JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }));
+    expect(ent?.properties).toEqual({});
+    expect(facts).not.toContain("first");
+    expect(facts).not.toContain("second");
+    expect(snap).not.toContain("first");
+    expect(snap).not.toContain("second");
+
+    const g2 = open();
+    await g2.insert.text("kept", { source_id: "b", facts: { entities: [{ ...e, properties: { role: "first" } }] } });
+    await g2.insert.text("first", { source_id: "a", facts: { entities: [{ ...e, properties: { role: "first" } }] } });
+    await g2.insert.text("second", {
+      source_id: "a",
+      replace_source: true,
+      facts: { entities: [{ ...e, properties: { role: "second" } }] },
+    });
+    await g2.insert.text("first", { source_id: "a", replace_source: true });
+    await g2.sources.erase("a");
+    expect((await g2.entities.get("person:ada"))?.properties).toEqual({ role: "first" });
+  });
+
+  it.runIf(spec.name === "kuzu")("drops orphan alias key rows when erasing a source", async () => {
+    const g = open();
+    await g.insert.facts({ entities: [{ name: "Ada", type: "Person" }] }, { source_id: "b" });
+    await g.insert.facts({ entities: [{ name: "Ada", type: "Person", aliases: ["Ada L."] }] }, { source_id: "a" });
+    await g.sources.erase("a");
+
+    const ent = await g.entities.get("person:ada");
+    expect(ent?.aliases).not.toContain("Ada L.");
+    expect((await g.entities.list({ name: "Ada L." })).items).toEqual([]);
+    const res = await g.runCypher("MATCH (k:K) WHERE k.ns = $ns AND k.eid = $eid RETURN k.pk AS pk, k.key AS key", {
+      ns: g.namespace,
+      eid: "person:ada",
+    } as never);
+    expect(res.rows.every((r) => !String(r.key).toLowerCase().includes("ada l"))).toBe(true);
+  });
 }
 
 await forEachStore("sources", suite);

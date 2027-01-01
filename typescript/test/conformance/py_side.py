@@ -38,10 +38,11 @@ from selfgraph import (
     check_citations,
     ids,
     neighbors_dot,
+    neighbors_graphml,
     neighbors_mermaid,
 )
 from selfgraph._cypher_guard import lexical_problem
-from selfgraph._diagram import subgraph_dot, subgraph_mermaid
+from selfgraph._diagram import graph_html, subgraph_dot, subgraph_graphml, subgraph_mermaid
 from selfgraph._human import summary
 from selfgraph._install import (
     _merge_toml,
@@ -2880,6 +2881,19 @@ async def sqlite_files(ts_path, py_path):
     }
 
 
+def sqlite_waiting(path):
+    """Read the chunks of a SQLite file that its word index does not hold yet.
+
+    @param path (str): the database file.
+    @return (list[list[str]]): each chunk's namespace and id.
+    """
+    conn = sqlite3.connect(path)
+    try:
+        return [list(r) for r in conn.execute("SELECT ns, id FROM passage_chunks_v4_dirty ORDER BY ns, id")]
+    finally:
+        conn.close()
+
+
 async def sqlite_turns(path):
     """Take turns with the TypeScript SDK on one SQLite file: apply each step read from stdin, then answer.
 
@@ -2889,6 +2903,9 @@ async def sqlite_turns(path):
     async with SelfGraph(store=SQLiteStore(path), namespace="turns", extraction="off") as g:
         while line := await asyncio.to_thread(sys.stdin.readline):
             op, source, text, queries = json.loads(line)
+            if op == "waits":
+                print(json.dumps(sqlite_waiting(text)), flush=True)
+                continue
             if op == "write":
                 await g.insert.text(text, source_id=source, replace_source=True)
             elif op != "read":
@@ -6464,6 +6481,42 @@ async def placeholders(graph):
     return to_jsonable(out)
 
 
+async def source_edits(graph):
+    """Erase, edit, and retire sources of an entity 19 sources state, and read its count and witness after each write.
+
+    @param graph (SelfGraph): an open graph.
+    @return (list): the stored count, and the count and evidence of each witness, after each write.
+    """
+
+    def save(i, text="about Acme.", names=("Acme",), **options):
+        facts = {"entities": [{"type": "Company", "name": name} for name in names]}
+        options = {"replace_source": True, **options}
+        return graph.insert.text(f"T{i} {text}", source_id=f"n{i}", facts=facts, **options)
+
+    for i in range(19):
+        await save(i)
+    out = []
+    for work in (
+        lambda: graph.sources.erase("n18"),
+        lambda: save(1, "edited."),
+        lambda: save(1),
+        lambda: save(2, "alone.", ("Globex",)),
+        lambda: save(2, "long ago.", event_time="2001-01-01"),
+        lambda: graph.sources.retire("n5"),
+        lambda: save(5),
+        lambda: save(8, "long ago.", replace_source=False, event_time="2001-01-01"),
+        lambda: save(8, "older.", ("Globex",), event_time="2001-01-01"),
+        lambda: save(2, "alone."),
+        lambda: graph.sources.retire("n6"),
+        lambda: graph.sources.retire("n7"),
+    ):
+        await work()
+        hub = await graph.entities.get("company:acme")
+        marks = await graph.store.match_nodes(graph.namespace, "SourceCountWitness")
+        out.append([hub.source_count, [[m["target_id"], m["count"], m["evidence"]] for m in marks]])
+    return out
+
+
 async def unmerge(graph):
     """Unmerge a merge with no source while another merge with a source shares the survivor's relation.
 
@@ -8447,7 +8500,7 @@ async def diagrams(graph):
     lost = await g.find_path(bmp, "thing:bob", direction="out")
     path = await g.find_path("thing:bob", astral)
     path.start.name += chr(10) + chr(13) + chr(0x2028)
-    return [[neighbors_mermaid(r), neighbors_dot(r)] for r in (near, path, lost)]
+    return [[neighbors_mermaid(r), neighbors_dot(r), neighbors_graphml(r)] for r in (near, path, lost)]
 
 
 async def citations(graph):
@@ -10067,6 +10120,8 @@ async def determinism():
             "context": context,
             "subgraph_mermaid": subgraph_mermaid(retrieved.subgraph),
             "subgraph_dot": subgraph_dot(retrieved.subgraph),
+            "subgraph_graphml": subgraph_graphml(retrieved.subgraph),
+            "graph_html": graph_html({"entities": [], "relations": [], "preferences": [], "decisions": []}),
             "embedding_seeds": [[seed.id, seed.score] for seed in scores],
             "embedding_texts": embedder.texts,
             "provider": await provider_capabilities(graph.store),
@@ -10319,6 +10374,8 @@ async def main():
             result = await supersede(graph)
         elif cmd == "unmerge":
             result = await unmerge(graph)
+        elif cmd == "source_edits":
+            result = await source_edits(graph)
         elif cmd == "code":
             result = await code_graph(graph)
         elif cmd == "code_remote":

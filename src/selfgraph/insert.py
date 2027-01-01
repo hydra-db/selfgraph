@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from collections.abc import Callable, Iterable, Mapping
+from contextvars import ContextVar
 from datetime import date
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, cast, get_args
@@ -63,6 +64,7 @@ __all__ = ["Insert"]
 
 _log = logging.getLogger(__name__)
 _SYNC_PAGE = 100
+BRIEF: ContextVar[Callable[[str, InsertResult], InsertResult] | None] = ContextVar("selfgraph_brief", default=None)
 _STOPS_SYNC = frozenset({"llm_auth_failed", "llm_model_not_found", "missing_package"})
 
 
@@ -740,13 +742,14 @@ class Insert:
                     warnings.append(InsertWarning(code="source_failed", message=message, source_id=source_id))
                     continue
                 status = "updated" if current else "added"
+                brief = BRIEF.get()
                 synced.append(
                     SyncedSource(
                         source_id=source_id,
                         status=status,
                         source_version=result.source_version,
                         source_diff=result.source_diff,
-                        result=result,
+                        result=result if brief is None else brief(source_id, result),
                     )
                 )
                 retired = len(result.source_diff.retired) if result.source_diff else 0

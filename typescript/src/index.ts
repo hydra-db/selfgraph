@@ -26,7 +26,7 @@ export type { Code, CodeCommitsOptions, CodeIndexOptions } from "./code/index.js
 export type { CodeEndpointsOptions, CodeUnusedOptions } from "./code/unused.js";
 export type { ContextFormat, ContextRenderer } from "./context.js";
 export { Verdict } from "./contradiction.js";
-export { neighborsDot, neighborsMermaid } from "./diagram.js";
+export { neighborsDot, neighborsGraphml, neighborsMermaid } from "./diagram.js";
 export { diffTimeline } from "./diff.js";
 export {
   ConflictError,

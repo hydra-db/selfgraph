@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { statSync } from "node:fs";
 
 import type { GraphAccess } from "./access.js";
@@ -14,7 +15,7 @@ import { comparePy, deepEqual, isPlainObject, pyJsonDumps, pyRepr, pyStr, pyStri
 import { countMethods } from "./internal/telemetry.js";
 import { epochMicros, fromIso, now } from "./internal/time.js";
 import { insertAttributes, syncAttributes, traced } from "./internal/tracing.js";
-import { L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE } from "./labels.js";
+import { L_ENTITY, L_EVIDENCE, L_SOURCE, L_SOURCE_VERSION, L_TRACE } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
 import { type ExtractionTasks, taskCap } from "./llm/tasks.js";
 import {
@@ -158,6 +159,9 @@ export interface InsertExtractOptions {
   /** Mask private blocks and secrets in the text before extraction, as insert.text takes it. */
   redact?: Redact | null | undefined;
 }
+
+/** What a folder sync keeps of each insert result, so the records of all files are not held at once. */
+export const briefResult = new AsyncLocalStorage<(sourceId: string, result: InsertResult) => InsertResult>();
 
 const EXTRACT_KEYS = keysOf<InsertExtractOptions>({
   source_id: true,
@@ -663,6 +667,7 @@ async function finishSourceReplacement(
     held_facts: readonly HeldFact[];
     restates: boolean;
     fresh: boolean;
+    stored: boolean;
     was_current: boolean;
     conflicts: string;
     completes: boolean;
@@ -683,9 +688,9 @@ async function finishSourceReplacement(
   const { source_id, source_version, base_evidence, created_at } = args;
   const spared = new Set(held);
   const kept = await ops.keepHeld(tx, ns, source_id, source_version, held, new Set(stale), base_evidence, created_at);
-  const [retired, notes, marks] =
+  const [retired, notes, marks, counted]: Awaited<ReturnType<typeof ops.replaceSource>> =
     args.fresh || withheld || (args.incomplete && args.held === null)
-      ? [[], [], []]
+      ? [[], [], [], { counts: new Map(), evidence: new Map() }]
       : await ops.replaceSource(
           tx,
           ns,
@@ -717,7 +722,7 @@ async function finishSourceReplacement(
     await ops.dropStandIns(tx, ns, args.source_id, loose, FALLBACK_TYPE);
   }
   if (args.replace) {
-    const touched = args.fresh ? [] : [...args.prior, ...written.map((e) => e.id)];
+    const touched = args.stored ? [...args.prior, ...written.map((e) => e.id)] : [];
     const lost = await ops.dropWithdrawnAliases(tx, ns, touched, created_at, marks, spared);
     written = written.map((e) => lost.get(e.id) ?? e);
   }
@@ -727,6 +732,10 @@ async function finishSourceReplacement(
     relations = relations.map((r) => revised.get(r.id) ?? r);
     notes.push(...certified);
     await tx.upsertNodes(ns, L_SOURCE_VERSION, marks);
+  }
+  if (args.replace) {
+    await ops.keepWitnesses(tx, ns, counted, marks);
+    await ops.refreshRevivedCounts(tx, ns, new Map(marks).get(source_version), relations, written);
   }
   const sorted = (keep: (id: string) => boolean) => [...produced].filter(keep).sort(comparePy);
   return [
@@ -989,6 +998,8 @@ export class Insert {
       const { source_id: id, parsed_text: body, sizes = null, replace_source: replace } = source;
       const version = id === null ? null : await insertVersion(tx, ns, id, body, sizes, facts, replace);
       const before = version === null ? null : await tx.getNode(ns, L_SOURCE_VERSION, version);
+      const stored =
+        replace === true && id !== null && !fresh && (await tx.nodeExists(ns, L_SOURCE, ids.sourceNodeId(id)));
       const restates = source.restated === true && before !== null;
       const incomplete = source.warnings.some((w) => w.code === "extraction_partial_failure" && w.chunk_id !== null);
       if (source.source_id !== null) {
@@ -1045,6 +1056,7 @@ export class Insert {
         caps,
         warnings: found,
         returned,
+        unfinished: prior,
         evidence_first: tracked,
         ...(via ? { via } : {}),
       });
@@ -1153,6 +1165,7 @@ export class Insert {
           held_facts: source.held_facts ?? [],
           restates: restates || completes,
           fresh,
+          stored,
           was_current: had.includes(sourceVersion),
           conflicts,
           caps,
@@ -1162,7 +1175,7 @@ export class Insert {
         found.splice(0, found.length, ...(await ops.recheckValueChanges(tx, ns, preferences, found)), ...notes);
       }
       await reviveResaved(tx, ns, source, sourceVersion, createdAt);
-      await ops.refreshRevivedCounts(tx, ns, before, relations);
+      await ops.refreshRevivedCounts(tx, ns, before, relations, entities);
       const left = conflicts === "off" ? "off" : "warn";
       const bridges = resolution?.bridges ?? [];
       const bridged = await mergeBridges(tx, ns, bridges, activeSchema, source.source_id, left, caps);
@@ -1829,7 +1842,7 @@ export class Insert {
         status: current.length ? "updated" : "added",
         source_version: result.source_version,
         source_diff: result.source_diff,
-        result,
+        result: briefResult.getStore()?.(sourceId, result) ?? result,
         moved_from: null,
       });
       warnings.push(

@@ -833,7 +833,8 @@ schema, warnings = Schema.from_ogs(json.load(open("people.ogs.json")))
 ```
 
 The CLI is `selfgraph schema import --from ogs FILE`. It prints the schema and writes the warnings
-to stderr. The file must be JSON.
+to stderr. The file must be JSON. To have a coding agent write one from your documents, see
+[Design a schema from your docs](agents.md#design-a-schema-from-your-docs).
 
 | OGS | SelfGraph |
 |-----|-----------|

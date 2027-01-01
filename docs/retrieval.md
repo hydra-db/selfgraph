@@ -1058,20 +1058,22 @@ stops once it has reached more than `limit` entities. `find_path` searches from
 both ends at once, a whole level per query, and grows the smaller side, so a
 path of four hops reads at most four levels.
 
-To draw a walk, `neighbors_mermaid(result)` and `neighbors_dot(result)`
-(TypeScript `neighborsMermaid`, `neighborsDot`) render a neighbors or a path
-result as Mermaid or Graphviz DOT text, the same in both SDKs. Any other value,
-such as a `retrieve` result, raises `ValidationError`:
+To draw a walk, `neighbors_mermaid(result)`, `neighbors_dot(result)`, and
+`neighbors_graphml(result)` (TypeScript `neighborsMermaid`, `neighborsDot`,
+`neighborsGraphml`) render a neighbors or a path result as Mermaid, Graphviz DOT,
+or GraphML text, the same in both SDKs. Any other value, such as a `retrieve`
+result, raises `ValidationError`:
 
 ```python
-from selfgraph import neighbors_dot, neighbors_mermaid
+from selfgraph import neighbors_dot, neighbors_graphml, neighbors_mermaid
 
 print(neighbors_mermaid(await graph.neighbors("company:acme", depth=2)))
 print(neighbors_dot(await graph.find_path("person:ann", "company:globex")))
+print(neighbors_graphml(await graph.neighbors("company:acme", depth=2)))
 ```
 
 From the CLI, run `selfgraph neighbors ID` and `selfgraph path FROM TO`, with
-`--format mermaid` or `--format dot` for a diagram (see
+`--format mermaid`, `--format dot`, or `--format graphml` for a diagram (see
 [CLI](cli.md#neighbors-and-path)). The MCP tools are `neighbors` and
 `find_path`.
 

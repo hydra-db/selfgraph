@@ -5,7 +5,7 @@ import type { Entity, Evidence, NeighborsResult, PathResult, Relation, Retrieval
 import { toJsonable } from "./output.js";
 import { typeName } from "./validate.js";
 
-export const DIAGRAM_FORMATS = ["json", "mermaid", "dot"] as const;
+export const DIAGRAM_FORMATS = ["json", "mermaid", "dot", "graphml"] as const;
 export type DiagramFormat = (typeof DIAGRAM_FORMATS)[number];
 export type GraphHtmlData = Subgraph &
   Partial<Pick<RetrievalResult, "context_records" | "evidence" | "hubs" | "conflicts">> & {
@@ -15,6 +15,17 @@ export type GraphHtmlData = Subgraph &
 const MERMAID_UNSAFE = /["#&<>()[\]{}|`\x00-\x1f\x7f\u2028\u2029]/g;
 const DOT_UNSAFE = /[\\"\n\r]/g;
 const DOT_CODES: Record<string, string> = { "\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r" };
+// biome-ignore lint/suspicious/noControlCharactersInRegex: XML 1.0 forbids control characters below 0x20 (except tab, LF, CR) and U+FFFE/U+FFFF
+const XML_UNSAFE = /[&<>"'\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g;
+const XML_CODES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" };
+const GRAPHML_KEYS = [
+  '  <key id="d_entity_id" for="node" attr.name="entity_id" attr.type="string"/>',
+  '  <key id="d_name" for="node" attr.name="name" attr.type="string"/>',
+  '  <key id="d_node_type" for="node" attr.name="type" attr.type="string"/>',
+  '  <key id="d_role" for="node" attr.name="role" attr.type="string"/>',
+  '  <key id="d_relation_id" for="edge" attr.name="relation_id" attr.type="string"/>',
+  '  <key id="d_edge_type" for="edge" attr.name="type" attr.type="string"/>',
+] as const;
 const MERMAID_MARKS = { start: "stroke-width:3px", finish: "stroke-width:3px,stroke-dasharray:5 5" } as const;
 const DOT_MARKS = { start: "style=bold", finish: "peripheries=2" } as const;
 const CUT = "truncated: the walk was cut short, so some nodes and relations are missing";
@@ -97,6 +108,68 @@ const dot = (text: string): string =>
   );
 
 /**
+ * Escape text for XML 1.0 character data, writing illegal control and hidden characters as \uXXXX.
+ *
+ * @param text (string): the text.
+ * @return (string): the escaped text.
+ */
+const xml = (text: string): string =>
+  escapeHidden(
+    text.replace(XML_UNSAFE, (c) => XML_CODES[c] ?? `\\u${c.codePointAt(0)!.toString(16).padStart(4, "0")}`),
+    (point) => `\\u${point.toString(16).padStart(4, "0")}`,
+  );
+
+/**
+ * Render entities and edges in id order as a directed GraphML 1.0 document.
+ *
+ * @param entities (Entity[]): entities in id order.
+ * @param names (Map<string, string>): map from entity id to node id.
+ * @param edges (Relation[]): relations in id order.
+ * @param noteLines (string[]): optional XML comment lines.
+ * @param ends ([Mark, string][]): optional [role, entityId] markers.
+ * @return (string): the GraphML XML document.
+ */
+function renderGraphml(
+  entities: Entity[],
+  names: Map<string, string>,
+  edges: Relation[],
+  noteLines: string[] = [],
+  ends: [Mark, string][] = [],
+): string {
+  const lines: string[] = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">',
+    ...GRAPHML_KEYS,
+    '  <graph id="G" edgedefault="directed">',
+    ...noteLines,
+  ];
+  for (const e of entities) {
+    const role = ends
+      .filter(([, id]) => id === e.id)
+      .map(([mark]) => mark)
+      .join(",");
+    lines.push(
+      `    <node id="${names.get(e.id)}">`,
+      `      <data key="d_entity_id">${xml(e.id)}</data>`,
+      `      <data key="d_name">${xml(e.name)}</data>`,
+      `      <data key="d_node_type">${xml(e.type)}</data>`,
+      ...(role ? [`      <data key="d_role">${xml(role)}</data>`] : []),
+      "    </node>",
+    );
+  }
+  edges.forEach((r, i) => {
+    lines.push(
+      `    <edge id="e${i}" source="${names.get(r.from_entity)}" target="${names.get(r.to_entity)}">`,
+      `      <data key="d_relation_id">${xml(r.id)}</data>`,
+      `      <data key="d_edge_type">${xml(r.type)}</data>`,
+      "    </edge>",
+    );
+  });
+  lines.push("  </graph>", "</graphml>");
+  return lines.join("\n");
+}
+
+/**
  * Render a neighbors or path result as a Mermaid flowchart, nodes and edges in id order, the ends and a cut marked.
  *
  * @param result (NeighborsResult | PathResult): the walk, from graph.neighbors or graph.findPath.
@@ -135,6 +208,18 @@ export function neighborsDot(result: NeighborsResult | PathResult): string {
     ...edges.map((r) => `    "${names.get(r.from_entity)}" -> "${names.get(r.to_entity)}" [label="${dot(r.type)}"];`),
     "}",
   ].join("\n");
+}
+
+/**
+ * Render a neighbors or path result as a directed GraphML document, nodes and edges in id order.
+ *
+ * @param result (NeighborsResult | PathResult): the walk, from graph.neighbors or graph.findPath.
+ * @return (string): the GraphML XML document.
+ */
+export function neighborsGraphml(result: NeighborsResult | PathResult): string {
+  const { entities, names, edges, ends } = walked(result);
+  const noteLines = notes(result, "<!--").map((line) => `${line} -->`);
+  return renderGraphml(entities, names, edges, noteLines, ends);
 }
 
 function subgraphParts(graph: Subgraph) {
@@ -178,6 +263,17 @@ export function subgraphDot(graph: Subgraph): string {
 }
 
 /**
+ * Render a collected subgraph as a directed GraphML document, ordered by record id.
+ *
+ * @param graph (Subgraph): the collected graph.
+ * @return (string): the GraphML XML document.
+ */
+export function subgraphGraphml(graph: Subgraph): string {
+  const { entities, names, edges } = subgraphParts(graph);
+  return renderGraphml(entities, names, edges);
+}
+
+/**
  * Render a graph subgraph as a standalone interactive HTML document.
  *
  * @param graph (GraphHtmlData): the collected graph and optional context/evidence data.
@@ -200,12 +296,13 @@ for(let tick=0;tick<60;tick++){for(let i=0;i<records.length;i++){const a=pos.get
 const el=(t,a)=>{const n=document.createElementNS(ns,t);for(const k in a)n.setAttribute(k,a[k]);return n},h=(t,c,txt)=>{const n=document.createElement(t);if(c)n.className=c;if(txt!=null)n.textContent=txt;return n},defs=el('defs',{}),mk=el('marker',{id:'arr',viewBox:'0 0 10 10',refX:10,refY:5,markerWidth:6,markerHeight:6,orient:'auto-start-reverse'});mk.append(el('path',{d:'M 0 1 L 10 5 L 0 9 z',fill:'#64748b'}));defs.append(mk);svg.append(defs);let moved=false;
 function marksOf(x,kind){const s=new Set(contexts.filter(c=>c.id===x.id&&c.kind===kind).flatMap(c=>c.labels||[]));if(kind==='relation'){if(conflicts.has(x.id))s.add('conflict');if(x.certified_at||x.certifications?.length)s.add('certified');if(x.invalidated_by||x.invalidated_at)s.add('reversed');if(hubs.has(x.from_entity)||hubs.has(x.to_entity))s.add('via_hub')}if(kind==='entity'&&hubs.has(x.id))s.add('via_hub');if(kind==='decision'&&x.status==='reversed')s.add('reversed');return[...s]}
 function inspect(x,kind){if(moved)return;detail.replaceChildren();const title=x.name||x.title||(x.stance?x.stance+': '+x.key:x.type)||x.id;detail.append(h('h3',null,title+' ('+kind+')'),h('pre',null,x.id));const ms=marksOf(x,kind);if(ms.length){const r=h('div');for(const m of ms)r.append(h('span','badge',m.replace('_',' ')));detail.append(r)}const dates=Object.entries({created_at:x.created_at,updated_at:x.updated_at,event_time:x.event_time,certified_at:x.certified_at,invalidated_at:x.invalidated_at}).filter(([,v])=>v!=null);if(dates.length){const s=h('div','sec');s.append(h('strong',null,'Dates'),h('pre',null,dates.map(([k,v])=>k+': '+v).join('\\n')));detail.append(s)}const ctx=contexts.filter(c=>c.id===x.id&&c.kind===kind),evs=evidence.filter(v=>v.id===x.id&&v.kind===kind),quotes=recEv[x.id]||[],srcIds=[...new Set([...quotes.map(q=>q.source_id),...ctx.flatMap(c=>c.source_ids||[]),...ctx.map(c=>c.source_id),...evs.flatMap(v=>v.source_ids||[]),...evs.map(v=>v.source_id)].filter(Boolean))];if(srcIds.length||quotes.length||ctx.length||evs.length){const s=h('div','sec');s.append(h('strong',null,'Evidence & Sources'));if(srcIds.length)s.append(h('pre',null,'Sources: '+srcIds.join(', ')));for(const q of quotes)s.append(h('div','quote',(q.quote||'(no quote)')+(q.source_id?' ('+q.source_id+')':'')));for(const c of ctx)s.append(h('pre',null,'['+(c.n!=null?'#'+c.n+' ':'')+'context] '+c.text));for(const v of evs)s.append(h('pre',null,'[#'+v.n+'] '+v.text+(v.source_id?' ('+v.source_id+')':'')));const pass=contexts.filter(c=>c.kind==='passage'&&((c.source_ids||[]).some(id=>srcIds.includes(id))||srcIds.includes(c.source_id)));for(const p of pass.slice(0,5))s.append(h('div','quote',p.text));detail.append(s)}const s=h('div','sec');s.append(h('strong',null,'Record & Properties'),h('pre',null,JSON.stringify(x,null,2)));detail.append(s)}
-function drawEdge(x1,y1,x2,y2,label,stroke,dash,onClick){const l=el('line',{x1,y1,x2,y2,stroke,'stroke-width':2,'marker-end':'url(#arr)',class:'item'});if(dash)l.setAttribute('stroke-dasharray',dash);if(onClick)l.onclick=onClick;svg.append(l);if(label){const t=el('text',{x:(x1+x2)/2,y:(y1+y2)/2-4,'text-anchor':'middle',class:'edge'});t.textContent=label;svg.append(t)}}
-for(const r of rels){const a=pos.get(r.from_entity),b=pos.get(r.to_entity);if(!a||!b)continue;const s=new Set(marksOf(r,'relation')),stroke=s.has('conflict')?'#ef4444':s.has('certified')?'#facc15':s.has('reversed')?'#a78bfa':s.has('via_hub')?'#38bdf8':'#64748b';drawEdge(a.x,a.y,b.x,b.y,r.type,stroke,s.has('reversed')?'6 4':null,()=>inspect(r,'relation'))}
-for(const p of prefs){const mp=pos.get(p.id),sa=pos.get(p.subject_entity),va=pos.get(p.value_entity);if(mp&&sa)drawEdge(sa.x,sa.y,mp.x,mp.y,p.stance,'#475569','4 3',()=>inspect(p,'preference'));if(mp&&va)drawEdge(mp.x,mp.y,va.x,va.y,p.key,'#475569','4 3',()=>inspect(p,'preference'))}
-for(const d of decs){const md=pos.get(d.id),ac=pos.get(d.actor_entity),oc=pos.get(d.outcome_entity);if(md&&ac)drawEdge(ac.x,ac.y,md.x,md.y,'actor','#475569','4 3',()=>inspect(d,'decision'));if(md&&oc)drawEdge(md.x,md.y,oc.x,oc.y,'outcome','#475569','4 3',()=>inspect(d,'decision'))}
+const loops=new Map();
+function drawEdge(x1,y1,x2,y2,label,stroke,dash,onClick,nth=0){const loop=x1===x2&&y1===y2,cx=50+16*nth,cy=80+24*nth,l=el(loop?'path':'line',{...(loop?{d:\`M \${x1-12} \${y1-21} C \${x1-cx} \${y1-cy} \${x1+cx} \${y1-cy} \${x1+12} \${y1-21}\`,fill:'none'}:{x1,y1,x2,y2}),stroke,'stroke-width':2,'marker-end':'url(#arr)',class:'item'});if(dash)l.setAttribute('stroke-dasharray',dash);if(onClick)l.onclick=onClick;svg.append(l);if(label){const t=el('text',{x:(x1+x2)/2,y:loop?y1-69-18*nth:(y1+y2)/2-4,'text-anchor':'middle',class:'edge'});t.textContent=label;svg.append(t)}}
+for(const r of rels){const a=pos.get(r.from_entity),b=pos.get(r.to_entity);if(!a||!b)continue;const nth=a===b?loops.get(r.from_entity)||0:0;if(a===b)loops.set(r.from_entity,nth+1);const s=new Set(marksOf(r,'relation')),stroke=s.has('conflict')?'#ef4444':s.has('certified')?'#facc15':s.has('reversed')?'#a78bfa':s.has('via_hub')?'#38bdf8':'#64748b';drawEdge(a.x,a.y,b.x,b.y,r.type,stroke,s.has('reversed')?'6 4':null,()=>inspect(r,'relation'),nth)}
+for(const p of prefs){const mp=pos.get(p.id),sa=pos.get(p.subject_entity),va=pos.get(p.value_entity),oa=pos.get(p.about_entity);if(mp&&sa)drawEdge(sa.x,sa.y,mp.x,mp.y,p.stance,'#475569','4 3',()=>inspect(p,'preference'));if(mp&&va)drawEdge(mp.x,mp.y,va.x,va.y,p.key,'#475569','4 3',()=>inspect(p,'preference'));if(mp&&oa)drawEdge(mp.x,mp.y,oa.x,oa.y,'about','#475569','4 3',()=>inspect(p,'preference'))}
+for(const d of decs){const md=pos.get(d.id),ac=pos.get(d.actor_entity),oc=pos.get(d.outcome_entity);if(md&&ac)drawEdge(ac.x,ac.y,md.x,md.y,'actor','#475569','4 3',()=>inspect(d,'decision'));if(md&&oc)drawEdge(md.x,md.y,oc.x,oc.y,'outcome','#475569','4 3',()=>inspect(d,'decision'));for(const alt of d.alternative_entities||[]){const al=pos.get(alt);if(md&&al)drawEdge(md.x,md.y,al.x,al.y,'alternative','#475569','4 3',()=>inspect(d,'decision'))}}
 for(const e of ents){const p=pos.get(e.id),hub=hubs.has(e.id),c=el('circle',{cx:p.x,cy:p.y,r:24,fill:typeColor(e.type),stroke:hub?'#38bdf8':'#fff','stroke-width':hub?3.5:2,class:'item'});c.onclick=()=>inspect(e,'entity');svg.append(c);const t=el('text',{x:p.x,y:p.y+38,'text-anchor':'middle'});t.textContent=e.name+' ('+e.type+')';svg.append(t)}
 for(const p of prefs){const q=pos.get(p.id),fill=p.stance==='disinterest'?'#f43f5e':'#10b981',pts=q.x+','+(q.y-24)+' '+(q.x+24)+','+q.y+' '+q.x+','+(q.y+24)+' '+(q.x-24)+','+q.y,c=el('polygon',{points:pts,fill,stroke:'#fff','stroke-width':2,class:'item'});c.onclick=()=>inspect(p,'preference');svg.append(c);const t=el('text',{x:q.x,y:q.y+38,'text-anchor':'middle'});t.textContent=p.stance+': '+p.key;svg.append(t)}
 for(const d of decs){const q=pos.get(d.id),rev=marksOf(d,'decision').includes('reversed'),c=el('rect',{x:q.x-26,y:q.y-18,width:52,height:36,rx:6,fill:'#8b5cf6',stroke:rev?'#a78bfa':'#fff','stroke-width':rev?3:2,class:'item'});if(rev)c.setAttribute('stroke-dasharray','6 4');c.onclick=()=>inspect(d,'decision');svg.append(c);const t=el('text',{x:q.x,y:q.y+32,'text-anchor':'middle'});t.textContent=d.title||d.id;svg.append(t)}
-const ps=[...pos.values()],minX=Math.min(0,...ps.map(p=>p.x-80)),minY=Math.min(0,...ps.map(p=>p.y-80)),maxX=Math.max(400,...ps.map(p=>p.x+80)),maxY=Math.max(260,...ps.map(p=>p.y+80)),fit={x:minX,y:minY,w:maxX-minX,h:maxY-minY};let box={...fit};const setBox=()=>svg.setAttribute('viewBox',box.x+' '+box.y+' '+box.w+' '+box.h);setBox();document.querySelector('#rst').onclick=()=>{box={...fit};setBox()};svg.addEventListener('wheel',e=>{e.preventDefault();const r=svg.getBoundingClientRect(),px=box.x+(e.clientX-r.left)/r.width*box.w,py=box.y+(e.clientY-r.top)/r.height*box.h,f=e.deltaY<0?.8:1.25;box={x:px-(px-box.x)*f,y:py-(py-box.y)*f,w:box.w*f,h:box.h*f};setBox()},{passive:false});let drag=null;svg.addEventListener('pointerdown',e=>{moved=false;drag={x:e.clientX,y:e.clientY,sx:e.clientX,sy:e.clientY}});window.addEventListener('pointermove',e=>{if(!drag)return;if(!moved&&Math.hypot(e.clientX-drag.sx,e.clientY-drag.sy)>4)moved=true;if(!moved)return;const r=svg.getBoundingClientRect();box.x-=(e.clientX-drag.x)/r.width*box.w;box.y-=(e.clientY-drag.y)/r.height*box.h;drag={...drag,x:e.clientX,y:e.clientY};setBox()});window.addEventListener('pointerup',()=>{drag=null;setTimeout(()=>{moved=false},0)});</script>`;
+const ps=[...pos.values()],minX=Math.min(0,...ps.map(p=>p.x-80)),minY=Math.min(0,...[...pos].map(([id,p])=>p.y-62-18*(loops.get(id)||1))),maxX=Math.max(400,...ps.map(p=>p.x+80)),maxY=Math.max(260,...ps.map(p=>p.y+80)),fit={x:minX,y:minY,w:maxX-minX,h:maxY-minY};let box={...fit};const setBox=()=>svg.setAttribute('viewBox',box.x+' '+box.y+' '+box.w+' '+box.h);setBox();document.querySelector('#rst').onclick=()=>{box={...fit};setBox()};svg.addEventListener('wheel',e=>{e.preventDefault();const r=svg.getBoundingClientRect(),px=box.x+(e.clientX-r.left)/r.width*box.w,py=box.y+(e.clientY-r.top)/r.height*box.h,f=e.deltaY<0?.8:1.25;box={x:px-(px-box.x)*f,y:py-(py-box.y)*f,w:box.w*f,h:box.h*f};setBox()},{passive:false});let drag=null;svg.addEventListener('pointerdown',e=>{moved=false;drag={x:e.clientX,y:e.clientY,sx:e.clientX,sy:e.clientY}});window.addEventListener('pointermove',e=>{if(!drag)return;if(!moved&&Math.hypot(e.clientX-drag.sx,e.clientY-drag.sy)>4)moved=true;if(!moved)return;const r=svg.getBoundingClientRect();box.x-=(e.clientX-drag.x)/r.width*box.w;box.y-=(e.clientY-drag.y)/r.height*box.h;drag={...drag,x:e.clientX,y:e.clientY};setBox()});window.addEventListener('pointerup',()=>{drag=null;setTimeout(()=>{moved=false},0)});</script>`;
 }

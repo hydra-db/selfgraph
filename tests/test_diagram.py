@@ -1,10 +1,11 @@
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 import pytest
 from helpers import fresh_graph, kuzu_main, run
 
-from selfgraph import Entity, NeighborsResult, PathResult, Relation, neighbors_dot, neighbors_mermaid
-from selfgraph._diagram import graph_html
+from selfgraph import Entity, NeighborsResult, PathResult, Relation, neighbors_dot, neighbors_graphml, neighbors_mermaid
+from selfgraph._diagram import graph_html, subgraph_graphml
 from selfgraph.cli import _mermaid_note, build_parser, dispatch, main
 from selfgraph.errors import ValidationError
 
@@ -151,27 +152,60 @@ def test_empty_neighbors_render_the_start_alone_and_skip_relations_off_the_resul
     )
 
 
-@pytest.mark.parametrize("draw", [neighbors_mermaid, neighbors_dot])
+@pytest.mark.parametrize("draw", [neighbors_mermaid, neighbors_dot, neighbors_graphml])
 def test_diagrams_refuse_a_retrieve_result(draw):
     with pytest.raises(ValidationError, match="^a diagram needs a neighbors or find_path result, got ") as caught:
         draw(run(graph().retrieve("Ada")))
     assert caught.value.field == "result"
 
 
+def test_graphml_renders_walks_subgraphs_and_escapes_xml():
+    start = entity("thing:a", "A & <B> \"C\" 'D' \x01\u202e\ufffe\uffff")
+    end = entity("thing:b", "Bob")
+    edge = Relation(
+        id="relation:1",
+        revision=1,
+        from_entity="thing:a",
+        type="KNOWS & TRUSTS",
+        to_entity="thing:b",
+        created_at=T,
+        is_current=True,
+    )
+    walk = PathResult(start=start, end=end, found=True, steps=[], truncated=True)
+    xml_text = neighbors_graphml(walk)
+    root = ET.fromstring(xml_text)
+    assert root.tag == "{http://graphml.graphdrawing.org/xmlns}graphml"
+    assert "truncated: the walk was cut short" in xml_text
+    assert 'key="d_name">A &amp; &lt;B&gt; &quot;C&quot; &apos;D&apos; \\u0001\\u202e\\ufffe\\uffff</data>' in xml_text
+    assert 'key="d_role">start</data>' in xml_text
+    assert 'key="d_role">finish</data>' in xml_text
+    self_xml = neighbors_graphml(PathResult(start=end, end=end, found=True))
+    assert 'key="d_role">start,finish</data>' in self_xml
+    sub = run(graph().retrieve("Ada")).subgraph
+    sub_xml = subgraph_graphml(sub)
+    sub_root = ET.fromstring(sub_xml)
+    assert sub_root.tag == "{http://graphml.graphdrawing.org/xmlns}graphml"
+    assert 'key="d_role"' not in sub_xml
+    assert 'key="d_edge_type">BUILT</data>' in sub_xml
+    assert neighbors_graphml(NeighborsResult(start=start, relations=[edge])).count("<edge ") == 0
+
+
 def test_cli_prints_neighbors_and_path_as_json_mermaid_or_dot(capsys, tmp_path):
     g = graph()
     assert printed(g, ["neighbors", "person:ada", "--format", "mermaid"], capsys) == NEAR_MERMAID + "\n"
     assert printed(g, ["neighbors", "person:ada", "--format", "dot"], capsys) == NEAR_DOT + "\n"
+    assert "<graphml " in printed(g, ["neighbors", "person:ada", "--format", "graphml"], capsys)
     assert '"neighbors": [' in printed(g, ["neighbors", "person:ada", "--format", "json"], capsys)
     assert '"start": {' in printed(g, ["neighbors", "person:ada"], capsys)
     path = ["path", "person:bob", "machine:engine"]
     assert printed(g, [*path, "--format", "mermaid"], capsys) == PATH_MERMAID + "\n"
     assert printed(g, [*path, "--format", "dot"], capsys) == PATH_DOT + "\n"
+    assert "<graphml " in printed(g, [*path, "--format", "graphml"], capsys)
     assert '"found": true' in printed(g, path, capsys)
     for command in (["neighbors", "thing:a"], ["path", "thing:a", "thing:b"]):
         assert kuzu_main(tmp_path, *command, "--format", "svg") == 2
         err = capsys.readouterr().err
-        assert err.startswith("error[invalid_argument]: --format got 'svg'; choose from json, mermaid, dot")
+        assert err.startswith("error[invalid_argument]: --format got 'svg'; choose from json, mermaid, dot, graphml")
         assert "field: format" in err
 
 
@@ -181,6 +215,9 @@ def test_cli_exports_bounded_type_and_query_diagrams_and_accepts_empty_graph(cap
     assert "Ada (Person)" in whole_mmd and "Bob (Person)" in whole_mmd and "Engine (Machine)" in whole_mmd
     whole_dot = printed(g, ["export", "dot"], capsys)
     assert whole_dot.startswith("digraph {") and "Engine (Machine)" in whole_dot
+    whole_graphml = printed(g, ["export", "graphml"], capsys)
+    assert ET.fromstring(whole_graphml).tag == "{http://graphml.graphdrawing.org/xmlns}graphml"
+    assert '<data key="d_name">Engine</data>' in whole_graphml
     typed = printed(g, ["export", "mermaid", "-", "--type", "Person", "--depth", "1", "--max-nodes", "2"], capsys)
     assert "Ada (Person)" in typed and "Bob (Person)" in typed and "Engine (Machine)" not in typed
     only_seed = printed(g, ["export", "mermaid", "-", "--type", "Person", "--depth", "1", "--max-nodes", "1"], capsys)
@@ -302,6 +339,18 @@ def test_html_view_escapes_every_less_than_sign_in_the_embedded_json():
     html = graph_html({"entities": [{"id": "thing:a", "type": "Thing", "name": "see <!--<script> tag"}]})
     data = html.split("const data=", 1)[1].split(",svg=document", 1)[0]
     assert "<" not in data and '"name": "see \\u003c!--\\u003cscript> tag"' in data
+
+
+def test_html_view_draws_self_relations_alternatives_and_about_entities():
+    html = graph_html({})
+    assert "loop=x1===x2&&y1===y2" in html
+    assert "'alternative'" in html and "'about'" in html
+
+
+def test_html_view_gives_each_self_relation_of_an_entity_its_own_loop():
+    html = graph_html({})
+    assert "loops.set(r.from_entity,nth+1)" in html
+    assert "cy=80+24*nth" in html and "y1-69-18*nth" in html
 
 
 def test_historical_view_drops_evidence_its_context_records_do_not_cite(tmp_path):

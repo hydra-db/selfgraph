@@ -53,8 +53,10 @@ import {
   type GraphHtmlData,
   graphHtml,
   neighborsDot,
+  neighborsGraphml,
   neighborsMermaid,
   subgraphDot,
+  subgraphGraphml,
   subgraphMermaid,
 } from "./diagram.js";
 import { field as diffField, diffTimeline, diffTimelineView } from "./diff.js";
@@ -95,6 +97,7 @@ import {
   secretOf,
   serverCommand,
 } from "./install.js";
+import { BriefResults } from "./internal/briefResults.js";
 import { dumps as jsonText } from "./internal/json.js";
 import { type LogLevel, log, setLogger } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStrip, shellQuote } from "./internal/py.js";
@@ -391,7 +394,7 @@ const validModeOption = () =>
     .argParser(choiceArg("--valid-mode", VALID_MODES))
     .default("overlaps" as const);
 const formatOption = () =>
-  new Option("--format <f>", "print JSON, or a mermaid or dot diagram")
+  new Option("--format <f>", "print JSON, or a mermaid, dot, or graphml diagram")
     .choices(DIAGRAM_FORMATS)
     .argParser(choiceArg("--format", DIAGRAM_FORMATS))
     .default("json" as const);
@@ -471,7 +474,7 @@ function mermaidNote(cmd: { optsWithGlobals(): GlobalOptions }, text: string, fl
  * Render a neighbors or path walk as --format asks: the result as JSON, or a diagram's text.
  *
  * @param result (NeighborsResult | PathResult): the walk.
- * @param format (DiagramFormat): json, mermaid, or dot.
+ * @param format (DiagramFormat): json, mermaid, dot, or graphml.
  * @param cmd (Command): the command being run.
  * @return (NeighborsResult | PathResult | Text): the result, or its diagram.
  */
@@ -482,6 +485,7 @@ function drawn(
 ): NeighborsResult | PathResult | Text {
   if (format === "json") return result;
   if (format === "mermaid") return new Text(mermaidNote(cmd, neighborsMermaid(result), "--limit"));
+  if (format === "graphml") return new Text(neighborsGraphml(result));
   return new Text(neighborsDot(result));
 }
 
@@ -1766,7 +1770,7 @@ export async function* watchFolder(graph: SelfGraph, folder: string, o: SyncFlag
     if (seen === null || changed.size || gone) {
       let result: SyncResult;
       try {
-        result = await syncCliFiles(graph, folder, o, scan, changed);
+        result = await new BriefResults().taking(() => syncCliFiles(graph, folder, o, scan, changed));
         if (seen === null) await stillCurrent(graph, folder, o, scan);
       } catch (exc) {
         log(`sync failed: ${summarizeError(exc)}`);
@@ -1805,10 +1809,13 @@ async function syncCommand(cmd: { optsWithGlobals(): GlobalOptions }, directory:
     const globs = (o.glob.length ? o.glob : SYNC_GLOBS).map(globPattern);
     return emit(cmd, async (g) => {
       const scan = scanFolder(directory, globs);
-      const result = await syncCliFiles(g, directory, o, scan, new Set(scan.found.keys()));
+      const taken = o.fullResult === true ? null : new BriefResults();
+      const sync = () => syncCliFiles(g, directory, o, scan, new Set(scan.found.keys()));
+      const result = await (taken === null ? sync() : taken.taking(sync));
       await stillCurrent(g, directory, o, scan);
       const passed = result.sources.every((source) => source.status !== "failed");
-      return boundedSync(toJsonable(checked(result, passed)) as Record<string, unknown>, o.fullResult === true);
+      const shown = boundedSync(toJsonable(checked(result, passed)) as Record<string, unknown>, taken === null);
+      return taken?.fill(shown) ?? shown;
     });
   }
   const graph = SelfGraph.connect(connectSettings(cmd));
@@ -1940,7 +1947,9 @@ async function buildFirstGraph(settings: GraphSettings, cwd: string | null): Pro
     const lines = [`code: ${count} files, ${totals.entities} entities, ${totals.relations} relations`];
     if (statSync("docs", { throwIfNoEntry: false })?.isDirectory()) {
       const scan = scanFolder("docs", SYNC_GLOBS.map(globPattern));
-      const { sources } = await syncCliFiles(graph, "docs", { glob: [] }, scan, new Set(scan.found.keys()));
+      const { sources } = await new BriefResults().taking(() =>
+        syncCliFiles(graph, "docs", { glob: [] }, scan, new Set(scan.found.keys())),
+      );
       checkFailed ||= sources.some((source) => source.status === "failed");
       lines.push(`docs: ${sources.length} files`);
     }
@@ -3474,7 +3483,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       ),
     );
   const exporter = program.command("export").description("export the graph");
-  for (const format of ["mermaid", "dot"] as const) {
+  for (const format of ["mermaid", "dot", "graphml"] as const) {
     exporter
       .command(format)
       .description(`write a namespace or subgraph as ${format}`)
@@ -3499,7 +3508,11 @@ export function buildParser(): Command<[], GlobalOptions> {
                   })
                 ).subgraph;
           const text =
-            format === "mermaid" ? mermaidNote(cmd, subgraphMermaid(subgraph), "--max-nodes") : subgraphDot(subgraph);
+            format === "mermaid"
+              ? mermaidNote(cmd, subgraphMermaid(subgraph), "--max-nodes")
+              : format === "graphml"
+                ? subgraphGraphml(subgraph)
+                : subgraphDot(subgraph);
           if (file === undefined || file === "-") return new Text(text);
           writeCliFile(file, `${text}\n`, "diagram", "file");
           return { file, entities: subgraph.entities.length, relations: subgraph.relations.length };
