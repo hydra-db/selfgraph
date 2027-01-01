@@ -1046,6 +1046,7 @@ export class Insert {
         warnings: found,
         returned,
         ends,
+        unfinished: prior,
         evidence_first: tracked,
         ...(via ? { via } : {}),
       });

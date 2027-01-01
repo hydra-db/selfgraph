@@ -2463,6 +2463,7 @@ class SelfGraph:
                 via=None if resolution is None else [[resolution.statements(rel)] * len(ev) for rel, ev in items],
                 returned=returned,
                 ends=ends,
+                unfinished=prior,
                 first=fresh and generated,
                 evidence_first=tracked,
             )
