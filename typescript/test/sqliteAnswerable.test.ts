@@ -1,3 +1,4 @@
+import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { type AnswerabilityReport, SelfGraph, SQLiteStore } from "../src/index.js";
@@ -320,4 +321,19 @@ it.skipIf(sqlite === undefined)("clears erased names from a table 0.4.0 added to
   expect([ids("entity_terms_v4"), ids("entity_terms_v4_dirty")]).toEqual([["person:bob"], []]);
   db.close();
   await g.close();
+});
+
+it.skipIf(sqlite === undefined)("opens a read-only 0.4.0 file without the read_only flag", async () => {
+  const path = join(dir, "ro040.sqlite");
+  const old = new SelfGraph(releasedStore(path), { namespace: "ans" });
+  await old.insert.facts(person("Ann"));
+  await old.close();
+  chmodSync(path, 0o444);
+  try {
+    const g = new SelfGraph(new SQLiteStore(path), { namespace: "ans" });
+    expect((await g.checkAnswerable("x", { terms: ["Ann"] })).missing).toEqual([]);
+    await g.close();
+  } finally {
+    chmodSync(path, 0o644);
+  }
 });

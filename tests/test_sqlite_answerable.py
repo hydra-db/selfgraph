@@ -1,4 +1,5 @@
 import json
+import os
 import random
 import sqlite3
 import unicodedata
@@ -260,6 +261,20 @@ def test_sqlite_erased_names_leave_a_table_the_last_release_added_to_a_newer_fil
     run(g.sources.erase("Bob"))
     assert _released_rows(path) == ({"person:cid"}, set())
     run(g.close())
+
+
+def test_sqlite_opens_a_read_only_040_file_without_read_only_flag(tmp_path):
+    path = str(tmp_path / "ro040.sqlite")
+    old = SelfGraph(store=ReleasedStore(path), namespace="ans")
+    run(old.insert.facts({"entities": [{"name": "Ann", "type": "Person"}]}))
+    run(old.close())
+    os.chmod(path, 0o444)
+    try:
+        g = SelfGraph(store=SQLiteStore(path), namespace="ans")
+        assert run(g.check_answerable("x", terms=["Ann"])).missing == []
+        run(g.close())
+    finally:
+        os.chmod(path, 0o644)
 
 
 def test_sqlite_search_retrieve_and_answerable_fold_full_width_letters_like_ids(tmp_path):

@@ -692,7 +692,11 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       if (!TERM_NAMES.every((name) => this.schemaNames().has(name))) {
         this.unlessReadOnly(() => this.createTerms());
       }
-      if (this.releasedUnkept(this.schemaNames())) for (const stmt of KEEP_RELEASED) this.write(stmt);
+      if (this.releasedUnkept(this.schemaNames())) {
+        this.unlessReadOnly(() => {
+          for (const stmt of KEEP_RELEASED) this.write(stmt);
+        });
+      }
       if (!WORD_NAMES.every(([, name]) => this.schemaNames().has(name))) {
         this.unlessReadOnly(() => {
           for (let version = 1; version <= WORD_INDEX; version++) {

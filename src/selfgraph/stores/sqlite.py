@@ -729,8 +729,12 @@ class SQLiteStore(AutoCommitStore):
                     if exc.code != "read_only_store":
                         raise
             if self._released_unkept(self._schema_names()):
-                for stmt in _KEEP_RELEASED:
-                    self._execute(stmt)
+                try:
+                    for stmt in _KEEP_RELEASED:
+                        self._execute(stmt)
+                except StoreError as exc:
+                    if exc.code != "read_only_store":
+                        raise
             if _WORD_NAMES - self._schema_names():
                 try:
                     for stmt in (*_WORD_DROPS, *_WORDS):
