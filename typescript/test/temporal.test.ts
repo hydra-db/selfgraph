@@ -100,6 +100,32 @@ async function restatesEarlier(g: SelfGraph): Promise<void> {
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "temporal");
 
+  async function addJob(g: SelfGraph, job: string) {
+    const [who, year] = job.split(" ") as [string, string];
+    const [company, person = "ann"] = who.split("@").reverse();
+    const fact = worksAt(`person:${person}`, `company:${company}`, Number(year));
+    await g.insert.facts({ relations: [fact] }, { source_id: job });
+  }
+
+  async function jobGraph(limit: number, jobs: string, sides = ["from"]) {
+    const caps = Object.fromEntries(sides.map((side) => [side, { max_count: limit }]));
+    const g = open({ schema: { relations: [{ type: "WORKS_AT", ...caps }] }, contradiction: "supersede" });
+    const more = ["Hooli", "Umbrella"].map((name) => ({ type: "Company", name }));
+    await g.insert.facts({ entities: [...PEOPLE, ...more] });
+    for (const job of jobs.split(", ")) await addJob(g, job);
+    return g;
+  }
+
+  async function jobsByYear(g: SelfGraph, first: number, last: number, known_at?: Date) {
+    const found: string[] = [];
+    for (let year = first; year <= last; year++) {
+      const { items } = await g.relations.list({ as_of: `${year}-06-01`, known_at });
+      const names = items.map((r) => `${r.from_entity.slice(7)}@${r.to_entity.slice(8)}`.replace(/^ann@/, ""));
+      found.push(names.sort().join("+"));
+    }
+    return found;
+  }
+
   const cappedGraph = async (fromMax: number, toMax: number) => {
     const spec: Schema = {
       entities: [{ name: "Person" }, { name: "Company" }],
@@ -328,32 +354,6 @@ function suite(spec: StoreSpec): void {
 
   const insert = (g: SelfGraph, relations: object[], contradiction?: ContradictionMode) =>
     g.insert.facts({ relations } as never, { contradiction });
-
-  async function addJob(g: SelfGraph, job: string) {
-    const [who, year] = job.split(" ") as [string, string];
-    const [company, person = "ann"] = who.split("@").reverse();
-    const fact = worksAt(`person:${person}`, `company:${company}`, Number(year));
-    await g.insert.facts({ relations: [fact] }, { source_id: job });
-  }
-
-  async function jobGraph(limit: number, jobs: string, sides = ["from"]) {
-    const caps = Object.fromEntries(sides.map((side) => [side, { max_count: limit }]));
-    const g = open({ schema: { relations: [{ type: "WORKS_AT", ...caps }] }, contradiction: "supersede" });
-    const more = ["Hooli", "Umbrella"].map((name) => ({ type: "Company", name }));
-    await g.insert.facts({ entities: [...PEOPLE, ...more] });
-    for (const job of jobs.split(", ")) await addJob(g, job);
-    return g;
-  }
-
-  async function jobsByYear(g: SelfGraph, first: number, last: number, known_at?: Date) {
-    const found: string[] = [];
-    for (let year = first; year <= last; year++) {
-      const { items } = await g.relations.list({ as_of: `${year}-06-01`, known_at });
-      const names = items.map((r) => `${r.from_entity.slice(7)}@${r.to_entity.slice(8)}`.replace(/^ann@/, ""));
-      found.push(names.sort().join("+"));
-    }
-    return found;
-  }
 
   it("warn keeps both and replaces the in-batch cardinality warning, off skips it, schema_mode off keeps it", async () => {
     const g = await graph();
