@@ -6013,6 +6013,8 @@ export interface ContradictionOptions {
   values?: ReadonlyArray<readonly StatedValues[]>;
   /** The ids the source states again after its current text dropped them (see returnedTargets); one a rival retired comes back even when nothing about it changed, starting at the write when its stored start is before that retirement. */
   returned?: ReadonlySet<string>;
+  /** The ids the source already supports, which count as returned only to finish a stopped write. */
+  unfinished?: ReadonlySet<string>;
   /** The ids retired along with a source version that is current again, which come back as they do when its text is saved again. */
   resaved?: readonly string[];
   /** Each stored relation the caller is about to delete to the input id it moves to, or undefined when nothing replaces it. One counts toward max_count only when it joins a relation that was already current, so the endpoint keeps the place it held. */
@@ -6700,7 +6702,8 @@ function statingOptions(
   starts: ReadonlyMap<string, Date | null>,
 ): Pick<PlanOptions, "starts" | "returned"> {
   if (options.moving || options.values) return {};
-  return { starts: new Map(starts), returned: options.returned };
+  const returned = [...(options.returned ?? [])].filter((id) => !options.unfinished?.has(id));
+  return { starts: new Map(starts), returned: new Set(returned) };
 }
 
 /**

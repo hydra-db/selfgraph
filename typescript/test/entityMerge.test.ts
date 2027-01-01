@@ -553,9 +553,9 @@ function suite(spec: StoreSpec) {
   ])(
     "settles what a source stated since as it would without the merge when it unmerges: %s",
     async (_name, schema, start, other, since, expected) => {
-      const says = (g: SelfGraph, source: string, company: string | null, year: Year = null, text = "v1") => {
+      const says = (g: SelfGraph, source: string, company: string | null, year: Year = null, text = "v1", type = "WORKS_AT") => {
         const dated = year ? { event_time: `${year}-01-01T00:00:00Z` } : {};
-        const relations = company ? [{ from_entity: ADA, type: "WORKS_AT", to_entity: company, ...dated }] : [];
+        const relations = company ? [{ from_entity: ADA, type, to_entity: company, ...dated }] : [];
         const saved = { source_id: source, facts: { relations }, replace_source: true };
         return g.insert.text(`${source} says ${text}.`, saved);
       };
@@ -564,35 +564,40 @@ function suite(spec: StoreSpec) {
         await g.insert.facts({ entities: ENTITIES });
         await says(g, "s1", ACME, start);
         await says(g, "s2", ACME_W, other);
-        await g.sources.retire("s1");
+        await says(g, "still", ACME, null, "v1", "KNOWS");
+        await says(g, "other", ACME_W, null, "v1", "KNOWS");
+        for (const source of ["s1", "still"]) await g.sources.retire(source);
         const merge = merging ? (await g.entities.merge(ACME, ACME_W)).merges[0]! : null;
+        await says(g, "still", ACME, null, "v1", "KNOWS");
         for (const [source, company, year, text] of since) {
           if (company === undefined) await g.sources.erase(source);
           else await says(g, source, company, year, text);
         }
         if (merge) await g.entities.unmerge(merge.id);
-        const jobs = (await g.relations.list({ from_entity: ADA })).items;
-        const found = jobs.map((r) => [r.to_entity, r.event_time?.getUTCFullYear() ?? null]);
-        expect(found.sort()).toEqual(expected);
+        const facts = (await g.relations.list({ from_entity: ADA })).items;
+        const found = (type: string) =>
+          facts.filter((r) => r.type === type).map((r) => [r.to_entity, r.event_time?.getUTCFullYear() ?? null]);
+        expect(found("KNOWS").sort()).toEqual([
+          [ACME, null],
+          [ACME_W, null],
+        ]);
+        expect(found("WORKS_AT").sort()).toEqual(expected);
       }
     },
   );
 
-  it.each<[string, Array<[string | null, string]>, string]>([
-    ["stated", [[ACME, "v1"]], ACME],
+  it.each<[string, Array<[string, string | null, Year?, string?]>, [string, number]]>([
+    ["stated", [["s3", ACME, 2024]], [ACME, 2024]],
     [
-      "dropped and stated",
-      [
-        [ACME, "v1"],
-        [null, "v2"],
-        [ACME, "v3"],
-      ],
-      ACME_W,
+      "dropped after it took the place",
+      [["s3", ACME, 2024], ["s3", null, null, "v2"], ["s4", ACME]],
+      [ACME_W, new Date().getUTCFullYear()],
     ],
-  ])("settles what a source %s since on a retry of an unmerge cut off at any write", async (_name, since, expected) => {
-    const says = (g: SelfGraph, source: string, company: string | null, year: number, text = "v1") => {
-      const job = { from_entity: ADA, type: "WORKS_AT", to_entity: company!, event_time: `${year}-01-01T00:00:00Z` };
-      const facts = { relations: company ? [job] : [] };
+  ])("settles what a source stated since on a retry of an unmerge cut off at any write: %s", async (_name, since, expected) => {
+    const says = (g: SelfGraph, source: string, company: string | null, year: Year = null, text = "v1") => {
+      const dated = year ? { event_time: `${year}-01-01T00:00:00Z` } : {};
+      const relations = company ? [{ from_entity: ADA, type: "WORKS_AT", to_entity: company, ...dated }] : [];
+      const facts = { relations };
       return g.insert.text(`${source} says ${text}.`, { source_id: source, facts, replace_source: true });
     };
     const merged = async (): Promise<[SelfGraph, string]> => {
@@ -602,11 +607,11 @@ function suite(spec: StoreSpec) {
       await says(g, "s2", ACME_W, 2024);
       await g.sources.retire("s1");
       const merge = (await g.entities.merge(ACME, ACME_W)).merges[0]!.id;
-      for (const [company, text] of since) await says(g, "s3", company, 2024, text);
+      for (const stated of since) await says(g, ...stated);
       return [g, merge];
     };
     const employers = async (g: SelfGraph) =>
-      (await g.relations.list({ from_entity: ADA })).items.map((r) => r.to_entity);
+      (await g.relations.list({ from_entity: ADA })).items.map((r) => [r.to_entity, r.event_time!.getUTCFullYear()]);
     const [clean, first] = await merged();
     const writes = await countStoreWrites(clean, null, async () => void (await clean.entities.unmerge(first)));
     expect(await employers(clean)).toEqual([expected]);

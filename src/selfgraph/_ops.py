@@ -6234,6 +6234,7 @@ async def upsert_relations(
     via: list[list[list[str]]] | None = None,
     returned: Collection[str] = frozenset(),
     resaved: Collection[str] = (),
+    unfinished: Collection[str] = (),
     dry_run: bool = False,
     values: list[list[Mapping[str, Any]]] | None = None,
     replaces: Mapping[str, str | None] | None = None,
@@ -6272,6 +6273,7 @@ async def upsert_relations(
     @param returned (Collection[str]): the ids the source states again after its current text dropped them (see
         returned_targets); one a rival retired comes back even when nothing about it changed,
         starting at the write when its stored start is before that retirement.
+    @param unfinished (Collection[str]): the ids the source already supports, which count as returned only to finish a stopped write.
     @param resaved (Collection[str]): the ids retired along with a source version that is current again, which come
         back as they do when its text is saved again.
     @param dry_run (bool): compute relation versions without writing them.
@@ -6328,7 +6330,7 @@ async def upsert_relations(
         current={rid: _relation_of(edge) for rid, edge in stored.items()},
         first=first,
         starts=None if moving or values is not None else starts,
-        returned=returned,
+        returned=set(returned).difference(unfinished),
     )
     tracker, existing = await _contradiction_check(
         runner, ns, contradiction, caps, [(rtype, rel.from_entity, rel.to_entity) for _, rtype, rel, _ in keyed], drop

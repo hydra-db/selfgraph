@@ -574,8 +574,8 @@ def test_unmerge_keeps_a_relation_that_came_back_only_while_a_current_source_sta
 def test_unmerge_settles_what_a_source_stated_since_as_it_would_without_the_merge(
     schema, start, other, since, expected
 ):
-    def says(g, source, company, year=None, text="v1"):
-        job = {"from_entity": ADA, "type": "WORKS_AT", "to_entity": company}
+    def says(g, source, company, year=None, text="v1", kind="WORKS_AT"):
+        job = {"from_entity": ADA, "type": kind, "to_entity": company}
         if year:
             job["event_time"] = f"{year}-01-01T00:00:00Z"
         facts = {"relations": [job] if company else []}
@@ -586,8 +586,12 @@ def test_unmerge_settles_what_a_source_stated_since_as_it_would_without_the_merg
         run(g.insert.facts({"entities": FACTS["entities"]}))
         says(g, "s1", ACME, start)
         says(g, "s2", ACME_INC, other)
-        run(g.sources.retire("s1"))
+        says(g, "still", ACME, kind="KNOWS")
+        says(g, "other", ACME_INC, kind="KNOWS")
+        for source in ("s1", "still"):
+            run(g.sources.retire(source))
         merge = run(g.entities.merge(ACME, ACME_INC)).merges[0] if merging else None
+        says(g, "still", ACME, kind="KNOWS")
         for source, *stated in since:
             if stated:
                 says(g, source, *stated)
@@ -595,19 +599,29 @@ def test_unmerge_settles_what_a_source_stated_since_as_it_would_without_the_merg
                 run(g.sources.erase(source))
         if merge:
             run(g.entities.unmerge(merge.id))
-        jobs = run(g.relations.list(from_entity=ADA)).items
-        assert sorted((r.to_entity, r.event_time and r.event_time.year) for r in jobs) == expected
+        found = {"KNOWS": [], "WORKS_AT": []}
+        for rel in run(g.relations.list(from_entity=ADA)).items:
+            found[rel.type].append((rel.to_entity, rel.event_time and rel.event_time.year))
+        assert {kind: sorted(facts) for kind, facts in found.items()} == {
+            "KNOWS": [(ACME, None), (ACME_INC, None)],
+            "WORKS_AT": expected,
+        }
 
 
 @pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
 @pytest.mark.parametrize(
     "since, expected",
-    [([(ACME, "v1")], ACME), ([(ACME, "v1"), (None, "v2"), (ACME, "v3")], ACME_INC)],
-    ids=["stated", "dropped and stated"],
+    [
+        ([("s3", ACME, 2024)], (ACME, 2024)),
+        ([("s3", ACME, 2024), ("s3", None, None, "v2"), ("s4", ACME)], (ACME_INC, instant().year)),
+    ],
+    ids=["stated", "dropped after it took the place"],
 )
 def test_an_unmerge_cut_off_at_any_write_settles_what_a_source_stated_since_on_a_retry(monkeypatch, since, expected):
-    def says(g, source, company, year, text="v1"):
-        job = {"from_entity": ADA, "type": "WORKS_AT", "to_entity": company, "event_time": f"{year}-01-01"}
+    def says(g, source, company, year=None, text="v1"):
+        job = {"from_entity": ADA, "type": "WORKS_AT", "to_entity": company}
+        if year:
+            job["event_time"] = f"{year}-01-01"
         facts = {"relations": [job] if company else []}
         run(g.insert.text(f"{source} says {text}.", source_id=source, facts=facts, replace_source=True))
 
@@ -618,15 +632,17 @@ def test_an_unmerge_cut_off_at_any_write_settles_what_a_source_stated_since_on_a
         says(g, "s2", ACME_INC, 2024)
         run(g.sources.retire("s1"))
         merge = run(g.entities.merge(ACME, ACME_INC)).merges[0]
-        for company, text in since:
-            says(g, "s3", company, 2024, text)
+        for stated in since:
+            says(g, *stated)
         return g, merge
+
+    def employers(g):
+        return [(r.to_entity, r.event_time.year) for r in run(g.relations.list(from_entity=ADA)).items]
 
     g, merge = merged()
     with cut_store_write(g, monkeypatch) as writes:
         run(g.entities.unmerge(merge.id))
-    whole = _histories(g)
-    assert [row[2] for row in whole if row[4]] == [expected]
+    assert employers(g) == [expected]
     for cut in range(len(writes)):
         g, merge = merged()
         with cut_store_write(g, monkeypatch, cut), pytest.raises(ConnectionError):
@@ -635,8 +651,7 @@ def test_an_unmerge_cut_off_at_any_write_settles_what_a_source_stated_since_on_a
             run(g.entities.unmerge(merge.id))
         except ValidationError as exc:
             assert exc.code == "merge_reverted"
-        current = [row[2] for row in _histories(g) if row[4]]
-        assert current == [expected], f"cut at write {cut}: {writes[cut]}"
+        assert employers(g) == [expected], f"cut at write {cut}: {writes[cut]}"
         run(g.close())
 
 
