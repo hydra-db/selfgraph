@@ -6192,7 +6192,8 @@ async function batchedStances(graph: SelfGraph): Promise<unknown[]> {
 }
 
 /**
- * Replace a source with an opposite stance of an earlier date, then state the first stance from another source.
+ * Replace a source with an opposite stance of an earlier date, state the first stance from another source, and then
+ * bring each stance back with a date older than one its source withdrew.
  *
  * @param graph (SelfGraph): a graph that holds person:robert and tool:c.
  * @return (unknown[]): each insert's warning codes, with the current stances and their dates after it.
@@ -6204,6 +6205,9 @@ async function replacedStance(graph: SelfGraph): Promise<unknown[]> {
     ["x", "preference", "2024-06-01"],
     ["x", "disinterest", "2024-01-01"],
     ["y", "preference", "2024-06-01"],
+    ["z", "disinterest", "2024-07-01"],
+    ["z", "preference", "2024-05-01"],
+    ["z", "disinterest", "2024-03-01"],
   ] as const) {
     const facts = { preferences: [{ ...pref, stance, event_time }] };
     const stated = await graph.insert.facts(facts, { source_id: `pager-${source}`, replace_source: true });

@@ -1384,6 +1384,25 @@ export function statedFacts(
 }
 
 /**
+ * The start an insert gives each preference it dates, a later input replacing an earlier one.
+ *
+ * @param preferences (readonly ParsedPreferenceInput[]): the preferences to write.
+ * @param fallback (Date | null | undefined): the insert's own event time.
+ * @return (Map<string, Date>): the start by preference id, without the undated ones.
+ */
+export function stanceStarts(
+  preferences: readonly ParsedPreferenceInput[],
+  fallback: Date | null | undefined,
+): Map<string, Date> {
+  const starts = new Map<string, Date>();
+  for (const p of preferences) {
+    const named = p.event_time ?? fallback ?? null;
+    if (named !== null) starts.set(p.id || ids.preferenceId(p.subject_entity, p.stance, p.key, p.value_entity), named);
+  }
+  return starts;
+}
+
+/**
  * The values an insert states for a decision that its write takes, without those a stored one keeps its own over.
  *
  * @param given (object): the decision as inserted.
@@ -9903,6 +9922,7 @@ async function restoredCounts(
  *   at the insert's effective time even when its evidence is from the version just recorded, as when the text is
  *   unchanged but what it yields is not.
  * @param wasCurrent (boolean): the kept version was linked and current before recording it again.
+ * @param stated (ReadonlyMap<string, Date>): the start the write gives each preference it dates (see stanceStarts).
  * @return ([string[], InsertWarning[], NodeRow[], SourceCounts]): the retired relation ids, one warning per decision,
  *   the version marks still to write last, and the counts to pass to keepWitnesses once they are written.
  */
@@ -9916,6 +9936,7 @@ export async function replaceSource(
   known: Date,
   restated = false,
   wasCurrent = false,
+  stated: ReadonlyMap<string, Date> = new Map(),
 ): Promise<[string[], InsertWarning[], NodeRow[], SourceCounts]> {
   const stored = restated ? null : await runner.getNode(ns, L_SOURCE_VERSION, version);
   if (stored !== null && (stored.replaced_by ?? null) === null) {
@@ -9924,7 +9945,20 @@ export async function replaceSource(
       loadsStored<Array<Record<string, string | null>>>(stored, "replacements_json", [], "array"),
     );
   }
-  return supersedeSource(runner, ns, sourceId, version, version, stale, at, known, restated, wasCurrent);
+  return supersedeSource(
+    runner,
+    ns,
+    sourceId,
+    version,
+    version,
+    stale,
+    at,
+    known,
+    restated,
+    wasCurrent,
+    new Set(),
+    stated,
+  );
 }
 
 /**
@@ -11622,7 +11656,8 @@ export async function reinstateStances(
  * Bring back the opposite stances some retired or deleted preferences had superseded that are still stated.
  *
  * One comes back as a new current revision that starts when the preference that superseded it was retired, or at its
- * own start when that preference was deleted or is erased, or when the source version being written states it.
+ * own start when that preference was deleted or is erased. One the write states with a date starts at that date, unless
+ * a correction replaced it.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -11632,7 +11667,8 @@ export async function reinstateStances(
  * @param known (Date): the timestamp of the write.
  * @param erased (ReadonlySet<string>): the ids of the preferences about to be deleted for good, which no longer count
  *   as having held until they were retired.
- * @param version (string | null): the source version being written, or null when none is.
+ * @param stated (ReadonlyMap<string, Date>): the start the write gives each preference it dates (see stanceStarts),
+ *   which count as still stated.
  * @return (string[]): the ids of the preferences that came back.
  */
 async function restoreStances(
@@ -11643,7 +11679,7 @@ async function restoreStances(
   at: Date | null,
   known: Date,
   erased: ReadonlySet<string> = new Set(),
-  version: string | null = null,
+  stated: ReadonlyMap<string, Date> = new Map(),
 ): Promise<string[]> {
   const stale = await staleStances(runner, ns, retired);
   if (!stale.length) return [];
@@ -11652,17 +11688,23 @@ async function restoreStances(
   const hand = await writtenByHand(runner, ns, ids, rows);
   const held = retired.filter((e) => !erased.has(idOf(e.props)));
   const ends = new Map(at === null ? [] : held.map((e) => [idOf(e.props), fromIso(e.props.invalidated_at) ?? at]));
+  const dated = ids.filter((pid) => stated.has(pid));
+  const versions = dated.length
+    ? await relationVersions(runner, ns, dated, "preference")
+    : new Map<string, EdgeRow[]>();
   const restored: EdgeWrite[] = [];
   for (const edge of stale) {
     const pid = idOf(edge.props);
-    if (!hand.has(pid) && !(rows.get(pid) ?? []).some(active)) continue;
-    const start = effectiveTime(preferenceOf(edge));
-    const stated = version !== null && (rows.get(pid) ?? []).some((r) => r.source_version === version);
-    const when = (stated ? undefined : ends.get(edge.props.invalidated_by as string)) ?? start;
+    if (!hand.has(pid) && !stated.has(pid) && !(rows.get(pid) ?? []).some(active)) continue;
+    const own = effectiveTime(preferenceOf(edge));
+    const end = ends.get(edge.props.invalidated_by as string);
+    const named = stated.get(pid);
+    const fixed = named !== undefined && correctedAway(named, (versions.get(pid) ?? []).map(preferenceOf));
+    const start = fixed ? own : (named ?? (end !== undefined && end > own ? end : own));
     const props = {
       ...edge.props,
       revision: revisionOf(edge) + 1,
-      event_time: toIso(start > when ? start : when),
+      event_time: toIso(start),
       created_at: toIso(known),
       is_current: true,
       invalidated_at: null,
@@ -11891,6 +11933,7 @@ async function dropStatements(
  * @param wasCurrent (boolean): the kept version was linked and current before recording it again.
  * @param erased (ReadonlySet<string>): the ids of the preferences about to be deleted for good, which no longer count
  *   as having held until they were retired.
+ * @param stated (ReadonlyMap<string, Date>): the start the write gives each preference it dates (see stanceStarts).
  * @return ([string[], InsertWarning[], NodeRow[], SourceCounts]): the retired relation ids, one warning per decision,
  *   the version marks still to write last, and the counts to pass to keepWitnesses once they are written.
  */
@@ -11906,6 +11949,7 @@ async function supersedeSource(
   restated = false,
   wasCurrent = false,
   erased: ReadonlySet<string> = new Set(),
+  stated: ReadonlyMap<string, Date> = new Map(),
 ): Promise<[string[], InsertWarning[], NodeRow[], SourceCounts]> {
   const rows = await versionNodes(runner, ns, sourceId);
   const histories = new Map(
@@ -12020,7 +12064,7 @@ async function supersedeSource(
     at,
     known,
     erased,
-    keep,
+    keep === head ? stated : undefined,
   );
   const marks = historicalMarks ?? [];
   for (const row of historicalMarks === null ? rows : []) {
@@ -12885,7 +12929,8 @@ function collapseStanceEvents(ordered: ReadonlyArray<[Date, string, Stance, Prop
 }
 
 /**
- * Build ordered stance entries from opposing preferences, preserving payloads and skipping corrected starts.
+ * Build ordered stance entries from opposing preferences, preserving payloads and skipping corrected starts and
+ * versions up to the last one a source retired.
  *
  * @param group (ReadonlyMap<string, EdgeRow[]>): stored edge versions keyed by preference id.
  * @return (StanceRun[]): ordered entries, or empty when reconciliation is not needed.
@@ -12905,10 +12950,12 @@ function stanceRuns(group: ReadonlyMap<string, EdgeRow[]>): StanceRun[] {
   const stampedEvents: Array<[number, Date, number, string, Stance, Props]> = [];
   for (const [gid, pairs] of decoded) {
     const vers = pairs.map(([, ver]) => ver);
-    for (const [edge, ver] of pairs) {
+    const withdrawn = vers.findLastIndex((ver) => bySource(ver.invalidated_by)) + 1;
+    for (const [i, [edge, ver]] of pairs.entries()) {
       if (ver.event_time !== null && correctedAway(ver.event_time, vers)) continue;
       if (ver.event_time !== null) datedByStance.get(ver.stance)!.add(toIso(ver.event_time) ?? "");
-      stampedEvents.push([ver.created_at.getTime(), effectiveTime(ver), ver.revision, gid, ver.stance, edge.props]);
+      if (i >= withdrawn)
+        stampedEvents.push([ver.created_at.getTime(), effectiveTime(ver), ver.revision, gid, ver.stance, edge.props]);
     }
   }
   if (Math.min(...[...datedByStance.values()].map((s) => s.size)) < 2) return [];

@@ -2621,6 +2621,7 @@ class SelfGraph:
                         created_at,
                         restates or completes,
                         source_version in had,
+                        _ops.stance_starts(resolved.preferences, start),
                     )
                 )
                 found[:] = [*await _ops.recheck_value_changes(tx, ns, preferences, found), *notes]

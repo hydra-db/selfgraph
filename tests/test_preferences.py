@@ -1,3 +1,4 @@
+import re
 from functools import partial
 
 import pytest
@@ -771,6 +772,34 @@ def test_a_replaced_source_that_states_an_earlier_opposite_stance_keeps_its_date
     assert held_then == [["disinterest"], ["preference"]]
     state("y", liked)
     assert current() == [("preference", "2024-06-01")]
+
+
+@pytest.mark.parametrize(
+    ("same_text", "saves", "shown"),
+    [
+        (False, "x+06 z-07 z+05 z-03", "+06 -07 +05 +05"),
+        (False, "s1-09 s1+01 s0-03 s1+06", "-09 +01 -03 +06"),
+        (False, "b+09 b-01 b-12 a-08 a+10", "+09 -01 -12 -08 -12"),
+        (True, "y-01 x+12 x-01 x+06 x z+03", "-01 +12 -01 +06 -now -now"),
+        (True, "b+12 b-07 b-11 b+06", "+12 -07 -11 +06"),
+    ],
+)
+def test_a_replaced_source_uses_only_the_dates_its_saves_state(same_text, saves, shown):
+    g = new_graph()
+    seed(g)
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    found = []
+    written = set()
+    for i, save in enumerate(saves.split()):
+        source, sign, month = re.fullmatch(r"(\w+?)(?:([+-])(\d\d))?", save).groups()
+        stance = {"+": "preference", "-": "disinterest"}.get(sign)
+        facts = {"preferences": [{**pref, "stance": stance, "event_time": f"2024-{month}-01"}] if stance else []}
+        text = source if same_text else f"{source} {i}"
+        written.add(run(g.insert.text(text, source_id=source, facts=facts, replace_source=True)).created_at)
+        [held] = run(g.preferences.list("person:soham", key="database")).items
+        when = "now" if held.event_time in written else f"{held.event_time:%m}"
+        found.append(f"{'+' if held.stance == 'preference' else '-'}{when}")
+    assert " ".join(found) == shown
 
 
 def test_an_older_opposite_stance_arriving_late_is_written_as_history_and_keeps_the_newer_one_current():

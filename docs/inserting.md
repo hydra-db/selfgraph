@@ -218,7 +218,7 @@ print(result.source_diff)  # kept, added, and retired relation ids
     a source stated.
   - When a stance is retired this way, the opposite one it had superseded is current again
     if a current source or a hand write still states it. It starts where the retired one ended,
-    or at its own date when the new text states it.
+    or at the date the new text gives it.
   - Stating one again brings it back: the preference is current, and the decision is
     `completed` or takes the `status` given. A decision reversed by hand stays `reversed`
     unless the text gives a `status`.

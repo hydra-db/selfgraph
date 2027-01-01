@@ -608,6 +608,32 @@ function suite(spec: StoreSpec) {
     },
   );
 
+  it.each([
+    { same: false, saves: "x+06 z-07 z+05 z-03", shown: "+06 -07 +05 +05" },
+    { same: false, saves: "s1-09 s1+01 s0-03 s1+06", shown: "-09 +01 -03 +06" },
+    { same: false, saves: "b+09 b-01 b-12 a-08 a+10", shown: "+09 -01 -12 -08 -12" },
+    { same: true, saves: "y-01 x+12 x-01 x+06 x z+03", shown: "-01 +12 -01 +06 -now -now" },
+    { same: true, saves: "b+12 b-07 b-11 b+06", shown: "+12 -07 -11 +06" },
+  ])("uses only the dates the saves of a replaced source state ($saves)", async ({ same, saves, shown }) => {
+    const g = open();
+    await seed(g);
+    const found: string[] = [];
+    const written = new Set<string>();
+    for (const [i, save] of saves.split(" ").entries()) {
+      const [, source_id, sign, month] = /^(\w+?)(?:([+-])(\d\d))?$/.exec(save)!;
+      const stance: "preference" | "disinterest" = sign === "+" ? "preference" : "disinterest";
+      const facts = { preferences: sign ? [{ ...pref, stance, event_time: `2024-${month}-01` }] : [] };
+      const text = same ? source_id! : `${source_id} ${i}`;
+      const stored = await g.insert.text(text, { source_id: source_id!, facts, replace_source: true });
+      written.add(stored.created_at.toISOString());
+      const [held, ...rest] = (await g.preferences.list("person:soham", { key: "database" })).items;
+      expect(rest).toEqual([]);
+      const start = held!.event_time!.toISOString();
+      found.push(`${held!.stance === "preference" ? "+" : "-"}${written.has(start) ? "now" : start.slice(5, 7)}`);
+    }
+    expect(found.join(" ")).toBe(shown);
+  });
+
   it("writes an older opposite stance that arrives late as history and keeps the newer one current", async () => {
     const g = open();
     await seed(g);
