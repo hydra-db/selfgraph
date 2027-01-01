@@ -1,3 +1,4 @@
+import contextlib
 import itertools
 import re
 
@@ -1329,57 +1330,57 @@ def test_versions_say_why_a_version_ended():
     assert {r.id: r.invalidated_reason for r in listed} == reasons
 
 
-def job_graph(limit, jobs, side="from"):
-    spec = {"relations": [{"type": "WORKS_AT", side: {"max_count": limit}}]}
+def add_job(g, job):
+    who, year = job.split()
+    person, _, company = who.rpartition("@")
+    run(g.insert.facts({"relations": [works_at(company, int(year), person=person or "ann")]}, source_id=job))
+
+
+def job_graph(limit, jobs, sides=("from",)):
+    spec = {"relations": [{"type": "WORKS_AT", **{side: {"max_count": limit} for side in sides}}]}
     g = fresh_graph("late", schema=spec, contradiction="supersede")
-    names = ("Acme", "Globex", "Hooli", "Initech", "Umbrella")
-    run(g.insert.facts({"entities": [ANN_ACME_GLOBEX[0], *({"type": "Company", "name": n} for n in names)]}))
-    for company, year in jobs:
-        run(g.insert.facts({"relations": [works_at(company, year)]}, source_id=f"{company}-{year}"))
+    run(g.insert.facts({"entities": [*PEOPLE, *({"type": "Company", "name": n} for n in ("Hooli", "Umbrella"))]}))
+    for job in jobs.split(", "):
+        add_job(g, job)
     return g
 
 
 def jobs_by_year(g, first, last, **known):
-    years = range(first, last + 1)
-    pages = [run(g.relations.list(as_of=f"{year}-06-01", **known)).items for year in years]
-    return ["+".join(sorted(r.to_entity.removeprefix("company:") for r in page)) for page in pages]
+    pages = [run(g.relations.list(as_of=f"{y}-06-01", **known)).items for y in range(first, last + 1)]
+    names = [sorted(f"{r.from_entity[7:]}@{r.to_entity[8:]}".removeprefix("ann@") for r in page) for page in pages]
+    return ["+".join(page) for page in names]
 
 
-RETURNED = [("globex", 2019), ("acme", 2021), ("globex", 2023)]
+RETURNED = "globex 2019, acme 2021, globex 2023"
 LATE = ["globex", "initech", "acme", "acme", "globex"]
 
 
 def test_a_late_fact_shows_when_an_earlier_relation_came_back_and_max_count_holds():
-    for jobs in ([*RETURNED, ("initech", 2020)], [RETURNED[1], RETURNED[0], RETURNED[2], ("initech", 2020)]):
-        assert jobs_by_year(job_graph(1, jobs), 2019, 2023) == LATE
-    jobs = [("globex", 2018), ("initech", 2021), ("globex", 2021), ("globex", 2024)]
-    assert jobs_by_year(job_graph(1, jobs), 2018, 2024) == ["globex"] * 7
-    jobs = [("globex", 2018), ("acme", 2020), ("globex", 2022), ("hooli", 2024), ("acme", 2028), ("umbrella", 2021)]
+    for jobs in (RETURNED, "acme 2021, globex 2019, globex 2023"):
+        assert jobs_by_year(job_graph(1, f"{jobs}, initech 2020"), 2019, 2023) == LATE
+    g = job_graph(1, "globex 2018, initech 2021, globex 2021, globex 2024")
+    assert jobs_by_year(g, 2018, 2024) == ["globex"] * 7
+    g = job_graph(2, "globex 2018, acme 2020, globex 2022, hooli 2024, acme 2028, umbrella 2021")
     expected = ["globex"] * 2 + ["acme+globex"] + ["globex+umbrella"] * 3 + ["globex+hooli"] * 4 + ["acme+hooli"]
-    assert jobs_by_year(job_graph(2, jobs), 2018, 2028) == expected
-    jobs = [("initech", 2006), ("globex", 2003), ("globex", 2007), ("acme", 2004)]
-    g = job_graph(1, jobs)
+    assert jobs_by_year(g, 2018, 2028) == expected
+    g = job_graph(1, "initech 2006, globex 2003, globex 2007, acme 2004")
     assert jobs_by_year(g, 2003, 2007) == ["globex", "acme", "acme", "initech", "globex"]
-    run(g.insert.facts({"relations": [works_at("acme", 2001)]}))
+    add_job(g, "acme 2001")
     assert jobs_by_year(g, 2001, 2007) == ["acme", "acme", "globex", "globex", "globex", "initech", "globex"]
 
 
-@pytest.mark.parametrize("erase", [False, True])
-def test_removing_a_late_fact_leaves_the_reads_as_if_it_never_came(erase):
-    g = job_graph(2, [("acme", 2022), ("globex", 2018), ("initech", 2023), ("globex", 2024)])
-    before = jobs_by_year(g, 2018, 2024)
-    run(g.insert.facts({"relations": [works_at("umbrella", 2019)]}, source_id="late"))
-    assert jobs_by_year(g, 2018, 2024)[4] == "acme+umbrella"
-    umbrella = ids.relation_id("person:ann", "WORKS_AT", "company:umbrella")
-    run(g.sources.erase("late") if erase else g.relations.delete(umbrella))
-    assert jobs_by_year(g, 2018, 2024) == before
-    assert all(v.corrections == [] for v in run(g.relations.versions(GLOBEX)))
+def test_a_late_fact_ends_where_a_fact_its_source_retired_had_begun():
+    g = job_graph(1, "hooli 2004, acme 2010")
+    run(g.sources.retire("acme 2010", at="2011-07-01"))
+    for job in ("globex 2007", "hooli 2013"):
+        add_job(g, job)
+        assert jobs_by_year(g, 2006, 2012) == ["hooli", "globex", "globex", "globex", "acme", "acme", "hooli"]
 
 
 def test_a_late_fact_keeps_what_the_graph_knew_and_adds_no_versions():
     g = job_graph(1, RETURNED)
     early = run(g.relations.versions(GLOBEX))[-1].created_at
-    run(g.insert.facts({"relations": [works_at("initech", 2020)]}))
+    add_job(g, "initech 2020")
     known = max(v.created_at for v in run(g.relations.versions(INITECH)))
     assert jobs_by_year(g, 2019, 2023) == LATE
     assert jobs_by_year(g, 2020, 2020, known_at=early) == ["globex"]
@@ -1387,26 +1388,23 @@ def test_a_late_fact_keeps_what_the_graph_knew_and_adds_no_versions():
     run(g.relations.delete(INITECH))
     assert jobs_by_year(g, 2020, 2020, known_at=known) == jobs_by_year(g, 2020, 2020) == ["globex"]
     for late in (2, 6):
-        turns = [(("globex", "acme")[i % 2], 1900 + 2 * i) for i in range(2 * late + 1)]
-        g = job_graph(1, turns)
+        g = job_graph(1, ", ".join(f"{('globex', 'acme')[i % 2]} {1900 + 2 * i}" for i in range(2 * late + 1)))
         stored = len(run(g.relations.versions(GLOBEX)))
         for i in range(late):
-            run(g.insert.facts({"relations": [works_at("initech", 1901 + 4 * i)]}))
+            add_job(g, f"initech {1901 + 4 * i}")
         assert jobs_by_year(g, 1900, 1903) == ["globex", "initech", "acme", "acme"]
         assert len(run(g.relations.versions(GLOBEX))) == stored
 
 
 @pytest.mark.parametrize("stop", range(1, 6))
 def test_deleting_a_late_fact_again_after_a_stop_leaves_no_gap(stop, monkeypatch):
-    g = job_graph(1, [*RETURNED, ("initech", 2020)])
+    g = job_graph(1, f"{RETURNED}, initech 2020")
     assert jobs_by_year(g, 2019, 2023) == LATE
-    calls = 0
+    calls = iter(range(1, 1000))
 
     def counted(method):
         async def write(*args, **kwargs):
-            nonlocal calls
-            calls += 1
-            if calls == stop:
+            if next(calls) == stop:
                 raise RuntimeError("stopped")
             return await method(*args, **kwargs)
 
@@ -1416,46 +1414,51 @@ def test_deleting_a_late_fact_again_after_a_stop_leaves_no_gap(stop, monkeypatch
         for name in ("create_edges", "delete_edges", "delete_edges_from", "delete_nodes", "upsert_node"):
             if hasattr(g.store, name):
                 patch.setattr(g.store, name, counted(getattr(g.store, name)))
-        try:
+        with contextlib.suppress(RuntimeError):
             run(g.relations.delete(INITECH))
-        except RuntimeError:
-            pass
-    try:
+    with contextlib.suppress(NotFoundError):
         run(g.relations.delete(INITECH))
-    except NotFoundError:
-        pass
     assert jobs_by_year(g, 2019, 2023) == ["globex", "globex", "acme", "acme", "globex"]
 
 
-def test_a_late_fact_ends_an_earlier_stretch_only_at_the_side_it_fills():
-    limits = {"from": {"max_count": 1}, "to": {"max_count": 1}}
-    g = fresh_graph("late", schema={"relations": [{"type": "WORKS_AT", **limits}]}, contradiction="supersede")
-    run(g.insert.facts({"entities": PEOPLE}))
-    for company, year in [*RETURNED, ("initech", 2020)]:
-        run(g.insert.facts({"relations": [works_at(company, year)]}))
-    run(g.insert.facts({"relations": [works_at("globex", 2020, person="bob")]}))
-    assert jobs_by_year(g, 2019, 2020) == ["globex", "globex+initech"]
+def test_a_late_fact_ends_an_earlier_stretch_only_at_the_side_it_fills_until_unmerge():
+    both = ("from", "to")
+    g = job_graph(1, f"{RETURNED}, initech 2020, bob@globex 2020", both)
+    assert jobs_by_year(g, 2019, 2020) == ["globex", "bob@globex+initech"]
     run(g.relations.delete(INITECH))
-    assert jobs_by_year(g, 2019, 2023) == ["globex", "globex", "acme+globex", "acme+globex", "globex"]
-    owners = run(g.relations.list(as_of="2020-06-01")).items
-    assert [r.from_entity for r in owners] == ["person:bob"]
+    left = ["globex", "bob@globex", "acme+bob@globex", "acme+bob@globex", "globex"]
+    assert jobs_by_year(g, 2019, 2023) == left
+    g = job_graph(1, "initech 2015, bob@initech 2022, bob@umbrella 2014, bob@acme 2020", both)
+    before = jobs_by_year(g, 2014, 2022)
+    assert before[2] == "bob@umbrella+initech"
+    merged = run(g.entities.merge("company:umbrella", "company:initech"))
+    run(g.entities.unmerge(merged.merges[0].id))
+    assert jobs_by_year(g, 2014, 2022) == before
+    g = job_graph(1, "initech 2005, hooli 2002, initech 2010, hooli 2009", both)
+    merged = run(g.entities.merge("company:acme", "company:hooli"))
+    add_job(g, "bob@acme 2004")
+    run(g.entities.unmerge(merged.merges[0].id))
+    assert jobs_by_year(g, 2003, 2005) == ["hooli", "bob@acme+hooli", "bob@acme+initech"]
 
 
 @pytest.mark.parametrize("change", ["delete", "erase", "retire"])
 def test_max_count_holds_when_one_of_two_late_facts_goes(change):
-    g = job_graph(1, [*RETURNED, ("hooli", 2020), ("initech", 2020)])
+    g = job_graph(1, f"{RETURNED}, hooli 2020, initech 2020")
     assert jobs_by_year(g, 2019, 2023) == LATE
     if change == "retire":
-        run(g.sources.retire("initech-2020", at="2020-07-01"))
+        run(g.sources.retire("initech 2020", at="2020-07-01"))
     else:
-        run(g.relations.delete(INITECH) if change == "delete" else g.sources.erase("initech-2020"))
+        run(g.relations.delete(INITECH) if change == "delete" else g.sources.erase("initech 2020"))
     left = "initech" if change == "retire" else "hooli"
     assert jobs_by_year(g, 2019, 2023) == ["globex", left, "acme", "acme", "globex"]
+    if change != "retire":
+        run(g.sources.erase("hooli 2020"))
+        assert all(v.corrections == [] for v in run(g.relations.versions(GLOBEX)))
 
 
 @pytest.mark.parametrize("last", ["globex", "hooli"])
 def test_deleting_the_entity_of_a_late_fact_leaves_no_gap(last):
-    g = job_graph(1, [*RETURNED, ("initech", 2020), (last, 2023)])
+    g = job_graph(1, f"{RETURNED}, initech 2020, {last} 2023")
     known = max(v.created_at for rid in (GLOBEX, INITECH) for v in run(g.relations.versions(rid)))
     assert jobs_by_year(g, 2019, 2023) == [*LATE[:4], last]
     run(g.entities.delete("company:initech"))
