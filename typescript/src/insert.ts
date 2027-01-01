@@ -14,7 +14,7 @@ import { comparePy, deepEqual, isPlainObject, pyJsonDumps, pyRepr, pyStr, pyStri
 import { countMethods } from "./internal/telemetry.js";
 import { epochMicros, fromIso, now } from "./internal/time.js";
 import { insertAttributes, syncAttributes, traced } from "./internal/tracing.js";
-import { L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE } from "./labels.js";
+import { L_ENTITY, L_EVIDENCE, L_SOURCE, L_SOURCE_VERSION, L_TRACE } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
 import { type ExtractionTasks, taskCap } from "./llm/tasks.js";
 import {
@@ -663,6 +663,7 @@ async function finishSourceReplacement(
     held_facts: readonly HeldFact[];
     restates: boolean;
     fresh: boolean;
+    stored: boolean;
     was_current: boolean;
     conflicts: string;
     completes: boolean;
@@ -717,7 +718,7 @@ async function finishSourceReplacement(
     await ops.dropStandIns(tx, ns, args.source_id, loose, FALLBACK_TYPE);
   }
   if (args.replace) {
-    const touched = args.fresh ? [] : [...args.prior, ...written.map((e) => e.id)];
+    const touched = args.stored ? [...args.prior, ...written.map((e) => e.id)] : [];
     const lost = await ops.dropWithdrawnAliases(tx, ns, touched, created_at, marks, spared);
     written = written.map((e) => lost.get(e.id) ?? e);
   }
@@ -993,6 +994,8 @@ export class Insert {
       const { source_id: id, parsed_text: body, sizes = null, replace_source: replace } = source;
       const version = id === null ? null : await insertVersion(tx, ns, id, body, sizes, facts, replace);
       const before = version === null ? null : await tx.getNode(ns, L_SOURCE_VERSION, version);
+      const stored =
+        replace === true && id !== null && !fresh && (await tx.nodeExists(ns, L_SOURCE, ids.sourceNodeId(id)));
       const restates = source.restated === true && before !== null;
       const incomplete = source.warnings.some((w) => w.code === "extraction_partial_failure" && w.chunk_id !== null);
       if (source.source_id !== null) {
@@ -1158,6 +1161,7 @@ export class Insert {
           held_facts: source.held_facts ?? [],
           restates: restates || completes,
           fresh,
+          stored,
           was_current: had.includes(sourceVersion),
           conflicts,
           caps,

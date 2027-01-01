@@ -715,6 +715,13 @@ def test_stem_singularizes_es_plurals_and_keeps_status_and_analysis():
         "dishes": "dish",
         "batches": "batch",
         "branches": "branch",
+        "coaches": "coach",
+        "beaches": "beach",
+        "speeches": "speech",
+        "couches": "couch",
+        "caches": "cache",
+        "quiches": "quiche",
+        "douches": "douche",
         "statuses": "status",
         "buses": "bus",
         "movies": "movie",
@@ -745,6 +752,7 @@ def test_stem_singularizes_es_plurals_and_keeps_status_and_analysis():
         "cookies",
         "quizzes",
         "businesses",
+        "coaches",
     ]
     assert [e.name for e in Schema.from_tables([{"name": t} for t in tables]).entities] == [
         "Address",
@@ -756,6 +764,7 @@ def test_stem_singularizes_es_plurals_and_keeps_status_and_analysis():
         "Cookie",
         "Quiz",
         "Business",
+        "Coach",
     ]
     g = fresh_graph("tier", schema={"entities": [{"name": "Address"}, {"name": "Status"}]})
     run(

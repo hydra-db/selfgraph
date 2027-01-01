@@ -1122,7 +1122,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
         .map(([sql]) => sql)
         .filter((sql) => /^(INSERT INTO|DELETE FROM) entity_/.test(sql) && !sql.includes("_dirty"));
     const rows = (of: SQLiteStore) =>
-      ["entity_keys", "entity_terms_v5"].map((table) =>
+      ["entity_keys", "entity_terms_v6"].map((table) =>
         (of as unknown as RawSqlite).db.prepare(`SELECT ns, key, id FROM ${table}`).all(),
       );
     await write(store, { aliases: ["Annie Lee", "Bo"] });
