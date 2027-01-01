@@ -19,7 +19,18 @@ from functools import lru_cache, partial
 from itertools import chain
 from typing import Any, TypeVar, cast
 
-from .._serde import L_CHUNK, L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, R_HAS_CHUNK
+from .._serde import (
+    EDGE_TYPES,
+    L_CHUNK,
+    L_ENTITY,
+    L_EVIDENCE,
+    L_MERGE,
+    L_SOURCE_VERSION,
+    L_TOMBSTONE,
+    L_TRACE,
+    PREFERENCE_EDGE_TYPES,
+    R_HAS_CHUNK,
+)
 from ..errors import (
     StoreError,
     TransientError,
@@ -407,6 +418,90 @@ def _order(alias: str, column: str, order_by: str) -> str:
     return f"{term} IS NULL, {term}"
 
 
+def _field(name: str) -> str:
+    return f"json_extract(doc, '$.{name}')"
+
+
+def _moment(text: str) -> str:
+    """Cut the offset from a stored time in the form both SDKs write, or give NULL for a time in any other form.
+
+    Such times order as text. SQLite's date functions may round another way in another release, which would break an
+    index that two releases write.
+
+    @param text (str): the SQL of the time.
+    @return (str): the SQL of the time without its offset, "" when there is none.
+    """
+    digits = "[0-9][0-9]"
+    second = f"{digits}{digits}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]"
+    return (
+        f"CASE WHEN {text} GLOB '{second}.{digits * 3}+00:00' THEN substr({text}, 1, 26) WHEN {text} IS NULL THEN '' "
+        f"WHEN {text} GLOB '{second}+00:00' THEN substr({text}, 1, 19) END"
+    )
+
+
+def _last_change(change: str) -> str:
+    """Give the last known time of a row, or NULL when broken JSON or a time in another form hides it.
+
+    @param change (str): the SQL of that time for a row whose document can be read.
+    @return (str): the SQL to index.
+    """
+    props = _field("properties_json")
+    readable = f"{props} IS NULL OR json_valid({props})"
+    return f"CASE WHEN json_valid(doc) THEN CASE WHEN {readable} THEN nullif({change}, '') END END"
+
+
+def _last_of(array: str, field: str) -> str:
+    return _moment(f"json_extract({array}, '$[' || (json_array_length({array}) - 1) || '].{field}')")
+
+
+def _of_entries(array: str, last: str) -> str:
+    """Read a stored array of entries, each written after the one before it.
+
+    @param array (str): the SQL of its JSON text.
+    @param last (str): the SQL of the last time of its last entry.
+    @return (str): the SQL of that time, "" without an entry, and NULL when the text is broken.
+    """
+    return (
+        f"CASE WHEN {array} IS NULL OR {array} = '[]' THEN '' WHEN json_valid({array}) THEN "
+        f"CASE WHEN json_array_length({array}) > 0 THEN {last} END END"
+    )
+
+
+def _changed_node() -> str:
+    """Give the last known time of a node that a diff can show. @return (str): the SQL to index."""
+    created, updated = _moment(_field("created_at")), _moment(_field("updated_at"))
+    history, versions = _field("history_json"), _field("versions_json")
+    edited = _of_entries(history, _last_of(history, "until"))
+    kept = _of_entries(
+        versions, f"max({_last_of(versions, 'created_at')}, {_last_of(versions, 'invalidated_known_at')})"
+    )
+    return _last_change(
+        f"CASE label WHEN '{L_ENTITY}' THEN max({created}, {updated}, {edited}) "
+        f"WHEN '{L_TRACE}' THEN max({created}, {updated}) "
+        f"WHEN '{L_MERGE}' THEN max({created}, {_moment(_field('reverted_at'))}) "
+        f"WHEN '{L_TOMBSTONE}' THEN CASE WHEN {versions} IS NULL OR instr({versions}, 'certifications') = 0 "
+        f"THEN max({_moment(_field('deleted_at'))}, {kept}) END ELSE {created} END"
+    )
+
+
+def _changed_edge() -> str:
+    """Give the last known time of a relation or preference version without certifications. @return (str): the SQL."""
+    created, ended = _moment(_field("created_at")), _moment(_field("invalidated_known_at"))
+    return _last_change(f"CASE WHEN {_field('certifications_json')} IS NULL THEN max({created}, {ended}) END")
+
+
+_CHANGED_LABELS = f"label IN ('{L_ENTITY}', '{L_TOMBSTONE}', '{L_TRACE}', '{L_MERGE}', '{L_SOURCE_VERSION}')"
+_UNTIMED_TYPES = sorted(EDGE_TYPES.difference(PREFERENCE_EDGE_TYPES))
+_CHANGED_TYPES = f"etype NOT IN ({', '.join(map(repr, _UNTIMED_TYPES))})"
+_CHANGED = {
+    "nodes_changed_v1": f"nodes(ns, {_changed_node()}) WHERE {_CHANGED_LABELS}",
+    "edges_changed_v1": f"edges(ns, {_changed_edge()}) WHERE {_CHANGED_TYPES}",
+}
+_MOST_CHANGED = 20_000
+_SPARSE = 2
+_MOST_INDEXED = 2_000_000
+
+
 class SQLiteStore(AutoCommitStore):
     query_labels = ()
     isolates_processes = True
@@ -440,6 +535,7 @@ class SQLiteStore(AutoCommitStore):
         self._keyed = False
         self._termed = False
         self._worded = False
+        self._changes = False
         self._chunked: dict[str, int] = {}
         self._unindexed: dict[str, int] = {}
         self._passages: tuple[tuple[str, int, int], PassageRows] | None = None
@@ -1116,6 +1212,76 @@ class SQLiteStore(AutoCommitStore):
                 return found
 
         return await self._off(read)
+
+    async def changed_since(self, ns: str, since: str) -> tuple[dict[str, list[dict]], list[str]] | None:
+        """Find what a diff of the time after since can show, from an index of each row's last known time.
+
+        @param ns (str): namespace.
+        @param since (str): the UTC time, without an offset.
+        @return (tuple[dict[str, list[dict]], list[str]] | None): the nodes by label in id order, and the ids of the
+            relations and preferences, among them every row whose times the index cannot order; None to read all rows.
+        """
+        if not await self._off(self._index_changes):
+            return None
+
+        def read() -> tuple[dict[str, list[dict]], list[str]] | None:
+            with self._snapshot():
+                nodes: dict[str, list[dict]] = {}
+                rows = self._changed_rows("nodes_changed_v1", "label, id AS stored_id, ns AS stored_ns, doc", ns, since)
+                edges = None if rows is None else self._changed_rows("edges_changed_v1", "sid", ns, since)
+                if rows is None or edges is None or any(row["sid"] is None for row in edges):
+                    return None
+                for row in sorted(rows, key=lambda row: row["stored_id"]):
+                    nodes.setdefault(row["label"], []).append(parse_doc(row))
+                return nodes, sorted({row["sid"] for row in edges})
+
+        return await self._off(read)
+
+    def _changed_rows(self, index: str, columns: str, ns: str, since: str) -> list[dict] | None:
+        """Read the rows of one index of last known times after a time, and those without a time there.
+
+        @param index (str): the index.
+        @param columns (str): the columns to read.
+        @param ns (str): namespace.
+        @param since (str): the UTC time, without an offset.
+        @return (list[dict] | None): the rows, or None when they are so many that reading every row costs less.
+        """
+        table, rest = _CHANGED[index].split("(ns, ", 1)
+        last, kept = rest.rsplit(") WHERE ", 1)
+        read = f"SELECT {columns} FROM {table} INDEXED BY {index} WHERE {kept} AND ns = ? AND {last}"
+        rows = self._fetch(f"{read} IS NULL UNION ALL {read} > ? LIMIT ?", (ns, ns, since, _MOST_CHANGED + 1))
+        more = f"SELECT 1 AS x FROM {table} INDEXED BY {index} WHERE {kept} AND ns = ? LIMIT 1 OFFSET ?"
+        if rows and (len(rows) > _MOST_CHANGED or not self._fetch(more, (ns, _SPARSE * len(rows)))):
+            return None
+        return rows
+
+    def _index_changes(self) -> bool:
+        """Build the indexes of each row's last known time unless the file has them, without waiting for a writer.
+
+        A build holds the file for about a second per million rows, so a larger table is left without one.
+
+        @return (bool): False when one is missing and cannot be built now.
+        """
+        if self._changes:
+            return True
+        missing = [name for name in _CHANGED if name not in self._schema_names()]
+        if missing and (self._read_only or self._conn.in_transaction):
+            return False
+        wait = _busy_ms(self.busy_timeout)
+        self._execute("PRAGMA busy_timeout = 0")
+        try:
+            for name in missing:
+                table = _CHANGED[name].partition("(")[0]
+                if (self._fetch(f"SELECT max(rowid) AS n FROM {table}")[0]["n"] or 0) > _MOST_INDEXED:
+                    return False
+                with self._atomic():
+                    self._execute(f"CREATE INDEX IF NOT EXISTS {name} ON {_CHANGED[name]}")
+        except StoreError:
+            return False
+        finally:
+            self._execute(f"PRAGMA busy_timeout = {wait}")
+        self._changes = True
+        return True
 
     async def evidence_sources(self, ns: str, ids: list[str], unlisted: list[str]) -> dict[str, set[str]]:
         """List the sources of some facts and entities whose evidence is current or outlived its source version.

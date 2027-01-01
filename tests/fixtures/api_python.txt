@@ -1247,6 +1247,7 @@ selfgraph.SQLiteStore: class(AutoCommitStore)
   .answer_candidates(self, ns: str, keys: list[str], every: bool) -> list[dict]
   .answer_vocabulary(self, ns: str) -> dict[str, list]
   .catalog(self, ns: str) -> tuple[dict[str, int], dict[str, int]]
+  .changed_since(self, ns: str, since: str) -> tuple[dict[str, list[dict]], list[str]] | None
   .child_nodes(self, ns: str, parent_label: str, parent_id: str, edge_type: str, child_label: str, *, order_by: str | None = None) -> list[dict]
   .close(self) -> None
   .count_edge_versions_in_ns(self, ns: str) -> dict[tuple[str, str, bool], int]

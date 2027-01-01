@@ -378,6 +378,14 @@ export interface GraphPrimitives {
    */
   evidenceSources?(ns: string, ids: readonly string[], unlisted: readonly string[]): Promise<Map<string, Set<string>>>;
   /**
+   * Find the rows a diff of the time after since can show, for a store that keeps an index of each row's last known time.
+   *
+   * @param ns (string): the namespace.
+   * @param since (string): the UTC time, without an offset.
+   * @return ([Map<string, Props[]>, string[]] | null): the nodes by label in id order, and the ids of the relations and preferences, or null to read all rows.
+   */
+  changedSince?(ns: string, since: string): Promise<[nodes: Map<string, Props[]>, edges: string[]] | null>;
+  /**
    * Count the current relations of some entities, for a store that can stop at a limit.
    *
    * @param ns (string): the namespace.

@@ -14,7 +14,18 @@ import {
 } from "../errors.js";
 import { comparePy, pyFloatRepr, pyJsonDumps, pyRepr, pyStr, pyStrip } from "../internal/py.js";
 import { sleep } from "../internal/time.js";
-import { L_CHUNK, L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, R_HAS_CHUNK } from "../labels.js";
+import {
+  EDGE_TYPES,
+  L_CHUNK,
+  L_ENTITY,
+  L_EVIDENCE,
+  L_MERGE,
+  L_SOURCE_VERSION,
+  L_TOMBSTONE,
+  L_TRACE,
+  PREFERENCE_EDGE_TYPES,
+  R_HAS_CHUNK,
+} from "../labels.js";
 import type { CypherResult, CypherRow } from "../models.js";
 import { batches } from "../ops.js";
 import {
@@ -175,6 +186,96 @@ const SCHEMA_NAMES = Array.from(
 );
 const READONLY = "attempt to write a readonly database";
 const BATCH = 500;
+const MOST_CHANGED = 20_000;
+const SPARSE = 2;
+const MOST_INDEXED = 2_000_000;
+
+const field = (name: string): string => `json_extract(doc, '$.${name}')`;
+
+/**
+ * Cut the offset from a stored time in the form both SDKs write, or give NULL for a time in any other form.
+ *
+ * Such times order as text. SQLite's date functions may round another way in another release, which would break an index that two releases write.
+ *
+ * @param text (string): the SQL of the time.
+ * @return (string): the SQL of the time without its offset, "" when there is none.
+ */
+function moment(text: string): string {
+  const digits = "[0-9][0-9]";
+  const second = `${digits}${digits}-[01][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]`;
+  return (
+    `CASE WHEN ${text} GLOB '${second}.${digits.repeat(3)}+00:00' THEN substr(${text}, 1, 26) ` +
+    `WHEN ${text} IS NULL THEN '' WHEN ${text} GLOB '${second}+00:00' THEN substr(${text}, 1, 19) END`
+  );
+}
+
+/**
+ * Give the last known time of a row, or NULL when broken JSON or a time in another form hides it.
+ *
+ * @param change (string): the SQL of that time for a row whose document can be read.
+ * @return (string): the SQL to index.
+ */
+function lastChange(change: string): string {
+  const props = field("properties_json");
+  const readable = `${props} IS NULL OR json_valid(${props})`;
+  return `CASE WHEN json_valid(doc) THEN CASE WHEN ${readable} THEN nullif(${change}, '') END END`;
+}
+
+const lastOf = (array: string, name: string): string =>
+  moment(`json_extract(${array}, '$[' || (json_array_length(${array}) - 1) || '].${name}')`);
+
+/**
+ * Read a stored array of entries, each written after the one before it.
+ *
+ * @param array (string): the SQL of its JSON text.
+ * @param last (string): the SQL of the last time of its last entry.
+ * @return (string): the SQL of that time, "" without an entry, and NULL when the text is broken.
+ */
+const ofEntries = (array: string, last: string): string =>
+  `CASE WHEN ${array} IS NULL OR ${array} = '[]' THEN '' WHEN json_valid(${array}) THEN ` +
+  `CASE WHEN json_array_length(${array}) > 0 THEN ${last} END END`;
+
+/**
+ * Give the last known time of a node that a diff can show.
+ *
+ * @return (string): the SQL to index.
+ */
+function changedNode(): string {
+  const [created, updated] = [moment(field("created_at")), moment(field("updated_at"))];
+  const [history, versions] = [field("history_json"), field("versions_json")];
+  const edited = ofEntries(history, lastOf(history, "until"));
+  const kept = ofEntries(
+    versions,
+    `max(${lastOf(versions, "created_at")}, ${lastOf(versions, "invalidated_known_at")})`,
+  );
+  return lastChange(
+    `CASE label WHEN '${L_ENTITY}' THEN max(${created}, ${updated}, ${edited}) ` +
+      `WHEN '${L_TRACE}' THEN max(${created}, ${updated}) ` +
+      `WHEN '${L_MERGE}' THEN max(${created}, ${moment(field("reverted_at"))}) ` +
+      `WHEN '${L_TOMBSTONE}' THEN CASE WHEN ${versions} IS NULL OR instr(${versions}, 'certifications') = 0 ` +
+      `THEN max(${moment(field("deleted_at"))}, ${kept}) END ELSE ${created} END`,
+  );
+}
+
+/**
+ * Give the last known time of a relation or preference version, or NULL for one with certifications.
+ *
+ * @return (string): the SQL to index.
+ */
+function changedEdge(): string {
+  const [created, ended] = [moment(field("created_at")), moment(field("invalidated_known_at"))];
+  return lastChange(`CASE WHEN ${field("certifications_json")} IS NULL THEN max(${created}, ${ended}) END`);
+}
+
+const UNTIMED = [...EDGE_TYPES].filter((type) => !PREFERENCE_EDGE_TYPES.includes(type)).sort(comparePy);
+const CHANGED = {
+  nodes_changed_v1: [
+    "nodes",
+    changedNode(),
+    `label IN ('${L_ENTITY}', '${L_TOMBSTONE}', '${L_TRACE}', '${L_MERGE}', '${L_SOURCE_VERSION}')`,
+  ],
+  edges_changed_v1: ["edges", changedEdge(), `etype NOT IN (${UNTIMED.map((type) => `'${type}'`).join(", ")})`],
+} as const;
 const LOAD_BATCH = 125;
 const LOAD_WAIT_MS = 250;
 const ROWS = 200;
@@ -378,6 +479,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   private keyed = false;
   private termed = false;
   private worded = false;
+  private changes = false;
   private readonly chunked = new Map<string, number>();
   private readonly unindexed = new Map<string, number>();
   private vocabulary?: { state: string; rows: [CypherRow[], CypherRow[]] };
@@ -1178,6 +1280,73 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       if (chunks.size > most) break;
     }
     return chunks;
+  }
+
+  /**
+   * Find what a diff of the time after since can show, from an index of each row's last known time.
+   *
+   * @param ns (string): namespace.
+   * @param since (string): the UTC time, without an offset.
+   * @return (Promise<[Map<string, Props[]>, string[]] | null>): the nodes by label in id order, and the ids of the relations and preferences, among them every row whose times the index cannot order; null to read all rows.
+   */
+  async changedSince(ns: string, since: string): Promise<[nodes: Map<string, Props[]>, edges: string[]] | null> {
+    this.requireOpen();
+    if (!this.indexChanges()) return null;
+    return this.retry(() =>
+      this.snapshot(() => {
+        const rows = this.changedRows("nodes_changed_v1", "label, id AS stored_id, ns AS stored_ns, doc", ns, since);
+        const edges = rows && this.changedRows("edges_changed_v1", "sid", ns, since);
+        if (!rows || !edges || edges.some((row) => row.sid === null)) return null;
+        const nodes = new Map<string, Props[]>();
+        for (const row of rows.sort((a, b) => comparePy(a.stored_id as string, b.stored_id as string))) {
+          const label = row.label as string;
+          if (!nodes.has(label)) nodes.set(label, []);
+          nodes.get(label)!.push(parseDoc(row));
+        }
+        return [nodes, [...new Set(edges.map((row) => row.sid as string))].sort(comparePy)];
+      }),
+    );
+  }
+
+  /**
+   * Read the rows of one index of last known times after a time, and those without a time there.
+   *
+   * @param index (keyof typeof CHANGED): the index.
+   * @param columns (string): the columns to read.
+   * @param ns (string): namespace.
+   * @param since (string): the UTC time, without an offset.
+   * @return (CypherRow[] | null): the rows, or null when they are so many that reading every row costs less.
+   */
+  private changedRows(index: keyof typeof CHANGED, columns: string, ns: string, since: string): CypherRow[] | null {
+    const [table, last, kept] = CHANGED[index];
+    const read = `SELECT ${columns} FROM ${table} INDEXED BY ${index} WHERE ${kept} AND ns = ? AND ${last}`;
+    const sql = `${read} IS NULL UNION ALL ${read} > ? LIMIT ?`;
+    const rows = this.rows(sql, [ns, ns, since, MOST_CHANGED + 1]);
+    const more = `SELECT 1 FROM ${table} INDEXED BY ${index} WHERE ${kept} AND ns = ? LIMIT 1 OFFSET ?`;
+    if (rows.length > MOST_CHANGED || (rows.length && !this.rows(more, [ns, SPARSE * rows.length]).length)) return null;
+    return rows;
+  }
+
+  /**
+   * Build the indexes of each row's last known time unless the file has them, without waiting for a writer. A build holds the file for about a second per million rows, so a larger table is left without one.
+   *
+   * @return (boolean): false when one is missing and cannot be built now.
+   */
+  private indexChanges(): boolean {
+    if (this.changes) return true;
+    try {
+      const names = this.schemaNames();
+      for (const [name, [table, last, kept]] of Object.entries(CHANGED)) {
+        if (names.has(name)) continue;
+        const [most] = this.rows(`SELECT max(rowid) AS n FROM ${table}`);
+        if (this.inTransaction || Number(most!.n) > MOST_INDEXED) return false;
+        this.write(`CREATE INDEX IF NOT EXISTS ${name} ON ${table}(ns, ${last}) WHERE ${kept}`);
+      }
+    } catch {
+      return false;
+    }
+    this.changes = true;
+    return true;
   }
 
   /**
