@@ -121,10 +121,9 @@ def test_a_diff_finds_rows_whose_times_another_program_wrote_in_another_form(tmp
     since = datetime.now(timezone.utc)
     run(g.diff(since))
     stamp = ODD[form](since + timedelta(seconds=90))
-    conn = sqlite3.connect(path)
+    conn = sqlite3.connect(path, isolation_level=None)
     for table, where in (("nodes", "id IN ('person:old0', 'person:old1')"), ("edges", "from_id = 'person:old0'")):
         conn.execute(f"UPDATE {table} SET doc = json_set(doc, '$.created_at', ?) WHERE {where}", (stamp,))
-    conn.commit()
     until = since + timedelta(hours=1)
     found = run(g.diff(since, until))
     assert (len(found.entities_created), len(found.relations_added)) == (2, 1)
@@ -145,19 +144,22 @@ def test_a_diff_finds_rows_whose_times_another_program_wrote_in_another_form(tmp
         {"created_at": "yesterday"},
         {"created_at": None},
         {"certifications_json": "nope"},
+        "target_id",
     ],
 )
-def test_a_broken_relation_stops_no_write_and_fails_a_diff_as_a_full_read_does(tmp_path, broken):
+def test_a_broken_row_stops_no_write_and_fails_a_diff_as_a_full_read_does(tmp_path, broken):
     path = tmp_path / "g.sqlite"
     g = open_graph(path)
     run(g.insert.facts(facts("ann", "bob"), source_id="old"))
     since = datetime.now(timezone.utc)
+    run(g.entities.delete(run(g.entities.create("Cy", "Person")).id))
     run(g.diff(since))
-    conn = sqlite3.connect(path)
-    ((doc,),) = conn.execute("SELECT doc FROM edges WHERE etype = 'KNOWS'")
+    conn = sqlite3.connect(path, isolation_level=None)
+    table, row = ("nodes", "label = 'Tombstone'") if broken == "target_id" else ("edges", "etype = 'KNOWS'")
+    ((doc,),) = conn.execute(f"SELECT doc FROM {table} WHERE {row}")
     text = broken if isinstance(broken, str) else json.dumps({**json.loads(doc), **broken})
-    conn.execute("UPDATE edges SET doc = ? WHERE etype = 'KNOWS'", (text,))
-    conn.commit()
+    text = doc.replace("target_id", "gone") if broken == "target_id" else text
+    conn.execute(f"UPDATE {table} SET doc = ? WHERE {row}", (text,))
     conn.close()
 
     def answer():

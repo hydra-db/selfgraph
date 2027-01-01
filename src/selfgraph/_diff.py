@@ -197,7 +197,7 @@ async def _changed(runner: GraphPrimitives, ns: str, since: datetime) -> _Change
     if found is None:
         return None
     nodes, edges = found
-    gone = [row["target_id"] for row in nodes.get(L_TOMBSTONE, ())]
+    gone = [decode_tombstone(row).id for row in nodes.get(L_TOMBSTONE, ())]
     held = {row["id"]: row for row in nodes.get(L_ENTITY, ())}
     held.update(await _ops._nodes_by_id(runner, ns, L_ENTITY, [target for target in gone if target not in held]))
     return _Changed({**nodes, L_ENTITY: [held[id] for id in sorted(held)]}, sorted({*edges, *gone}))
