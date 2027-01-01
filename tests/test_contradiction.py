@@ -612,11 +612,50 @@ def test_fact_dated_before_multiple_higher_ranked_relations_retires_at_earliest_
     run(g.insert.facts({"entities": [*PEOPLE, *companies]}))
     co = [ids.relation_id("person:ann", "WORKS_AT", f"company:co{i}") for i in range(5)]
     run(g.relations.create("person:ann", "WORKS_AT", "company:co0", event_time=utc(2016)))
-    insert(g, works_at("co1", 2017))
-    insert(g, works_at("co2", 2013))
+    run(
+        g.insert.facts(
+            {
+                "relations": [
+                    {
+                        "from_entity": "person:ann",
+                        "type": "WORKS_AT",
+                        "to_entity": "company:co1",
+                        "event_time": utc(2017),
+                    }
+                ]
+            }
+        )
+    )
+    run(
+        g.insert.facts(
+            {
+                "relations": [
+                    {
+                        "from_entity": "person:ann",
+                        "type": "WORKS_AT",
+                        "to_entity": "company:co2",
+                        "event_time": utc(2013),
+                    }
+                ]
+            }
+        )
+    )
     run(g.relations.create("person:ann", "WORKS_AT", "company:co3", event_time=utc(2015)))
     run(g.relations.update(co[1], set_properties={"p": 1}))
-    insert(g, works_at("co2", 2019))
+    run(
+        g.insert.facts(
+            {
+                "relations": [
+                    {
+                        "from_entity": "person:ann",
+                        "type": "WORKS_AT",
+                        "to_entity": "company:co2",
+                        "event_time": utc(2019),
+                    }
+                ]
+            }
+        )
+    )
     run(g.relations.create("person:ann", "WORKS_AT", "company:co4", event_time=utc(2012)))
     [co4] = run(g.relations.versions(co[4]))
     assert (co4.is_current, co4.invalidated_at) == (False, utc(2015))
@@ -776,6 +815,14 @@ def test_parallel_relations_retire_at_the_earliest_end_whatever_the_arrival_orde
 
 
 def _note(g, company, version, **kwargs):
+    """Replace source "note" with text stating one WORKS_AT relation of Ann, or none.
+
+    @param g (SelfGraph): the graph.
+    @param company (str | None): the company Ann works at, or None for no relation.
+    @param version (int): a number that makes each text a new version.
+    @param kwargs (dict): extra insert.text options.
+    @return (InsertResult): the insert result.
+    """
     facts = {"entities": PEOPLE, "relations": [works_at(company)] if company else []}
     text = f"Ann works at {company} v{version}."
     return run(g.insert.text(text, source_id="note", replace_source=True, facts=facts, **kwargs))
@@ -797,6 +844,11 @@ def test_source_restating_a_relation_before_its_retirement_leaves_it_retired(sch
 
 class _EmployerLines:
     async def extract(self, document):
+        """Read one "Ann works at COMPANY since DATE" relation per line.
+
+        @param document (ParsedDocument): the text.
+        @return (Extraction): the entities and relations.
+        """
         relations = []
         for line in document.text.splitlines():
             company, since = line.removeprefix("Ann works at ").split(" since ")

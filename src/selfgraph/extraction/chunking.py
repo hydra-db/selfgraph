@@ -4,6 +4,7 @@ import logging
 import re
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
+from itertools import accumulate
 from math import ceil
 from typing import TYPE_CHECKING, Literal
 
@@ -30,6 +31,7 @@ class _EncoderCache:
 
 
 _ENCODER = _EncoderCache()
+_TOKEN_SIZES: dict[int, int] = {}
 _AS_SPACE = str.maketrans("\x85\ufeff", "  ")
 _HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*", re.S)
 _CLOSING = re.compile(r"(?:^|[ \t]+)#+$")
@@ -120,7 +122,10 @@ def _encode(enc: Encoding, text: str) -> list[int]:
     @param text (str): the text to encode.
     @return (list[int]): the tokens.
     """
-    return enc.encode(text.translate(_AS_SPACE), disallowed_special=())
+    return enc.encode(text if text.isascii() else text.translate(_AS_SPACE), disallowed_special=())
+
+
+_CONTINUATION = bytes(range(0x80, 0xC0))
 
 
 def _char_bounds(enc: Encoding, tokens: list[int], text: str) -> list[int]:
@@ -131,11 +136,15 @@ def _char_bounds(enc: Encoding, tokens: list[int], text: str) -> list[int]:
     @param text (str): the encoded text.
     @return (list[int]): len(tokens) + 1 character offsets, the first 0 and the last len(text).
     """
+    if text.isascii():
+        for token in set(tokens).difference(_TOKEN_SIZES):
+            _TOKEN_SIZES[token] = len(enc.decode_single_token_bytes(token))
+        return list(accumulate(map(_TOKEN_SIZES.__getitem__, tokens), initial=0))
     pieces = enc.decode_tokens_bytes(tokens)
     bounds = [0]
     chars = 0
     for piece, after in zip(pieces, pieces[1:], strict=False):
-        chars += sum(1 for byte in piece if byte & 0xC0 != 0x80)
+        chars += len(piece.translate(None, _CONTINUATION))
         bounds.append(chars - 1 if after and after[0] & 0xC0 == 0x80 else chars)
     bounds.append(len(text))
     return bounds

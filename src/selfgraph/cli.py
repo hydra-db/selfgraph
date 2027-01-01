@@ -5,18 +5,22 @@ import asyncio
 import contextlib
 import dataclasses
 import errno
+import functools
 import hashlib
 import json
 import logging
 import math
 import os
 import re
+import secrets
 import shlex
 import stat
+import subprocess
 import sys
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Generator, Iterator, Mapping, Sequence
+from contextlib import nullcontext
 from contextvars import ContextVar
 from operator import attrgetter, itemgetter
 from pathlib import Path
@@ -25,7 +29,16 @@ from typing import Any, NoReturn, TextIO, TypeVar, cast, get_args
 
 from . import _ops
 from ._context import CONTEXT_FORMATS
-from ._diagram import DIAGRAM_FORMATS, graph_html, neighbors_dot, neighbors_mermaid, subgraph_dot, subgraph_mermaid
+from ._diagram import (
+    DIAGRAM_FORMATS,
+    graph_html,
+    neighbors_dot,
+    neighbors_graphml,
+    neighbors_mermaid,
+    subgraph_dot,
+    subgraph_graphml,
+    subgraph_mermaid,
+)
 from ._diff import _field, timeline_view
 from ._human import (
     COLORS,
@@ -85,7 +98,7 @@ from .errors import (
 from .extraction.chunking import CHUNKINGS
 from .ids import _has_surrogate
 from .llm.base import summarize_error
-from .mcp.server import bounded_code_index, bounded_impact, bounded_sync, require_read
+from .mcp.server import BriefResults, bounded_code_index, bounded_impact, bounded_sync, require_read
 from .models import (
     TIMELINE_CHANGES,
     CodeIndexResult,
@@ -227,10 +240,10 @@ _SOURCE_EXTENSIONS = frozenset({".astro", ".clj", ".erl", ".groovy", ".hs", ".ip
 _LOGGED_WARNINGS = ("basic_extraction", "ner_extraction", "caseless_script", "extraction_partial_failure")
 _HOLD_LOGGED: ContextVar[bool] = ContextVar("selfgraph_hold_logged", default=False)
 _SCHEMA_HELP = """schema: print the active schema (--schema FILE, else the one stored in the namespace), or null
-schema import [--from neo4j|ossie] FILE: convert a Neo4j graph schema or an Apache Ossie ontology
+schema import [--from neo4j|ossie|ogs] FILE: convert a Neo4j graph schema, an Apache Ossie ontology, or an OGS document
 schema codegen FILE [--check FILE]: generate Python models from schema JSON, or check a generated file
 schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection
-schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology
+schema export [--to neo4j|ossie|ogs]: print the active schema as a Neo4j, Apache Ossie, or OGS document
 schema suggest [--extend] [--min-count N] [--format selfgraph|neo4j]: suggest a schema from the stored types"""
 _USAGE_CODES = frozenset(
     {
@@ -274,6 +287,12 @@ _TEXT_EXAMPLES = """examples:
 _FACTS_EXAMPLES = """examples:
   selfgraph upsert facts graph.json --source-id crm
   echo '{"entities": [{"name": "Ada", "type": "Person"}]}' | selfgraph upsert facts -"""
+_SYNC_EXAMPLES = """examples:
+  selfgraph sync notes --remove-missing
+  selfgraph sync notes --extraction off
+
+--extraction off, or SELFGRAPH_EXTRACTION=off, stores the text and extracts
+nothing"""
 _RETRIEVE_EXAMPLES = """examples:
   selfgraph retrieve who works at Acme
   selfgraph retrieve --entity person:ada --depth 2 --context-only
@@ -330,7 +349,7 @@ _EVIDENCE_HELP = (
 
 
 class _Text(str):
-    pass
+    sources: str = ""
 
 
 _FAILED_COMMAND: list[str | None] = [None]
@@ -715,7 +734,12 @@ async def _retrieve(graph, args):
     )
     if result.reason is not None:
         _note(args, f"retrieve found no context: {result.reason} ({_location(graph, args)})")
-    return _Text(result.context) if args.context_only else result
+    if not args.context_only:
+        return result
+    text = _Text(result.context)
+    passages = (r for r in result.context_records if r.kind == "passage")
+    text.sources = "\n".join(f"  #{r.n or i} {r.source_id!r}" for i, r in enumerate(passages, 1) if r.source_id)
+    return text
 
 
 async def _query(graph, args):
@@ -754,7 +778,7 @@ async def _drawn(walk, args: argparse.Namespace):
     """Await a neighbors or path walk and render it as --format asks: the result as JSON, or a diagram's text.
 
     @param walk (Awaitable[NeighborsResult | PathResult]): the walk.
-    @param args (argparse.Namespace): the parsed command, whose format is json, mermaid, or dot.
+    @param args (argparse.Namespace): the parsed command, whose format is json, mermaid, dot, or graphml.
     @return (NeighborsResult | PathResult | _Text): the result, or its diagram.
     """
     result = await walk
@@ -762,6 +786,8 @@ async def _drawn(walk, args: argparse.Namespace):
         return result
     if args.format == "mermaid":
         return _Text(_mermaid_note(args, neighbors_mermaid(result), "--limit"))
+    if args.format == "graphml":
+        return _Text(neighbors_graphml(result))
     return _Text(neighbors_dot(result))
 
 
@@ -1093,8 +1119,9 @@ async def _schema_from_tables(graph, args):
 
 async def _schema_import(graph, args):
     data = read_json(args.path, "path")
-    if args.source == "ossie":
-        schema, warnings = Schema.from_ossie(cast(dict[str, Any], data))
+    if args.source != "neo4j":
+        read = Schema.from_ossie if args.source == "ossie" else Schema.from_ogs
+        schema, warnings = read(cast(dict[str, Any], data))
         for warning in warnings:
             logging.getLogger("selfgraph").warning("schema import: %s", warning)
         return schema
@@ -1110,6 +1137,8 @@ async def _schema_export(graph, args):
         await graph.initialize()
     if graph.schema is None:
         raise ValidationError(f"no schema to export; {_NO_SCHEMA}", code="schema_required")
+    if args.target == "ogs":
+        return graph.schema.to_ogs()
     return graph.schema.to_ossie() if args.target == "ossie" else graph.schema.to_neo4j_ontology()
 
 
@@ -1243,7 +1272,7 @@ async def _export_facts(graph, args):
 
 
 async def _diagram_export(graph, args):
-    """Export a namespace, type neighborhood, or retrieval subgraph as Mermaid or DOT.
+    """Export a namespace, type neighborhood, or retrieval subgraph as Mermaid, DOT, or GraphML.
 
     @param graph (SelfGraph): the graph.
     @param args (argparse.Namespace): diagram export arguments.
@@ -1265,6 +1294,8 @@ async def _diagram_export(graph, args):
     text = (
         _mermaid_note(args, subgraph_mermaid(subgraph), "--max-nodes")
         if args.format == "mermaid"
+        else subgraph_graphml(subgraph)
+        if args.format == "graphml"
         else subgraph_dot(subgraph)
     )
     if args.file in (None, "-"):
@@ -1322,14 +1353,78 @@ async def _view_graph(graph, args):
     return {"file": args.out, "entities": len(payload["entities"]), "relations": len(payload["relations"])}
 
 
+def _has_access_list(path: str) -> bool:
+    """Whether a file has an access control list, which its mode does not show, read from ls as in both SDKs.
+
+    @param path (str): the file's absolute path.
+    @return (bool): True when it has one, or when ls cannot tell.
+    """
+    try:
+        done = subprocess.run(
+            ["ls", "-lde" if sys.platform == "darwin" else "-ld", path],
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+    except OSError:
+        return True
+    return done.returncode != 0 or done.stdout[10:11] == "+" or done.stdout.count("\n") > 1
+
+
+def _replace_file(path: str, text: str) -> None:
+    """Write a file beside its target and move it over once complete, so a failed write leaves the old file whole.
+
+    A link is written through, and an old file keeps its owner, group, and permissions; when its group cannot be kept
+    or a file has an access control list, only the owner can read the new file. A device or pipe is written directly.
+
+    @param path (str): the file.
+    @param text (str): its new content.
+    @return (None): nothing.
+    """
+    kept = None
+    with (
+        contextlib.suppress(FileNotFoundError),
+        open(os.open(path, os.O_WRONLY), "w", encoding="utf-8", newline="\n") as old,
+    ):
+        kept = os.fstat(old.fileno())
+        if not stat.S_ISREG(kept.st_mode):
+            old.write(text)
+            return
+    target = os.path.realpath(path)
+    draft = os.path.join(os.path.dirname(target), f".selfgraph-{secrets.token_hex(8)}.partial")
+    private = None if kept is None else functools.partial(os.open, mode=0o600)
+    try:
+        with open(draft, "x", encoding="utf-8", newline="\n", opener=private) as out:
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
+        if kept is not None:
+            made, mode = os.stat(draft), stat.S_IMODE(kept.st_mode)
+            if (made.st_uid, made.st_gid) != (kept.st_uid, kept.st_gid):
+                for owner in (kept.st_uid, -1):
+                    with contextlib.suppress(OSError):
+                        os.chown(draft, owner, kept.st_gid)
+                        break
+                else:
+                    mode &= 0o700
+            if mode & 0o077 and any(map(_has_access_list, (target, draft))):
+                mode &= 0o700
+            os.chmod(draft, mode)
+        os.replace(draft, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(draft)
+        raise
+
+
 async def _export_snapshot(graph, args):
     """Export every stored row of the namespace as snapshot JSONL, printed for no file or '-', else written to the file.
 
     @param graph (SelfGraph): the open graph.
-    @param args (argparse.Namespace): the parsed command, with file or None and force.
+    @param args (argparse.Namespace): the parsed command, with file or None, force, and allow_inconsistent.
     @return (Any): the JSONL without a file, else the file and the node and edge counts.
     """
-    rows = await graph.export_snapshot()
+    rows = await graph.export_snapshot(allow_inconsistent=args.allow_inconsistent)
     text = "\n".join(json.dumps(row.model_dump(), sort_keys=True, ensure_ascii=False) for row in rows)
     if args.file in (None, "-"):
         return _Text(text)
@@ -1340,7 +1435,11 @@ async def _export_snapshot(graph, args):
             "the file exists; pass --namespace with the namespace to export, or --force to replace the file",
             field="file",
         )
-    _write_cli_file(args.file, f"{text}\n", "snapshot", "file")
+    try:
+        _replace_file(args.file, f"{text}\n")
+    except OSError as exc:
+        kind = _WRITE_ERRORS.get(exc.errno) or exc.strerror or exc
+        raise ValidationError(f"cannot write the snapshot to {args.file!r}: {kind}", field="file") from exc
     return {"file": args.file, "nodes": kinds.count("node"), "edges": kinds.count("edge")}
 
 
@@ -1638,7 +1737,8 @@ async def _watch(graph, args) -> AsyncIterator[str]:
         gone = seen is not None and args.remove_missing and bool(seen.keys() - found.keys())
         if seen is None or changed or gone:
             try:
-                result = await _sync_files(graph, args, folder, scan, changed)
+                with BriefResults().taking():
+                    result = await _sync_files(graph, args, folder, scan, changed)
                 if seen is None:
                     await _still_current(graph, args, folder, scan)
             except Exception as exc:  # noqa: BLE001
@@ -1671,9 +1771,11 @@ async def _sync(graph, args):
     _check_watch(args)
     if not args.watch:
         scan = scan_folder(folder, [sync_glob(pattern) for pattern in args.glob or SYNC_GLOBS])
-        result = await _sync_files(graph, args, folder, scan, scan.found.keys())
+        brief = BriefResults()
+        with nullcontext() if args.full_result else brief.taking():
+            result = await _sync_files(graph, args, folder, scan, scan.found.keys())
         await _still_current(graph, args, folder, scan)
-        return bounded_sync(to_jsonable(result), args.full_result)
+        return brief.fill(bounded_sync(to_jsonable(result), args.full_result))
     async for line in _watch(graph, args):
         print(line, flush=True)
 
@@ -1960,7 +2062,7 @@ def _add_walk(p: argparse.ArgumentParser) -> None:
         "--format",
         choices=DIAGRAM_FORMATS,
         default="json",
-        help="print JSON, or a mermaid or dot diagram (default json)",
+        help="print JSON, or a mermaid, dot, or graphml diagram (default json)",
     )
 
 
@@ -2283,7 +2385,7 @@ def build_parser() -> argparse.ArgumentParser:
     enable.add_argument("--dry-run", action="store_true", help="print what would change and install or write nothing")
     sc = sub.add_parser(
         "schema",
-        help="print the active schema, or import or export a Neo4j or Ossie one",
+        help="print the active schema, or import or export a Neo4j, Ossie, or OGS one",
         description=_SCHEMA_HELP,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -2297,16 +2399,26 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("path", help="the table metadata JSON file, or '-' for stdin")
     st.set_defaults(func=_schema_from_tables)
     si = sca.add_parser(
-        "import", help="convert a Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin, and print it"
+        "import", help="convert a Neo4j graph schema, Ossie ontology, or OGS JSON file, or '-' for stdin, and print it"
     )
-    si.add_argument("path", help="the Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin")
+    si.add_argument("path", help="the Neo4j graph schema, Ossie ontology, or OGS JSON file, or '-' for stdin")
     si.add_argument(
-        "--from", dest="source", choices=["neo4j", "ossie"], default="neo4j", help="the source format (default neo4j)"
+        "--from",
+        dest="source",
+        choices=["neo4j", "ossie", "ogs"],
+        default="neo4j",
+        help="the source format (default neo4j)",
     )
     si.set_defaults(func=_schema_import)
-    se = sca.add_parser("export", help="print the active schema (--schema) as a Neo4j graph schema or Ossie ontology")
+    se = sca.add_parser(
+        "export", help="print the active schema (--schema) as a Neo4j graph schema, Ossie ontology, or OGS document"
+    )
     se.add_argument(
-        "--to", dest="target", choices=["neo4j", "ossie"], default="neo4j", help="the target format (default neo4j)"
+        "--to",
+        dest="target",
+        choices=["neo4j", "ossie", "ogs"],
+        default="neo4j",
+        help="the target format (default neo4j)",
     )
     se.set_defaults(func=_schema_export)
     ss = sca.add_parser("suggest", help="suggest a schema from the types, properties, and endpoints stored")
@@ -2386,7 +2498,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
     ex = sub.add_parser("export", help="export the graph").add_subparsers(dest="target", required=True)
-    for diagram_format in ("mermaid", "dot"):
+    for diagram_format in ("mermaid", "dot", "graphml"):
         diagram = ex.add_parser(diagram_format, help=f"export a namespace or subgraph as {diagram_format}")
         diagram.add_argument("file", nargs="?", help="the file to write, or '-' or none for stdout")
         diagram.add_argument(
@@ -2425,6 +2537,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     es.add_argument("file", nargs="?", help="the file to write, or '-' or none for stdout")
     es.add_argument("--force", action="store_true", help="replace FILE even when the namespace holds nothing to export")
+    es.add_argument(
+        "--allow-inconsistent",
+        action="store_true",
+        help="export from any store without waiting for or holding writers, so stop them first",
+    )
     es.set_defaults(func=_export_snapshot)
     im = sub.add_parser("import", help="restore an export").add_subparsers(dest="target", required=True)
     ims = im.add_parser("snapshot", help="restore snapshot JSONL from FILE ('-' for stdin) into an empty namespace")
@@ -2491,7 +2608,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="prompt",
         help="how the context text is laid out (default prompt)",
     )
-    rt.add_argument("--context-only", action="store_true", help="print only the context text, not the JSON result")
+    rt.add_argument("--context-only", action="store_true", help="print context to stdout and passage sources to stderr")
     rt.add_argument("--numbered", action="store_true", help="number each context record and list them in evidence")
     rt.add_argument(
         "--number-passages-only", action="store_true", help="with --numbered, number only the source passages"
@@ -2819,6 +2936,8 @@ def build_parser() -> argparse.ArgumentParser:
         "sync",
         help="sync a folder of text files into the graph, extracting only the files that changed; exits 1 when a "
         "source failed",
+        epilog=_SYNC_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sy.add_argument("directory", help="the folder to sync")
     sy.add_argument(
@@ -3374,6 +3493,8 @@ async def dispatch(graph, args: argparse.Namespace) -> int:
     text = _shown(result, args, time.monotonic() - started)
     if text:
         print(text, flush=True)
+    if isinstance(result, _Text) and result.sources:
+        _note(args, f"Sources:\n{result.sources}")
     passed = getattr(args, "passed", None)
     return 1 if passed is not None and not passed(result) else 0
 
@@ -3601,7 +3722,8 @@ async def _build_first_graph(settings: GraphSettings, cwd: str | None) -> tuple[
         if docs.is_dir():
             scan = scan_folder(docs, [sync_glob(pattern) for pattern in SYNC_GLOBS])
             options = build_parser().parse_args(["sync", "docs"])
-            result = await _sync_files(graph, options, docs, scan, scan.found.keys())
+            with BriefResults().taking():
+                result = await _sync_files(graph, options, docs, scan, scan.found.keys())
             synced = all(source.status != "failed" for source in result.sources)
             lines.append(f"docs: {len(result.sources)} files")
         calls = await graph.relations.list(type="CALLS", limit=MAX_PAGE_LIMIT)

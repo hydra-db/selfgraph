@@ -9,7 +9,17 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function gated(): Promise<{ g: SelfGraph; entered: Promise<void>; open: () => void }> {
+/**
+ * Build a graph whose every write waits inside its open transaction until the returned gate opens.
+ *
+ * @return ({ g: SelfGraph; entered: Promise<void>; open: () => void }): the graph, a promise kept once a write is inside, and the gate.
+ */
+async function gated(): Promise<{
+  g: SelfGraph;
+  store: SQLiteStore;
+  entered: Promise<void>;
+  open: () => void;
+}> {
   const store = new SQLiteStore(":memory:");
   const g = new SelfGraph(store);
   await g.initialize();
@@ -28,7 +38,7 @@ async function gated(): Promise<{ g: SelfGraph; entered: Promise<void>; open: ()
       await gate;
       return fn(tx);
     });
-  return { g, entered, open };
+  return { g, store, entered, open };
 }
 
 it.skipIf(sqlite === undefined)("close waits for a running write", async () => {
@@ -44,6 +54,35 @@ it.skipIf(sqlite === undefined)("close waits for a running write", async () => {
   open();
   await closing;
   expect((await write).name).toBe("Ann");
+});
+
+it.skipIf(sqlite === undefined)("a second close waits for the same shutdown", async () => {
+  const { g, store, entered, open } = await gated();
+  const closeStore = vi.spyOn(store, "close");
+  const write = g.entities.create("Ann", "Person");
+  await entered;
+  let firstDone = false;
+  let secondDone = false;
+  const first = g.close().then(() => {
+    firstDone = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const second = g.close().then(() => {
+    secondDone = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(firstDone).toBe(false);
+  expect(secondDone).toBe(false);
+  await expect(g.entities.create("Bo", "Person")).rejects.toMatchObject({
+    code: "graph_closed",
+    message: "this SelfGraph is closed; create a new SelfGraph to keep using the store",
+  });
+  open();
+  await first;
+  await second;
+  await g.close();
+  expect((await write).name).toBe("Ann");
+  expect(closeStore).toHaveBeenCalledTimes(1);
 });
 
 it.skipIf(sqlite === undefined)("close past the wait fails the write as graph_closed", async () => {
@@ -64,6 +103,11 @@ it.skipIf(sqlite === undefined)("close past the wait fails the write as graph_cl
   });
 });
 
+/**
+ * A gate that holds callers until it opens.
+ *
+ * @return ({ hold: () => Promise<void>; entered: Promise<void>; open: () => void }): waits at the gate, a promise kept once something waits, and the gate.
+ */
 function gate(): { hold: () => Promise<void>; entered: Promise<void>; open: () => void } {
   let inside!: () => void;
   let open!: () => void;
@@ -83,6 +127,14 @@ function gate(): { hold: () => Promise<void>; entered: Promise<void>; open: () =
   };
 }
 
+/**
+ * Close g while write is held, check close waits, then open the gate.
+ *
+ * @param g (SelfGraph): the graph to close.
+ * @param write (Promise<T>): the running write.
+ * @param held (ReturnType<typeof gate>): the gate holding the write.
+ * @return (T): the write's result.
+ */
 async function closeWhileHeld<T>(g: SelfGraph, write: Promise<T>, held: ReturnType<typeof gate>): Promise<T> {
   const outcome = write.catch((exc: unknown) => exc);
   await held.entered;
@@ -199,4 +251,118 @@ it.skipIf(sqlite === undefined)("close waits for a text insert still extracting"
   const again = new SelfGraph(new SQLiteStore(path));
   expect((await again.entities.list()).items.map((e) => e.name)).toEqual(["Ann"]);
   await again.close();
+});
+
+it.skipIf(sqlite === undefined)("close from inside store.close returns without waiting", async () => {
+  const store = new SQLiteStore(":memory:");
+  const g = new SelfGraph(store);
+  await g.initialize();
+  const closeStore = store.close.bind(store);
+  let calls = 0;
+  store.close = async () => {
+    calls += 1;
+    await g.close();
+    await closeStore();
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("close hung")), 1000);
+  });
+  await Promise.race([g.close(), timeout]).finally(() => clearTimeout(timer));
+  expect(calls).toBe(1);
+});
+
+it.skipIf(sqlite === undefined)("close from a running write returns without waiting", async () => {
+  const store = new SQLiteStore(":memory:");
+  const g = new SelfGraph(store);
+  await g.initialize();
+  const held = gate();
+  const transaction = store.transaction.bind(store);
+  store.transaction = <T>(fn: (tx: GraphPrimitives) => Promise<T>) =>
+    transaction(async (tx) => {
+      await held.hold();
+      await g.close();
+      return fn(tx);
+    });
+  const write = g.entities.create("Ann", "Person");
+  await held.entered;
+  let closed = false;
+  const closing = g.close().then(() => {
+    closed = true;
+  });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(closed).toBe(false);
+  held.open();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("close hung")), 1000);
+  });
+  const [entity] = await Promise.race([Promise.all([write, closing]), timeout]).finally(() => clearTimeout(timer));
+  expect(entity.name).toBe("Ann");
+});
+
+it.skipIf(sqlite === undefined)("close from a task started in a finished write still waits", async () => {
+  const store = new SQLiteStore(":memory:");
+  const g = new SelfGraph(store);
+  await g.initialize();
+  const afterFirst = gate();
+  let child!: Promise<void>;
+  let childDone = false;
+  const transaction = store.transaction.bind(store);
+  let firstTx = true;
+  store.transaction = <T>(fn: (tx: GraphPrimitives) => Promise<T>) =>
+    transaction(async (tx) => {
+      if (firstTx) {
+        firstTx = false;
+        child = (async () => {
+          await afterFirst.hold();
+          await g.close();
+          childDone = true;
+        })();
+      }
+      return fn(tx);
+    });
+  await g.entities.create("First", "Person");
+  const held = gate();
+  store.transaction = <T>(fn: (tx: GraphPrimitives) => Promise<T>) =>
+    transaction(async (tx) => {
+      await held.hold();
+      return fn(tx);
+    });
+  const write = g.entities.create("Second", "Person");
+  await held.entered;
+  let closingDone = false;
+  const closing = g.close().then(() => {
+    closingDone = true;
+  });
+  await afterFirst.entered;
+  afterFirst.open();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(closingDone).toBe(false);
+  expect(childDone).toBe(false);
+  held.open();
+  await closing;
+  await child;
+  expect((await write).name).toBe("Second");
+});
+
+it.skipIf(sqlite === undefined)("overlapping close receives shutdown failure", async () => {
+  const store = new SQLiteStore(":memory:");
+  const g = new SelfGraph(store);
+  await g.initialize();
+  const held = gate();
+  store.close = async () => {
+    await held.hold();
+    throw new Error("close boom");
+  };
+  const first = g.close();
+  const firstOutcome = first.catch((exc: unknown) => exc);
+  await held.entered;
+  const second = g.close();
+  const secondOutcome = second.catch((exc: unknown) => exc);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  held.open();
+  expect(await firstOutcome).toMatchObject({ message: "close boom" });
+  expect(await secondOutcome).toMatchObject({ message: "close boom" });
+  await g.close();
 });

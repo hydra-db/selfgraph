@@ -7,7 +7,6 @@ import secrets
 import time
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager, suppress
-from contextvars import ContextVar
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from typing import Any
 
@@ -33,6 +32,7 @@ from ._cypher import (
     CypherPrimitives,
     check_lease,
     graph_properties,
+    with_lease,
 )
 
 __all__ = ["HydraDBCloudStore"]
@@ -58,7 +58,6 @@ _ERROR_CODES: dict[int, ErrorCode] = {
     404: "database_not_found",
     413: "write_too_large",
 }
-_HELD: ContextVar[tuple[HydraDBCloudStore, dict[str, float]] | None] = ContextVar("hydradb_cloud_lease", default=None)
 
 
 def _address(uri: str) -> tuple[type[HTTPConnection], str, str]:
@@ -209,7 +208,7 @@ class HydraDBCloudStore(AutoCommitStore, CypherPrimitives):
         @param params (Mapping[str, Any] | None): its parameters.
         @return (CypherResult): the rows of every request.
         """
-        check_lease(_HELD.get(), self, f"HydraDB database {self._target['database']}")
+        self._require_lease()
         body = self._body(query, params)
         given = params or {}
         key = next((k for k in _SPLIT_PARAMS if len(given.get(k) or ()) > 1), None)
@@ -236,8 +235,22 @@ class HydraDBCloudStore(AutoCommitStore, CypherPrimitives):
         @param max_rows (int | None): most rows it may return, which the graph checks on the result.
         @return (CypherResult): the rows.
         """
-        check_lease(_HELD.get(), self, f"HydraDB database {self._target['database']}")
+        self._require_lease()
         return await self._send(self._body(query, params), managed=False)
+
+    def _scope(self) -> object:
+        """What a running write must hold for this store's writes to join it: its server graph, which has one lease.
+
+        @return (object): a value every store object on the same server graph shares.
+        """
+        return ("hydradb-cloud", self._host, self._path, *self._target.values())
+
+    def _require_lease(self) -> None:
+        """Fail when the write lease this store holds has expired or passed to another writer.
+
+        @return (None): nothing; raises TransientError with code write_conflict.
+        """
+        check_lease(self._scope(), f"HydraDB database {self._target['database']}")
 
     @asynccontextmanager
     async def _hold_writers(self) -> AsyncIterator[None]:
@@ -258,25 +271,45 @@ class HydraDBCloudStore(AutoCommitStore, CypherPrimitives):
             await asyncio.sleep(pause)
             pause = min(pause * 2, 1.0)
         state = {"until": sent + _WRITE_LEASE_MS / 1000}
-        held = _HELD.set((self, state))
-        renew = asyncio.create_task(self._renew_lease(lease, state))
+        done = asyncio.Event()
+        renew = asyncio.create_task(self._renew_lease(lease, state, done))
         try:
-            yield
+            with with_lease(self._scope(), state):
+                yield
         finally:
-            renew.cancel()
-            _HELD.reset(held)
-            with suppress(StoreError):
-                await self._send(self._body(_LEASE_FREE, lease))
+            done.set()
+            await self._release_writers(lease, renew)
 
-    async def _renew_lease(self, lease: dict[str, Any], state: dict[str, float]) -> None:
+    async def _release_writers(self, lease: dict[str, Any], renew: asyncio.Task[None]) -> None:
+        """Wait a lease term for the last renewal, then free the lease, each step bound on its own.
+
+        The renewal runs in threads, so cancelling it would not stop a request already in flight, which would reach the
+        server after the free; the renewal is told to stop instead, and its last request is drained first. The drain may
+        time out when the server is slow to reply, but the owner-checked release is still attempted, so a renewal the
+        server granted cannot keep the lease for another term: a renewal that lands after the free finds the lease
+        cleared or held by another writer, and sets nothing.
+
+        @param lease (dict[str, Any]): the lease parameters.
+        @param renew (asyncio.Task[None]): the renewal task, told to stop.
+        @return (None): nothing.
+        """
+        with suppress(Exception):
+            await asyncio.wait_for(asyncio.shield(renew), _WRITE_LEASE_MS / 1000)
+        with suppress(Exception):
+            await asyncio.wait_for(self._send(self._body(_LEASE_FREE, lease)), _WRITE_LEASE_MS / 1000)
+
+    async def _renew_lease(self, lease: dict[str, Any], state: dict[str, float], done: asyncio.Event) -> None:
         """Extend the write lease while the write runs, moving its expiry only when the server matched the renewal.
 
         @param lease (dict[str, Any]): the lease parameters.
         @param state (dict[str, float]): the confirmed expiry, on the monotonic clock; 0 once the lease is lost.
-        @return (None): nothing; runs until cancelled or the lease is lost.
+        @param done (asyncio.Event): set when the write finishes.
+        @return (None): nothing; returns once done is set, or once the lease is lost.
         """
         while state["until"]:
-            await asyncio.sleep(_WRITE_LEASE_MS / 3000)
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(done.wait(), _WRITE_LEASE_MS / 3000)
+                return
             sent = time.monotonic()
             try:
                 held = await self._send(self._body(_LEASE_RENEW, lease))

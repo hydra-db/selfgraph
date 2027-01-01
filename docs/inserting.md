@@ -691,6 +691,8 @@ call. The call wins.
 nothing. `search` and `retrieve` still find and quote the passages. Use it to
 load many documents fast when you only need to find and quote text: without an
 LLM, the regex pass is most of the work of an insert and of the stored data.
+For the CLI and the MCP server, pass `--extraction off` or set
+`SELFGRAPH_EXTRACTION=off`.
 
 ```python
 graph = SelfGraph(store=store, extraction="off")
@@ -753,7 +755,10 @@ looks like a secret, so it never reaches the LLM provider or the graph's
 history:
 
 - A `<private>...</private>` block becomes `[private]`. One left open runs to
-  the end of the text.
+  the end of the text, also in fenced code. An opening tag that is all there is
+  in an inline code span, as in "wrap it in a `<private>` block", only names the
+  tag and hides nothing, unless a closing tag follows it before the next opening
+  tag. The `redacted` warning says how much of the text the blocks hide.
 - A provider key (`sk-`, `sk-proj-`, `sk-ant-`, `sk_live_`, `rk_live_`,
   `sk_test_`, `rk_test_`, `whsec_`, `ghp_`, `gho_`, `ghs_`, `ghu_`, `ghr_`,
   `github_pat_`, `glpat-`, `glrt-`, `gldt-`, `glptt-`, `xoxa-`, `xoxb-`,
@@ -788,6 +793,11 @@ The same pass masks relation evidence quotes in `insert.facts`, in the facts
 given to `insert.text`, and in `relations.create` and `relations.update`, which
 follow the graph's setting. Entity names, properties, and metadata are stored
 as given, and so are the files `code.index` reads.
+
+Chunk and evidence offsets count into the masked text. `[redacted]` rarely has
+the length of what it replaces, so after the first masked value `start_offset`
+and `end_offset` no longer fit the text you gave. `redact=False` avoids the
+shift, but then any secret in the text is stored as it is.
 
 Masking is on by default. The result carries one `redacted` warning that
 counts what was masked, never the values. `redact` on the graph, or on one
@@ -1027,6 +1037,62 @@ same text is unchanged and makes no LLM calls. Facts extracted with other
 settings, such as call `instructions`, or with a failed chunk, are stored with
 no fingerprint, and the next `insert.text` or `sync` of the text extracts it
 again.
+
+### Saving a text before its facts
+
+`insert.text` returns when the facts are written, and most of its time goes into
+them. With `facts="later"` it saves the text and its passages and returns, so
+`search` and `retrieve` find the text at once:
+
+```python
+for source_id, text in docs.items():
+    await graph.insert.text(text, source_id=source_id, facts="later")
+
+for source in await graph.insert.waiting():
+    print(source.source_id, source.state, source.since, source.error)
+```
+
+```typescript
+for (const [source_id, text] of docs) {
+  await graph.insert.text(text, { source_id, facts: "later" });
+}
+for (const source of await graph.insert.waiting()) {
+  console.log(source.source_id, source.state, source.since, source.error);
+}
+```
+
+- `insert.waiting` lists the sources that have no facts yet, in the order they
+  were saved. The list is stored with the texts, so a process that stops loses
+  nothing.
+- Inserting or syncing the same text again extracts it as usual and ends the
+  wait. A relation or preference then counts from the save, not from this insert.
+  So a fact that another source withdrew meanwhile is current, since this text
+  still states it, and an old text does not replace a newer fact that contradicts
+  it. With `contradiction="llm"`, the LLM is not asked about a fact that was
+  stated after the save, so both can stay current. A fact that you delete by hand
+  while its text waits comes back.
+  Decisions, properties, and dates do not follow this yet: the last insert wins.
+- A text that you replace before its facts are written is never read. So when it
+  dropped a fact that the next text states again, the fact counts as stated all
+  along, and one that replaced it meanwhile stays.
+- With `replace_source`, the facts of the old text are retired at once, together
+  with the text. The source has no facts until the new ones are written, but
+  the graph never states what the text no longer says.
+- Saving a text that already has its facts, or already waits, writes nothing
+  unless `force` is set or `metadata` or `event_time` differ. Facts given with the
+  text count, but a text inserted with empty `facts` or `extraction="off"` waits,
+  and so does a source that has only facts from `insert.facts`.
+- Saving a text again after `sources.retire`, or after another text replaced it,
+  makes it current again, and it waits for its facts.
+- The settings of the graph that extracts the text later apply, so the graph
+  that saves needs no LLM. `instructions`, `prompts`, `schema`, `schema_mode`,
+  `resolver`, `contradiction`, `extraction`, and `restate` cannot be combined
+  with `facts="later"`.
+
+An older version of SelfGraph can read and write a graph with waiting sources.
+It finds their texts, and extracts one when it inserts the same text. To go back
+to an older version, insert what waits first, or leave it: a source that waits is
+a stored text without facts. The feature adds no table, index, or label.
 
 ### References to entities not yet inserted
 

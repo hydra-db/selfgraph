@@ -429,6 +429,177 @@ def test_unmerge_leaves_a_retired_relation_stated_again_since_on_the_survivor():
         assert globex.invalidated_by == (new if kept[0][0][1] else None)
 
 
+def test_unmerge_keeps_a_relation_that_came_back_only_while_a_current_source_states_it():
+    def says(source, company=ACME):
+        job = {"from_entity": ADA, "type": "WORKS_AT", "to_entity": company}
+        return lambda g: g.insert.text(f"{source} says so.", source_id=source, facts={"relations": [job]})
+
+    kept, other = (ACME, 1), (ACME_INC, 2)
+    for writes, expected in (
+        ([], [other]),
+        ([says("s3")], [kept, other]),
+        ([says("s3"), lambda g: g.sources.retire("s3")], [other]),
+        ([says("s3"), lambda g: g.sources.erase("s3")], [other]),
+        ([says("s3"), says("s4"), lambda g: g.sources.retire("s3")], [kept, other]),
+        ([says("s1")], [kept, other]),
+        ([says("s2")], [kept, other]),
+        ([says("s2"), lambda g: g.sources.retire("s2")], [(ACME_INC, 1)]),
+        ([lambda g: g.sources.retire("s2"), lambda g: g.insert.text("s2 says so.", source_id="s2")], [other]),
+    ):
+        g = fresh_graph("merge", resolver="exact")
+        run(g.insert.facts({"entities": FACTS["entities"]}))
+        run(says("s1")(g))
+        run(says("s2", ACME_INC)(g))
+        run(says("s5", ACME_INC)(g))
+        run(g.sources.retire("s1"))
+        merge = run(g.entities.merge(ACME, ACME_INC)).merges[0]
+        for write in writes:
+            run(write(g))
+        run(g.entities.unmerge(merge.id))
+        current = run(g.relations.list(from_entity=ADA)).items
+        assert sorted((r.to_entity, r.source_count) for r in current) == expected
+        versions = run(g.relations.versions(relation_id(ADA, "WORKS_AT", ACME)))
+        assert [v.is_current for v in versions] == ([True, False] if kept in expected else [False])
+
+
+@pytest.mark.parametrize(
+    "schema, start, other, since, expected",
+    [
+        pytest.param(ONE_EMPLOYER, 2019, 2024, [("s3", ACME)], [(ACME_INC, 2024)], id="undated"),
+        pytest.param(ONE_EMPLOYER, None, 2024, [("s3", ACME)], [(ACME, None)], id="undated over undated"),
+        pytest.param(ONE_EMPLOYER, 2019, 2024, [("s3", ACME, 2024)], [(ACME, 2024)], id="dated"),
+        pytest.param(None, 2019, 2024, [("s3", ACME, 2024)], [(ACME, 2024), (ACME_INC, 2024)], id="dated, no limit"),
+        pytest.param(None, 2019, None, [("s1", ACME, 2019)], [(ACME, 2019), (ACME_INC, None)], id="saved again"),
+        pytest.param(None, None, None, [("s1", GLOBEX)], [(ACME_INC, None), (GLOBEX, None)], id="saved without it"),
+        pytest.param(None, 2019, 2024, [("s3", ACME), ("s3", None)], [(ACME_INC, 2024)], id="dropped, same text"),
+        pytest.param(
+            None,
+            2024,
+            2024,
+            [("s3", ACME), ("s3", None, None, "v2"), ("s3", ACME, 2024)],
+            [(ACME_INC, 2024)],
+            id="dropped and dated before that",
+        ),
+        pytest.param(
+            ONE_EMPLOYER,
+            2019,
+            2024,
+            [("s3", ACME, 2024), ("s3", None, None, "v2"), ("s4", ACME)],
+            [(ACME_INC, instant().year)],
+            id="dropped after it took the place",
+        ),
+        pytest.param(
+            None, 2019, 2024, [("s1",), ("s3", ACME, 2024)], [(ACME, 2024), (ACME_INC, 2024)], id="first source erased"
+        ),
+    ],
+)
+def test_unmerge_settles_what_a_source_stated_since_as_it_would_without_the_merge(
+    schema, start, other, since, expected
+):
+    def says(g, source, company, year=None, text="v1", kind="WORKS_AT"):
+        job = {"from_entity": ADA, "type": kind, "to_entity": company}
+        if year:
+            job["event_time"] = f"{year}-01-01T00:00:00Z"
+        facts = {"relations": [job] if company else []}
+        run(g.insert.text(f"{source} says {text}.", source_id=source, facts=facts, replace_source=True))
+
+    for merging in (False, True):
+        g = fresh_graph("merge", resolver="exact", schema=schema, contradiction="supersede")
+        run(g.insert.facts({"entities": FACTS["entities"]}))
+        says(g, "s1", ACME, start)
+        says(g, "s2", ACME_INC, other)
+        says(g, "still", ACME, kind="KNOWS")
+        says(g, "other", ACME_INC, kind="KNOWS")
+        for source in ("s1", "still"):
+            run(g.sources.retire(source))
+        merge = run(g.entities.merge(ACME, ACME_INC)).merges[0] if merging else None
+        says(g, "still", ACME, kind="KNOWS")
+        for source, *stated in since:
+            if stated:
+                says(g, source, *stated)
+            else:
+                run(g.sources.erase(source))
+        if merge:
+            run(g.entities.unmerge(merge.id))
+        found = {"KNOWS": [], "WORKS_AT": []}
+        for rel in run(g.relations.list(from_entity=ADA)).items:
+            found[rel.type].append((rel.to_entity, rel.event_time and rel.event_time.year))
+        assert {kind: sorted(facts) for kind, facts in found.items()} == {
+            "KNOWS": [(ACME, None), (ACME_INC, None)],
+            "WORKS_AT": expected,
+        }
+
+
+def test_unmerge_settles_a_source_the_merge_carried_when_its_record_kept_no_starts():
+    g = fresh_graph("merge", resolver="exact")
+    run(g.insert.facts({"entities": FACTS["entities"]}))
+
+    def says(source, company):
+        facts = {"relations": [{"from_entity": ADA, "type": "WORKS_AT", "to_entity": company}]}
+        run(g.insert.text(f"{source} says v1.", source_id=source, facts=facts, replace_source=True))
+
+    says("s1", ACME)
+    says("s2", ACME_INC)
+    run(g.sources.retire("s1"))
+    merge = run(g.entities.merge(ACME, ACME_INC)).merges[0]
+    says("s2", ACME)
+    rows = run(g.store.match_nodes(g.namespace, "Evidence", equals={"source_id": "s2"}))
+    older = [
+        (r["id"], {**r, "values_json": None}) for r in rows if r["target_id"] == relation_id(ADA, "WORKS_AT", ACME)
+    ]
+    run(g.store.upsert_nodes(g.namespace, "Evidence", older))
+    says("s2", ACME)
+    run(g.entities.unmerge(merge.id))
+    assert sorted(r.to_entity for r in run(g.relations.list(from_entity=ADA)).items) == [ACME, ACME_INC]
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
+@pytest.mark.parametrize(
+    "since, expected",
+    [
+        ([("s3", ACME, 2024)], (ACME, 2024)),
+        ([("s3", ACME, 2024), ("s3", None, None, "v2"), ("s4", ACME)], (ACME_INC, instant().year)),
+    ],
+    ids=["stated", "dropped after it took the place"],
+)
+def test_an_unmerge_cut_off_at_any_write_settles_what_a_source_stated_since_on_a_retry(monkeypatch, since, expected):
+    def says(g, source, company, year=None, text="v1"):
+        job = {"from_entity": ADA, "type": "WORKS_AT", "to_entity": company}
+        if year:
+            job["event_time"] = f"{year}-01-01"
+        facts = {"relations": [job] if company else []}
+        run(g.insert.text(f"{source} says {text}.", source_id=source, facts=facts, replace_source=True))
+
+    def merged():
+        g = fresh_graph("merge", resolver="exact", schema=ONE_EMPLOYER, contradiction="supersede")
+        run(g.insert.facts({"entities": FACTS["entities"]}))
+        says(g, "s1", ACME, 2019)
+        says(g, "s2", ACME_INC, 2024)
+        run(g.sources.retire("s1"))
+        merge = run(g.entities.merge(ACME, ACME_INC)).merges[0]
+        for stated in since:
+            says(g, *stated)
+        return g, merge
+
+    def employers(g):
+        return [(r.to_entity, r.event_time.year) for r in run(g.relations.list(from_entity=ADA)).items]
+
+    g, merge = merged()
+    with cut_store_write(g, monkeypatch) as writes:
+        run(g.entities.unmerge(merge.id))
+    assert employers(g) == [expected]
+    for cut in range(len(writes)):
+        g, merge = merged()
+        with cut_store_write(g, monkeypatch, cut), pytest.raises(ConnectionError):
+            run(g.entities.unmerge(merge.id))
+        try:
+            run(g.entities.unmerge(merge.id))
+        except ValidationError as exc:
+            assert exc.code == "merge_reverted"
+        assert employers(g) == [expected], f"cut at write {cut}: {writes[cut]}"
+        run(g.close())
+
+
 def test_unmerge_moves_nothing_back_when_the_moved_relation_was_deleted_and_stated_again():
     g = _moved_job()
     merge = run(g.entities.merge(ACME, ACME_INC)).merges[0]
@@ -782,3 +953,87 @@ def test_an_absorbed_id_finds_its_merge_and_errors_name_the_survivor():
         run(g.neighbors(ACME_INC))
     with pytest.raises(NotFoundError, match=r"unmerge takes a merge id \(entitymerge:\.\.\.\)"):
         run(g.entities.unmerge(ACME))
+
+
+def test_unmerge_brings_back_a_decision_alternative_the_merge_folded():
+    g = fresh_graph("merge")
+    for name in ("Fjord Tiles", "Azulejos Lisboa", "Azulejos Porto"):
+        run(g.entities.create(name, "Company"))
+    options = ["company:azulejos-lisboa", "company:azulejos-porto"]
+    decision = run(
+        g.decisions.create("Pick the tiles", outcome_entity="company:fjord-tiles", alternative_entities=options)
+    )
+    merged = run(g.entities.merge(*options))
+    assert run(g.decisions.get(decision.id)).alternative_entities == options[:1]
+
+    run(g.entities.unmerge(merged.merges[0].id))
+
+    assert run(g.decisions.get(decision.id)).alternative_entities == options
+
+
+def test_2299_erase_reaches_the_decision_an_unmerge_gives_back():
+    for steps, left in (
+        ("a ann, merge, b anne", ["ann"]),
+        ("a ann, b anne, merge", ["ann"]),
+        ("hand ann, merge, b anne", ["ann"]),
+        ("a ann, hand anne, merge, b anne", ["ann", "anne"]),
+        ("a ann, b anne, c anne, merge", ["ann", "anne"]),
+        ("a ann, merge, b anne, c anne", ["ann", "anne"]),
+        ("a ann, merge, b anne, hand anne", ["ann", "anne"]),
+    ):
+        g = fresh_graph("src")
+        for name in ("Ann", "Anne"):
+            run(g.entities.create(name, "Person"))
+        for step in steps.split(", "):
+            if step == "merge":
+                [merge] = run(g.entities.merge("person:ann", "person:anne")).merges
+                continue
+            who, name = step.split()
+            pick = {"title": "Pick", "actor_entity": f"person:{name}", "rationale": who}
+            facts = {"entities": [{"type": "Person", "name": name.title()}], "decisions": [pick]}
+            run(g.insert.facts(facts, source_id=None if who == "hand" else who))
+        run(g.entities.unmerge(merge.id))
+        assert sorted(d.actor_entity for d in run(g.decisions.list()).items) == ["person:ann", "person:anne"], steps
+        run(g.sources.erase("b"))
+        assert sorted(d.actor_entity for d in run(g.decisions.list()).items) == [f"person:{n}" for n in left], steps
+
+
+@pytest.mark.parametrize("cut_off", ["merge", "unmerge"])
+def test_2299_erase_reaches_the_decision_after_a_merge_or_unmerge_cut_off_at_any_write(monkeypatch, cut_off):
+    def picked():
+        g = fresh_graph("src")
+        for source, name in (("a", "Ann"), ("b", "Anne")):
+            pick = {"title": "Pick", "actor_entity": f"person:{name.lower()}", "rationale": source}
+            facts = {"entities": [{"type": "Person", "name": name}], "decisions": [pick]}
+            run(g.insert.facts(facts, source_id=source))
+        if cut_off == "unmerge":
+            run(g.entities.merge("person:ann", "person:anne"))
+        return g
+
+    def undo(g):
+        [merge] = run(g.entities.merges("person:ann")).items
+        if merge.reverted_at is None:
+            run(g.entities.unmerge(merge.id))
+
+    def act(g):
+        run(g.entities.merge("person:ann", "person:anne")) if cut_off == "merge" else undo(g)
+
+    def left(g):
+        undo(g)
+        before = sorted(d.actor_entity for d in run(g.decisions.list()).items)
+        run(g.sources.erase("b"))
+        return before, [d.actor_entity for d in run(g.decisions.list()).items]
+
+    whole = (["person:ann", "person:anne"], ["person:ann"])
+    g = picked()
+    with cut_store_write(g, monkeypatch) as writes:
+        act(g)
+    assert left(g) == whole
+    for cut in range(len(writes) if AUTO_COMMIT else 0):
+        g = picked()
+        with cut_store_write(g, monkeypatch, cut), pytest.raises(ConnectionError):
+            act(g)
+        with suppress(NotFoundError):
+            act(g)
+        assert left(g) == whole, f"cut at write {cut}: {writes[cut]}"
+        run(g.close())

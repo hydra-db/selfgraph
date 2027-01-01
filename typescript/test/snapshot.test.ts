@@ -1,10 +1,13 @@
+import { spawnSync } from "node:child_process";
 import {
   chmodSync,
+  chownSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -17,16 +20,22 @@ import { copyGraph } from "../src/copyGraph.js";
 import { migrate as copyStores, KuzuStore, relationId, SelfGraph, SQLiteStore, ValidationError } from "../src/index.js";
 import {
   L_CHUNK,
+  L_EMBEDDING,
   L_ENTITY,
   L_EVIDENCE,
   L_MERGE,
+  L_MERGE_ENTRY,
+  L_PROFILE,
+  L_SCHEDULE,
   L_SCHEMA,
   L_SOURCE,
   L_SOURCE_VERSION,
+  L_STEP,
   L_TOMBSTONE,
   L_TRACE,
   LABELS,
 } from "../src/labels.js";
+import { storeEmbeddings } from "../src/ops.js";
 import { toJsonable } from "../src/output.js";
 import type { GraphPrimitives } from "../src/protocols.js";
 import { defaultStorePath } from "../src/runtime.js";
@@ -70,6 +79,22 @@ const stated = (person: string, value: string, ...titles: string[]) => {
   };
 };
 
+/**
+ * Rewrite stored values in place to other forms that reads accept.
+ *
+ * @param rows (SnapshotRow[]): the snapshot rows.
+ */
+function convertValues(rows: SnapshotRow[]): void {
+  for (const { props } of rows.slice(1, -1) as SnapshotNode[]) {
+    for (const key of ["index", "seq", "revision"]) if (key in props) props[key] = String(props[key]);
+    if ("survivor_id" in props) props.confidence = String(props.confidence);
+    if ("target_id" in props && "quote" in props) props.end_offset = 2 ** 53;
+    for (const key of ["properties_json", "matched_json"]) {
+      if (key in props) props[key] = JSON.parse(props[key] as string);
+    }
+  }
+}
+
 vi.mock("../src/stores/localHydradb.js", async (importOriginal) => {
   const { SQLiteStore } = await import("../src/stores/sqlite.js");
   class LocalHydraDBStore extends SQLiteStore {
@@ -93,9 +118,16 @@ vi.mock("node:readline/promises", () => ({
   }),
 }));
 const ANN_ACME = relationId("person:ann", "WORKS_AT", "company:acme");
+const ANN_GLOBEX = relationId("person:ann", "WORKS_AT", "company:globex");
 const ANN = { type: "Person", name: "Ann" };
 const ACME = { type: "Company", name: "Acme" };
 
+/**
+ * Fill a graph with a source passage, a retired relation version, and a merge, then take a time after all of it.
+ *
+ * @param g (SelfGraph): the graph.
+ * @return (Promise<Date>): a time after every write.
+ */
 async function fill(g: SelfGraph): Promise<Date> {
   const facts = { entities: [ANN, ACME], relations: [worksAt("person:ann", "company:acme", 2020)] };
   await g.insert.text("Ann works at Acme since 2020.", { source_id: "cv", facts });
@@ -108,6 +140,13 @@ async function fill(g: SelfGraph): Promise<Date> {
   return instant();
 }
 
+/**
+ * Read what a restore must keep: search hits, as_of and known_at reads, relation versions, and merges.
+ *
+ * @param g (SelfGraph): the graph.
+ * @param held (Date): a time after the original writes.
+ * @return (Promise<Record<string, unknown>>): the reads.
+ */
 async function view(g: SelfGraph, held: Date): Promise<Record<string, unknown>> {
   const ids = async (at: { as_of?: Date; known_at?: Date }) =>
     (await g.retrieve("Ann", at)).subgraph.relations.map((r) => r.id).sort();
@@ -120,6 +159,12 @@ async function view(g: SelfGraph, held: Date): Promise<Record<string, unknown>> 
   };
 }
 
+/**
+ * Count the nodes of each label and the edges of each label pair the store holds for the graph's namespace.
+ *
+ * @param g (SelfGraph): the graph.
+ * @return (Promise<Record<string, number>>): the nonzero counts by label or label pair.
+ */
 async function stored(g: SelfGraph): Promise<Record<string, number>> {
   const counts: Record<string, number> = {};
   for (const label of LABELS) counts[label] = await g.store.countNodesInNs(g.namespace, label);
@@ -133,10 +178,28 @@ function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "snapshot");
   const employer = () => open({ schema: SINGLE_EMPLOYER, contradiction: "supersede" });
 
+  it("restores sources, passages, versions, merges, and timestamps", async () => {
+    const g = employer();
+    const held = await fill(g);
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
+    const back = employer();
+    expect(await back.importSnapshot(rows)).toEqual({ nodes: rows.length - 7, edges: 4 });
+    const again = await back.exportSnapshot({ allow_inconsistent: true });
+    expect(again[0]).toEqual({ kind: "snapshot", version: 1, namespace: back.namespace });
+    expect(again.slice(1)).toEqual(rows.slice(1));
+    const seen = await view(back, held);
+    expect(seen).toEqual(await view(g, held));
+    const version = (await g.relations.evidence(ANN_ACME)).items[0]!.source_version;
+    expect(seen.hits).toContainEqual(["passage", `${version}:chunk:0`]);
+    expect([seen.as_of, seen.known_at]).toEqual([[ANN_ACME], [ANN_GLOBEX]]);
+    const retired = (await back.relations.versions(ANN_ACME)).map((v) => v.invalidated_at?.toISOString());
+    expect(retired).toEqual(["2021-01-01T00:00:00.000Z"]);
+  });
+
   it("needs an empty namespace and valid rows", async () => {
     const g = employer();
     await fill(g);
-    const rows = await g.exportSnapshot();
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
     const err = await g.importSnapshot(rows).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ValidationError);
     expect([(err as ValidationError).code, (err as ValidationError).field]).toEqual(["invalid_argument", "namespace"]);
@@ -174,7 +237,7 @@ function suite(spec: StoreSpec) {
   it("replaces the namespace data with replace after checking the rows", async () => {
     const g = employer();
     await fill(g);
-    const rows = await g.exportSnapshot();
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
     await g.entities.create("Extra", "Person");
     const twice = [rows[0], rows[1], rows[1], { ...END, nodes: 2 }] as Record<string, unknown>[];
     await expect(g.importSnapshot(twice, { replace: true })).rejects.toThrow("snapshot row 2 repeats");
@@ -182,13 +245,13 @@ function suite(spec: StoreSpec) {
     expect((await g.importSnapshot(rows, { replace: true })).edges).toBe(4);
     expect(await g.entities.get("person:extra")).toBeNull();
     const data = (all: SnapshotRow[]) => all.filter((row) => row.kind !== "node" || row.label !== L_SCHEMA);
-    expect(data(await g.exportSnapshot())).toEqual(data(rows));
+    expect(data(await g.exportSnapshot({ allow_inconsistent: true }))).toEqual(data(rows));
   });
 
   it.runIf(spec.transactional)("keeps the old data when a replace fails to restore", async () => {
     const g = employer();
     await fill(g);
-    const rows = await g.exportSnapshot();
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
     const real = g.store.transaction.bind(g.store);
     const fail = async () => {
       throw new ValidationError("restore failed");
@@ -210,7 +273,7 @@ function suite(spec: StoreSpec) {
     } finally {
       cut.mockRestore();
     }
-    expect(await g.exportSnapshot()).toEqual(rows);
+    expect(await g.exportSnapshot({ allow_inconsistent: true })).toEqual(rows);
   });
 
   it("counts what each namespace holds by kind", async () => {
@@ -241,18 +304,18 @@ function suite(spec: StoreSpec) {
     const labels = [L_ENTITY, L_SOURCE, L_SOURCE_VERSION, L_CHUNK, L_EVIDENCE, L_MERGE, L_TOMBSTONE, L_SCHEMA];
     for (const key of [...labels, `${L_ENTITY}->${L_ENTITY}`]) expect(held).toHaveProperty([key]);
     expect((await g.diff(since)).entities_deleted).not.toEqual([]);
-    const other = [await kept.exportSnapshot(), await stored(kept)];
-    const rows = await g.exportSnapshot();
+    const other = [await kept.exportSnapshot({ allow_inconsistent: true }), await stored(kept)];
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
     const nodes = rows.filter((row) => row.kind === "node").length;
     expect((await g.dropNamespace()).nodes).toBe(nodes);
     expect(await stored(g)).toEqual({});
-    expect((await g.exportSnapshot()).slice(1)).toEqual([END]);
+    expect((await g.exportSnapshot({ allow_inconsistent: true })).slice(1)).toEqual([END]);
     expect((await g.diff(since)).entities_deleted).toEqual([]);
-    expect([await kept.exportSnapshot(), await stored(kept)]).toEqual(other);
+    expect([await kept.exportSnapshot({ allow_inconsistent: true }), await stored(kept)]).toEqual(other);
     const listed = (await g.namespaces()).map((n) => n.namespace);
     expect(listed.filter((ns) => ns === g.namespace || ns === kept.namespace)).toEqual([kept.namespace]);
     await g.importSnapshot(rows);
-    expect(await g.exportSnapshot()).toEqual(rows);
+    expect(await g.exportSnapshot({ allow_inconsistent: true })).toEqual(rows);
     expect((await g.dropNamespace()).nodes).toBe(nodes);
     await g.insert.facts({ entities: [ANN, ACME] });
     const { WriteGeneration: tokens, EntityKey: _, ...after } = await stored(g);
@@ -333,7 +396,7 @@ function suite(spec: StoreSpec) {
   it("lets a strict graph without a schema take the one in the snapshot", async () => {
     const g = employer();
     await fill(g);
-    const rows = await g.exportSnapshot();
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
     const strict = open({ schema_mode: "strict" });
     const bare = rows.filter((row) => !("label" in row && row.label === L_SCHEMA));
     const end = bare.at(-1) as SnapshotEnd;
@@ -346,7 +409,7 @@ function suite(spec: StoreSpec) {
       await expect(given).rejects.toMatchObject({ code: "schema_required" });
     }
     const plain = new SelfGraph(strict.store, { namespace: strict.namespace });
-    expect((await plain.exportSnapshot()).slice(1)).toEqual([END]);
+    expect((await plain.exportSnapshot({ allow_inconsistent: true })).slice(1)).toEqual([END]);
     await strict.importSnapshot(rows);
     expect(strict.schema).toEqual(g.schema);
     const off = strict.insert.facts({ entities: [{ type: "Planet", name: "Mars" }] });
@@ -356,7 +419,7 @@ function suite(spec: StoreSpec) {
   it("refuses a schema a read would reject before writing", async () => {
     const g = employer();
     await fill(g);
-    const rows = await g.exportSnapshot();
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
     const at = rows.findIndex((row) => row.kind === "node" && row.label === L_SCHEMA);
     const back = open();
     for (const schema_json of ["{", "[]", '{"entities": 5}']) {
@@ -367,7 +430,7 @@ function suite(spec: StoreSpec) {
         field: "snapshot",
       });
     }
-    expect((await back.exportSnapshot()).slice(1)).toEqual([END]);
+    expect((await back.exportSnapshot({ allow_inconsistent: true })).slice(1)).toEqual([END]);
   });
 
   it("stores its schema again after another graph drops the namespace", async () => {
@@ -380,10 +443,28 @@ function suite(spec: StoreSpec) {
     expect(later.schema).toEqual(g.schema);
   });
 
+  it("rejects an edge whose endpoint is not a node row", async () => {
+    const g = employer();
+    await g.insert.facts({ entities: [ANN, ACME], relations: [worksAt("person:ann", "company:acme", 2020)] });
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
+    const end = rows.at(-1) as SnapshotEnd;
+    const kept = rows.slice(0, -1).filter((r) => !(r.kind === "node" && r.props.id === "company:acme"));
+    kept.push({ ...end, nodes: end.nodes - 1 });
+    const edge = kept.findIndex((r) => r.kind === "edge" && r.to_id === "company:acme");
+    const thrown = await employer()
+      .importSnapshot(kept)
+      .catch((e: unknown) => e);
+    expect([(thrown as Error).message, (thrown as ValidationError).code, (thrown as ValidationError).field]).toEqual([
+      `snapshot row ${edge} is an edge whose to node Entity 'company:acme' is not a node row in the snapshot`,
+      "invalid_argument",
+      "snapshot",
+    ]);
+  });
+
   it("refuses a cut-off snapshot before writing", async () => {
     const g = employer();
     await fill(g);
-    const rows = await g.exportSnapshot();
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
     const back = employer();
     const { nodes, edges } = rows.at(-1) as SnapshotEnd;
     const cut: [SnapshotRow[], string][] = [
@@ -399,7 +480,7 @@ function suite(spec: StoreSpec) {
       const { code, field } = thrown as ValidationError;
       expect([(thrown as Error).message, code, field]).toEqual([message, "invalid_argument", "snapshot"]);
     }
-    expect((await back.exportSnapshot()).slice(1)).toEqual([END]);
+    expect((await back.exportSnapshot({ allow_inconsistent: true })).slice(1)).toEqual([END]);
     expect(await back.importSnapshot(rows)).toEqual({ nodes: nodes - 1, edges });
   });
 
@@ -408,30 +489,89 @@ function suite(spec: StoreSpec) {
     await fill(g);
     await g.preferences.create("person:ann", "employer", "company:acme");
     await g.decisions.create("Join Acme", { steps: [ANN_ACME], actor_entity: "person:ann" });
-    const rows = await g.exportSnapshot();
+    await g.entities.create("Anna", "Person");
+    await g.relations.create("person:anna", "KNOWS", "company:acme", { event_time: "2099-01-01" });
+    await g.entities.merge("person:ann", "person:anna");
+    await storeEmbeddings(g.store, g.namespace, new Map([["person:ann", ["k", [0.5, 2]]]]));
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
     const back = employer();
-    const picks = [
-      rows.findIndex((r) => r.kind === "node" && r.label === L_ENTITY),
-      rows.findIndex((r) => r.kind === "node" && r.label === L_TRACE),
-      rows.findIndex((r) => r.kind === "edge" && r.type === "WORKS_AT"),
-      rows.findIndex((r) => r.kind === "edge" && r.type === "PREFERS"),
+    const cases: [string, string, unknown, string | null][] = [
+      [L_CHUNK, "text", 123, "a string"],
+      [L_CHUNK, "text", null, "a string"],
+      [L_CHUNK, "index", "first", "a whole number"],
+      [L_CHUNK, "end_offset", "9", "a whole number"],
+      [L_ENTITY, "created_at", "yesterday", "an ISO 8601 date or time"],
+      [L_ENTITY, "aliases", ["Ann", 5], "a list of strings"],
+      [L_ENTITY, "external_ids_json", '{"crm": 5}', "a JSON object of strings"],
+      [L_ENTITY, "history_json", [], "the text of a JSON array"],
+      [L_EVIDENCE, "values_json", "[]", "a JSON object"],
+      [L_EVIDENCE, "confidence", "high", "a number"],
+      [L_SOURCE, "source_id", 5, "a string"],
+      [L_SOURCE_VERSION, "replaced_at", "soon", "an ISO 8601 date or time"],
+      [L_SOURCE_VERSION, "applied_json", "{", "the text of a JSON object"],
+      [L_SOURCE_VERSION, "replacements_json", "{}", "a JSON array of objects"],
+      [L_MERGE, "note", 5, "a string"],
+      [L_MERGE, "matched_json", "[5]", "a JSON array of strings"],
+      [L_MERGE, "confidence", "high", "a number"],
+      [L_MERGE_ENTRY, "kind", "other", "'source' or 'rewrite'"],
+      [L_MERGE_ENTRY, "value_json", '{"kind": "relation"}', "a JSON object with a kind and an id"],
+      [L_SCHEDULE, "ids", null, "a JSON object of strings"],
+      [L_SOURCE_VERSION, "replacements_json", "[5]", "a JSON array of objects"],
+      [L_SOURCE_VERSION, "applied_json", '{"a": NaN}', "the text of a JSON object"],
+      [L_MERGE, "undo_json", '{"a": NaN}', "the text of a JSON object"],
+      [L_ENTITY, "history_json", "[NaN]", "the text of a JSON array"],
+      [L_STEP, "order", null, "a whole number"],
+      [L_PROFILE, "subject_entity", 5, "a string"],
+      [L_EMBEDDING, "vector", ["a"], "a list of numbers"],
+      [L_SCHEDULE, "m209901", "x", "a whole number up to 1000000"],
+      [L_SCHEDULE, "m209901", 2 ** 53, "a whole number up to 1000000"],
+      [L_MERGE, "rewrite_entries", 1_000_001, "a whole number up to 1000000"],
+      [L_MERGE, "source_entries", 2 ** 53, "a whole number up to 1000000"],
+      [L_ENTITY, "relevance", Number.NaN, "a finite number"],
+      ["WORKS_AT", "relevance", Number.POSITIVE_INFINITY, "a finite number"],
+      [L_TRACE, "title", 5, "a string"],
+      ["WORKS_AT", "certified_by", 5, "a string"],
+      ["PREFERS", "strength", "strong", "a finite number"],
+      [L_TRACE, "status", "paused", null],
     ];
-    for (const i of picks) {
+    for (const [kind, name, value, holds] of cases) {
+      const i = rows.findIndex((r) => ("label" in r && r.label === kind) || ("type" in r && r.type === kind));
       const row = rows[i] as SnapshotNode | SnapshotEdge;
-      const props = row.props as { id: string };
-      const what = row.kind === "node" ? `${row.label} node` : `${row.type} edge`;
-      const bad = rows.with(i, { ...row, props: { ...props, created_at: "yesterday" } });
+      const what = `${kind} ${row.kind} '${row.props.id}'`;
+      const bad = rows.with(i, { ...row, props: { ...row.props, [name]: value } });
       const thrown = await back.importSnapshot(bad).catch((e: unknown) => e);
       const { code, field } = thrown as ValidationError;
+      const problem = holds ? `${what} whose ${name} is not ${holds}` : `a malformed ${what} that reads would reject`;
       expect([(thrown as Error).message, code, field]).toEqual([
-        `snapshot row ${i} holds a malformed ${what} '${props.id}' that reads would reject; nothing was written`,
+        `snapshot row ${i} holds ${problem}; nothing was written`,
         "invalid_argument",
         "snapshot",
       ]);
     }
-    expect((await back.exportSnapshot()).slice(1)).toEqual([END]);
+    expect((await back.exportSnapshot({ allow_inconsistent: true })).slice(1)).toEqual([END]);
     expect((await back.importSnapshot(rows)).edges).toBe((rows.at(-1) as SnapshotEnd).edges);
-    expect((await back.exportSnapshot()).slice(1)).toEqual(rows.slice(1));
+    expect((await back.exportSnapshot({ allow_inconsistent: true })).slice(1)).toEqual(rows.slice(1));
+  });
+
+  it.skipIf(!["sqlite", "kuzu"].includes(spec.name))("takes values that reads convert", async () => {
+    const g = employer();
+    await fill(g);
+    await g.entities.create("Anna", "Person");
+    await g.entities.merge("person:ann", "person:anna");
+    await storeEmbeddings(g.store, g.namespace, new Map([["person:ann", ["k", [null, "1", 2] as number[]]]]));
+    const rows = await g.exportSnapshot({ allow_inconsistent: true });
+    const back = employer();
+    await back.importSnapshot(rows);
+    expect((await back.exportSnapshot({ allow_inconsistent: true })).slice(1)).toEqual(rows.slice(1));
+    convertValues(rows);
+    const converted = employer();
+    await converted.importSnapshot(rows);
+    const reads = async (graph: SelfGraph) => [
+      (await graph.search("Ann Acme")).hits.map((hit) => [hit.kind, hit.id]),
+      await graph.relations.versions(ANN_ACME),
+      (await graph.entities.merges("person:ann")).items,
+    ];
+    expect(await reads(converted)).toEqual(await reads(back));
   });
 }
 
@@ -664,7 +804,7 @@ it.skipIf(sqlite === undefined)(
       schema: { entities: [{ name: "Person" }] },
     });
     await typed.entities.create("Bo", "Person");
-    const rows = (await typed.exportSnapshot()).filter(
+    const rows = (await typed.exportSnapshot({ allow_inconsistent: true })).filter(
       (r) => r.kind === "snapshot" || (r as { label?: string }).label === "GraphSchema",
     );
     await typed.dropNamespace({ confirm: "typed" });
@@ -718,7 +858,9 @@ it("limits a new source id to 1024 bytes and keeps a stored longer one usable", 
   const long = "s".repeat(1025);
   const old = new SelfGraph(new KuzuStore(":memory:"));
   await old.insert.facts(facts, { source_id: "short-source" });
-  const rows = JSON.parse(JSON.stringify(await old.exportSnapshot()).replaceAll("short-source", long));
+  const rows = JSON.parse(
+    JSON.stringify(await old.exportSnapshot({ allow_inconsistent: true })).replaceAll("short-source", long),
+  );
   await old.close();
   const g = new SelfGraph(new KuzuStore(":memory:"));
   await g.importSnapshot(rows);
@@ -804,7 +946,8 @@ async function held(path: string, namespaces: string[]): Promise<string[]> {
   const g = new SelfGraph(new SQLiteStore(path));
   const found: string[] = [];
   for (const namespace of namespaces) {
-    if ((await new SelfGraph(g.store, { namespace }).exportSnapshot()).length > 2) found.push(namespace);
+    if ((await new SelfGraph(g.store, { namespace }).exportSnapshot({ allow_inconsistent: true })).length > 2)
+      found.push(namespace);
   }
   await g.close();
   return found;
@@ -946,7 +1089,7 @@ it.skipIf(sqlite === undefined)("migrate records the evidence 0.3.0 left out", a
   await copyGraph(new SQLiteStore(source), new SQLiteStore(target), target, "hint");
   const moved = new SelfGraph(new SQLiteStore(target));
   const recorded: Record<string, unknown[]> = {};
-  for (const row of await moved.exportSnapshot()) {
+  for (const row of await moved.exportSnapshot({ allow_inconsistent: true })) {
     if (row.kind !== "node" || row.label !== L_EVIDENCE || !ids.includes(row.props.target_id as string)) continue;
     const id = row.props.target_id as string;
     recorded[id] = [...(recorded[id] ?? []), row.props.source_id];
@@ -1037,3 +1180,234 @@ it.skipIf(sqlite === undefined)("migrates a Kuzu graph with its history into a n
   expect([gone.code, gone.err.includes(`there is no Kuzu or SQLite graph at '${missing}'`)]).toEqual([2, true]);
   expect(existsSync(join(dir, "fresh.sqlite"))).toBe(false);
 });
+
+const aliceBob = (role: string, since: number) => ({
+  entities: [
+    { type: "Person", name: "Alice", properties: { role } },
+    { type: "Person", name: "Bob" },
+  ],
+  relations: [{ from_entity: "person:alice", type: "KNOWS", to_entity: "person:bob", properties: { since } }],
+});
+
+class PlainStore extends SQLiteStore {}
+Object.defineProperty(PlainStore.prototype, "readSnapshot", { value: undefined });
+
+/** Open two clients of one database, holding Alice and Bob. */
+async function clients(kind: string): Promise<[exporter: SelfGraph, writer: SelfGraph]> {
+  const path = join(tempDir("sg-race-"), "graph");
+  const open = () => (kind === "kuzu" ? new KuzuStore(path) : new SQLiteStore(kind === "memory" ? ":memory:" : path));
+  const exporter = new SelfGraph(open());
+  const writer = new SelfGraph(kind === "memory" ? exporter.store : open());
+  await writer.insert.facts(aliceBob("eng", 2020));
+  return [exporter, writer];
+}
+
+/** Export, letting another task write after the node scan and before the first edge read. */
+async function exportWhile(
+  exporter: SelfGraph,
+  write: () => Promise<unknown>,
+  run = () => exporter.exportSnapshot(),
+): Promise<SnapshotRow[]> {
+  let start = () => {};
+  const scanned = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  const written = scanned.then(write);
+  const kind = Object.getPrototypeOf(exporter.store) as GraphPrimitives;
+  const real = kind.matchEdges;
+  const spy = vi.spyOn(kind, "matchEdges").mockImplementation(async function (this: GraphPrimitives, ...args) {
+    start();
+    await Promise.race([written, new Promise((resolve) => setTimeout(resolve, 500))]);
+    return real.apply(this, args);
+  });
+  try {
+    return await run();
+  } finally {
+    spy.mockRestore();
+    await written;
+  }
+}
+
+it.runIf(sqlite).each(["sqlite", "memory", "kuzu"])(
+  "exports one committed state while another client writes: %s",
+  async (kind) => {
+    const [exporter, writer] = await clients(kind);
+    const carol = () => writer.relations.create("person:alice", "KNOWS", "person:carol", { placeholders: true });
+    for (const [write, held] of [
+      [() => writer.insert.facts(aliceBob("lead", 2021)), ["eng", 2020, 1]],
+      [carol, ["lead", 2021, 1]],
+    ] as Array<[() => Promise<unknown>, unknown[]]>) {
+      const back = new SelfGraph(new SQLiteStore(":memory:"));
+      await back.importSnapshot(await exportWhile(exporter, write));
+      const role = (await back.entities.get("person:alice"))!.properties.role;
+      const since = (await back.relations.get(relationId("person:alice", "KNOWS", "person:bob")))!.properties.since;
+      expect([role, since, (await back.relations.list()).items.length]).toEqual(held);
+    }
+    expect((await exporter.relations.list()).items).toHaveLength(2);
+    await exporter.close();
+    await writer.close();
+  },
+);
+
+it.runIf(sqlite).each(["memory", "kuzu"].flatMap((kind) => [false, true].map((after) => [kind, after] as const)))(
+  "exports one committed state when started inside a write on another store: %s, after it ended: %s",
+  async (kind, after) => {
+    const [exporter, writer] = await clients(kind);
+    const other = new SQLiteStore(":memory:");
+    const run = async () => {
+      let end = () => {};
+      const ended = new Promise<void>((resolve) => {
+        end = resolve;
+      });
+      let rows!: Promise<SnapshotRow[]>;
+      await other.transaction(async () => {
+        rows = after ? ended.then(() => exporter.exportSnapshot()) : exporter.exportSnapshot();
+        if (!after) await rows;
+      });
+      end();
+      return rows;
+    };
+    const back = new SelfGraph(new SQLiteStore(":memory:"));
+    await back.importSnapshot(await exportWhile(exporter, () => writer.insert.facts(aliceBob("lead", 2021)), run));
+    const role = (await back.entities.get("person:alice"))!.properties.role;
+    const since = (await back.relations.get(relationId("person:alice", "KNOWS", "person:bob")))!.properties.since;
+    expect([role, since]).toEqual(["eng", 2020]);
+    for (const g of [exporter, writer, back]) await g.close();
+    await other.close();
+  },
+);
+
+it.runIf(sqlite).each(["memory", "kuzu"])(
+  "keeps a write inside a write on another store out of a running export: %s",
+  async (kind) => {
+    const [exporter, writer] = await clients(kind);
+    const other = new SQLiteStore(":memory:");
+    const write = () => other.transaction(() => writer.insert.facts(aliceBob("lead", 2021)));
+    const back = new SelfGraph(new SQLiteStore(":memory:"));
+    await back.importSnapshot(await exportWhile(exporter, write));
+    const role = (await back.entities.get("person:alice"))!.properties.role;
+    const since = (await back.relations.get(relationId("person:alice", "KNOWS", "person:bob")))!.properties.since;
+    expect([role, since]).toEqual(["eng", 2020]);
+    expect((await exporter.entities.get("person:alice"))!.properties.role).toBe("lead");
+    for (const g of [exporter, writer, back]) await g.close();
+    await other.close();
+  },
+);
+
+it.runIf(sqlite).each(["memory", "kuzu"])("refuses an export inside a write on the same store: %s", async (kind) => {
+  const [g, writer] = await clients(kind);
+  const inside = (options?: Parameters<SelfGraph["exportSnapshot"]>[0]) =>
+    writer.store.transaction(() => g.exportSnapshot(options));
+  await expect(inside()).rejects.toMatchObject({
+    code: "inconsistent_snapshot",
+    field: "allow_inconsistent",
+    message: expect.stringContaining("inside a write on the same store; export after the write ends"),
+  });
+  expect((await inside({ allow_inconsistent: true })).at(-1)).toMatchObject({ kind: "end", edges: 1 });
+  expect((await g.exportSnapshot()).at(-1)).toMatchObject({ kind: "end", edges: 1 });
+  await g.close();
+  await writer.close();
+});
+
+it.runIf(sqlite)("keeps a write made during a failed in-memory export", async () => {
+  const store = new SQLiteStore(":memory:");
+  const g = new SelfGraph(store);
+  await g.insert.facts(aliceBob("eng", 2020));
+  const spy = vi.spyOn(SQLiteStore.prototype, "matchEdges").mockImplementation(async () => {
+    await store.upsertNode("default", "Entity", "person:late", { id: "person:late", name: "Late" });
+    throw new Error("stopped");
+  });
+  try {
+    await expect(g.exportSnapshot()).rejects.toThrow("stopped");
+  } finally {
+    spy.mockRestore();
+  }
+  expect((await store.getNode("default", "Entity", "person:late"))!.name).toBe("Late");
+  await g.close();
+});
+
+it.runIf(sqlite)("ends two writes that each export the other store with a conflict", async () => {
+  const [first, second] = [new SelfGraph(new SQLiteStore(":memory:")), new SelfGraph(new SQLiteStore(":memory:"))];
+  await first.insert.facts(aliceBob("eng", 2020));
+  await second.insert.facts(aliceBob("eng", 2020));
+  let started = 0;
+  const write = (mine: SelfGraph, other: SelfGraph) =>
+    mine.store.transaction(async () => {
+      started += 1;
+      while (started < 2) await new Promise((resolve) => setImmediate(resolve));
+      return other.exportSnapshot();
+    });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const ended = Promise.allSettled([write(first, second), write(second, first)]);
+    while (started < 2) await new Promise((resolve) => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(5_000);
+    const codes = (await ended).map((one) => (one.status === "rejected" ? one.reason.code : null));
+    expect(codes).toContain("write_conflict");
+  } finally {
+    vi.useRealTimers();
+  }
+  expect((await first.exportSnapshot()).at(-1)).toMatchObject({ kind: "end", edges: 1 });
+  await first.close();
+  await second.close();
+});
+
+it("makes a raw Cypher write wait for a running snapshot export", async () => {
+  const [exporter, writer] = await clients("kuzu");
+  const rows = await exportWhile(exporter, () => writer.runCypher("MATCH ()-[r:R]->() DELETE r"));
+  expect((rows.at(-1) as SnapshotEnd).edges).toBe(1);
+  expect(((await exporter.exportSnapshot()).at(-1) as SnapshotEnd).edges).toBe(0);
+  await exporter.close();
+  await writer.close();
+});
+
+it.runIf(sqlite)("refuses to export a store that cannot read one state unless allowed", async () => {
+  const folder = tempDir("sg-plain-");
+  const g = new SelfGraph(new PlainStore(join(folder, "plain.sqlite")));
+  await g.insert.facts({ entities: [{ type: "Person", name: "Ann" }] });
+  await expect(g.exportSnapshot()).rejects.toMatchObject({
+    code: "inconsistent_snapshot",
+    field: "allow_inconsistent",
+    message: expect.stringContaining("PlainStore cannot export a snapshot from one committed state"),
+  });
+  await expect(g.exportSnapshot({ allow_inconsistent: "yes" } as never)).rejects.toThrow(
+    "allow_inconsistent must be a boolean",
+  );
+  expect((await g.exportSnapshot({ allow_inconsistent: true })).at(-1)).toEqual({ kind: "end", nodes: 1, edges: 0 });
+  const copied = await copyStores(g.store, new SQLiteStore(join(folder, "copy.sqlite")));
+  expect(copied.map((entry) => entry.nodes)).toEqual([1]);
+});
+
+it.runIf(sqlite && process.platform !== "win32")(
+  "replaces a backup only when the new one is complete, through a link and with its permissions",
+  () => {
+    buildCli();
+    const folder = tempDir("sg-backup-");
+    const store = ["--store", "sqlite", "--uri", join(tempDir("sg-backup-db-"), "graph.sqlite")];
+    const facts = JSON.stringify({ entities: [{ type: "Person", name: "Ann" }] });
+    runCli([...store, "insert", "facts", "-"], { input: facts });
+    const [backup, link] = [join(folder, "backup.jsonl"), join(folder, "latest.jsonl")];
+    writeFileSync(backup, "last good backup\n");
+    chmodSync(backup, 0o640);
+    symlinkSync(backup, link);
+    const group = process.getgroups!().find((gid) => gid !== process.getgid!()) ?? process.getgid!();
+    chownSync(backup, process.getuid!(), group);
+    const before = statSync(backup).ino;
+    expect(runCli([...store, "export", "snapshot", link]).out).toEqual({ file: link, nodes: 1, edges: 0 });
+    expect(statSync(backup).mode & 0o777).toBe(0o640);
+    expect(statSync(backup).gid).toBe(group);
+    expect(statSync(backup).ino).not.toBe(before);
+    expect(readFileSync(link, "utf8").split("\n").at(-2)).toBe('{"edges": 0, "kind": "end", "nodes": 1}');
+    if (spawnSync("setfacl", ["-m", "u:0:r,g::-", backup]).status === 0) {
+      expect(statSync(backup).mode & 0o777).toBe(0o640);
+      runCli([...store, "export", "snapshot", link]);
+      expect(statSync(backup).mode & 0o777).toBe(0o600);
+      chmodSync(backup, 0o640);
+      spawnSync("setfacl", ["-d", "-m", "u:0:r", folder]);
+      runCli([...store, "export", "snapshot", link]);
+      expect(statSync(backup).mode & 0o777).toBe(0o600);
+    }
+    runCli([...store, "export", "snapshot", "/dev/null"]);
+    expect(readdirSync(folder).sort()).toEqual(["backup.jsonl", "latest.jsonl"]);
+  },
+);

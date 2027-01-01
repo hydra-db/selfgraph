@@ -428,6 +428,13 @@ def test_stem_singularizes_es_plurals_and_keeps_status_and_analysis():
         "dishes": "dish",
         "batches": "batch",
         "branches": "branch",
+        "coaches": "coach",
+        "beaches": "beach",
+        "speeches": "speech",
+        "couches": "couch",
+        "caches": "cache",
+        "quiches": "quiche",
+        "douches": "douche",
         "statuses": "status",
         "buses": "bus",
         "movies": "movie",
@@ -458,6 +465,7 @@ def test_stem_singularizes_es_plurals_and_keeps_status_and_analysis():
         "cookies",
         "quizzes",
         "businesses",
+        "coaches",
     ]
     assert [e.name for e in Schema.from_tables([{"name": t} for t in tables]).entities] == [
         "Address",
@@ -469,6 +477,7 @@ def test_stem_singularizes_es_plurals_and_keeps_status_and_analysis():
         "Cookie",
         "Quiz",
         "Business",
+        "Coach",
     ]
     g = fresh_graph("tier", schema={"entities": [{"name": "Address"}, {"name": "Status"}]})
     run(
@@ -617,6 +626,29 @@ def test_from_tables_rejects_non_string_references_with_a_validation_error(refer
     with pytest.raises(ValidationError) as exc:
         Schema.from_tables([{"name": "orders", "columns": [{"name": "user_id", "references": reference}]}])
     assert str(exc.value) == f"tables[0].columns[0].references: unknown table {shown}"
+
+
+def test_from_tables_maps_only_integer_sql_types_to_integer():
+    types = [
+        "int",
+        "INT UNSIGNED",
+        "hugeint",
+        "point",
+        "interval",
+        "int4range",
+        "integer[]",
+        "_int8",
+        "ARRAY",
+        "tstzrange",
+        "map<string,int>",
+        "MAP(VARCHAR, DOUBLE)",
+        "struct<id: bigint, ok: boolean>",
+        "ROW(created_at timestamp)",
+        "Tuple(String, Int64)",
+        "List (Int64)",
+    ]
+    schema = Schema.from_tables([{"name": "t", "columns": [{"name": f"c{i}", "type": t} for i, t in enumerate(types)]}])
+    assert [p.type for p in schema.entities[0].properties] == ["integer"] * 3 + ["string"] * 13
 
 
 def test_cli_mcp_and_settings_carry_the_level(capsys):

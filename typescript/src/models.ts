@@ -141,9 +141,9 @@ export interface Evidence {
   chunk_id: string | null;
   /** The text that states the fact. */
   quote: string | null;
-  /** Where the quote starts, in characters into the source text. */
+  /** Where the quote starts, in characters into the source text as stored, after any masking. */
   start_offset: number | null;
-  /** Where the quote ends, in characters into the source text. */
+  /** Where the quote ends, in characters into the source text as stored, after any masking. */
   end_offset: number | null;
   /** How sure the extractor was, from 0 to 1. */
   confidence: number | null;
@@ -440,7 +440,7 @@ export interface MergeRewrite {
   existed: boolean;
   /** True when the relation became a self-loop and was dropped. */
   dropped: boolean;
-  /** The evidence of a dropped relation, kept so unmerge restores it. */
+  /** The evidence of a dropped relation, or of a decision that moved, kept so unmerge restores it. */
   evidence: Evidence[];
   /** For each evidence row, the merges that carried it; empty when all were direct. */
   evidence_via: string[][];
@@ -691,6 +691,19 @@ export interface SyncedSource {
 export interface SyncResult {
   sources: SyncedSource[];
   warnings: InsertWarning[];
+}
+
+export interface WaitingSource {
+  /** The id of the source. */
+  source_id: string;
+  /** The version whose facts are not built. */
+  source_version: string;
+  /** waiting for its first extraction, or failed when a part of the last one failed. */
+  state: "waiting" | "failed";
+  /** When `insert.text` saved the text. */
+  since: Date;
+  /** Why the last extraction failed, when it is known. */
+  error: string | null;
 }
 
 export interface CodeLimits {
@@ -1279,6 +1292,7 @@ export interface ScoreParts {
   words: number | null;
   substring: number | null;
   phrase: number | null;
+  link: number | null;
   embedding: number | null;
   rerank: number | null;
 }
@@ -1308,7 +1322,9 @@ export interface ContextEvidence {
   source_version: string | null;
   source_ids: string[];
   metadata?: JsonObject | null;
+  /** Where a passage starts, in characters into the source text as stored, after any masking. */
   start_offset?: number | null;
+  /** Where a passage ends, in characters into the source text as stored, after any masking. */
   end_offset?: number | null;
 }
 
@@ -1332,7 +1348,9 @@ export interface ContextRecord {
   source_version: string | null;
   source_ids: string[];
   metadata?: JsonObject | null;
+  /** Where a passage starts, in characters into the source text as stored, after any masking. */
   start_offset?: number | null;
+  /** Where a passage ends, in characters into the source text as stored, after any masking. */
   end_offset?: number | null;
   score?: number | null;
 }
@@ -1395,6 +1413,11 @@ export interface SearchPassage {
   text: string;
 }
 
+export interface SearchLink {
+  id: string;
+  name: string;
+}
+
 export interface SearchHit {
   kind: "entity" | "passage";
   id: string;
@@ -1403,6 +1426,7 @@ export interface SearchHit {
   entity: Entity | null;
   passage: SearchPassage | null;
   parts?: ScoreParts;
+  via?: SearchLink;
 }
 
 export interface SearchResult {

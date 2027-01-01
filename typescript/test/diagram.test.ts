@@ -1,15 +1,19 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 
 import { beforeAll, describe, expect, it } from "vitest";
-import { graphHtml } from "../src/diagram.js";
+import { graphHtml, subgraphGraphml } from "../src/diagram.js";
 import {
+  type DecisionTrace,
   type Entity,
   type ImpactResult,
   type NeighborsResult,
   neighborsDot,
+  neighborsGraphml,
   neighborsMermaid,
   type PathResult,
+  type Preference,
   type Relation,
 } from "../src/index.js";
 import { buildCli, runCli, storedEntity, tempDir } from "./helpers.js";
@@ -26,6 +30,38 @@ const FACTS = {
     { id: "relation:knows", from_entity: "person:bob", type: "KNOWS", to_entity: "person:ada" },
   ],
 };
+const NEAR_MERMAID = `flowchart LR
+    n0["Engine (Machine)"]
+    n1["Ada (Person)"]
+    n2["Bob (Person)"]
+    n1 -->|"BUILT"| n0
+    n2 -->|"KNOWS"| n1
+    classDef start stroke-width:3px
+    class n1 start`;
+const NEAR_DOT = `digraph {
+    "n0" [label="Engine (Machine)"];
+    "n1" [label="Ada (Person)", style=bold];
+    "n2" [label="Bob (Person)"];
+    "n1" -> "n0" [label="BUILT"];
+    "n2" -> "n1" [label="KNOWS"];
+}`;
+const PATH_MERMAID = `flowchart LR
+    n0["Engine (Machine)"]
+    n1["Ada (Person)"]
+    n2["Bob (Person)"]
+    n1 -->|"BUILT"| n0
+    n2 -->|"KNOWS"| n1
+    classDef start stroke-width:3px
+    class n2 start
+    classDef finish stroke-width:3px,stroke-dasharray:5 5
+    class n0 finish`;
+const PATH_DOT = `digraph {
+    "n0" [label="Engine (Machine)", peripheries=2];
+    "n1" [label="Ada (Person)"];
+    "n2" [label="Bob (Person)", style=bold];
+    "n1" -> "n0" [label="BUILT"];
+    "n2" -> "n1" [label="KNOWS"];
+}`;
 
 const entity = (id: string, name: string): Entity =>
   storedEntity({ id, type: "Thing", name, created_at: T, updated_at: T });
@@ -55,10 +91,45 @@ const relation = (id: string, from: string, type: string, to: string): Relation 
   corrections: [],
 });
 
+interface Drawn {
+  tag: string;
+  attrs: Record<string, unknown>;
+  textContent: string;
+  onclick?: () => void;
+}
+
+const draw = (html: string): Drawn[] => {
+  const drawn: Drawn[] = [];
+  const element = (tag: string) => {
+    const node = {
+      tag,
+      attrs: {} as Record<string, unknown>,
+      textContent: "",
+      setAttribute: (key: string, value: unknown) => {
+        node.attrs[key] = value;
+      },
+      append: () => {},
+      replaceChildren: () => {},
+      addEventListener: () => {},
+    };
+    drawn.push(node);
+    return node;
+  };
+  runInNewContext(html.split("<script>")[1]!.split("</script>")[0]!, {
+    document: {
+      querySelector: () => element("root"),
+      createElement: element,
+      createElementNS: (_: string, tag: string) => element(tag),
+    },
+    window: { addEventListener: () => {} },
+  });
+  return drawn;
+};
+
 describe("diagram labels", () => {
-  it("escapes script tags and every less-than sign in embedded HTML JSON", () => {
+  it("embeds evidence safely and provides a fitted viewport", () => {
     const html = graphHtml({
-      entities: [entity("thing:a", "see <!--<script> tag")],
+      entities: [],
       relations: [],
       preferences: [],
       decisions: [],
@@ -86,31 +157,100 @@ describe("diagram labels", () => {
         },
       ],
     });
+    expect(html).not.toContain("</script><p>quote");
+    expect(html).toContain("source:1");
+    expect(html).toContain("viewBox");
+    expect(html).toContain("typeColor");
+    expect(html).toContain("marksOf");
+  });
+
+  it("draws a self relation, a decision's alternatives, and a preference's about entity", () => {
+    const html = graphHtml({
+      entities: [entity("a", "Ann"), entity("r", "Rust"), entity("g", "Go"), entity("p", "Project")],
+      relations: [relation("relation:m", "a", "MANAGES", "a")],
+      preferences: [
+        {
+          id: "preference:l",
+          stance: "preference",
+          key: "language",
+          subject_entity: "a",
+          value_entity: "r",
+          about_entity: "p",
+        } as Preference,
+      ],
+      decisions: [
+        {
+          id: "decision:d",
+          title: "Use Rust",
+          status: "completed",
+          actor_entity: "a",
+          outcome_entity: "r",
+          alternative_entities: ["g"],
+        } as DecisionTrace,
+      ],
+    });
+    const drawn = draw(html);
+    const labels = drawn.filter((node) => node.attrs.class === "edge").map((node) => node.textContent);
+    expect(labels).toEqual(["MANAGES", "preference", "language", "about", "actor", "outcome", "alternative"]);
+    const edges = drawn.filter((node) => node.attrs["marker-end"]);
+    expect(edges.map((node) => node.tag)).toEqual(["path", ...Array(6).fill("line")]);
+  });
+
+  it("gives each self relation of an entity its own loop, label, and record", () => {
+    const drawn = draw(
+      graphHtml({
+        entities: [entity("a", "Ann"), entity("b", "Bob")],
+        relations: [
+          relation("relation:1", "a", "MANAGES", "a"),
+          relation("relation:2", "b", "TRUSTS", "b"),
+          relation("relation:3", "a", "TRUSTS", "a"),
+          relation("relation:4", "a", "PAYS", "a"),
+        ],
+        preferences: [],
+        decisions: [],
+      }),
+    );
+    const loops = drawn.filter((node) => node.tag === "path" && node.attrs["marker-end"]);
+    const labels = drawn.filter((node) => node.attrs.class === "edge");
+    expect(new Set(loops.map((node) => node.attrs.d)).size).toBe(4);
+    const [first, , second, third] = labels.map((node) => node.attrs.y as number);
+    expect([first! - second!, second! - third!]).toEqual([18, 18]);
+    const view = drawn.find((node) => node.tag === "root" && node.attrs.viewBox)!.attrs.viewBox as string;
+    expect(Number(view.split(" ")[1])).toBeLessThan(third!);
+    const opened = loops.map((node) => {
+      const before = drawn.length;
+      node.onclick!();
+      return drawn.slice(before).find((made) => made.textContent.startsWith("relation:"))!.textContent;
+    });
+    expect(opened).toEqual(["relation:1", "relation:2", "relation:3", "relation:4"]);
+  });
+
+  it("escapes every less-than sign in the embedded JSON", () => {
+    const html = graphHtml({
+      entities: [entity("thing:a", "see <!--<script> tag")],
+      relations: [],
+      preferences: [],
+      decisions: [],
+    });
     const data = html.split("const data=")[1]!.split(",svg=document")[0]!;
     expect(data).not.toContain("<");
     expect(data).toContain('"name": "see \\u003c!--\\u003cscript> tag"');
-    expect(html).not.toContain("</script><p>quote");
-    for (const token of ["source:1", "viewBox", "typeColor", "marksOf"]) expect(html).toContain(token);
   });
 
-  it("escapes labels, marks truncated walks, and refuses retrieve results", () => {
+  it("escapes quotes, brackets, and newlines and keeps unicode", () => {
     const odd = entity("thing:odd", 'A "q" [b] (c) {d} | #1 <i> & `t` \\ x\ny\rz');
     const uni = entity("thing:uni", "Zoë 東京 🚀");
     const result: NeighborsResult = {
       start: odd,
       neighbors: [{ entity: uni, distance: 1 }],
       relations: [relation("relation:r", "thing:odd", "SEES", "thing:uni")],
-      truncated: true,
+      truncated: false,
     };
-    const mmd = neighborsMermaid(result).split("\n");
-    const dot = neighborsDot(result).split("\n");
-    expect(mmd[1]).toContain("%% truncated:");
-    expect(dot[1]).toContain("// truncated:");
-    expect(mmd.slice(2, 4)).toEqual([
+    expect(neighborsMermaid(result).split("\n").slice(1, 3)).toEqual([
       '    n0["A #34;q#34; #91;b#93; #40;c#41; #123;d#125; #124; #35;1 #60;i#62; #38; #96;t#96; \\ x#10;y#13;z (Thing)"]',
       '    n1["Zoë 東京 🚀 (Thing)"]',
     ]);
-    expect(dot.slice(2, 4)).toEqual([
+    expect(neighborsDot(result).split("\n").slice(1, 3)).toEqual([
       '    "n0" [label="A \\"q\\" [b] (c) {d} | #1 <i> & `t` \\\\ x\\ny\\rz (Thing)", style=bold];',
       '    "n1" [label="Zoë 東京 🚀 (Thing)"];',
     ]);
@@ -124,11 +264,43 @@ describe("diagram labels", () => {
     expect(neighborsDot(hidden).split("\n")[1]).toBe(
       '    "n0" [label="abc\\\\u202edef\\\\u200bg 👩\u200d💻 (Thing)", style=bold];',
     );
-    for (const draw of [neighborsMermaid, neighborsDot]) {
-      expect(() => draw({ query: "Ada", seeds: [], context: "" } as never)).toThrow(
-        "a diagram needs a neighbors or find_path result, got object",
-      );
+  });
+
+  it("marks a cut walk in both formats", () => {
+    const result: NeighborsResult = { start: entity("thing:a", "a"), neighbors: [], relations: [], truncated: true };
+    const cut = "truncated: the walk was cut short, so some nodes and relations are missing";
+    expect(neighborsMermaid(result).split("\n")[1]).toBe(`    %% ${cut}`);
+    expect(neighborsDot(result).split("\n")[1]).toBe(`    // ${cut}`);
+  });
+
+  it("refuses a retrieve result", () => {
+    const retrieved = { query: "Ada", seeds: [], context: "" } as never;
+    for (const draw of [neighborsMermaid, neighborsDot, neighborsGraphml]) {
+      expect(() => draw(retrieved)).toThrow("a diagram needs a neighbors or find_path result, got object");
     }
+  });
+
+  it("renders GraphML for walks and subgraphs and escapes XML", () => {
+    const start = entity("thing:a", "A & <B> \"C\" 'D' \x01\u202e\ufffe\uffff");
+    const end = entity("thing:b", "Bob");
+    const walk: PathResult = { start, end, found: true, steps: [], truncated: true };
+    const xmlText = neighborsGraphml(walk);
+    expect(xmlText).toContain('<graphml xmlns="http://graphml.graphdrawing.org/xmlns">');
+    expect(xmlText).toContain("truncated: the walk was cut short");
+    expect(xmlText).toContain(
+      'key="d_name">A &amp; &lt;B&gt; &quot;C&quot; &apos;D&apos; \\u0001\\u202e\\ufffe\\uffff</data>',
+    );
+    expect(xmlText).toContain('key="d_role">start</data>');
+    expect(xmlText).toContain('key="d_role">finish</data>');
+    expect(neighborsGraphml({ start: end, end, found: true, steps: [] })).toContain('key="d_role">start,finish</data>');
+    const sub = subgraphGraphml({
+      entities: [end, start],
+      relations: [relation("relation:1", "thing:a", "KNOWS", "thing:b")],
+      preferences: [],
+      decisions: [],
+    });
+    expect(sub).toContain('<edge id="e0" source="n0" target="n1">');
+    expect(sub).not.toContain('key="d_role"');
   });
 });
 
@@ -138,7 +310,28 @@ describe("built CLI --format", () => {
   const kuzu = ["--store", "kuzu", "--uri", join(dir, "cli.kuzu"), "--namespace", "diagram"];
   const cli = (args: string[], input?: string) => runCli([...kuzu, ...args], { input });
 
-  it("prints neighbors, path, export, and HTML view with script escaping and history cutoff", () => {
+  it("prints neighbors and path as JSON, Mermaid, or DOT", () => {
+    expect(cli(["insert", "facts", "-"], JSON.stringify(FACTS)).code).toBe(0);
+    expect(cli(["neighbors", "person:ada", "--format", "mermaid"]).out).toBe(`${NEAR_MERMAID}\n`);
+    expect(cli(["neighbors", "person:ada", "--format", "dot"]).out).toBe(`${NEAR_DOT}\n`);
+    expect(cli(["neighbors", "person:ada", "--format", "graphml"]).out).toContain("<graphml ");
+    expect(cli(["neighbors", "person:ada", "--format", "json"]).out).toMatchObject({ start: { id: "person:ada" } });
+    expect(cli(["neighbors", "person:ada"]).out).toMatchObject({ start: { id: "person:ada" } });
+    const path = ["path", "person:bob", "machine:engine"];
+    expect(cli([...path, "--format", "mermaid"]).out).toBe(`${PATH_MERMAID}\n`);
+    expect(cli([...path, "--format", "dot"]).out).toBe(`${PATH_DOT}\n`);
+    expect(cli([...path, "--format", "graphml"]).out).toContain("<graphml ");
+    expect(cli(path).out).toMatchObject({ found: true });
+  });
+
+  it("exports namespace, type, query, and empty diagrams and writes a complete view", () => {
+    const emptyCli = (args: string[]) =>
+      runCli(["--store", "kuzu", "--uri", join(dir, "empty.kuzu"), "--namespace", "empty", ...args]);
+    expect(emptyCli(["export", "mermaid"]).out).toBe("flowchart LR\n");
+    expect(emptyCli(["export", "dot"]).out).toBe("digraph {\n}\n");
+    expect(emptyCli(["view", "--out", join(dir, "empty-view.html")]).code).toBe(0);
+    expect(readFileSync(join(dir, "empty-view.html"), "utf8")).toContain("viewBox");
+
     const rich = {
       ...FACTS,
       relations: [
@@ -152,26 +345,98 @@ describe("built CLI --format", () => {
         },
         FACTS.relations[1],
       ],
+      preferences: [
+        { subject_entity: "person:ada", stance: "preference", key: "tool", value_entity: "machine:engine" },
+      ],
+      decisions: [
+        { title: "Ship Engine", actor_entity: "person:ada", outcome_entity: "machine:engine", status: "reversed" },
+      ],
     };
     expect(cli(["insert", "facts", "-"], JSON.stringify(rich)).code).toBe(0);
-    expect(cli(["neighbors", "person:ada", "--format", "mermaid"]).out).toContain("flowchart LR");
-    expect(cli(["neighbors", "person:ada", "--format", "dot"]).out).toContain("digraph {");
-    expect(cli(["neighbors", "person:ada"]).out).toMatchObject({ start: { id: "person:ada" } });
-    expect(cli(["path", "person:bob", "machine:engine", "--format", "mermaid"]).out).toContain("class n0 finish");
-    expect(cli(["export", "mermaid", "-", "--type", "Person", "--depth", "1", "--max-nodes", "2"]).out).not.toContain(
-      "Engine (Machine)",
-    );
+    expect(cli(["export", "mermaid"]).out).toContain("Engine (Machine)");
+    expect(cli(["export", "dot"]).out).toContain("digraph {");
+    expect(cli(["export", "graphml"]).out).toContain('<data key="d_name">Engine</data>');
+    const typed = cli(["export", "mermaid", "-", "--type", "Person", "--depth", "1", "--max-nodes", "2"]).out;
+    expect(typed).toContain("Ada (Person)");
+    expect(typed).toContain("Bob (Person)");
+    expect(typed).not.toContain("Engine (Machine)");
+    const onlySeed = cli(["export", "mermaid", "-", "--type", "Person", "--depth", "1", "--max-nodes", "1"]).out;
+    expect(onlySeed).toContain("Ada (Person)");
+    expect(onlySeed).not.toContain("Engine (Machine)");
     expect(cli(["export", "dot", "-", "--query", "Ada", "--depth", "1"]).out).toContain("Ada (Person)");
+    expect(cli(["export", "mermaid", "-", "--max-nodes", "1001"]).code).toBe(0);
+    expect(cli(["export", "dot", "-", "--type", "UnknownType"]).out).toBe("digraph {\n}\n");
     const htmlPath = join(dir, "view.html");
     expect(cli(["view", "--out", htmlPath]).code).toBe(0);
     const html = readFileSync(htmlPath, "utf8");
+    expect(html).toContain("viewBox");
+    expect(html).toContain("src:1");
     expect(html).not.toContain("</script><p>Engine");
     expect(html).toContain("Ada built \\u003c/script>\\u003cp>Engine");
     expect(cli(["view", "--out", htmlPath, "--known-at", "2000-01-01"]).code).toBe(0);
-    expect(readFileSync(htmlPath, "utf8")).not.toContain("Ada");
+    const histHtml = readFileSync(htmlPath, "utf8");
+    expect(histHtml).not.toContain("Ada");
+    expect(histHtml).toContain("viewBox");
   });
 
-  it("filters walks with --relation-type, warns on --type alias, and rejects invalid format or paths", () => {
+  it("notes on stderr when a Mermaid diagram holds more than 500 edges", () => {
+    const edges = (ns: string, args: string[], input?: string) =>
+      runCli(["--store", "kuzu", "--uri", join(dir, "edges.kuzu"), "--namespace", ns, ...args], { input });
+    const people = Array.from({ length: 40 }, (_, i) => ({ name: `P${i}`, type: "Person" }));
+    const knows = people.flatMap((_, i) =>
+      Array.from({ length: 14 }, (_, j) => j)
+        .filter((j) => j !== i)
+        .map((j) => ({ from_entity: `person:p${i}`, type: "KNOWS", to_entity: `person:p${j}` })),
+    );
+    expect(edges("many", ["insert", "facts", "-"], JSON.stringify({ entities: people, relations: knows })).code).toBe(
+      0,
+    );
+    const drawn = edges("many", ["export", "mermaid", "-", "--max-nodes", "40"]);
+    expect(drawn.code).toBe(0);
+    expect(drawn.err).toMatch(
+      /^note: the diagram has \d{3} edges and Mermaid draws at most 500 by default; use --format dot or a lower --max-nodes\n$/,
+    );
+    expect(edges("many", ["export", "dot", "-", "--max-nodes", "40"]).err).toBe("");
+  });
+
+  it("drops evidence a historical view's context records do not cite", () => {
+    const history = (ns: string, args: string[], input?: string) =>
+      runCli(["--store", "kuzu", "--uri", join(dir, "history.kuzu"), "--namespace", ns, ...args], { input });
+    const notes = Array.from({ length: 300 }, (_, i) => `word${i}`).join(" ");
+    const many = JSON.stringify({
+      entities: Array.from({ length: 30 }, (_, i) => ({
+        type: "Thing",
+        name: `thing ${i}`,
+        properties: { note: notes },
+      })),
+    });
+    expect(history("known", ["insert", "facts", "-", "--source-id", "src:early"], many).code).toBe(0);
+    const cutoff = new Date().toISOString();
+    expect(history("known", ["insert", "facts", "-", "--source-id", "src:late"], many).code).toBe(0);
+    const out = join(dir, "history.html");
+    expect(history("known", ["view", "--out", out, "--known-at", cutoff]).code).toBe(0);
+    let html = readFileSync(out, "utf8");
+    expect(html).toContain("src:early");
+    expect(html).not.toContain("src:late");
+
+    const built = JSON.stringify({
+      entities: [
+        { type: "Person", name: "Ada" },
+        { type: "Machine", name: "Engine" },
+      ],
+      relations: [
+        { from_entity: "person:ada", type: "BUILT", to_entity: "machine:engine", event_time: "2024-06-01T00:00:00Z" },
+      ],
+    });
+    expect(history("as_of", ["insert", "facts", "-", "--source-id", "src:now"], built).code).toBe(0);
+    expect(history("as_of", ["view", "--out", out, "--as-of", "2024-07-01"]).code).toBe(0);
+    html = readFileSync(out, "utf8");
+    expect(html).toContain("Ada");
+    expect(html).not.toContain("src:now");
+  });
+
+  it("filters a walk with --relation-type and warns on the deprecated --type alias", () => {
+    expect(cli(["insert", "facts", "-"], JSON.stringify(FACTS)).code).toBe(0);
     const walks: [string, string[], (out: unknown) => string[], string[]][] = [
       [
         "neighbors",
@@ -196,24 +461,35 @@ describe("built CLI --format", () => {
       const exact = cli([...walk, "--relation-type", "KNOWS"]);
       expect([exact.code, read(exact.out), exact.err]).toEqual([0, expected, ""]);
       const alias = cli([...walk, "--type", "KNOWS"]);
-      expect([alias.code, read(alias.out), alias.err]).toEqual([
-        0,
-        expected,
+      expect([alias.code, read(alias.out)]).toEqual([0, expected]);
+      expect(alias.err).toBe(
         `warning: ${command} --type filters relation types and is deprecated; use --relation-type\n`,
-      ]);
+      );
     }
-    const badFmt = cli(["neighbors", "thing:a", "--format", "svg"]);
-    expect([badFmt.code, badFmt.err.includes("field: format")]).toEqual([2, true]);
+  });
+
+  it("rejects an unknown format with a coded error", () => {
+    for (const command of [
+      ["neighbors", "thing:a"],
+      ["path", "thing:a", "thing:b"],
+    ]) {
+      const res = cli([...command, "--format", "svg"]);
+      expect(res.code).toBe(2);
+      expect(res.err).toMatch(
+        /^error\[invalid_argument\]: --format got 'svg'; choose from json, mermaid, dot, graphml\n/,
+      );
+      expect(res.err).toContain("field: format");
+    }
     for (const [argv, message, command] of [
       [["export", "mermaid", "--max-nodes", "0"], "--max-nodes must be >= 1, got 0", "selfgraph export mermaid"],
+      [["view", "--max-nodes", "0"], "--max-nodes must be >= 1, got 0", "selfgraph view"],
+      [["export", "dot", "--query", ""], "query cannot be empty", "selfgraph export dot"],
       [["view", "--query", ""], "query cannot be empty", "selfgraph view"],
     ] as const) {
       const res = cli([...argv]);
-      expect([
-        res.code,
-        res.err.startsWith(`error[invalid_argument]: ${message}\n`),
-        res.err.includes(`command: ${command}\n`),
-      ]).toEqual([2, true, true]);
+      expect(res.code).toBe(2);
+      expect(res.err.startsWith(`error[invalid_argument]: ${message}\n`)).toBe(true);
+      expect(res.err).toContain(`command: ${command}\n`);
     }
     expect(cli(["export", "mermaid", dir]).err).toContain("cannot write the diagram");
     expect(cli(["view", "--out", dir]).err).toContain("cannot write the graph view");

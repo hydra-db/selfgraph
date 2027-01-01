@@ -102,6 +102,7 @@ __all__ = [
     "RelationConflict",
     "CitationReport",
     "UnsupportedSentence",
+    "SearchLink",
     "SearchPassage",
     "SearchHit",
     "SearchResult",
@@ -121,6 +122,7 @@ __all__ = [
     "SourceDiff",
     "SyncedSource",
     "SyncResult",
+    "WaitingSource",
     "SyncStatus",
     "CodeLimits",
     "CodeFile",
@@ -584,10 +586,12 @@ class Evidence(BaseModel):
     chunk_id: str | None = Field(default=None, description="The chunk of that source version, when it was split.")
     quote: str | None = Field(default=None, description="The text that states the fact.")
     start_offset: int | None = Field(
-        default=None, description="Where the quote starts, in characters into the source text."
+        default=None,
+        description="Where the quote starts, in characters into the source text as stored, after any masking.",
     )
     end_offset: int | None = Field(
-        default=None, description="Where the quote ends, in characters into the source text."
+        default=None,
+        description="Where the quote ends, in characters into the source text as stored, after any masking.",
     )
     confidence: float | None = Field(default=None, description="How sure the extractor was, from 0 to 1.")
     alignment: QuoteAlignment | None = Field(
@@ -603,7 +607,52 @@ class EvidenceRecord(Evidence):
     )
 
 
+_FIELD_SETS: dict[frozenset[str], set[str]] = {}
+
+
 class _ShortRepr(BaseModel):
+    def _share_field_set(self) -> None:
+        """Keep one set of the names of the set fields for all records with the same ones, since a set per record takes
+        more memory than the record itself.
+
+        @return (None): nothing.
+        """
+        names = self.__pydantic_fields_set__
+        object.__setattr__(self, "__pydantic_fields_set__", _FIELD_SETS.setdefault(frozenset(names), names))
+
+    @property
+    def model_fields_set(self) -> set[str]:
+        """The names of the fields that were set, in a set of the record's own, so a caller can change it.
+
+        @return (set[str]): the names.
+        """
+        names = self.__pydantic_fields_set__
+        if _FIELD_SETS.get(frozenset(names)) is names:
+            names = set(names)
+            object.__setattr__(self, "__pydantic_fields_set__", names)
+        return names
+
+    def __setstate__(self, state: dict[Any, Any]) -> None:
+        """Load a pickled record with a set of its own, since pickle keeps one set for all records that shared it.
+
+        @param state (dict[Any, Any]): the pickled state.
+        @return (None): nothing.
+        """
+        super().__setstate__(state)
+        object.__setattr__(self, "__pydantic_fields_set__", set(self.__pydantic_fields_set__))
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        """Set an attribute, first giving the record a set of its own when that adds a name to a shared one.
+
+        @param name (str): the attribute.
+        @param value (Any): its value.
+        @return (None): nothing.
+        """
+        names = self.__pydantic_fields_set__
+        if name not in names and name in type(self).model_fields:
+            object.__setattr__(self, "__pydantic_fields_set__", {*names, name})
+        super().__setattr__(name, value)
+
     def __repr_args__(self) -> Any:
         """Name only the fields set away from their default, so a record read back shows no empty write fields.
 
@@ -842,7 +891,8 @@ class MergeRewrite(BaseModel):
     existed: bool = Field(default=False, description="True when the rewritten id was already stored before the merge.")
     dropped: bool = Field(default=False, description="True when the relation became a self-loop and was dropped.")
     evidence: list[Evidence] = Field(
-        default_factory=list, description="The evidence of a dropped relation, kept so unmerge restores it."
+        default_factory=list,
+        description="The evidence of a dropped relation, or of a decision that moved, kept so unmerge restores it.",
     )
     evidence_via: list[list[str]] = Field(
         default_factory=list,
@@ -1111,6 +1161,16 @@ class SourceRetireResult(BaseModel):
 class SyncResult(BaseModel):
     sources: list[SyncedSource] = Field(default_factory=list)
     warnings: list[InsertWarning] = Field(default_factory=list)
+
+
+class WaitingSource(BaseModel):
+    source_id: str = Field(description="The id of the source.")
+    source_version: str = Field(description="The version whose facts are not built.")
+    state: Literal["waiting", "failed"] = Field(
+        description="waiting for its first extraction, or failed when a part of the last one failed."
+    )
+    since: datetime = Field(description="When `insert.text` saved the text.")
+    error: str | None = Field(default=None, description="Why the last extraction failed, when it is known.")
 
 
 class CodeLimits(BaseModel):
@@ -1831,6 +1891,7 @@ class ScoreParts(BaseModel):
     words: float | None = None
     substring: float | None = None
     phrase: float | None = None
+    link: float | None = None
     embedding: float | None = None
     rerank: float | None = None
 
@@ -1876,8 +1937,14 @@ class ContextEvidence(BaseModel):
     source_version: str | None = None
     source_ids: list[str] = Field(default_factory=list)
     metadata: dict[str, JsonValue] | None = None
-    start_offset: int | None = None
-    end_offset: int | None = None
+    start_offset: int | None = Field(
+        default=None,
+        description="Where a passage starts, in characters into the source text as stored, after any masking.",
+    )
+    end_offset: int | None = Field(
+        default=None,
+        description="Where a passage ends, in characters into the source text as stored, after any masking.",
+    )
 
 
 class ContextRecord(BaseModel):
@@ -1890,8 +1957,14 @@ class ContextRecord(BaseModel):
     source_version: str | None = None
     source_ids: list[str] = Field(default_factory=list)
     metadata: dict[str, JsonValue] | None = None
-    start_offset: int | None = None
-    end_offset: int | None = None
+    start_offset: int | None = Field(
+        default=None,
+        description="Where a passage starts, in characters into the source text as stored, after any masking.",
+    )
+    end_offset: int | None = Field(
+        default=None,
+        description="Where a passage ends, in characters into the source text as stored, after any masking.",
+    )
     score: float | None = None
 
 
@@ -1966,6 +2039,11 @@ class SearchPassage(BaseModel):
     text: str
 
 
+class SearchLink(BaseModel):
+    id: str
+    name: str
+
+
 class SearchHit(BaseModel):
     kind: Literal["entity", "passage"]
     id: str
@@ -1974,17 +2052,19 @@ class SearchHit(BaseModel):
     entity: Entity | None = None
     passage: SearchPassage | None = None
     parts: ScoreParts | None = None
+    via: SearchLink | None = None
 
     @model_serializer(mode="wrap")
     def _omit_parts(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """Serialize the model, leaving out parts when the score was not explained.
+        """Serialize the model, leaving out parts when the score was not explained and via when no link raised it.
 
         @param handler (SerializerFunctionWrapHandler): pydantic's default serializer.
         @return (dict[str, Any]): the serialized model.
         """
         data = handler(self)
-        if self.parts is None:
-            data.pop("parts", None)
+        for key in ("parts", "via"):
+            if getattr(self, key) is None:
+                data.pop(key, None)
         return data
 
 

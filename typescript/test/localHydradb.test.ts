@@ -567,23 +567,14 @@ it.skipIf(process.platform === "win32" || !openssl)(
   },
 );
 
-it.each(["stale", "dead"] as const)("takes over a %s lock", async (kind) => {
-  if (kind === "dead" && process.platform === "win32") return;
+it("takes over a lock past its age limit", async () => {
   const folder = defaultStorePath("hydradb");
   const port = nodePort(folder);
   nodeToken(folder);
   const lock = join(folder, "node.lock");
-  let pid = process.pid;
-  if (kind === "dead") {
-    const dead = spawnSync(process.execPath, ["-e", ""]);
-    if (typeof dead.pid !== "number") throw new Error("the dead process has no pid");
-    pid = dead.pid;
-  }
-  writeFileSync(lock, `{"pid":${pid},"at":${Math.floor(Date.now() / 1000)}}`);
-  if (kind === "stale") {
-    const old = new Date(Date.now() - (LOCK_LIMITS.stale + 1) * 1000);
-    utimesSync(lock, old, old);
-  }
+  writeFileSync(lock, `{"pid":${process.pid},"at":${Math.floor(Date.now() / 1000)}}`);
+  const old = new Date(Date.now() - (LOCK_LIMITS.stale + 1) * 1000);
+  utimesSync(lock, old, old);
   const raised = await ensureNode(folder, port, true).catch((exc: unknown) => exc);
   expect((raised as StoreError).message).toContain("neither graph-node nor docker is on PATH");
   expect(existsSync(lock)).toBe(false);
@@ -628,6 +619,19 @@ it("takes over a lock that is not UTF-8 only once it is old", async () => {
   const old = new Date(Date.now() - (LOCK_LIMITS.stale + 1) * 1000);
   utimesSync(lock, old, old);
   expect(((await started) as StoreError).message).toContain("neither graph-node nor docker is on PATH");
+  expect(existsSync(lock)).toBe(false);
+});
+
+it.skipIf(process.platform === "win32")("takes over a lock whose pid is dead", async () => {
+  const folder = defaultStorePath("hydradb");
+  const port = nodePort(folder);
+  nodeToken(folder);
+  const dead = spawnSync(process.execPath, ["-e", ""]);
+  if (typeof dead.pid !== "number") throw new Error("the dead process has no pid");
+  const lock = join(folder, "node.lock");
+  writeFileSync(lock, `{"pid":${dead.pid},"at":${Math.floor(Date.now() / 1000)}}`);
+  const raised = await ensureNode(folder, port, true).catch((exc: unknown) => exc);
+  expect((raised as StoreError).message).toContain("neither graph-node nor docker is on PATH");
   expect(existsSync(lock)).toBe(false);
 });
 

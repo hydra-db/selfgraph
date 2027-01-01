@@ -12,6 +12,13 @@ const FACTS = {
   })),
 };
 
+/**
+ * Run each whole-namespace read, counting the statements it sends to Kuzu.
+ *
+ * @param graph (SelfGraph): the graph.
+ * @param store (KuzuStore): its store.
+ * @return (Promise<Record<string, [unknown, number]>>): each read's result and statement count.
+ */
 async function reads(graph: SelfGraph, store: KuzuStore): Promise<Record<string, [unknown, number]>> {
   const internal = store as unknown as { exec: (query: string, params?: Props) => Promise<unknown> };
   const execute = vi.spyOn(internal, "exec");

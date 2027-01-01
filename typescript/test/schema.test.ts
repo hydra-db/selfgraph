@@ -141,10 +141,115 @@ describe("explicit entity alias references", () => {
 });
 
 describe("Schema.parse and asSchema", () => {
-  it("inherits parent properties and allows marking them required", () => {
+  it.each([
+    [{ entities: [{ description: "no name" }] }, "entities[0].name: field required"],
+    [{ entities: [{ name: "Person" }, { name: "person" }] }, "entities[1].name: duplicate entity type 'person'"],
+    [
+      { entities: [{ name: "Company", aliases: ["person"] }, { name: "Person" }] },
+      "entities[0].aliases[0]: 'person' is already a name or alias of entity type 'Person'",
+    ],
+    [
+      { entities: [{ name: "A" }], relations: [{ type: "R", to: { types: ["A", "B"] } }] },
+      "relations[0].to.types[1]: unknown type 'B'",
+    ],
+    [
+      { relations: [{ type: "WORKS_AT" }, { type: "works at" }] },
+      "relations[1].type: duplicate relation type 'works at'",
+    ],
+    [{ entities: [{ name: "  " }] }, "entities[0].name: must be a non-empty string, got '  '"],
+    [
+      { entities: [{ name: "Person", properties: [{ name: " " }] }] },
+      "entities[0].properties[0].name: must be a non-empty string, got ' '",
+    ],
+    [{ relations: [{ type: "  " }] }, "relations[0].type: must be a non-empty string, got '  '"],
+    [{ relations: [{ type: "R", to: { min_count: -1 } }] }, "relations[0].to.min_count: must be >= 0"],
+    [{ relations: [{ type: "R", to: { min_count: 1e20 } }] }, "relations[0].to.min_count: must be <= 9007199254740991"],
+    [
+      { relations: [{ type: "R", from: { min_count: 2, max_count: 1 } }] },
+      "relations[0].from.min_count: min_count 2 is greater than max_count 1",
+    ],
+  ])("rejects %j", (spec, message) => {
+    expect(() => asSchema(spec as Schema)).toThrow(
+      expect.objectContaining({ name: "ValidationError", message: `invalid schema: ${message}` }),
+    );
+  });
+
+  it("rejects duplicate and retyped properties and blank aliases", () => {
     const person = { name: "Person", properties: [{ name: "age", type: "string" as const }] };
+    const cases: Array<[Schema, string]> = [
+      [
+        { entities: [{ name: "Person", properties: [{ name: "age" }, { name: "age", type: "integer" }] }] },
+        "entities[0].properties[1].name: duplicate property 'age'",
+      ],
+      [
+        { relations: [{ type: "R", properties: [{ name: "since" }, { name: "since" }] }] },
+        "relations[0].properties[1].name: duplicate property 'since'",
+      ],
+      [{ entities: [{ name: "Person", aliases: [""] }] }, "entities[0].aliases[0]: must be a non-empty string, got ''"],
+      [{ relations: [{ type: "R", aliases: [" "] }] }, "relations[0].aliases[0]: must be a non-empty string, got ' '"],
+      [
+        { entities: [{ name: "Person", synonyms: ["human", ""] }] },
+        "entities[0].synonyms[1]: must be a non-empty string, got ''",
+      ],
+      [
+        { relations: [{ type: "R", synonyms: ["of the"] }] },
+        "relations[0].synonyms[0]: has no word other than a stopword, so no question can match it, got 'of the'",
+      ],
+      [
+        { entities: [{ name: "Person", definitions: [{ name: "n", expression: "e", synonyms: ["-"] }] }] },
+        "entities[0].definitions[0].synonyms[0]: has no word other than a stopword, so no question can match it, got '-'",
+      ],
+      [{ entities: [{ name: "Person", mappings: [{}] }] }, "entities[0].mappings[0]: needs a source or a table"],
+      [
+        { entities: [{ name: "Person", mappings: [{ table: "t" }, { column: "c" }] }] },
+        "entities[0].mappings[1]: needs a source or a table",
+      ],
+      [
+        { entities: [person, { name: "Employee", parent: "Person", properties: [{ name: "age", type: "integer" }] }] },
+        "entities[1].properties[0].type: property 'age' is 'string' in parent type 'Person', got 'integer'",
+      ],
+      [
+        {
+          entities: [
+            { name: "Manager", parent: "Employee", properties: [{ name: "age", type: "float" }] },
+            { name: "Employee", parent: "Person" },
+            person,
+          ],
+        },
+        "entities[0].properties[0].type: property 'age' is 'string' in parent type 'Employee', got 'float'",
+      ],
+    ];
+    for (const [spec, message] of cases) {
+      expect(() => asSchema(spec)).toThrow(
+        expect.objectContaining({
+          name: "ValidationError",
+          message: `invalid schema: ${message}`,
+          field: message.split(":")[0],
+        }),
+      );
+    }
     const child = { name: "Employee", parent: "Person", properties: [{ name: "age", required: true }] };
     expect(asSchema({ entities: [person, child] })?.entities[1]?.properties[0]?.required).toBe(true);
+  });
+
+  it.each([
+    [
+      { relations: [{ type: "R", from: { min_count: 1e21, max_count: 5 } }] },
+      [
+        "relations[0].from.min_count: must be <= 9007199254740991",
+        "relations[0].from.min_count: min_count 1e+21 is greater than max_count 5",
+      ],
+    ],
+    [
+      { relations: [{ type: "R", from: { min_count: 1e20 + 16384, max_count: 5 } }] },
+      [
+        "relations[0].from.min_count: must be <= 9007199254740991",
+        "relations[0].from.min_count: min_count 100000000000000020000 is greater than max_count 5",
+      ],
+    ],
+  ])("reports an unsafe count and then the first consistency problem for %j", (spec, lines) => {
+    const message = `invalid schema:${lines.map((line) => `\n  ${line}`).join("")}`;
+    expect(() => asSchema(spec as Schema)).toThrow(expect.objectContaining({ name: "ValidationError", message }));
   });
 });
 

@@ -13,7 +13,7 @@ from helpers import (
     store_calls,
 )
 
-from selfgraph import ConflictError, NotFoundError, StoreError, TransientError, ValidationError, preference_id
+from selfgraph import ConflictError, NotFoundError, StoreError, TransientError, ValidationError, _ops, preference_id
 from selfgraph.stores.hydradb import _MAX_WRITE_BYTES
 
 
@@ -399,6 +399,176 @@ def test_replays_write_no_preference_revisions_or_warnings_and_merges_keep_both_
     assert {p.id for p in editor} == {chosen.id, refused.id}
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_one_insert_keeps_both_dated_stances_in_input_order(reverse):
+    g = new_graph()
+    seed(g)
+    run(g.preferences.create("person:soham", "database", "company:hydradb"))
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    liked = {**pref, "stance": "preference", "event_time": "2020-01-01"}
+    avoided = {**pref, "key": "Database", "stance": "disinterest", "event_time": "2024-06-01"}
+    batch = [avoided, liked] if reverse else [liked, avoided]
+    result = run(g.insert.facts({"preferences": batch}))
+    assert [p.stance for p in result.preferences] == [p["stance"] for p in batch]
+    assert [w.code for w in result.warnings] == ["preference_superseded"]
+    old, new = reversed(result.preferences) if reverse else result.preferences
+    assert new.is_current and not old.is_current
+    assert old.invalidated_by == new.id and old.invalidated_at == new.event_time
+    history = run(g.preferences.versions(old.id))
+    assert len(history) == 1 and not history[0].is_current
+    assert history[0].invalidated_by == new.id and history[0].invalidated_at == new.event_time
+    for at, visible, hidden in (("2021-01-01", old, new), ("2025-01-01", new, old)):
+        assert run(g.preferences.get(visible.id, as_of=at)) is not None
+        assert run(g.preferences.get(hidden.id, as_of=at)) is None
+    replay = run(g.insert.facts({"preferences": batch}))
+    assert replay.warnings == [] and [p.revision for p in replay.preferences] == [1, 1]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("date, stored", [("2024-06-01", False), ("2099-01-01", False), ("2022-01-01", True)])
+def test_one_insert_settles_an_undated_stance_using_its_stored_time_or_now(reverse, date, stored):
+    g = new_graph()
+    seed(g)
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    if stored:
+        run(g.insert.facts({"preferences": [{**pref, "event_time": "2020-01-01"}]}))
+    avoided = {**pref, "stance": "disinterest", "event_time": date}
+    batch = [avoided, pref] if reverse else [pref, avoided]
+    result = run(g.insert.facts({"preferences": batch}))
+    assert [w.code for w in result.warnings] == ["preference_superseded"]
+    assert [p.stance for p in run(g.preferences.list("person:soham")).items] == [
+        "disinterest" if stored else "preference"
+    ]
+    if stored or date == "2099-01-01":
+        avoided_id = result.preferences[0 if reverse else 1].id
+        assert run(g.preferences.get(avoided_id, as_of=date)) is not None
+    else:
+        assert [p.stance for p in result.preferences if p.is_current] == ["preference"]
+    replay = run(g.insert.facts({"preferences": batch}))
+    assert replay.warnings == [] and [p.revision for p in replay.preferences] == [1, 1]
+
+
+def test_one_insert_breaks_only_folded_time_ties_by_last_position():
+    g = new_graph()
+    seed(g)
+    pref = {"subject_entity": "person:soham", "value_entity": "company:neo4j"}
+    avoided = {**pref, "stance": "disinterest"}
+    dated = {**avoided, "event_time": "2024-06-01"}
+    for key, batch, default, expected in (
+        ("same", [{**pref, "event_time": dated["event_time"]}, dated], None, ["disinterest"]),
+        ("default", [pref, dated], "2024-05-31T20:00:00-04:00", ["disinterest"]),
+        ("none", [pref, avoided], None, ["disinterest"]),
+        ("last", [pref, avoided, pref], None, ["preference"]),
+        ("folded", [{**pref, "event_time": "2020-01-01"}, dated, pref], None, ["disinterest"]),
+    ):
+        facts = {"preferences": [{**p, "key": key} for p in batch]}
+        result = run(g.insert.facts(facts, event_time=default))
+        assert [p.stance for p in run(g.preferences.list("person:soham", key=key)).items] == expected
+        assert [w.code for w in result.warnings] == (["preference_superseded"] if key == "folded" else [])
+        if key != "folded":
+            assert [p.stance for p in result.preferences] == expected
+        replay = run(g.insert.facts(facts, event_time=default))
+        assert replay.warnings == [] and all(p.revision == 1 for p in replay.preferences)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "liked, avoided, shown",
+    [
+        (2010, 2014, {2012: "preference", 2016: "disinterest"}),
+        (2020, 2014, {2014: "disinterest", 2016: "preference", 2021: "preference"}),
+        (2020, 2017, {2016: "preference", 2018: "disinterest", 2021: "preference"}),
+    ],
+)
+def test_one_insert_ranks_a_stored_stance_by_the_time_it_moves_to(reverse, liked, avoided, shown):
+    g = new_graph()
+    seed(g)
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    run(g.insert.facts({"preferences": [{**pref, "event_time": "2015-01-01"}]}))
+    batch = [
+        {**pref, "event_time": f"{liked}-01-01"},
+        {**pref, "stance": "disinterest", "event_time": f"{avoided}-01-01"},
+    ]
+    facts = {"preferences": batch[::-1] if reverse else batch}
+    result = run(g.insert.facts(facts))
+    current = [p for p in result.preferences if p.is_current]
+    assert [p.stance for p in current] == ["preference" if liked > avoided else "disinterest"]
+    assert run(g.preferences.list("person:soham")).items == [as_read(p) for p in current]
+    for year, stance in shown.items():
+        at = f"{year}-06-01"
+        assert [p.stance for p in result.preferences if run(g.preferences.get(p.id, as_of=at))] == [stance]
+    replay = run(g.insert.facts(facts))
+    assert replay.warnings == []
+    assert [p.revision for p in replay.preferences] == [p.revision for p in result.preferences]
+
+
+def test_one_insert_gives_a_tie_to_the_last_stance_when_it_moves_a_stored_one_back():
+    g = new_graph()
+    seed(g)
+    pref = {"subject_entity": "person:soham", "value_entity": "company:neo4j"}
+    for key, reverse in (("listed", False), ("reversed", True)):
+        run(g.insert.facts({"preferences": [{**pref, "key": key, "event_time": "2015-01-01"}]}))
+        batch = [{**pref, "key": key, "stance": s, "event_time": "2014-01-01"} for s in ("preference", "disinterest")]
+        facts = {"preferences": batch[::-1] if reverse else batch}
+        last = run(g.insert.facts(facts)).preferences[-1]
+        assert last.is_current and last.stance == facts["preferences"][-1]["stance"]
+        assert run(g.preferences.list("person:soham", key=key)).items == [as_read(last)]
+        assert run(g.insert.facts(facts)).warnings == []
+
+
+def test_one_insert_rechecks_value_warnings_with_one_look_and_the_same_reads_for_any_number(monkeypatch):
+    reads = []
+    for size in (8, 24):
+        g = fresh_graph("prefs_recheck")
+        tools = [{"type": "Tool", "name": f"T{i}"} for i in range(size + 1)]
+        run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann"}, *tools]}))
+        slots = [{"subject_entity": "person:ann", "key": f"k{i}"} for i in range(size)]
+        run(g.insert.facts({"preferences": [{**slot, "value_entity": f"tool:t{size}"} for slot in slots]}))
+        batch = [
+            {**slot, "value_entity": f"tool:t{i}", "stance": stance, "event_time": at}
+            for i, slot in enumerate(slots)
+            for stance, at in (("disinterest", "2020-01-01"), ("preference", "2024-01-01"))
+        ]
+        found = []
+
+        async def insert(g=g, batch=batch, found=found):
+            found.extend((await g.insert.facts({"preferences": batch})).warnings)
+
+        reads.append([name for name, _ in store_calls(g, monkeypatch, insert)].count("match_edges"))
+        codes = [w.code for w in found]
+        assert codes.count("preference_superseded") == codes.count("preference_value_changed") == size
+    assert reads[0] == reads[1] > 0
+    looks = []
+
+    class Looked:
+        @property
+        def id(self):
+            looks.append(1)
+            return "preference:seen"
+
+    superseded = [w for w in found if w.code == "preference_superseded"]
+    assert run(_ops.recheck_value_changes(g.store, g.namespace, [Looked()], superseded)) == superseded
+    assert len(looks) == 1
+
+
+def test_one_insert_replacing_a_source_keeps_the_older_stance_for_delete():
+    g = new_graph()
+    seed(g)
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    liked = {**pref, "event_time": "2020-01-01"}
+    avoided = {**pref, "stance": "disinterest", "event_time": "2024-06-01"}
+    old = run(g.insert.text("old", source_id="note", facts={"preferences": [liked]})).preferences[0]
+    replace = partial(
+        g.insert.text, "new", source_id="note", replace_source=True, facts={"preferences": [avoided, liked]}
+    )
+    result = run(replace())
+    assert [p.stance for p in result.preferences if p.is_current] == ["disinterest"]
+    assert run(replace()).warnings == []
+    assert all(len(run(g.preferences.versions(p.id))) == 1 for p in result.preferences)
+    run(g.preferences.delete(result.preferences[0].id))
+    assert [p.id for p in run(g.preferences.list("person:soham")).items] == [old.id]
+
+
 def test_correct_moves_a_preference_start_and_resettles_the_opposite_stance():
     g = new_graph()
     seed(g)
@@ -625,3 +795,165 @@ def test_many_preferences_are_written_together_as_one_at_a_time_writes_them(monk
         g = graph(size)
         counts.append(len(store_calls(g, monkeypatch, partial(g.insert.facts, {"preferences": batch(size)}))))
     assert counts[0] == counts[1]
+
+
+def _state_stance(g, stance, year, strength=None):
+    """Insert one stance on Core's chat tool as its own source.
+
+    @param g (SyncSelfGraph): the graph.
+    @param stance (str): preference or disinterest.
+    @param year (int): the year it holds from.
+    @param strength (float | None): how strong it is, or None to leave it out.
+    @return (InsertResult): the insert's result.
+    """
+    pref = {"subject_entity": "team:core", "key": "chat", "value_entity": "tool:slack", "stance": stance}
+    facts = {"preferences": [{**pref, "event_time": f"{year}-01-01", "strength": strength}]}
+    return run(g.insert.facts(facts, source_id=f"note-{stance}-{year}"))
+
+
+def test_an_opposite_stance_ends_where_the_restated_one_starts():
+    team = {"entities": [{"type": "Team", "name": "Core"}, {"type": "Tool", "name": "Slack"}]}
+    liked, avoided = (preference_id("team:core", s, "chat", "tool:slack") for s in ("preference", "disinterest"))
+    for order in ((2018, 2022, 2020), (2020, 2022, 2018), (2022, 2018, 2020), (2018, 2022, 2018)):
+        g = fresh_graph("prefs")
+        run(g.insert.facts(team))
+        written = []
+        for index, year in enumerate(order):
+            stance = "preference" if year == 2018 and order.index(year) == index else "disinterest"
+            written.append(_state_stance(g, stance, year).created_at)
+
+        read = {"as_of": "2021-01-01"}
+        context = run(g.retrieve("what does Core think of Slack", **read)).context
+        assert "Core avoids Slack" in context and "Core prefers Slack" not in context, order
+        assert run(g.preferences.get(avoided, **read)) is not None, order
+        assert run(g.preferences.get(liked, **read)) is None, order
+        if order == (2018, 2022, 2020):
+            assert run(g.preferences.get(liked, known_at=written[1], **read)) is not None
+
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
+    for stance, year in (("disinterest", 2022), ("preference", 2018), ("disinterest", 2019), ("preference", 2021)):
+        _state_stance(g, stance, year)
+    assert [p.id for p in run(g.preferences.list()).items] == [avoided]
+    assert run(g.preferences.get(liked, as_of="2020-01-01")) is None
+
+
+def test_opposite_stances_restated_across_revisions_hold_one_at_a_time():
+    liked, avoided = (preference_id("team:core", s, "chat", "tool:slack") for s in ("preference", "disinterest"))
+    team = {"entities": [{"type": "Team", "name": "Core"}, {"type": "Tool", "name": "Slack"}]}
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
+    for stance, year in (("preference", 2018), ("disinterest", 2022), ("preference", 2024)):
+        _state_stance(g, stance, year)
+    _state_stance(g, "disinterest", 2020, 0.5)
+
+    def held(**read):
+        return [p for p in (liked, avoided) if run(g.preferences.get(p, **read)) is not None]
+
+    assert [held(as_of=f"{year}-06-01") for year in (2019, 2021, 2023, 2025)] == [
+        [liked],
+        [avoided],
+        [avoided],
+        [liked],
+    ]
+
+    def said(start, end):
+        found = run(g.retrieve("what does Core think of Slack", valid_from=start, valid_to=end)).context
+        return [word for word in ("prefers", "avoids") if f"Core {word} Slack" in found]
+
+    assert said("2021-01-01", "2022-01-01") == ["avoids"]
+    assert said("2019-01-01", "2021-01-01") == ["prefers", "avoids"]
+    assert said("2023-01-01", "2025-01-01") == ["prefers", "avoids"]
+
+
+def test_dated_stance_restatement_matches_chronological_order():
+    team = {"entities": [{"type": "Team", "name": "Core"}, {"type": "Tool", "name": "Slack"}]}
+    notes = [("preference", 2021), ("disinterest", 2012), ("disinterest", 2017), ("preference", 2015)]
+    orders = [
+        notes,
+        sorted(notes, key=lambda n: n[1]),
+        [("preference", 2021), ("disinterest", 2012), ("preference", 2015), ("disinterest", 2017)],
+    ]
+    for order in orders:
+        g = fresh_graph("prefs")
+        run(g.insert.facts(team))
+        for stance, year in order:
+            _state_stance(g, stance, year)
+
+        at_2018 = run(g.retrieve("what does Core think of Slack", as_of="2018-06-01")).context
+        assert "Core avoids Slack (chat)" in at_2018, order
+        assert "Core prefers Slack (chat)" not in at_2018, order
+
+        seen = []
+        for year in (2013, 2016, 2018, 2022):
+            context = run(g.retrieve("what does Core think of Slack", as_of=f"{year}-06-01")).context
+            seen.append([w for w in ("prefers", "avoids") if f"Core {w} Slack (chat)" in context])
+        assert seen == [["avoids"], ["prefers"], ["avoids"], ["prefers"]], order
+
+
+def test_stance_reconciliation_preserves_payloads_custom_ids_corrections_and_retirements():
+    team = {"entities": [{"type": "Team", "name": "Core"}, {"type": "Tool", "name": "Slack"}]}
+    liked, avoided = (preference_id("team:core", s, "chat", "tool:slack") for s in ("preference", "disinterest"))
+    notes = [("preference", 2021), ("disinterest", 2012), ("disinterest", 2017), ("preference", 2015)]
+
+    def put(g, source_id, stance, year=None, **extra):
+        pref = {"subject_entity": "team:core", "key": "chat", "value_entity": "tool:slack", "stance": stance, **extra}
+        if year is not None:
+            pref["event_time"] = f"{year}-01-01"
+        return run(g.insert.facts({"preferences": [pref]}, source_id=source_id))
+
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
+    put(g, "p15", "preference", 2015, strength=0.2)
+    put(g, "p21", "preference", 2021, strength=0.9)
+    put(g, "d12", "disinterest", 2012)
+    put(g, "d17", "disinterest", 2017)
+    assert run(g.preferences.get(liked, as_of="2016-06-01")).strength == 0.2
+    assert run(g.preferences.get(liked, as_of="2022-06-01")).strength == 0.9
+
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
+    for pid, years in (("preference:a", (2012, 2017)), ("preference:b", (2015, 2021))):
+        for year in years:
+            put(g, f"{pid}-{year}", "preference", year, id=pid)
+    assert {p.id for p in run(g.preferences.list("team:core")).items} == {"preference:a", "preference:b"}
+
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
+    for stance, year in notes:
+        _state_stance(g, stance, year)
+    run(g.sources.retire("note-preference-2015"))
+    run(g.sources.retire("note-preference-2021"))
+    _state_stance(g, "disinterest", 2014)
+    assert run(g.preferences.get(liked)) is None
+
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
+    for stance, year in notes:
+        _state_stance(g, stance, year)
+    put(g, "fresh-undated", "disinterest")
+    _state_stance(g, "preference", 2014)
+    assert [p.id for p in run(g.preferences.list("team:core")).items] == [avoided]
+
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
+    for stance, year in notes:
+        _state_stance(g, stance, year)
+    run(g.preferences.correct(liked, event_time="2023-01-01"))
+    _state_stance(g, "disinterest", 2022)
+    ctx_2021 = run(g.retrieve("what does Core think of Slack", as_of="2021-06-01")).context
+    assert "Core avoids Slack (chat)" in ctx_2021 and "Core prefers Slack (chat)" not in ctx_2021
+
+    g = fresh_graph("prefs")
+    run(g.insert.facts(team))
+    for i, (stance, year, strength) in enumerate(
+        (
+            ("disinterest", 2018, 0.5),
+            ("disinterest", 2019, 0.1),
+            ("preference", 2013, 0.5),
+            ("preference", 2014, 0.5),
+        )
+    ):
+        put(g, f"dup-{i}", stance, year, strength=strength)
+    listed = run(g.preferences.list("team:core")).items
+    assert [(p.stance, p.event_time.year, p.strength) for p in listed] == [("disinterest", 2019, 0.1)]

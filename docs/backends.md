@@ -92,7 +92,10 @@ covers every read, the whole of `insert.text`, `insert.facts`, `insert.sync`,
 `code.index` and `code.commits`, extraction included, every maintenance call, the
 first-use setup of the store, and the transaction of every other write. A read or
 write still running after that fails with `graph_closed` and did not finish, so
-run it again on a new graph. Calls made
+run it again on a new graph. A `close()` that starts while another `close()` is
+shutting the graph down waits for that shutdown and receives its error if the
+shutdown fails; a `close()` from inside the shutdown, or from a write that
+shutdown still waits for, returns at once. Calls made
 after `close()` starts fail with `graph_closed`, and so does any other write
 that was still in its first-use setup when `close()` started; it did not run. In
 TypeScript, an unclosed graph on a server store keeps the Node process alive
@@ -240,6 +243,10 @@ same ids and records as every other store.
   process that crashes or is killed loses no committed write. A power loss or
   an operating system crash can lose the last commits, but the file is never
   corrupted.
+- SQLite moves the log into the database file each time it passes 32 MB, or 64 MB
+  while a search indexes new passages, so the `-wal` file beside an open graph
+  can grow to about that size. A connection that writes caches up to 16 MB of
+  pages.
 - A write connection also sets `secure_delete = ON`, so SQLite overwrites the
   pages a delete frees. After `sources.erase` and `close()`, the erased text is
   no longer in the database file. Other stores may keep freed data on disk
@@ -261,8 +268,8 @@ same ids and records as every other store.
   could match instead of every entity. Opening a file made before the table
   existed fills it once; a read-only file without it reads every entity. An
   entity another writer changed is re-keyed by the same notes as
-  `entity_terms_v5` below before the next lookup.
-- An `entity_terms_v5` table holds the folded names, word stems, and multi-word
+  `entity_terms_v6` below before the next lookup.
+- An `entity_terms_v6` table holds the folded names, word stems, and multi-word
   phrases of each entity's name and aliases, and the first two characters of a
   name in Chinese, Japanese, Thai, Lao, Khmer, or Burmese, so a question word
   that runs a name into other words still finds it. `check_answerable` without
@@ -276,17 +283,32 @@ same ids and records as every other store.
   node table note each entity any writer adds, changes, or deletes, older
   releases included, and the next `check_answerable` updates their rows first.
   A read-only file with such notes pending reads every entity.
-- A word index (`passage_chunks_v2`, `passage_words_v2`, `passage_orders_v2`,
-  `passage_vocabulary_v2`) holds the word stems of each chunk, so `search` and
-  `retrieve` without `as_of` read only the words a question uses instead of
-  every chunk. The ranking is the same as a full read. Each stem is kept as a
+  A file from release 0.4.0 also keeps that release's `entity_terms_v4` table,
+  so a 0.4.0 graph that has the file open goes on working (a file with 10,000
+  entities grows by about 11% while the old table stays). The rows of an
+  entity leave that table when the entity changes or is deleted. When 0.4.0
+  adds the table to a newer file, this starts the next time a newer release
+  opens the file.
+- A word index (`passage_chunks_v4`, `passage_words_v4`, `passage_orders_v4`,
+  `passage_vocabulary_v4`, `passage_parts_v4`) holds the word stems of each chunk, so `search` and
+  `retrieve` read only the words a question uses instead of every chunk. With
+  `as_of` or `known_at` they also read the source versions, to leave out the
+  chunks of those not quotable then. The ranking is the same as a full read. Each stem is kept as a
   salted number, not as a readable word. Triggers note each chunk any writer
-  adds, changes, or deletes, and the next `search` or `retrieve` indexes those
-  first, 500 chunks per transaction. Writes of the same process run between the
-  batches of the chunks that waited when the read began. They then wait for one
-  last turn, which adds the chunks written meanwhile. Another process can write
-  between any two batches. The first read after a large load, or on a file made
-  before the index existed, takes longer: about a minute for 25,000 chunks. A
+  adds, changes, or deletes. For every 125 chunks an open store has written, the
+  insert that completes them indexes 125 after its own commit, so it takes
+  longer than the others. A document of 1,000 chunks indexes its own, 125 per
+  transaction. If another process holds the file, each of these waits at most
+  250 ms, or the busy timeout if that is shorter. If one fails, the insert is
+  still saved and leaves the rest to the next read; a cancel or a timeout
+  during it reaches the caller although the insert is saved. The index keeps
+  the words in parts of 1,024 consecutive chunks, so a load writes at the end
+  of it and not all over it. The next `search` or `retrieve` indexes
+  the chunks still waiting, 500 per transaction. Writes of the same process run
+  between the batches of the chunks that waited when the read began. They then
+  wait for one last turn, which adds the chunks written meanwhile. Another
+  process can write between any two batches. The first read of a file made
+  before the index existed takes longer: about a minute for 25,000 chunks. A
   read-only file without the index, or with such notes pending, reads every
   chunk. An open store keeps the list of a namespace's current chunks (their
   ids and digests, no text, for at most 40,000 chunks) and reads it again after
@@ -540,10 +562,10 @@ const copied = await migrate(new SQLiteStore("old.sqlite"), new Neo4jStore("bolt
 ```
 
 The [snapshot](exports.md#snapshot-backup-and-restore) route copies one
-namespace at a time and also works between any two stores. HydraDB, FalkorDB,
-Kuzu, and LadybugDB do not roll a failed batch back, so an import into one of
-them that fails leaves what it wrote, and HydraDB refuses a row larger than
-2 MiB minus 64 KiB:
+namespace at a time and also works between any two stores. An export from Neo4j or
+Memgraph needs `--allow-inconsistent`. HydraDB, FalkorDB, Kuzu, and LadybugDB do
+not roll a failed batch back, so an import into one of them that fails leaves what
+it wrote, and HydraDB refuses a row larger than 2 MiB minus 64 KiB:
 
 ```bash
 selfgraph --store sqlite --uri old.sqlite --namespace team export snapshot team.jsonl
@@ -847,7 +869,7 @@ before writing anything.
 | A supersede write cut off by a crash | Rolls back as one unit. | Rolls back as one unit. | Writes the retirements ahead of the new versions, so a cut off write can leave a `max_count` endpoint with fewer current relations than before, never with more than `max_count`. Run the same insert again to complete it. |
 | A `sources.retire` or `replace_source` cut off before restore | Rolls back as one unit. | Rolls back as one unit. | Retires the source's relations before restoring displaced `max_count` relations and marks old source versions replaced last, so retrying sees what this source already retired and finishes the restore. |
 | An `entities.merge`, `entities.retype`, or `maintenance.rename_type` cut off part way | Rolls back as one unit. | Rolls back as one unit. | Writes every relation, preference, and decision at its new id before it deletes the old one, and deletes the absorbed or retyped entity last, so a cut off call loses nothing. Run the same call again to finish it: a merge record or new entity that a cut off call already wrote is read as that call, not as a conflict. Until it finishes, a merge or retype that would move either of its entities elsewhere raises `ValidationError` with code [`unfinished_move`](errors.md#unfinished_move), which names the call to run again. |
-| Writers in one process | Serialized per subject node. | One write at a time per file, across every store object on it. | One write at a time per store object. Kuzu and LadybugDB share one queue across every store object on the same path, FalkorDB one lease per graph, and HydraDB one lease per database ([details](#writers-in-separate-processes-on-the-auto-commit-stores)). |
+| Writers in one process | Serialized per subject node. | One write at a time per file, across every store object on it. | One write at a time per store object. Kuzu and LadybugDB share one queue across every store object on the same path, FalkorDB one lease per graph, and HydraDB one lease per database ([details](#writers-in-separate-processes-on-the-auto-commit-stores)). A write inside a write on another store, as a hook may do, waits up to 5 seconds for that store and then raises `write_conflict`. |
 | Writers in separate processes | Each keeps its own version. A loser under heavy contention raises `TransientError` to retry. | One write at a time per file. A write holds the file's write lock from its first read to its commit, so `max_count` and merges hold. A writer that waits too long for the lock raises [`write_conflict`](errors.md#write_conflict), as [SQLite](#sqlite) describes. | One writer at a time ([details](#writers-in-separate-processes-on-the-auto-commit-stores)). |
 
 Within one process, one concurrent `create` of an id wins and the rest raise
@@ -901,7 +923,8 @@ one missing. `match_nodes` returns nodes in `id` order and `match_edges` edges i
 `--store`, `SELFGRAPH_STORE`, and the MCP server open only the built-in stores, so
 a custom store works only through `SelfGraph(store)`. The rest are optional, and
 SelfGraph uses them when present:
-`nodes_exist`, `lock_nodes`, `lock_keys`, `upsert_new_nodes`, `delete_edges_from`,
+`nodes_exist`, `lock_nodes`, `lock_keys`, `upsert_new_nodes`, `upsert_typed_nodes`,
+`hold_writes`, `read_snapshot`, `delete_edges_from`,
 `iter_nodes`, `iter_edges`, `edge_versions`, `children_of`, `entities_matching`,
 `seed_candidates`, `read_plan`, `missing_name_indexes`, `check_node_writes`,
 `check_edge_writes`, `close`, and the flags `parallel_reads`,
@@ -1143,6 +1166,19 @@ checks when this primitive is unavailable or fails.
 
 `upsert_new_nodes` (`upsertNewNodes`) is an upsert hint for groups read as absent.
 It must preserve ordinary upsert behavior, including key and label repair.
+
+`upsert_typed_nodes(ns, label, by_type)` (`upsertTypedNodes`) takes the rows of
+several entity types in one call, for a store that keeps no second label.
+
+`hold_writes()` (`holdWrites`) lets a store that commits each statement on its own
+commit a whole write at once. It is called inside `transaction()`, before the first
+write. From then on the store keeps the writes, with deletions and updates in their
+order, and commits them together when the transaction ends, or drops them when it
+fails. A group that holds more than 64 MB is committed in parts as it goes, so if it
+fails later, the parts committed before stay. A raw Cypher statement still runs at
+once. Reads until then return the graph as it was before those writes. An edge
+written before its endpoints in the same group may be kept, where a group that holds
+nothing drops it. `KuzuStore` and `LadybugStore` implement it.
 
 Transaction writers may implement `lock_nodes` (`lockNodes`) to acquire locks in
 the supplied order, and `lock_and_get_node` (`lockAndGetNode`) to return properties

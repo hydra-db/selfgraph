@@ -1,3 +1,4 @@
+from contextlib import suppress
 from datetime import timedelta
 from itertools import count
 
@@ -14,7 +15,7 @@ from helpers import (
     store_calls,
 )
 
-from selfgraph import EntityInput, Extraction, ExtractionError, RelationInput, ValidationError, _ops, provenance
+from selfgraph import EntityInput, Extraction, ExtractionError, RelationInput, ValidationError, _ops, client, provenance
 from selfgraph._serde import from_iso
 
 
@@ -23,8 +24,13 @@ class CountingExtractor:
         self.calls = 0
 
     async def extract(self, document):
+        """Count the call and read one "from TYPE to" relation per line, between Thing entities.
+
+        @param document (ParsedDocument): the text.
+        @return (Extraction): the entities and relations.
+        """
         self.calls += 1
-        entities, relations = ({}, [])
+        entities, relations = {}, []
         for line in document.text.splitlines():
             a, rtype, b = line.split()
             for name in (a, b):
@@ -64,7 +70,7 @@ def test_second_sync_of_the_same_text_extracts_and_writes_nothing():
 
 
 def test_a_sync_reads_unchanged_sources_and_marks_new_ones_in_as_many_store_calls_for_few_and_many(monkeypatch):
-    unchanged, marked = ([], [])
+    unchanged, marked = [], []
     for size in (3, 12):
         g = fresh_graph("sync", extractor=CountingExtractor())
         sources = {f"{i:02}.md": f"p{i} KNOWS q{i}" for i in range(size)}
@@ -83,7 +89,6 @@ def test_a_sync_reads_unchanged_sources_and_marks_new_ones_in_as_many_store_call
 
 
 def test_a_source_another_writer_changes_while_the_sync_extracts_an_earlier_one_is_written_again():
-
     class Interrupted(CountingExtractor):
         async def extract(self, document):
             if document.text == "ann KNOWS bob":
@@ -127,12 +132,37 @@ def test_an_edited_source_updates_and_retires_what_it_no_longer_says():
     assert (diff.kept, diff.retired, len(diff.added)) == ([knows], [works], 1)
     assert [w.code for w in edited.warnings] == ["fact_retired_by_source"]
     assert edited.warnings[0].source_id == "a.md"
-    assert (
-        edited.warnings[0].message
-        == "1 relation was retired: source a.md no longer states them; its source_diff.retired lists them"
+    assert edited.warnings[0].message == (
+        "1 relation was retired: source a.md no longer states them; its source_diff.retired lists them"
     )
     retired = run(g.relations.versions(works))[0]
     assert (retired.is_current, retired.invalidated_by) == (False, edited.sources[0].source_version)
+
+
+def test_a_moved_source_drops_the_mark_of_a_stopped_code_index():
+    g = fresh_graph("sync-move-mark", extractor=CountingExtractor())
+    text = "ann KNOWS bob"
+    version = run(g.insert.sync({"a.md": text})).sources[0].source_version
+    row = run(g.store.get_node(g.namespace, _ops.L_SOURCE_VERSION, version))
+    run(g.store.upsert_node(g.namespace, _ops.L_SOURCE_VERSION, version, {**row, "unfinished": True}))
+    assert statuses(run(g.insert.sync({"b.md": text}, remove_missing=True))) == {"b.md": "moved"}
+    rows = run(g.store.match_nodes(g.namespace, _ops.L_SOURCE_VERSION, limit=10))
+    assert [bool(row.get("unfinished")) for row in rows] == [False, False]
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["new source", "source that held the text"])
+def test_a_moved_source_is_no_longer_marked_as_an_indexed_file(held):
+    g = fresh_graph("sync-move-code", extractor=CountingExtractor())
+    text = "ann KNOWS bob"
+    if held:
+        run(g.insert.sync({"b.md": text}))
+        run(g.sources.retire("b.md"))
+    run(g.insert.sync({"a.md": text}))
+    for row in run(g.store.match_nodes(g.namespace, _ops.L_SOURCE_VERSION, limit=10)):
+        run(g.store.upsert_node(g.namespace, _ops.L_SOURCE_VERSION, row["id"], {**row, "code_index": True}))
+    assert statuses(run(g.insert.sync({"b.md": text}, remove_missing=True))) == {"b.md": "moved"}
+    rows = run(g.store.match_nodes(g.namespace, _ops.L_SOURCE_VERSION, limit=10))
+    assert {row["source_id"]: row["code_index"] for row in rows} == {"a.md": True, "b.md": False}
 
 
 @pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the version marks of a stopped restore")
@@ -146,8 +176,17 @@ def test_a_restore_stopped_after_its_version_marks_leaves_the_next_insert_counti
     real = g.store.upsert_nodes
 
     async def stop(ns, label, rows, *args, **kwargs):
+        """Stop the restore right after it writes its version marks, as a dropped connection does, once.
+
+        @param ns (str): the namespace.
+        @param label (str): the node label.
+        @param rows (list[tuple[str, dict]]): the nodes to write.
+        @param args (Any): the call's other arguments.
+        @param kwargs (Any): the call's options.
+        @return (Any): what the store returns, unless the write restores a version, which raises.
+        """
         result = await real(ns, label, rows, *args, **kwargs)
-        if label == "SourceVersion" and any((props.get("replaced_by", "") is None for _, props in rows)):
+        if label == "SourceVersion" and any(props.get("replaced_by", "") is None for _, props in rows):
             monkeypatch.setattr(g.store, "upsert_nodes", real)
             raise RuntimeError("connection lost")
         return result
@@ -269,7 +308,7 @@ def test_a_renamed_source_moves_only_with_the_event_time_and_metadata_it_has():
         given = {"event_time": {name: f"{year}-01-02"}, "metadata": {name: {"author": author}}}
         found = statuses(run(g.insert.sync({name: "ann KNOWS bob"}, remove_missing=True, **given)))
         [relation] = run(g.relations.list()).items
-        return (found[name], relation.event_time.year, counter.calls)
+        return found[name], relation.event_time.year, counter.calls
 
     assert sync("a.md", 2020) == ("added", 2020, 1)
     assert sync("b.md", 2020) == ("moved", 2020, 1)
@@ -284,6 +323,11 @@ def test_a_renamed_source_moves_only_with_the_event_time_and_metadata_it_has():
 
 class FailingExtractor(CountingExtractor):
     async def extract(self, document):
+        """Fail on a text that says BOOM, and read the others as CountingExtractor does.
+
+        @param document (ParsedDocument): the text.
+        @return (Extraction): the entities and relations.
+        """
         if "BOOM" in document.text:
             raise RuntimeError("provider 500")
         return await super().extract(document)
@@ -310,7 +354,7 @@ def test_an_llm_error_every_source_would_hit_stops_the_sync():
     with pytest.raises(ExtractionError) as caught:
         run(g.insert.sync({"a.md": "Ann met Bob.", "b.md": "Cid met Dee.", "c.md": "Eve met Fay."}))
     assert caught.value.code == "llm_auth_failed"
-    assert llm.calls and all(("Ann met Bob." in user for _, _, user in llm.calls))
+    assert llm.calls and all("Ann met Bob." in user for _, _, user in llm.calls)
 
 
 def test_a_changed_extraction_extracts_an_unchanged_text_again():
@@ -332,6 +376,11 @@ def test_a_changed_extraction_extracts_an_unchanged_text_again():
 
 class DownExtractor:
     async def extract(self, document):
+        """Fail like a provider that is down.
+
+        @param document (ParsedDocument): the text.
+        @return (Extraction): never returns.
+        """
         raise RuntimeError("provider down")
 
 
@@ -350,7 +399,9 @@ def test_hosts_with_different_extraction_settings_warn_once_per_sync():
         (
             "extraction_settings_changed",
             None,
-            "extracted 2 source(s) with unchanged text again because they were last extracted with tier 'regex' and this sync runs tier 'custom'; hosts that sync one graph with different extraction settings extract it all again on every sync",
+            "extracted 2 source(s) with unchanged text again because they were last extracted with tier 'regex' "
+            "and this sync runs tier 'custom'; hosts that sync one graph with different extraction settings extract "
+            "it all again on every sync",
         )
     ]
     assert not [w for w in run(custom.insert.sync(sources)).warnings if w.code == "extraction_settings_changed"]
@@ -359,7 +410,9 @@ def test_hosts_with_different_extraction_settings_warn_once_per_sync():
     run(upgraded.insert.sync({"a.md": "ann KNOWS bob"}))
     back = run(custom.insert.sync(sources))
     assert [w.message for w in back.warnings if w.code == "extraction_settings_changed"] == [
-        "extracted 2 source(s) with unchanged text again because they were last extracted with tier 'regex' or other chunking, spaCy model, or LLM settings and this sync runs tier 'custom'; hosts that sync one graph with different extraction settings extract it all again on every sync"
+        "extracted 2 source(s) with unchanged text again because they were last extracted with tier 'regex' or other "
+        "chunking, spaCy model, or LLM settings and this sync runs tier 'custom'; hosts that sync one graph with different "
+        "extraction settings extract it all again on every sync"
     ]
 
 
@@ -414,8 +467,12 @@ def test_a_retry_of_a_failed_chunk_that_failed_mid_write_is_extracted_again(monk
 
 
 def _yields_likes(extract):
-
     async def run_it(document):
+        """Extract as before, from the text with KNOWS read as LIKES.
+
+        @param document (ParsedDocument): the text.
+        @return (Extraction): the entities and relations.
+        """
         return await extract(document.model_copy(update={"text": document.text.replace("KNOWS", "LIKES")}))
 
     return run_it
@@ -427,8 +484,8 @@ def _yields_likes(extract):
         (["a.md"], "^sources must be a mapping of source id to text, got array$"),
         ({1: "x"}, "^source_id must be a string, got number$"),
         ({" ": "x"}, "^source_id cannot be empty$"),
-        ({"a.md": "a\x00b"}, "^sources\\['a.md'\\] must be text without NUL characters$"),
-        ({"a.md": 3}, "^sources\\['a.md'\\] must be text without NUL characters$"),
+        ({"a.md": "a\x00b"}, r"^sources\['a.md'\] must be text without NUL characters$"),
+        ({"a.md": 3}, r"^sources\['a.md'\] must be text without NUL characters$"),
         ({}, "^folder cannot be empty$"),
     ],
 )
@@ -521,7 +578,13 @@ def test_remove_missing_retires_only_the_sources_of_the_same_folder():
 
 
 def count_transactions(g, monkeypatch):
-    opened, begin = ([], g.store.transaction)
+    """Count the transactions a graph opens from now on.
+
+    @param g (SelfGraph): the graph.
+    @param monkeypatch (pytest.MonkeyPatch): the patcher that restores the store.
+    @return (list[int]): one entry per transaction.
+    """
+    opened, begin = [], g.store.transaction
 
     def transaction():
         opened.append(1)
@@ -634,7 +697,7 @@ def test_a_decision_with_a_dropped_actor_is_dropped_and_the_stored_one_stays_whi
 def test_sync_stores_each_sources_event_time_and_metadata():
     counter = CountingExtractor()
     g = fresh_graph("sync-per-source", extractor=counter)
-    times, meta = ({"a": "2020-01-02"}, {"a": {"author": "ann"}, "b": {"author": "bob"}})
+    times, meta = {"a": "2020-01-02"}, {"a": {"author": "ann"}, "b": {"author": "bob"}}
     res = run(g.insert.sync({"a": "x R y", "b": "y R z"}, event_time=times, metadata=meta))
     version = res.sources[0].source_version
     stored = run(g.store.get_node(g.namespace, "SourceVersion", version))
@@ -646,7 +709,7 @@ def test_sync_stores_each_sources_event_time_and_metadata():
     }
     moved = run(g.insert.sync({"a": "x R y", "b": "y R z"}, event_time={"a": "2021-01-01"}, metadata=meta))
     assert statuses(moved) == {"a": "updated", "b": "unchanged"}
-    ann, cy = ({"a": meta["a"]}, {"a": {"author": "cy"}})
+    ann, cy = {"a": meta["a"]}, {"a": {"author": "cy"}}
     for given, status in (
         ({"event_time": {"a": "2021-01-01"}, "metadata": ann}, "unchanged"),
         ({"event_time": {"a": "2021-01-01"}}, "unchanged"),
@@ -667,10 +730,16 @@ def test_sync_stores_each_sources_event_time_and_metadata():
     assert raised.value.field == "metadata"
 
 
-ACME_LLM = ([("Person", "Ann"), ("Company", "Acme")], [("Ann", "WORKS_AT", "Acme")])
+ACME_LLM = [("Person", "Ann"), ("Company", "Acme")], [("Ann", "WORKS_AT", "Acme")]
 
 
 def quoted_by(g, **at):
+    """List the sources retrieve cites for Ann's relations and passages.
+
+    @param g (SelfGraph): the graph.
+    @param at (Any): as_of or known_at.
+    @return (dict[str, list[str]]): the cited sources by record kind.
+    """
     records = run(g.retrieve(entity_ids=["person:ann"], **at)).context_records
     kinds = {r.kind for r in records}
     return {kind: sorted({s for r in records if r.kind == kind for s in r.source_ids}) for kind in sorted(kinds)}
@@ -685,7 +754,7 @@ def test_a_renamed_source_keeps_its_facts_without_an_extraction():
     rid = entry.result.relations[0].id
     then = entry.result.created_at
     versions = run(g.relations.versions(rid))
-    before = (quoted_by(g, as_of=then), quoted_by(g, known_at=then))
+    before = quoted_by(g, as_of=then), quoted_by(g, known_at=then)
     calls = len(llm.calls)
     files = {"a.md": "Ann runs Acme.", "moved.md": text}
     plan = run(g.insert.sync(files, remove_missing=True, dry_run=True))
@@ -703,7 +772,7 @@ def test_a_renamed_source_keeps_its_facts_without_an_extraction():
     assert (quoted_by(g, as_of=then), quoted_by(g, known_at=then)) == before
     assert before[0]["relation"] == before[0]["passage"] == ["a.md", "b.md"]
     assert run(g.retrieve("ann", known_at=then)).subgraph.relations[0].source_count == 2
-    new, old = (run(g.sources.get("moved.md")), run(g.sources.get("b.md")))
+    new, old = run(g.sources.get("moved.md")), run(g.sources.get("b.md"))
     assert (new.relations, new.entities, new.retired_at) == (1, 2, None)
     assert old.source_version is None and old.retired_at >= new.created_at
     copied = run(g.store.match_nodes(g.namespace, "Evidence", equals={"source_id": "moved.md"}))
@@ -787,7 +856,7 @@ def test_a_file_moved_onto_a_retired_source_does_not_bring_back_what_it_stated(e
     run(g.insert.text(text, source_id="a.md", facts=facts))
     run(g.sources.retire("a.md"))
     run(g.insert.sync({"b.md": text}))
-    calls, same = (counter.calls, earlier == text)
+    calls, same = counter.calls, earlier == text
     given = {"sources": {"a.md": text}, "remove_missing": True}
     statused = {"a.md": "moved"} if same else {"a.md": "added", "b.md": "removed"}
     plan = run(g.insert.sync(**given, dry_run=True))
@@ -883,3 +952,165 @@ def test_a_new_file_edited_after_a_cut_off_move_is_extracted(monkeypatch):
     assert [r.id for r in run(g.relations.list()).items] == [knows]
     assert run(g.relations.get(knows)).source_count == 1
     assert not run(g.relations.versions(likes))[0].is_current
+
+
+def _put(g, via, text):
+    if via == "sync":
+        return statuses(run(g.insert.sync({"a.md": text, "b.md": "bob LIKES tea"})))
+    if via == "text":
+        run(g.insert.text(text, source_id="a.md", replace_source=True))
+        return
+    a, rtype, b = text.split()
+    given = {
+        "entities": [{"type": "Thing", "name": a}, {"type": "Thing", "name": b}],
+        "relations": [{"from_entity": f"thing:{a}", "type": rtype, "to_entity": f"thing:{b}"}],
+    }
+    if via == "given":
+        run(g.insert.text(text, source_id="a.md", replace_source=True, facts=given))
+    else:
+        run(g.insert.facts(given, source_id="a.md", replace_source=True))
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
+@pytest.mark.parametrize("via", ["sync", "text", "given", "facts"])
+def test_2238_an_edit_cut_off_at_any_write_and_then_reverted_leaves_nothing(via, monkeypatch):
+    text, edit = "ann WORKS_AT acme", "ann WORKS_AT globex"
+
+    def written():
+        counter = CountingExtractor()
+        g = fresh_graph("sync-reverted", extractor=counter)
+        run(g.insert.sync({"b.md": "bob LIKES tea"}))
+        _put(g, via, text)
+        return g, counter
+
+    def state(g):
+        hits = run(g.search("ann works", kinds=["passage"])).hits
+        relations = run(g.relations.list()).items
+        return sorted(h.passage.text for h in hits), sorted((r.id, r.source_count) for r in relations)
+
+    g, _ = written()
+    clean = state(g)
+    with cut_store_write(g, monkeypatch) as writes:
+        _put(g, via, edit)
+    assert state(g) != clean and len(writes) > 4
+    for cut in range(len(writes)):
+        g, counter = written()
+        with cut_store_write(g, monkeypatch, cut), suppress(ConnectionError):
+            _put(g, via, edit)
+        if via == "sync" and state(g) != clean:
+            planned = statuses(run(g.insert.sync({"a.md": text}, dry_run=True)))
+            assert planned["a.md"] != "unchanged", f"cut at write {cut}: {writes[cut]}"
+        reverted = _put(g, via, text)
+        assert state(g) == clean, f"cut at write {cut}: {writes[cut]}"
+        assert via != "sync" or reverted["b.md"] == "unchanged"
+        calls = counter.calls
+        again = _put(g, via, text)
+        assert counter.calls == calls and (via != "sync" or set(again.values()) == {"unchanged"})
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
+def test_2238_an_edit_cut_off_while_the_sync_extracts_an_earlier_source_is_cleared(monkeypatch):
+    record = client.record_source
+
+    async def stop(*args, **kwargs):
+        await record(*args, **kwargs)
+        raise ConnectionError("connection lost")
+
+    class Interrupted(CountingExtractor):
+        async def extract(self, document):
+            if document.text == "ann KNOWS bob":
+                with monkeypatch.context() as patch, suppress(ConnectionError):
+                    patch.setattr(client, "record_source", stop)
+                    await g.insert.text("carl LIKES tea", source_id="z.md", replace_source=True)
+            return await super().extract(document)
+
+    g = fresh_graph("sync-stopped", extractor=Interrupted())
+    run(g.insert.sync({"z.md": "carl KNOWS dan"}))
+    again = run(g.insert.sync({"a.md": "ann KNOWS bob", "z.md": "carl KNOWS dan"}))
+    assert statuses(again) == {"a.md": "added", "z.md": "updated"}
+    hits = run(g.search("carl", kinds=["passage"])).hits
+    assert [h.passage.text for h in hits if h.passage.source_id == "z.md"] == ["carl KNOWS dan"]
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
+def test_2238_only_a_stopped_edit_counts_as_one_among_texts_added_to_a_source(monkeypatch):
+    schema = {"relations": [{"type": "WORKS_AT", "from": {"max_count": 1}}]}
+    g = fresh_graph("sync-added", extractor=CountingExtractor(), schema=schema, contradiction="supersede")
+    for source_id, text in [("a.md", "ann WORKS_AT acme"), ("a.md", "ann KNOWS bob"), ("b.md", "ann WORKS_AT globex")]:
+        run(g.insert.text(text, source_id=source_id))
+
+    def current():
+        return sorted((r.type, r.to_entity) for r in run(g.relations.list()).items)
+
+    held = [("KNOWS", "thing:bob"), ("WORKS_AT", "thing:globex")]
+    assert current() == held
+    whole = "ann WORKS_AT acme\nann KNOWS bob"
+    run(g.insert.text(whole, source_id="a.md", replace_source=True))
+    assert current() == held
+    with monkeypatch.context() as patch, pytest.raises(ConnectionError):
+        patch.setattr(_ops, "replace_source", _lost)
+        run(g.insert.text("ann LIKES tea", source_id="a.md", replace_source=True))
+    assert ("LIKES", "thing:tea") in current()
+    run(g.insert.text(whole, source_id="a.md", replace_source=True))
+    assert ("LIKES", "thing:tea") not in current()
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
+def test_2238_a_stopped_save_without_facts_is_cleared_and_a_finished_one_is_kept(monkeypatch):
+    g = fresh_graph("sync-later", extractor=CountingExtractor())
+    options = {"source_id": "a.md", "replace_source": True}
+    run(g.insert.text("ann KNOWS bob", **options))
+    with monkeypatch.context() as patch, pytest.raises(ConnectionError):
+        patch.setattr(_ops, "replace_source", _lost)
+        run(g.insert.text("ann LIKES tea", facts="later", **options))
+    run(g.insert.text("ann KNOWS bob", **options))
+    assert [h.passage.text for h in run(g.search("ann", kinds=["passage"])).hits] == ["ann KNOWS bob"]
+    run(g.insert.text("ann LIKES tea", facts="later", **options))
+    with cut_store_write(g, monkeypatch) as writes:
+        run(g.insert.text("ann LIKES tea", facts="later", **options))
+    assert writes == [] and [w.source_id for w in run(g.insert.waiting())] == ["a.md"]
+
+
+async def _lost(*args, **kwargs):
+    raise ConnectionError("connection lost")
+
+
+def test_only_a_stored_source_reads_all_evidence_to_drop_an_alias():
+    def ann(*aliases):
+        return {"entities": [{"type": "Person", "name": "Ann", "aliases": list(aliases)}]}
+
+    if AUTO_COMMIT:
+        g = fresh_graph("sync-stopped")
+        run(g.insert.text("one", source_id="a", facts=ann(), replace_source=True))
+        real = g.store.upsert_nodes
+
+        async def stops(ns, label, *args, **options):
+            if label == "Evidence":
+                raise RuntimeError("stopped")
+            return await real(ns, label, *args, **options)
+
+        g.store.upsert_nodes = stops
+        with pytest.raises(RuntimeError, match="stopped"):
+            run(g.insert.text("two", source_id="a", facts=ann("Annie"), replace_source=True))
+        g.store.upsert_nodes = real
+        run(g.insert.text("three", source_id="a", facts=ann(), replace_source=True))
+        assert run(g.entities.get("person:ann")).aliases == []
+
+    read = []
+    for size in (40, 80):
+        g = fresh_graph("sync-many", extraction="regex")
+        texts = {f"{i}.md": f"Yesterday Alice Smith met {('Acme Corp', 'Acme-Corp')[i % 2]}." for i in range(size)}
+        run(g.insert.sync(texts))
+        assert run(g.entities.get("thing:acme-corp")).aliases == ["Acme-Corp"]
+        real, rows = g.store.match_nodes, []
+
+        async def seen(ns, label, real=real, rows=rows, **options):
+            found = await real(ns, label, **options)
+            rows.extend(found if label == "Evidence" else [])
+            return found
+
+        g.store.match_nodes = seen
+        added = run(g.insert.sync({"new.md": "Today Alice Smith met Acme Corp and Bob Jones."}))
+        assert statuses(added) == {"new.md": "added"}
+        read.append(len(rows))
+    assert read[0] == read[1]

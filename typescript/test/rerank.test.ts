@@ -148,6 +148,23 @@ function suite(spec: StoreSpec): void {
     expect(result.context).toContain("Ann -[WORKS_AT]-> Acme");
   });
 
+  it("marks a superseded passage and puts it last", async () => {
+    const g = await moves("Hamburg", "Munich");
+    const ordered = [
+      ["Munich", []],
+      ["Hamburg", ["superseded"]],
+    ];
+    const varied: RetrieveOptions[] = [{}, { rerank: "lexical" }, { diversity: 0.8 }, { strategy: "ppr" }];
+    for (const options of varied) expect(await quoted(g, WHERE, options)).toEqual(ordered);
+    expect(await quoted(g, null, { entity_ids: ["person:ann"] })).toEqual(ordered);
+    for (const context_format of ["prompt", "compact", "markdown"] as const) {
+      const { context } = await g.retrieve(WHERE, { context_format });
+      const old = context.indexOf("SOURCE [superseded] | Ann lives in Hamburg.");
+      expect(old).toBeGreaterThan(context.indexOf("SOURCE | In the spring"));
+    }
+    expect((await g.retrieve(WHERE, { budget_tokens: 25 })).context).not.toContain("Hamburg");
+  });
+
   it("judges a passage at the time read", async () => {
     const g = open(MOVES);
     const insert = (city: string, year: number) =>

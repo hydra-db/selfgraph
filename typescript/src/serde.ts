@@ -62,7 +62,7 @@ const finite = (n: number): number => {
   if (!Number.isFinite(n)) throw new Error();
   return n;
 };
-const pyInt = (v: unknown): number => {
+export const pyInt = (v: unknown): number => {
   if (typeof v === "boolean") return v ? 1 : 0;
   if (typeof v === "bigint") return finite(Number(v));
   if (typeof v === "number") return Math.trunc(finite(v));
@@ -71,7 +71,7 @@ const pyInt = (v: unknown): number => {
   if (!INT_TEXT.test(text)) throw new Error();
   return finite(Number(text.replace(/_/g, "")));
 };
-const pyFloat = (v: unknown): number => {
+export const pyFloat = (v: unknown): number => {
   if (typeof v === "boolean") return v ? 1 : 0;
   if (typeof v === "bigint") return finite(Number(v));
   if (typeof v === "number") return v;
@@ -96,7 +96,7 @@ const date = (v: unknown): Date => {
   if (value === null) throw new Error();
   return value;
 };
-const count = (v: unknown): number =>
+export const count = (v: unknown): number =>
   pyInt(v === undefined || v === null || v === false || v === 0 || v === "" ? 0 : v);
 const reqBool = (v: unknown): boolean => {
   if (v === undefined) throw new Error();

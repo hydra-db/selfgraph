@@ -25,7 +25,7 @@ def build(g):
     run(g.relations.update(r1.id, set_properties={"role": "CEO"}))
     pref = run(g.preferences.create("person:soham", "database", "company:hydradb"))
     dec = run(g.decisions.create("D", steps=[r1.id, r2.id], id="decision:d", actor_entity="person:soham"))
-    return (r1, r2, pref, dec)
+    return r1, r2, pref, dec
 
 
 def test_relation_delete_removes_decision_steps():
@@ -43,6 +43,7 @@ def test_entity_delete_cascades():
     assert dr.deleted_relation_versions >= 2
     assert dr.deleted_preference_versions >= 1
     assert dr.deleted_decisions == 1
+
     assert run(g.entities.get("person:soham")) is None
     assert run(g.relations.get(r1.id)) is None
     assert run(g.preferences.get(pref.id)) is None
@@ -102,14 +103,14 @@ def _pool_graph(shape):
     )
     run(g.preferences.update(pref.id, strength=0.4))
     bystander = run(g.preferences.create("person:keep", "likes", "person:keep"))
-    return (g, pref.id, bystander.id)
+    return g, pref.id, bystander.id
 
 
 def _expected(shape, gone):
     subject, value, about = shape
     removed = subject in gone or value in gone
     count = AUTHORED if removed else 0
-    return (removed, count)
+    return removed, count
 
 
 def _check_state(g, pid, bystander, shape, gone, removed):
@@ -169,7 +170,7 @@ def decision_graph():
     first = run(g.relations.create("org:acme", "OWNS", "org:beta"))
     second = run(g.relations.create("org:acme", "OWNS", "org:gamma"))
     run(g.decisions.create("Buy", id="decision:d1", steps=[first.id, second.id], actor_entity="person:bob"))
-    return (g, first)
+    return g, first
 
 
 def delete_target(g, first, target):
@@ -211,7 +212,6 @@ def test_a_retry_after_the_trace_node_is_gone_removes_its_steps_and_counts_the_d
     trace_gone = []
 
     def cutting(real):
-
         async def wrapped(ns, label, *rest):
             if label == L_STEP and trace_gone:
                 raise ConnectionError("connection lost")
@@ -228,6 +228,7 @@ def test_a_retry_after_the_trace_node_is_gone_removes_its_steps_and_counts_the_d
             run(delete_target(g, first, target))
     assert run(g.decisions.get("decision:d1")) is None
     assert left_after(g)["step_nodes"] != []
+
     assert run(delete_target(g, first, target)).deleted_decisions == 1
     assert left_after(g)["step_nodes"] == []
 

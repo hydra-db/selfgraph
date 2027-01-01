@@ -13,6 +13,11 @@ afterEach(() => vi.restoreAllMocks());
 beforeAll(buildCli);
 afterAll(close);
 
+/**
+ * Make the next prune on any graph fail once, recording the arguments of every prune.
+ *
+ * @return (PruneOptions[]): the arguments of each prune, in call order.
+ */
 function flaky(): PruneOptions[] {
   const calls: PruneOptions[] = [];
   const prune = Maintenance.prototype.prune;

@@ -13,6 +13,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  rmSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -82,10 +83,16 @@ describe("built CLI against Kuzu", () => {
     }
   });
 
-  it("reports a coded error for a bad typed flag", () => {
-    const result = cli(["--store", "kuzu", "--uri", ":memory:", "entity", "list", "--limit", "x"]);
+  it.each([
+    ["--store", "bogus", "entity", "list"],
+    ["--store", "kuzu", "--uri", ":memory:", "entity", "list", "--limit", "x"],
+    ["--store", "kuzu", "--uri", ":memory:", "retrieve", "Ada", "--k", "1.5"],
+    ["--store", "kuzu", "--uri", ":memory:", "diff", "--since", "nope"],
+    ["--store", "kuzu", "--uri", ":memory:", "preference", "create", "--stance", "bogus"],
+  ])("reports a coded error for %j", (...args) => {
+    const result = cli(args as string[]);
     expect(result.code).toBe(2);
-    expect(result.err).toMatch(/^error\[invalid_argument\]: /);
+    expect(result.err).toMatch(/^error\[(invalid_argument|invalid_setting)\]: /);
     expect(result.err).toContain("field: ");
     expect(result.err).not.toContain("Usage:");
   });
@@ -101,6 +108,28 @@ describe("built CLI against Kuzu", () => {
   const seed = (ns: string[], ...names: string[]) => {
     for (const name of names) cli([...kuzu, ...ns, "entity", "create", "--name", name, "--type", "T"]);
   };
+
+  it("lists passage sources on stderr with --context-only", () => {
+    const store = [...kuzu, "--namespace", "billing"];
+    const files = {
+      "billing.md": "The billing service moved to Postgres in May.",
+      "infra.md": "The billing service runs on Kubernetes in June.",
+    };
+    const notes = join(tempDir("sg-context-"), "notes");
+    mkdirSync(notes);
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(notes, name), text);
+    expect(cli([...store, "sync", notes]).code).toBe(0);
+    const query = [...store, "retrieve", "billing service", "--context-only"];
+    const { out, err } = cli(query);
+    const lines = String(out).trimEnd().split("\n");
+    expect(lines).toHaveLength(Object.keys(files).length);
+    for (const [name, text] of Object.entries(files)) {
+      const number = lines.indexOf(`SOURCE | ${text}`) + 1;
+      expect(number).toBeGreaterThan(0);
+      expect(err).toContain(`  #${number} 'notes/${name}'\n`);
+    }
+    expect(cli(["--quiet", ...query])).toEqual({ code: 0, out, err: "" });
+  });
 
   it("names the namespace and the store in the retrieve note", () => {
     const path = join(dir, "empty-note.kuzu");
@@ -645,6 +674,65 @@ describe("built CLI against Kuzu", () => {
     expect(existsSync(join(base, "missing.md"))).toBe(false);
   });
 
+  it("follows a link that goes up from another link as the file system does when it exports", () => {
+    const ns = ["--namespace", "cli_export_up"];
+    seed(ns, "Ann");
+    for (const planted of ["existing", "dangling", "stale"]) {
+      const outer = join(dir, `up-${planted}`);
+      const vault = join(outer, "vault");
+      for (const folder of [join(outer, "sub"), join(outer, "notes"), join(vault, "notes")])
+        mkdirSync(folder, { recursive: true });
+      symlinkSync(join(outer, "sub"), join(vault, "mid"), "dir");
+      if (planted !== "dangling") writeFileSync(join(outer, "notes/Ann.md"), "precious");
+      if (planted === "stale") {
+        symlinkSync("mid/../notes", join(vault, "link"), "dir");
+        const notes = { "link/Ann.md": sha256("precious") };
+        writeFileSync(join(vault, ".selfgraph-export.json"), JSON.stringify({ notes }));
+      } else symlinkSync("mid/../notes/Ann.md", join(vault, "Ann.md"));
+
+      const result = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
+
+      expect([planted, result.code]).toEqual([planted, planted === "stale" ? 0 : 2]);
+      if (planted === "dangling") expect(existsSync(join(outer, "notes/Ann.md"))).toBe(false);
+      else expect(readFileSync(join(outer, "notes/Ann.md"), "utf8")).toBe("precious");
+    }
+
+    const outer = join(dir, "unmade-export");
+    const vault = join(outer, "vault");
+    mkdirSync(vault, { recursive: true });
+    writeFileSync(join(outer, "victim"), "precious");
+    symlinkSync(join(outer, "victim"), join(vault, "trap"));
+    for (const [path, target] of [
+      [".selfgraph-export.json", "decisions/../trap"],
+      ["Ann.md", "decisions/new/../../trap"],
+    ] as const) {
+      symlinkSync(target, join(vault, path));
+      const result = cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]);
+      expect([path, result.code]).toEqual([path, 2]);
+      expect(result.err).toContain(`${pyRepr(path)} resolves outside it`);
+      expect(readFileSync(join(outer, "victim"), "utf8")).toBe("precious");
+      rmSync(join(vault, path));
+    }
+    symlinkSync("Ann.md", join(vault, "Ann.md"));
+    expect(cli([...kuzu, ...ns, "export", "obsidian", vault, "--force"]).code).not.toBe(0);
+  });
+
+  it("writes, cleans, and records an export in the folder that a link followed by .. leads to", () => {
+    const ns = ["--namespace", "cli_export_alias"];
+    seed(ns, "Ann");
+    const outer = join(dir, "alias-export");
+    mkdirSync(join(outer, "real/sub"), { recursive: true });
+    mkdirSync(join(outer, "here"));
+    symlinkSync(join(outer, "real/sub"), join(outer, "here/alias"), "dir");
+    const vault = `${join(outer, "here/alias")}/../vault`;
+
+    expect(cli([...kuzu, ...ns, "export", "obsidian", vault]).out).toMatchObject({ directory: vault, notes: 1 });
+    expect(readdirSync(join(outer, "real/vault")).sort()).toEqual([".selfgraph-export.json", "Ann.md"]);
+    const empty = ["--namespace", "cli_export_alias_empty"];
+    expect(cli([...kuzu, ...empty, "export", "obsidian", vault, "--force"]).out).toMatchObject({ removed: 1 });
+    expect(existsSync(join(outer, "here/vault"))).toBe(false);
+  });
+
   it("keeps proto and nested source metadata keys in diff JSON", async () => {
     const namespace = "cli_diff_proto";
     const text = '{"__proto__":"literal","nested":[{"__proto__":{"kept":true},"sibling":"kept"}]}';
@@ -1019,8 +1107,30 @@ describe("built CLI against Kuzu", () => {
     const actions =
       "create, delete, delete-many, evidence, find, get, list, merge, merges, retype, unmerge, update, update-many";
     for (const [args, message, command, field] of [
+      [
+        ["relation", "list", "--from-entity", "person:ann"],
+        "unknown option '--from-entity'",
+        "relation list",
+        "from_entity",
+      ],
+      [["entity", "list", "--limt", "5"], "unknown option '--limt'; did you mean '--limit'?", "entity list", "limt"],
       [["--bogus=1", "entity", "list"], "unknown option '--bogus'", "entity list", "bogus"],
+      [["entity", "create"], "the following arguments are required: --name, --type", "entity create"],
+      [["entity", "get", "--bogus"], "the following arguments are required: id", "entity get"],
+      [["relation", "certify"], "the following arguments are required: id, --by", "relation certify"],
+      [["check-answerable"], "question must be a non-empty string", "check-answerable"],
+      [["code", "index"], "the following arguments are required: DIRECTORY", "code index"],
+      [["entity", "list", "--limit"], "expected one argument", "entity list", "limit"],
+      [["entity", "create", "--name", "--type", "T"], "expected one argument", "entity create", "name"],
+      [["relation", "list", "--", "extra"], "unexpected argument 'extra'", "relation list"],
+      [["schema", "--bogus"], "unknown option '--bogus'", "schema", "bogus"],
+      [["--bogus", "entity", "create", "--name", "A"], "the following arguments are required: --type", "entity create"],
+      [["relation", "list", "extra"], "unexpected argument 'extra'", "relation list"],
+      [["entity", "frobnicate"], `unknown command 'frobnicate'; choose from ${actions}`, "entity"],
+      [["entity"], `missing command; choose from ${actions}`, "entity"],
+      [["--bogus", "x"], "unknown option '--bogus'", "", "bogus"],
       [["--limt", "--output", "json", "x"], "unknown option '--limt'", "", "limt"],
+      [["entity", "--bogus", "x"], "unknown option '--bogus'", "entity", "bogus"],
       [["-vv", "entity", "frobnicate"], `unknown command 'frobnicate'; choose from ${actions}`, "entity"],
     ] as Array<[string[], string, string, string?]>) {
       const res = cli([...kuzu, ...args]);
@@ -1031,6 +1141,9 @@ describe("built CLI against Kuzu", () => {
       ]);
     }
     expect(cli(["frobnicate"]).err).toContain(", export, help, import, ");
+    expect(cli([...kuzu, "entity", "list", "--store"]).err).toBe(
+      cliError("invalid_setting", "expected one argument", "selfgraph entity list", "store"),
+    );
     expect(cli(["--help"])).toMatchObject({ code: 0, err: "" });
     expect(cli(["entity", "create", "--help"])).toMatchObject({ code: 0, err: "" });
     expect(cli(["--version"])).toMatchObject({ code: 0, err: "" });
@@ -1516,7 +1629,11 @@ describe("CLI help, aliases, and completion", () => {
     const help = cli(["--help"]).out as string;
     expect(help).toContain("examples:");
     expect(Math.max(...help.split("\n").map((line) => line.length))).toBeLessThanOrEqual(80);
-    expect(cli(["sync", "--help"]).out).not.toContain("(default: [])");
+    const sync = cli(["sync", "--help"]).out as string;
+    expect(sync).not.toContain("(default: [])");
+    expect(sync).toContain(
+      "sync notes --extraction off\n\n--extraction off, or SELFGRAPH_EXTRACTION=off, stores the text and extracts\nnothing\n",
+    );
   });
 
   it("suggests a command, takes the flag aliases, and refuses a write with query --read-only", () => {
@@ -1669,14 +1786,24 @@ describe("CLI settings", () => {
   });
 
   it("ignores letter case in choice settings from the environment", () => {
-    const env = { SELFGRAPH_LEVEL: "MAX", SELFGRAPH_SCHEMA_MODE: "Strict", SELFGRAPH_RESOLVER: "Fuzzy" };
-    const s = settingsFromEnv({}, { ...env, SELFGRAPH_MAX_TIER: "Balanced", SELFGRAPH_CONTRADICTION: "WARN" });
-    expect([s.level, s.max_tier, s.schema_mode, s.resolver, s.contradiction]).toEqual([
+    const s = settingsFromEnv(
+      {},
+      {
+        SELFGRAPH_LEVEL: "MAX",
+        SELFGRAPH_MAX_TIER: "Balanced",
+        SELFGRAPH_SCHEMA_MODE: "Strict",
+        SELFGRAPH_RESOLVER: "Fuzzy",
+        SELFGRAPH_CONTRADICTION: "WARN",
+        SELFGRAPH_EXTRACTION: "OFF",
+      },
+    );
+    expect([s.level, s.max_tier, s.schema_mode, s.resolver, s.contradiction, s.extraction]).toEqual([
       "max",
       "balanced",
       "strict",
       "fuzzy",
       "warn",
+      "off",
     ]);
     expect(settingsFromEnv({ level: "MAX" as never }, {}).level).toBe("MAX");
     vi.stubEnv("SELFGRAPH_LEVEL", "HUGE");

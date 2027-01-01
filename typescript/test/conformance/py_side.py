@@ -38,10 +38,11 @@ from selfgraph import (
     check_citations,
     ids,
     neighbors_dot,
+    neighbors_graphml,
     neighbors_mermaid,
 )
 from selfgraph._cypher_guard import lexical_problem
-from selfgraph._diagram import subgraph_dot, subgraph_mermaid
+from selfgraph._diagram import graph_html, subgraph_dot, subgraph_graphml, subgraph_mermaid
 from selfgraph._human import summary
 from selfgraph._install import (
     _merge_toml,
@@ -795,6 +796,19 @@ def ossie_export():
     return {"doc": to_jsonable(doc), "warnings": warnings, "imported": to_jsonable(imported)}
 
 
+def ogs_export():
+    """Export a schema to OGS, then import it and a foreign document.
+
+    @return (dict): the OGS document, the logged warning lines, and each imported schema.
+    """
+    fixture = json.loads((Path(__file__).parents[3] / "tests" / "fixtures" / "ogs.json").read_text())
+    doc, warnings = captured_logs(lambda: Schema.model_validate(fixture["round_trip"]).to_ogs())
+    imported = [
+        Schema.from_ogs(source)._asdict() for source in (doc, fixture["document"], fixture["joins"], fixture["v1"])
+    ]
+    return {"doc": to_jsonable(doc), "warnings": warnings, "imported": to_jsonable(imported)}
+
+
 JSON_INPUTS = ["NaN", "Infinity", "-Infinity", "1.5", "[1]", "nope"]
 
 
@@ -1266,6 +1280,7 @@ def schema_warnings():
         ],
         "neo4j_dropped": neo4j_export_warnings(),
         "ossie": ossie_export(),
+        "ogs": ogs_export(),
         "json_constants": json_constants(),
         "terms": [
             sorted(expand_tokens(_tokens(q), terms, _tokens))
@@ -1904,6 +1919,15 @@ CODE_PARSE_SOURCES = [
 ]
 CODE_PARSE_FILES = [
     (
+        "w.ts",
+        "export const e = (k: any) => (k as Box<K[]>).m() + (k as Box<Map<string, K[]>>).m() + (k as Box<K>[]).m();\n"
+        "export const f = (k: any) => (k as unknown as Box<K>[]).m() + (<Box<() => K> | null>k).m() + (k as Array<K>).m();\n"
+        'export const a = (k: any) => ((k as K)! as unknown as L.M)!.x!["y"]!.z();\n'
+        "export const b = (k: any) => (/* \u00e9 */ (k as Array<K>)).m() + (<K | null>k).m() + (k as const).m!();\n"
+        "export const c = () => (new K())!.m().n!.o() + (new K as any)!.p() + (free satisfies F)();\n"
+        'export const d = (k: any) => (k as A).b().c() + (k ? a : b)!.m() + (k as K)["a|b"].m();\n',
+    ),
+    (
         "pkg/sub/m.py",
         "import os, a.b as c\nfrom ..up import x\nfrom . import y\nclass K:\n    def m(self):\n        self.n(f(g(1)))\nh()\n",
     ),
@@ -2459,6 +2483,19 @@ async def sqlite_files(ts_path, py_path):
     }
 
 
+def sqlite_waiting(path):
+    """Read the chunks of a SQLite file that its word index does not hold yet.
+
+    @param path (str): the database file.
+    @return (list[list[str]]): each chunk's namespace and id.
+    """
+    conn = sqlite3.connect(path)
+    try:
+        return [list(r) for r in conn.execute("SELECT ns, id FROM passage_chunks_v4_dirty ORDER BY ns, id")]
+    finally:
+        conn.close()
+
+
 async def sqlite_turns(path):
     """Take turns with the TypeScript SDK on one SQLite file: apply each step read from stdin, then answer.
 
@@ -2468,6 +2505,9 @@ async def sqlite_turns(path):
     async with SelfGraph(store=SQLiteStore(path), namespace="turns", extraction="off") as g:
         while line := await asyncio.to_thread(sys.stdin.readline):
             op, source, text, queries = json.loads(line)
+            if op == "waits":
+                print(json.dumps(sqlite_waiting(text)), flush=True)
+                continue
             if op == "write":
                 await g.insert.text(text, source_id=source, replace_source=True)
             elif op != "read":
@@ -2702,6 +2742,33 @@ async def unmerged_by_hand(graph):
         await g.entities.unmerge(merge.id)
         out.append([[r.from_entity, r.to_entity] for r in (await g.relations.list()).items])
     return out
+
+
+async def unmerged_decisions(graph):
+    """Unmerge two people who both have a decision, and compare the evidence each decision then has.
+
+    @param graph (SelfGraph): the graph whose store holds the isolated case.
+    @return (list): the evidence the merge keeps, and each decision's evidence ids and sources after the unmerge.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_unmerged_decisions")
+    names = ("Ann", "Anne")
+    for name in names:
+        await g.entities.create(name, "Person")
+
+    async def state(source, name):
+        pick = {"title": "Pick", "actor_entity": f"person:{name.lower()}", "rationale": source}
+        facts = {"entities": [{"type": "Person", "name": name}], "decisions": [pick]}
+        await g.insert.facts(facts, source_id=source)
+
+    for source, name in zip("ab", names, strict=True):
+        await state(source, name)
+    merge = (await g.entities.merge("person:ann", "person:anne")).merges[0]
+    await state("c", "Anne")
+    [kept] = (await g.entities.merges("person:ann")).items
+    await g.entities.unmerge(merge.id)
+    rows = await g.store.match_nodes(g.namespace, "Evidence")
+    found = sorted([r["target_id"], r["id"], r["source_id"]] for r in rows if r["target_id"].startswith("decision:"))
+    return [[[ev.source_id for ev in rw.evidence] for rw in kept.rewrites], found]
 
 
 async def merge_counts(graph):
@@ -3124,8 +3191,9 @@ async def sources_erase(graph):
 
     @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
     @return (dict): the dry run and erase counts, the sources left, the shared relation's count, the created entity's
-        count, the values the evidence keeps, the hand write records, what the shared facts keep, the errors, and the erase of a source that
-        superseded a capped relation with that relation's versions after it.
+        count, the values the evidence keeps, the hand write records, what the shared facts keep, the errors, how
+        erasing a rival affects a capped relation with and without current support, and the values that edits and a
+        delete record around an erase.
     """
     g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase")
     ann = {"type": "Person", "name": "Ann", "aliases": ["Annie"], "properties": {"ssn": "1", "team": "red"}}
@@ -3133,18 +3201,24 @@ async def sources_erase(graph):
     works = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}
     knows = {"from_entity": "person:ann", "type": "KNOWS", "to_entity": "company:bo"}
     facts = {"entities": people, "relations": [{**works, "properties": {"note": "x", "since": "2019"}}, knows]}
+    likes = {"subject_entity": "person:ann", "key": "firm", "value_entity": "company:acme"}
+    pick = {"title": "Join", "actor_entity": "person:ann"}
+    facts["decisions"] = [{**pick, "summary": "s", "rationale": "r", "outcome_entity": "company:bo"}]
+    facts["preferences"] = [{**likes, "strength": 0.9, "about_entity": "company:bo", "properties": {"via": "crm"}}]
     await g.entities.create("Bo", "Company")
     await g.insert.facts({"entities": [{**ann, "aliases": [], "properties": {"team": "blue"}}]}, source_id="wiki")
     await g.insert.text("Ann works at Acme and knows Bo.", source_id="crm", facts=facts)
     wiki = {"entities": people[1:2], "relations": [{**works, "properties": {"since": "2019"}}]}
+    wiki["preferences"], wiki["decisions"] = [{**likes, "strength": 1.0}], [{**pick, "summary": "wiki"}]
     await g.insert.facts(wiki, source_id="wiki")
+    await g.preferences.update((await g.preferences.list()).items[0].id, strength=0.9)
     await g.insert.facts({"entities": people[1:2], "relations": [{**works, "properties": {"note": "x"}}]})
     origin = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_origin")
     await origin.entities.create("Ann", "Person")
     await origin.maintenance.migrate_attributes("Person", "default", key="nickname", dry_run=False)
     await g.insert.facts(await origin.export_facts(), source_id="import")
     stored = await g.store.match_nodes(g.namespace, "Evidence")
-    values = sorted(row.get("values_json") or "" for row in stored)
+    values = sorted(re.sub(r'"\d{4}-[^"]*"', "0", row.get("values_json") or "") for row in stored)
     by_hand = sorted([row["id"], row["target_id"]] for row in stored if not row["source_id"])
 
     def counts(r):
@@ -3153,6 +3227,35 @@ async def sources_erase(graph):
     await g.sources.erase("import")
     plan = await g.sources.erase("crm", dry_run=True)
     done = await g.sources.erase("crm")
+    past = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_past")
+    plain = {"entities": [{"type": "Person", "name": "Ann"}, *people[1:]], "relations": [{**works}]}
+    manual = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_manual")
+    await manual.insert.facts(plain, source_id="x")
+    await manual.insert.facts({"entities": people[1:2]}, source_id="y")
+    rid = ids.relation_id(**works)
+    await manual.relations.update(rid, evidence=[EvidenceInput(source_id="y")])
+    await manual.sources.erase("y")
+    manual_count = (await manual.relations.get(rid)).source_count
+    assert manual_count == 1
+    await past.insert.facts(plain, source_id="wiki")
+    for pin in ("1", "2"):
+        said = {**people[0], "properties": {"pin": pin, "a": 1}}
+        rels = [{**works, "properties": {"pin": pin}}]
+        await past.insert.facts({"entities": [said, *people[1:]], "relations": rels}, source_id="crm")
+    await past.relations.delete(ids.relation_id(**works))
+
+    async def recorded():
+        fields = (("Evidence", "values_json"), ("Tombstone", "stated_json"))
+        rows = [
+            [row.get(field) or "" for row in await past.store.match_nodes(past.namespace, name)]
+            for name, field in fields
+        ]
+        nodes = await past.store.match_nodes(past.namespace, "Entity")
+        held = [row.get("history_json") or "" for row in nodes]
+        return [sorted(re.sub(r"\d{4}-\d\d-\d\dT[\d:.+]+", "", v) for v in values) for values in (*rows, held)]
+
+    before = await recorded()
+    await past.sources.erase("crm")
     errors = []
     for call in (lambda: g.sources.erase("crm"), lambda: g.sources.erase("wiki", dry_run="yes")):
         try:
@@ -3162,19 +3265,89 @@ async def sources_erase(graph):
     capped = SelfGraph(
         store=graph.store, namespace=f"{graph.namespace}_erase_cap", schema=SUPERSEDE_SCHEMA, contradiction="supersede"
     )
-    moved = {**works, "to_entity": "company:bo"}
-    await capped.insert.facts({"entities": people[:2], "relations": [works]}, source_id="hr", event_time="2020-01-01")
-    await capped.insert.facts(
-        {"entities": [ann, people[2]], "relations": [moved]}, source_id="bad", event_time="2022-01-01"
-    )
+    move = {"entities": [ann, people[2]], "relations": [{**works, "to_entity": "company:bo"}]}
+    first = {**works, "to_entity": "company:prior"}
+    jobs = {
+        "entities": [*people[:2], {"type": "Company", "name": "Prior"}],
+        "relations": [{**first, "event_time": "2015-01-01"}, works],
+    }
+    await capped.insert.facts(jobs, source_id="hr", event_time="2020-01-01")
+    await capped.insert.facts(move, source_id="bad", event_time="2022-01-01")
     undone = await capped.sources.erase("bad")
     history = await capped.relations.versions(ids.relation_id(**works))
+    await capped.insert.facts(move, source_id="later", event_time="2023-01-01")
+    await capped.sources.retire("hr", at="2024-01-01")
+    erased = await capped.sources.erase("later")
+    withdrawn = (await capped.relations.versions(history[0].id))[0]
+    await capped.insert.facts(move, source_id="backdated", event_time="2017-01-01")
+    await capped.sources.erase("backdated")
+    earlier = (await capped.relations.versions(ids.relation_id(**first)))[0]
+    chain = SelfGraph(
+        store=graph.store,
+        namespace=f"{graph.namespace}_erase_chain",
+        schema=SUPERSEDE_SCHEMA,
+        contradiction="supersede",
+    )
+    old = {"entities": [ann, {"type": "Company", "name": "Old"}], "relations": [{**works, "to_entity": "company:old"}]}
+    await chain.insert.facts(old, source_id="old", event_time="2010-01-01")
+    await chain.insert.facts(move, source_id="hr", event_time="2018-01-01")
+    await chain.insert.facts(jobs, source_id="crm", event_time="2020-01-01")
+    await chain.sources.retire("crm", at="2024-01-01")
+    restored = await chain.sources.erase("hr")
+    roomy = SelfGraph(
+        store=graph.store,
+        namespace=f"{graph.namespace}_erase_roomy",
+        schema={"relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 2}}]},
+        contradiction="supersede",
+    )
+    for name, year in (("Bo", 2016), ("Old", 2011), ("Acme", 2021), ("Prior", 2020), ("New", 2015)):
+        job = {**works, "to_entity": f"company:{name.lower()}"}
+        held = {"entities": [ann, {"type": "Company", "name": name}], "relations": [job]}
+        await roomy.insert.facts(held, source_id=name, event_time=f"{year}-01-01")
+    await roomy.sources.retire("New", at="2023-01-01")
+    await roomy.sources.retire("Prior", at="2024-01-01")
+    refilled = await roomy.sources.erase("Acme")
+    [pref], [decision] = (await g.preferences.list()).items, (await g.decisions.list()).items
+    stance = {"subject_entity": "person:ann", "key": "job", "value_entity": "company:acme"}
+    for source, held, start in (("old", "disinterest", "2010-01-01"), ("new", "preference", "2015-01-01")):
+        stated = {**stance, "stance": held, "event_time": start}
+        await capped.insert.facts({"entities": people[:2], "preferences": [stated]}, source_id=source)
+    await capped.sources.erase("new")
+    [back] = (await capped.preferences.list()).items
+    joined = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_erase_joined")
+    tools = [{"type": "Tool", "name": "Pg"}, {"type": "Tool", "name": "Kv"}]
+    await joined.insert.facts({"entities": [people[0], *tools]})
+    merge = (await joined.entities.merge("tool:pg", "tool:kv")).merges[0]
+    for source, title, given in (
+        (None, "Hand", {}),
+        ("a", "Shared", {"outcome_entity": "tool:pg"}),
+        ("b", "Hand", {"rationale": "b", "outcome_entity": "tool:kv"}),
+        ("b", "Shared", {"rationale": "b", "outcome_entity": "tool:kv"}),
+    ):
+        stated = {"title": title, "actor_entity": "person:ann", **given}
+        await joined.insert.facts({"entities": [people[0], tools[1]], "decisions": [stated]}, source_id=source)
+    await joined.entities.unmerge(merge.id)
+    rows = await joined.store.match_nodes(joined.namespace, "Evidence")
+    said = sorted(re.sub(r'"\d{4}-[^"]*"', "0", row.get("values_json") or "") for row in rows)
+    traces = [sorted([d.title, d.rationale, d.outcome_entity] for d in (await joined.decisions.list()).items)]
+    await joined.sources.erase("b")
+    traces.append(sorted([d.title, d.rationale, d.outcome_entity] for d in (await joined.decisions.list()).items))
     return {
+        "joined": traces,
+        "joined_values": said,
+        "preference": [pref.strength, pref.about_entity, pref.properties],
+        "decision": [decision.summary, decision.rationale, decision.outcome_entity],
+        "stance": [
+            [v.stance, v.revision, v.is_current, json_iso(v.event_time), json_iso(v.invalidated_at)]
+            for v in await capped.preferences.versions(back.id)
+        ],
         "plan": counts(plan),
         "done": [*counts(done), done.deleted_relation_versions],
         "left": [s.source_id for s in (await g.sources.list()).items],
+        "manual_count": manual_count,
         "shared": (await g.relations.get(ids.relation_id(**works))).source_count,
         "created": (await g.entities.get("company:bo")).source_count,
+        "past": [before, await recorded()],
         "values": values,
         "by_hand": by_hand,
         "kept": (await g.entities.get("person:ann")).model_dump(include={"aliases", "properties"}),
@@ -3184,6 +3357,23 @@ async def sources_erase(graph):
             undone.erased,
             undone.restored_relations,
             [[v.revision, v.is_current, json_iso(v.event_time) if v.event_time else None] for v in history],
+        ],
+        "withdrawn": [
+            erased.restored_relations,
+            [r.to_entity for r in (await capped.relations.list()).items],
+            [r.to_entity for r in (await capped.relations.list(as_of="2023-06-01")).items],
+            withdrawn.invalidated_by,
+            json_iso(withdrawn.invalidated_at),
+            earlier.invalidated_by,
+            json_iso(earlier.invalidated_at),
+        ],
+        "restored": [
+            restored.restored_relations,
+            [[r.to_entity, json_iso(r.event_time), r.source_count] for r in (await chain.relations.list()).items],
+        ],
+        "refilled": [
+            refilled.restored_relations,
+            sorted([r.to_entity, json_iso(r.event_time), r.source_count] for r in (await roomy.relations.list()).items),
         ],
     }
 
@@ -4192,6 +4382,33 @@ async def _source_restore_boundaries(graph):
     return result
 
 
+async def batched_stances(graph):
+    """Insert two dated stances on the same value in each order.
+
+    @param graph (SelfGraph): a graph that holds person:robert and tool:c.
+    @return (list): the returned versions, retirements, and warning codes.
+    """
+    out = []
+    for key, start in (
+        ("forward", None),
+        ("reverse", None),
+        ("moved_forward", "2025-01-01"),
+        ("moved_reverse", "2025-01-01"),
+    ):
+        pref = {"subject_entity": "person:robert", "key": key, "value_entity": "tool:c"}
+        if start is not None:
+            await graph.insert.facts({"preferences": [{**pref, "event_time": start}]})
+        liked = {**pref, "event_time": "2020-01-01"}
+        avoided = {**pref, "stance": "disinterest", "event_time": "2024-06-01"}
+        batch = [liked, avoided] if key.endswith("forward") else [avoided, liked]
+        result = await graph.insert.facts({"preferences": batch})
+        out.append(
+            [[p.id, p.revision, p.is_current, p.invalidated_by, json_iso(p.invalidated_at)] for p in result.preferences]
+        )
+        out.append([w.code for w in result.warnings])
+    return out
+
+
 async def restated_stance(graph):
     """State a stance, its opposite, and the stance again from an old and a new source, then delete the opposite one.
 
@@ -4418,6 +4635,7 @@ async def write(graph):
     out["sources_check_quotes"] = await sources_check_quotes(graph)
     out["sources_erase"] = await sources_erase(graph)
     out["unmerged_by_hand"] = await unmerged_by_hand(graph)
+    out["unmerged_decisions"] = await unmerged_decisions(graph)
     out["merge_counts"] = await merge_counts(graph)
     out["merge_live_sources"] = await merge_live_sources(graph)
     out["merge_key_order"] = await merge_key_order(graph)
@@ -4718,6 +4936,7 @@ async def write(graph):
     left = await joined.entities.merge("person:robert", "person:rob")
     out["merge_conflicts"] = [[w.code, w.message] for w in left.warnings]
     out["restated_stance"] = await restated_stance(joined)
+    out["batched_stances"] = await batched_stances(joined)
     keeps = SelfGraph(
         store=graph.store,
         namespace=f"{graph.namespace}_merge_retired",
@@ -4928,9 +5147,13 @@ async def write(graph):
                     ],
                 },
             )
+        count_graph = (
+            restating if schema else SelfGraph(store=graph.store, namespace=f"{graph.namespace}_restate_count")
+        )
         out["restated_source_supersede"][name] = {
             "written": [[r.id, r.revision, r.is_current] for r in last.relations],
             "current": [r.id for r in (await restating.relations.list()).items],
+            "counts": await restored_counts(count_graph, schema is not None),
         }
     restored_src = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_restore_src", extraction="regex")
     berlin, paris = "Ann works at Acme in Berlin.", "Ann works at Acme in Paris."
@@ -4998,6 +5221,7 @@ async def write(graph):
     out["code_unused"] = await code_unused(graph)
     out["code_at_commit"] = await code_at_commit(graph)
     out["code_commits"] = await code_commits(graph)
+    out["code_deleted_files"] = await code_deleted_files(graph)
     out["diagrams"] = await diagrams(graph)
     out["refused_inputs"] = await refused_inputs(graph)
     out["retrieval_entity_ids"] = await retrieval_entity_ids(graph)
@@ -5033,6 +5257,7 @@ async def write(graph):
     out["retrieval_superseded"] = await superseded_context(graph)
     out["retrieval_plural_seeds"] = await plural_seeds(graph)
     out["retrieval_weak_seeds"] = await weak_seeds(graph)
+    out["retrieval_unused_relation_terms"] = await unused_relation_terms(graph)
     out["search"] = await search_hits(graph)
     property_order = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_property_order")
     await property_order.insert.facts(
@@ -5302,6 +5527,7 @@ async def write(graph):
     out["stored_schema_lint"] = await stored_schema_lint(graph)
     out["markdown_chunking"] = await markdown_chunking(graph)
     out["chunk_sizes"] = await chunk_sizes(graph)
+    out["facts_later"] = await facts_later(graph)
     out["tied_move"] = await tied_move(graph)
     out["passage_seeds"] = await passage_seeds(graph)
     out["namespaces"] = await namespace_list(graph)
@@ -5466,6 +5692,50 @@ async def chunk_sizes(graph):
     )
 
 
+async def facts_later(graph):
+    """Save texts without their facts, list them, refuse what a later extraction would lose, then insert them again.
+
+    @param graph (SelfGraph): the graph whose store holds the isolated case.
+    @return (dict): the marks each save stores, what waits, what the second insert leaves, and the errors.
+    """
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_facts_later", extraction="regex")
+    quoted = (
+        '# Caf\u00e9 \U0001f600\n\n# Empty\n\n# Owners\n\nMara Lind owns the "Billing" Service in Zurich.\n\n# Tail\n'
+    )
+    saves = {
+        "gaps": {"text": quoted, "chunking": "markdown"},
+        "sized": {"text": "Omar Reed \U0001f600 runs in Oslo. " * 12, "chunk_size": 24, "chunk_overlap": 5},
+        "old": {"text": "Mara Lind owns the Old Draft.", "event_time": "2024-01-02"},
+        "new": {"text": "Mara Lind owns the New Draft.", "metadata": {"a": 1}},
+    }
+    marks = {}
+    for name, options in saves.items():
+        source = "draft" if name in ("old", "new") else name
+        saved = await g.insert.text(source_id=source, facts="later", replace_source=name == "new", **options)
+        row = await g.store.get_node(g.namespace, "SourceVersion", saved.source_version)
+        marks[name] = [row.get(key) for key in ("incomplete", "facts_state", "facts_json", "extraction_fingerprint")]
+        marks[name].append(row["facts_since"] == row["created_at"])
+    waiting = [[w.source_id, w.source_version, w.state, w.error] for w in await g.insert.waiting()]
+    for name in ("gaps", "sized"):
+        await g.insert.text(source_id=name, **saves[name])
+    after = await g.store.match_nodes(g.namespace, "SourceVersion")
+    return to_jsonable(
+        {
+            "marks": marks,
+            "waiting": waiting,
+            "left": [w.source_id for w in await g.insert.waiting()],
+            "relations": sorted([r.id, r.revision, r.source_count] for r in (await g.relations.list()).items),
+            "after": sorted([v["id"], v.get("facts_state"), v.get("incomplete"), v.get("facts_json")] for v in after),
+            "errors": [
+                await error_of(g.insert.text("a", source_id="a", facts="soon")),
+                await error_of(g.insert.text("a", source_id="a", facts="later", schema_mode="warn")),
+                await error_of(g.insert.text("a", source_id="a", facts="later", resolver="exact")),
+                await error_of(g.insert.text("a", source_id="a", facts="later", extraction="regex")),
+            ],
+        }
+    )
+
+
 async def passage_seeds(graph):
     """Quote a passage no entity names, and fuse it with the passages behind the reached entities.
 
@@ -5576,6 +5846,42 @@ async def placeholders(graph):
     out["scheduled_decision_readiness"] = (await sched.readiness()).counts["decisions"]
     out["scheduled_decision_stored"] = sorted(d.title for d in (await sched.decisions.list()).items)
     return to_jsonable(out)
+
+
+async def source_edits(graph):
+    """Erase, edit, and retire sources of an entity 19 sources state, and read its count and witness after each write.
+
+    @param graph (SelfGraph): an open graph.
+    @return (list): the stored count, and the count and evidence of each witness, after each write.
+    """
+
+    def save(i, text="about Acme.", names=("Acme",), **options):
+        facts = {"entities": [{"type": "Company", "name": name} for name in names]}
+        options = {"replace_source": True, **options}
+        return graph.insert.text(f"T{i} {text}", source_id=f"n{i}", facts=facts, **options)
+
+    for i in range(19):
+        await save(i)
+    out = []
+    for work in (
+        lambda: graph.sources.erase("n18"),
+        lambda: save(1, "edited."),
+        lambda: save(1),
+        lambda: save(2, "alone.", ("Globex",)),
+        lambda: save(2, "long ago.", event_time="2001-01-01"),
+        lambda: graph.sources.retire("n5"),
+        lambda: save(5),
+        lambda: save(8, "long ago.", replace_source=False, event_time="2001-01-01"),
+        lambda: save(8, "older.", ("Globex",), event_time="2001-01-01"),
+        lambda: save(2, "alone."),
+        lambda: graph.sources.retire("n6"),
+        lambda: graph.sources.retire("n7"),
+    ):
+        await work()
+        hub = await graph.entities.get("company:acme")
+        marks = await graph.store.match_nodes(graph.namespace, "SourceCountWitness")
+        out.append([hub.source_count, [[m["target_id"], m["count"], m["evidence"]] for m in marks]])
+    return out
 
 
 async def unmerge(graph):
@@ -6668,6 +6974,13 @@ async def early_drop(graph):
         full = [[h.id, h.score, h.matched] for h in (await g.search(query, kinds=["passage"], k=200)).hits]
         best = [[h.id, h.score, h.matched] for h in (await g.search(query, kinds=["passage"], k=6)).hits]
         out[query] = [best, best == full[:6], (await g.retrieve(query, budget_tokens=900)).context]
+    pets = ["The quota film 🎬 was shot by Zoë O'Hara.", "Zoë O'Hara moved to Bergen.", "O'Hara, Zoë: 会議 notes."]
+    for i, text in enumerate([*pets, "Bergen has a refund office.", "The quota rose."]):
+        await g.insert.text(text, source_id=f"z{i}")
+    for options in ({}, {"as_of": "2100-01-01"}, {"source_ids": ["z0", "z1", "z2", "d1"]}, {"rerank": "lexical"}):
+        for query in ("who shot the quota film", "ledger plan", "税 film"):
+            found = await g.search(query, kinds=["passage"], explain=True, **options)
+            out[f"linked {query} {sorted(options)}"] = found.model_dump(mode="json")["hits"]
     return out
 
 
@@ -6774,6 +7087,13 @@ async def search_hits(graph):
     seeded = await g.retrieve("charge card", rerank="lexical", explain=True)
     out["explained_seeds"] = [[s.id, s.parts and s.parts.model_dump()] for s in seeded.seeds]
     out["rerank_scores"] = [[r.id, r.score, r.start_offset, r.metadata] for r in seeded.context_records]
+    for eid in ("place:b", "place:a"):
+        await g.entities.create("North depot", "Place", id=eid)
+    await g.relations.create("place:b", "KNOWS", "person:ann")
+    await g.maintenance.decay(dry_run=False)
+    for k in (1, 2):
+        result = await g.search("North depot", k=k, kinds=["entity"], seeds="bm25", rerank="off")
+        out[f"entity_tie_{k}"] = [[h.id, h.score] for h in result.hits]
     acc = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_acc")
     for i, body in enumerate(
         (
@@ -6833,8 +7153,31 @@ async def weak_seeds(graph):
         result = await g.retrieve("Quartz outage", strategy=strategy, max_nodes=9, budget_tokens=80)
         out[strategy] = {"entities": [e.id for e in result.subgraph.entities], "context": result.context}
         out[f"{strategy}_all"] = (await g.retrieve("Quartz outage", strategy=strategy)).context
+        for query in ("NEEDS", "what cites or lists a report"):
+            typed = await g.retrieve(query, strategy=strategy)
+            out[f"{strategy} {query}"] = [[[s.id, s.score] for s in typed.seeds], typed.context]
     await g.entities.create("listItems", "Thing", aliases=["item lister"])
     out["type_words"] = (await g.retrieve("things about an outage", max_nodes=6)).context
+    return out
+
+
+async def unused_relation_terms(graph):
+    """Retrieve now and as of a time by a schema term of a relation type before and after a relation of it is stored.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (list): the seed ids and scores and the context of each read.
+    """
+    settles = {"type": "SETTLES", "synonyms": ["payments"], "from": {"types": ["Person"]}, "to": {"types": ["Item"]}}
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_unused", schema={"relations": [settles]})
+    entities = [("Service", "Payment API"), ("Person", "Ann"), ("Item", "Boat")]
+    await g.insert.facts({"entities": [{"type": kind, "name": name} for kind, name in entities]})
+    out = []
+    for rtype in ("OWNS", "SETTLES"):
+        await g.relations.create("person:ann", rtype, "item:boat")
+        for query in ("who owns payments", "payments", "zebra"):
+            for as_of in (None, "2100-01-01"):
+                result = await g.retrieve(query, as_of=as_of)
+                out.append([[[s.id, s.score] for s in result.seeds], result.context])
     return out
 
 
@@ -6864,6 +7207,7 @@ async def plural_seeds(graph):
         "which engineer",
         "statuses",
         "ромашки",
+        "OWNS",
     ]
     out = {}
     for query in queries:
@@ -7189,6 +7533,65 @@ async def code_commits(graph):
     )
 
 
+async def code_deleted_files(graph):
+    """Index files, delete their File entities, and index again, with a note under one path and a graph without marks.
+
+    @param graph (SelfGraph): the conformance graph, whose store holds a separate namespace for this case.
+    @return (dict): each run's statuses and skips, the relations, and who wrote each stored version.
+    """
+    import tempfile
+
+    g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_code_deleted")
+    files = {
+        "a.py": "def one():\n    pass\n",
+        "b.py": "from a import one\n\n\ndef run():\n    one()\n",
+        "c.py": "x = 1\n",
+        "d.py": "y = 1\n",
+    }
+    runs = []
+
+    async def versions():
+        rows = await g.store.match_nodes(g.namespace, "SourceVersion", limit=100)
+        return sorted(rows, key=lambda row: row["id"])
+
+    with tempfile.TemporaryDirectory() as root:
+
+        async def index():
+            result = await g.code.index(root)
+            runs.append([[[f.path, f.status] for f in result.files], [[s.path, s.reason] for s in result.skipped]])
+
+        for name, text in files.items():
+            Path(root, name).write_bytes(text.encode("utf-8"))
+        await index()
+        for row in await versions():
+            await g.store.upsert_node(g.namespace, "SourceVersion", row["id"], {**row, "code_index": None})
+        await g.insert.text("Ann", source_id="note", facts={"entities": []}, replace_source=True)
+        await index()
+        await g.entities.delete_many(["file:a.py", "file:c.py", "file:d.py"])
+        await g.insert.text(files["d.py"], source_id="d.py", facts={"entities": []})
+        Path(root, "c.py").unlink()
+        await index()
+        await index()
+        await g.entities.delete("file:a.py")
+        for name in ("a.py", "d.py"):
+            await g.sources.retire(name)
+        await index()
+        await g.insert.text(files["b.py"], source_id="b.py", facts={"entities": []})
+        Path(root, "b.py").write_bytes(b"z = 1\n")
+        await index()
+    links = [r for t in ("CONTAINS", "IMPORTS", "CALLS") for r in (await g.relations.list(type=t)).items]
+    return to_jsonable(
+        {
+            "runs": runs,
+            "relations": sorted((r.from_entity, r.type, r.to_entity) for r in links),
+            "marks": [
+                [row["id"], row["source_id"], row.get("code_index"), row.get("replaced_by") is None]
+                for row in await versions()
+            ],
+        }
+    )
+
+
 async def code_impact(graph):
     """Follow calls transitively in both directions with ties, types, a depth, a limit, as_of, and a deleted entity.
 
@@ -7464,7 +7867,7 @@ async def diagrams(graph):
     lost = await g.find_path(bmp, "thing:bob", direction="out")
     path = await g.find_path("thing:bob", astral)
     path.start.name += chr(10) + chr(13) + chr(0x2028)
-    return [[neighbors_mermaid(r), neighbors_dot(r)] for r in (near, path, lost)]
+    return [[neighbors_mermaid(r), neighbors_dot(r), neighbors_graphml(r)] for r in (near, path, lost)]
 
 
 async def citations(graph):
@@ -7710,6 +8113,41 @@ async def entity_lookup(graph):
     )
 
 
+async def restored_counts(graph, capped):
+    """Compare the returned count, stored count and live evidence after restating a job.
+
+    @param graph (SelfGraph): the graph in the source replacement case.
+    @param capped (bool): whether a rival can displace the job.
+    @return (list): the two counts and distinct current sources.
+    """
+
+    async def state(source, text, company="Initech", replace=True):
+        job = {"from_entity": "person:bob", "type": "WORKS_AT", "to_entity": f"company:{company.lower()}"}
+        if capped and company == "Initech":
+            job["event_time"] = "2024-06-01"
+        facts = {
+            "entities": [{"type": "Person", "name": "Bob"}, {"type": "Company", "name": company}],
+            "relations": [job],
+        }
+        result = await graph.insert.text(text, source_id=source, facts=facts, replace_source=replace)
+        return result.relations[0]
+
+    if capped:
+        await state("z", "Bob joins Initech.")
+        await state("z", "Bob joins Umbrella.", "Umbrella")
+        await state("y", "Bob at Initech.")
+        written = await state("z", "Bob joins Initech.")
+    else:
+        await state("x", "Bob joins Initech.", replace=False)
+        first = await state("y", "Bob at Initech.", replace=False)
+        await graph.relations.end(first.id)
+        await graph.sources.retire("x")
+        written = await state("y", "Bob rejoins Initech.")
+    stored = await graph.relations.get(written.id)
+    evidence = (await graph.relations.evidence(written.id)).items
+    return [written.source_count, stored.source_count, sorted({e.source_id for e in evidence if e.is_current})]
+
+
 async def restated_source(graph):
     """Restate a source with unchanged text and fewer relations, where another source, manual evidence, or a
     certification keeps some of the dropped relations current.
@@ -7897,8 +8335,9 @@ async def snapshot_case(graph):
     @return (dict): each row's shape, the drop dry run's counts, and each error's fields.
     """
     exported = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_export")
-    rows = [row.model_dump() for row in await exported.export_snapshot()]
+    rows = [row.model_dump() for row in await exported.export_snapshot(allow_inconsistent=True)]
     empty = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_snapshot")
+    refusing = SelfGraph(store=type("PlainStore", (SQLiteStore,), {"read_snapshot": None})(":memory:"))
     entity = next(r for r in rows if r.get("label") == "Entity")
     bad = [
         {},
@@ -7915,6 +8354,39 @@ async def snapshot_case(graph):
             {"kind": "end", "nodes": 1, "edges": 0},
         ],
     ]
+    merge = {"survivor_id": "a", "absorbed_id": "b", "created_at": "2024-01-01"}
+    fields = [
+        ("Chunk", {"index": 0, "text": 123}),
+        ("Chunk", {"index": "x", "text": "a"}),
+        ("Chunk", {"index": 0, "text": "a", "start_offset": "0"}),
+        ("EntityEmbedding", {"vector": ["a"]}),
+        ("DecisionStep", {"order": 0}),
+        ("Source", {"source_id": None}),
+        ("SourceVersion", {"replaced_at": "soon"}),
+        ("Entity", {"aliases": "Ann"}),
+        ("Entity", {"external_ids_json": '{"crm": 5}'}),
+        ("Entity", {"history_json": "[NaN]"}),
+        ("SourceVersion", {"applied_json": '{"a": NaN}', "replacements_json": "[5]"}),
+        ("SourceVersion", {"replacements_json": "[5]"}),
+        ("EntityMerge", {**merge, "confidence": "0.5", "note": 5}),
+        ("EntityMerge", {**merge, "confidence": "high"}),
+        ("EntityMerge", {**merge, "undo_json": '{"a": NaN}'}),
+        ("EntityMergeEntry", {"merge_id": "m", "kind": "source", "seq": 0, "value_json": "{}"}),
+        ("EntityMergeEntry", {"merge_id": "m", "kind": "rewrite", "seq": 0, "value_json": "{}"}),
+        ("EntityMergeEntry", {"merge_id": "m", "kind": "other", "seq": 0, "value_json": "{}"}),
+        ("GraphSchedule", {"m202701": 0}),
+        ("GraphSchedule", {"ids": "{}", "m202701": 2**53}),
+        ("EntityMerge", {**merge, "rewrite_entries": 2**53}),
+        ("Entity", {"relevance": float("nan")}),
+    ]
+    bad += [
+        [
+            rows[0],
+            {"kind": "node", "label": label, "props": {"id": "n", **props}},
+            {"kind": "end", "nodes": 1, "edges": 0},
+        ]
+        for label, props in fields
+    ]
     return {
         "rows": [[r["kind"], r.get("label", r.get("type")), r.get("from_label"), r.get("to_label")] for r in rows[1:]],
         "errors": [await error_of(empty.import_snapshot(given)) for given in bad],
@@ -7923,6 +8395,11 @@ async def snapshot_case(graph):
             await error_of(empty.drop_namespace(dry_runn=True)),
             await error_of(empty.drop_namespace(dry_run="yes")),
             await error_of(empty.drop_namespace(confirm=1)),
+        ],
+        "export_errors": [
+            await error_of(refusing.export_snapshot()),
+            await error_of(refusing.export_snapshot(allow_inconsistent="yes")),
+            await error_of(refusing.export_snapshot(allow_inconsistant=True)),
         ],
     }
 
@@ -8964,6 +9441,8 @@ async def determinism():
             "context": context,
             "subgraph_mermaid": subgraph_mermaid(retrieved.subgraph),
             "subgraph_dot": subgraph_dot(retrieved.subgraph),
+            "subgraph_graphml": subgraph_graphml(retrieved.subgraph),
+            "graph_html": graph_html({"entities": [], "relations": [], "preferences": [], "decisions": []}),
             "embedding_seeds": [[seed.id, seed.score] for seed in scores],
             "embedding_texts": embedder.texts,
             "provider": await provider_capabilities(graph.store),
@@ -9216,6 +9695,8 @@ async def main():
             result = await supersede(graph)
         elif cmd == "unmerge":
             result = await unmerge(graph)
+        elif cmd == "source_edits":
+            result = await source_edits(graph)
         elif cmd == "code":
             result = await code_graph(graph)
         elif cmd == "code_remote":

@@ -95,6 +95,12 @@ function textOf(options: { prompt: Array<{ role: string; content: unknown }> }, 
   return (msg.content as Array<{ text?: string }>).map((p) => p.text ?? "").join("");
 }
 
+/**
+ * Build a mock AI SDK model that answers each extraction pass with JSON.
+ *
+ * @param answer ((kind: Kind, options: Record<string, unknown>) => unknown): the reply for a pass; throw to fail the call.
+ * @return (MockLanguageModelV4): the model.
+ */
 function mockModel(
   answer: (kind: Kind, options: Record<string, unknown>) => unknown = (kind) => REPLIES[kind],
 ): MockLanguageModelV4 {
@@ -485,7 +491,7 @@ describe("LLM extraction through the AI SDK", () => {
       },
     };
     const g = open({ llm, resolver: "exact" });
-    const text = "Jane works at Acme and Globex." + " context".repeat(650);
+    const text = `Jane works at Acme and Globex.${" context".repeat(650)}`;
     expect((await loadTokenizer()).chunkText(text)).toHaveLength(2);
     const options = { source_id: "doc", replace_source: true };
     const first = await g.insert.text(text, options);
@@ -493,7 +499,7 @@ describe("LLM extraction through the AI SDK", () => {
     expect(prior).toHaveLength(2);
     phase = "partial";
     calls = 0;
-    const result = await g.insert.text(text + " Updated.", options);
+    const result = await g.insert.text(`${text} Updated.`, options);
     expect(calls).toBe(2);
     expect(result.warnings.map((w) => w.code)).toEqual(["extraction_partial_failure"]);
     expect(result.source_diff!.retired).toEqual([]);
@@ -502,7 +508,7 @@ describe("LLM extraction through the AI SDK", () => {
     expect((await g.relations.list({ include_invalidated: true })).items.every((r) => r.is_current)).toBe(true);
     phase = "complete";
     calls = 0;
-    const complete = await g.insert.text(text + " Removed Globex.", options);
+    const complete = await g.insert.text(`${text} Removed Globex.`, options);
     expect(calls).toBe(2);
     const produced = complete.relations.map((r) => r.id).sort();
     expect(complete.source_diff!.retired).toEqual(prior.filter((id) => !produced.includes(id)));
@@ -1014,7 +1020,7 @@ describe("LLM extraction through the AI SDK", () => {
     expect([assembled.relations, assembled.decisions[0]!.steps]).toEqual([[], []]);
   });
 
-  it("masks credentials in model-not-found and summarized provider errors", () => {
+  it("masks base_url credentials in the model-not-found error", () => {
     const exc = Object.assign(new Error("Not Found"), { statusCode: 404 });
     const err = fatalError(exc, {
       provider: "openai",
@@ -1024,8 +1030,11 @@ describe("LLM extraction through the AI SDK", () => {
     expect(err?.message).toContain("LLM model 'm' was not found for provider openai at https://***@llm.example/v1");
     expect(err?.message).not.toContain("hunter2");
     expect(err?.code).toBe("llm_model_not_found");
-    const quoted = new Error("APICallError: request to https://u:secret@llm.example/v1/chat failed");
-    const summary = summarizeError(quoted, "https://u:secret@llm.example/v1");
+  });
+
+  it("masks a base_url the provider quotes in a summarized error", () => {
+    const exc = new Error("APICallError: request to https://u:secret@llm.example/v1/chat failed");
+    const summary = summarizeError(exc, "https://u:secret@llm.example/v1");
     expect(summary).not.toContain("secret");
     expect(summary).toContain("https://***@llm.example/v1");
   });

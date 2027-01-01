@@ -20,20 +20,22 @@ def test_the_constructor_checks_the_uri_scheme_and_the_graph_as_connect_does():
     assert exc.value.field == "graph"
 
 
-@pytest.mark.parametrize(
-    "field, values",
-    [("seed_limit", (0, -1, 1.5, True, "5", None)), ("pool_size", (0, -1, 1.5, True, "4"))],
-)
-def test_a_limit_below_one_is_refused_with_its_field(field, values):
-    for value in values:
-        with pytest.raises(ValidationError, match=f"{field} must be an integer >= 1") as caught:
-            PgHydraDBStore(URI, graph="work", **{field: value})
-        assert caught.value.field == field
+def test_a_seed_limit_below_one_is_refused_with_its_field():
+    for limit in (0, -1, 1.5, True, "5", None):
+        with pytest.raises(ValidationError, match="seed_limit must be an integer >= 1") as caught:
+            PgHydraDBStore(URI, graph="work", seed_limit=limit)
+        assert caught.value.field == "seed_limit"
 
 
-@pytest.mark.parametrize(
-    "timeout, shown",
-    [
+def test_a_pool_size_below_one_is_refused_with_its_field():
+    for size in (0, -1, 1.5, True, "4"):
+        with pytest.raises(ValidationError, match="pool_size must be an integer >= 1") as caught:
+            PgHydraDBStore(URI, graph="work", pool_size=size)
+        assert caught.value.field == "pool_size"
+
+
+def test_a_statement_timeout_that_is_not_a_positive_number_of_seconds_is_refused_with_its_field():
+    cases = (
         (0, "0"),
         (-5, "-5"),
         (True, "True"),
@@ -41,15 +43,14 @@ def test_a_limit_below_one_is_refused_with_its_field(field, values):
         (float("inf"), "inf"),
         (float("nan"), "nan"),
         (None, "None"),
-    ],
-)
-def test_a_statement_timeout_that_is_not_a_positive_number_of_seconds_is_refused_with_its_field(timeout, shown):
-    with pytest.raises(ValidationError) as caught:
-        PgHydraDBStore(URI, graph="work", statement_timeout=timeout)
-    assert (caught.value.field, str(caught.value)) == (
-        "statement_timeout",
-        f"statement_timeout must be a positive number of seconds, got {shown}",
     )
+    for timeout, shown in cases:
+        with pytest.raises(ValidationError) as caught:
+            PgHydraDBStore(URI, graph="work", statement_timeout=timeout)
+        assert (caught.value.field, str(caught.value)) == (
+            "statement_timeout",
+            f"statement_timeout must be a positive number of seconds, got {shown}",
+        )
 
 
 def test_a_connect_timeout_reaches_the_pool_and_the_error_says_how_long_it_waited(monkeypatch):

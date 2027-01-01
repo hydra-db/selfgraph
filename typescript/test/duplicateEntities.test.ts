@@ -36,12 +36,19 @@ const FACTS = {
   relations: [{ from_entity: "person:ada-lovelace", type: "VISITED", to_entity: "place:nyc" }],
 };
 const ADA = ["person:ada-lovelace", "person:augusta-king"];
+
 const NYC = ["place:big-apple", "place:new-york"];
 const WORDS =
   "Ada ada Lovelace Lovelase Jon John Jonathan Smithers Jr II C++ C# C GPT-4 4o 12 13 A B Acme acme Corp Corp. Café Cafe Straße STRASSE".split(
     " ",
   );
 
+/**
+ * Draw a graph of names, aliases, and external ids that pair by every signal, typos included.
+ *
+ * @param seed (number): the random seed.
+ * @return ({ entities: EntityInput[] }): the facts.
+ */
 function randomFacts(seed: number): { entities: EntityInput[] } {
   let state = seed;
   const rand = (n: number): number => {
@@ -67,6 +74,13 @@ function randomFacts(seed: number): { entities: EntityInput[] } {
   };
 }
 
+/**
+ * Group a graph's entities by scoring every same-type pair, as the finder did before it skipped any pair.
+ *
+ * @param g (SelfGraph): the graph.
+ * @param threshold (number): the similarity threshold.
+ * @return (Promise<unknown[]>): the groups, as groups() lists them.
+ */
 async function everyPair(g: SelfGraph, threshold: number): Promise<unknown[]> {
   const ents = (await g.entities.list({ limit: 1000 })).items;
   const resolver = new DefaultResolver({ fuzzy: true, threshold });
@@ -100,15 +114,59 @@ async function everyPair(g: SelfGraph, threshold: number): Promise<unknown[]> {
   return found.map((d) => [d.entities, d.reason, Math.round(d.confidence * 1e4) / 1e4]);
 }
 
-const groups = async (g: SelfGraph, options: DuplicateEntitiesOptions = {}): Promise<unknown[]> =>
-  (await g.maintenance.duplicateEntities(options)).map((d) => [
-    d.entities,
-    d.reason,
-    Math.round(d.confidence * 1e4) / 1e4,
-  ]);
+/**
+ * List the duplicate groups as [entities, reason, confidence] with the confidence to four decimals.
+ *
+ * @param g (SelfGraph): the graph.
+ * @param options (DuplicateEntitiesOptions): the finder options.
+ * @return (Promise<unknown[]>): the groups.
+ */
+async function groups(g: SelfGraph, options: DuplicateEntitiesOptions = {}): Promise<unknown[]> {
+  const found = await g.maintenance.duplicateEntities(options);
+  return found.map((d) => [d.entities, d.reason, Math.round(d.confidence * 1e4) / 1e4]);
+}
 
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "dupes");
+
+  it("keeps names ending in different capitals apart", async () => {
+    const g = open({ resolver: "exact" });
+    const teams: EntityInput[] = [
+      ..."ABCDE".split("").map((c) => ({ type: "Team", name: `Team${c}` })),
+      { type: "Team", name: "Team B" },
+      { type: "Team", name: "Server 1" },
+      { type: "Team", name: "Server 2" },
+      { type: "Team", name: "Lovelace" },
+      { type: "Team", name: "Lovelase" },
+      { type: "Team", name: "Widget" },
+      { type: "Team", name: "Widgets" },
+      { id: "team:acme-dot", type: "Team", name: "Acme Corp." },
+      { type: "Team", name: "Acme Corp" },
+      { id: "team:initech-caps", type: "Team", name: "INITECH" },
+      { type: "Team", name: "Initech" },
+    ];
+    await g.insert.facts({ entities: teams });
+    expect(await groups(g)).toEqual([
+      [["team:acme-corp", "team:acme-dot"], "similarity", 0.98],
+      [["team:widget", "team:widgets"], "similarity", 0.9714],
+      [["team:team-b", "team:teamb"], "similarity", 0.9667],
+      [["team:initech", "team:initech-caps"], "alias", 0.95],
+      [["team:lovelace", "team:lovelase"], "similarity", 0.95],
+    ]);
+  });
+
+  it("pairs names that derive one id at any threshold", async () => {
+    const g = open({ resolver: "exact" });
+    await g.insert.facts({
+      entities: [
+        { id: "company:a1", type: "Company", name: "Acme Corp" },
+        { id: "company:a2", type: "Company", name: "Acme Corporation" },
+        { id: "company:b1", type: "Company", name: "Bolt SAS", external_ids: { crm: "1" } },
+        { id: "company:b2", type: "Company", name: "Bolt", external_ids: { crm: "2" } },
+      ],
+    });
+    expect(await groups(g, { threshold: 1 })).toEqual([[["company:a1", "company:a2"], "alias", 0.95]]);
+  });
 
   it("refuses a similarity pass over max_comparisons", async () => {
     const g = open({ resolver: "exact" });
@@ -155,51 +213,65 @@ function suite(spec: StoreSpec) {
       .catch((e: unknown) => e);
     expect(err).toMatchObject({ name: "AbortError" });
   });
+
+  it("follows schema type compatibility and feeds entities.merge", async () => {
+    const schema = { entities: [{ name: "Org" }, { name: "Company", parent: "Org" }, { name: "Person" }] };
+    const g = open({ schema, resolver: "exact" });
+    await g.insert.facts({
+      entities: [
+        { type: "Org", name: "Acme", external_ids: { t: "1" } },
+        { type: "Company", name: "Acme Widgets", external_ids: { t: "1" } },
+        { type: "Person", name: "Acme", external_ids: { t: "1" } },
+      ],
+    });
+    const pair = [["company:acme-widgets", "org:acme"], "external_id", 1];
+    expect(await groups(g)).toEqual([pair]);
+    expect(await groups(g, { type: "company" })).toEqual([pair]);
+    expect(await groups(g, { type: "Person" })).toEqual([]);
+    await g.entities.merge("org:acme", "company:acme-widgets");
+    expect(await groups(g)).toEqual([]);
+  });
 }
 
 await forEachStore("maintenance.duplicateEntities", suite);
 
 const dir = tempDir("sg-dupes-cli-");
+
 const uri = tempKuzu("sg-dupes-mcp-");
 beforeAll(buildCli);
 afterAll(close);
 
-it("lists duplicate entities and enforces scan_too_large from CLI and MCP", async () => {
+it("lists duplicate entities from the CLI", () => {
   const kuzu = ["--store", "kuzu", "--uri", join(dir, "cli.kuzu"), "--namespace", "cli_dupes"];
   const env = { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined };
-  expect(
-    runCli([...kuzu, "insert", "facts", "-", "--resolver", "exact", "--placeholders"], {
-      input: JSON.stringify(FACTS),
-      env,
-    }).code,
-  ).toBe(0);
-  expect(
-    runCli([...kuzu, "maintenance", "duplicate-entities", "--type", "person", "--threshold", "1", "--limit", "5"], {
-      env,
-    }).out,
-  ).toEqual({
+  const facts = JSON.stringify(FACTS);
+  const insert = runCli([...kuzu, "insert", "facts", "-", "--resolver", "exact", "--placeholders"], {
+    input: facts,
+    env,
+  });
+  expect(insert.code).toBe(0);
+  const args = ["maintenance", "duplicate-entities", "--type", "person", "--threshold", "1", "--limit", "5"];
+  expect(runCli([...kuzu, ...args], { env }).out).toEqual({
     items: [{ entities: ADA, reason: "external_id", confidence: 1 }],
     next_cursor: null,
   });
-  const cliBounded = runCli([...kuzu, "maintenance", "duplicate-entities", "--max-comparisons", "10"], { env });
-  expect(cliBounded.code).not.toBe(0);
-  expect(cliBounded.err).toContain("scan_too_large");
+  const bounded = runCli([...kuzu, "maintenance", "duplicate-entities", "--max-comparisons", "10"], { env });
+  expect(bounded.code).not.toBe(0);
+  expect(bounded.err).toContain("scan_too_large");
+});
 
+it("serves maintenance_duplicate_entities as a read-only MCP tool", async () => {
   await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: "mcp_dupes", tools: "all" });
   expect((await callTool("insert_facts", { facts: { entities: PEOPLE }, resolver: "exact" })).isError).toBe(false);
-  expect((await callTool("maintenance_duplicate_entities", { type: "Person", limit: 1 })).result).toEqual([
-    { entities: ADA, reason: "external_id", confidence: 1 },
-  ]);
+  const { result } = await callTool("maintenance_duplicate_entities", { type: "Person", limit: 1 });
+  expect(result).toEqual([{ entities: ADA, reason: "external_id", confidence: 1 }]);
   const bounded = await callTool("maintenance_duplicate_entities", { max_comparisons: 5 });
-  expect([bounded.isError, bounded.result]).toEqual([
-    true,
-    expect.objectContaining({ code: "scan_too_large", field: "max_comparisons" }),
-  ]);
+  expect(bounded.isError).toBe(true);
+  expect(bounded.result).toMatchObject({ code: "scan_too_large", field: "max_comparisons" });
   expect((await callTool("maintenance_duplicate_entities", { max_comparisons: null })).result).toHaveLength(2);
   const aborted = await callTool("maintenance_duplicate_entities", {}, new Set(), undefined, AbortSignal.abort());
   expect(aborted.isError).toBe(true);
   expect(JSON.stringify(aborted.result)).toContain("aborted");
-
   const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
   const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
   const [server, client] = [await buildServer(), new Client({ name: "test", version: "0" })];

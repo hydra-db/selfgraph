@@ -851,6 +851,7 @@ export async function canonicalizeStoredTypes(
   facts: ParsedExtraction,
   schema: ParsedSchema | null,
 ): Promise<ParsedExtraction> {
+  if (schema === null) return facts;
   const refs = [
     ...facts.relations.flatMap((r) => [r.from_entity, r.to_entity]),
     ...facts.preferences.flatMap((p) => [p.subject_entity, p.value_entity, p.about_entity]),

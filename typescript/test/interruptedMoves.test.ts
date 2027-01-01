@@ -51,6 +51,12 @@ const OTHER_MOVES: Record<string, Record<string, (g: SelfGraph) => Promise<unkno
 
 const sorted = <T>(items: T[]): T[] => items.sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
 
+/**
+ * Read what a move changes, without timestamps: relations and whether each reads back by id, entities, merges, preferences, decisions with their step ends, and the statements behind each evidence record.
+ *
+ * @param g (SelfGraph): the graph.
+ * @return (Promise<unknown>): the snapshot.
+ */
 async function state(g: SelfGraph): Promise<unknown> {
   const relations: unknown[] = [];
   for (const r of (await g.relations.list({ include_invalidated: true, limit: 1000 })).items) {
@@ -83,6 +89,13 @@ async function state(g: SelfGraph): Promise<unknown> {
   return [sorted(relations), sorted(entities), merges, sorted(prefs), sorted(decisions), sorted(via)];
 }
 
+/**
+ * Make the store fail its k-th write, counting every write.
+ *
+ * @param g (SelfGraph): the graph.
+ * @param k (number): the write to fail, or 0 for none.
+ * @return ({ count: number; restore: () => void }): the write count so far, and a way to put the store back.
+ */
 function cutAt(g: SelfGraph, k: number): { count: number; restore: () => void } {
   const store = g.store as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
   const seen = { count: 0, restore: () => {} };

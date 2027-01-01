@@ -26,6 +26,14 @@ SEARCH = {
     "hits": [
         {"kind": "entity", "id": "person:ann", "score": 1.2876, "matched": ["ann", "annie"], "entity": ANN},
         {"kind": "passage", "id": "passage:1", "score": 0.0625, "matched": [], "passage": {"source_id": "notes.md"}},
+        {
+            "kind": "passage",
+            "id": "passage:2",
+            "score": 0.05,
+            "matched": [],
+            "passage": {"source_id": "ann.md"},
+            "via": {"id": "passage:1", "name": "Ann Lee"},
+        },
     ],
 }
 INSERT = {
@@ -116,12 +124,16 @@ EVIDENCE = {"source_id": "s1", "source_version": "sv:1", "quote": "Ann knows Bob
 @pytest.mark.parametrize(
     ("data", "options", "expected"),
     [
-        (SEARCH, {}, "entity   person:ann  1.288  ann, annie\npassage  notes.md  0.063\n2 hits"),
-        (SEARCH, {"quiet": True}, "person:ann\npassage:1"),
+        (
+            SEARCH,
+            {},
+            "entity   person:ann  1.288  ann, annie\npassage  notes.md  0.063\npassage  ann.md  0.050  via Ann Lee\n3 hits",
+        ),
+        (SEARCH, {"quiet": True}, "person:ann\npassage:1\npassage:2"),
         (
             SEARCH,
             {"verbose": 1},
-            "entity   person:ann  1.288  ann, annie\npassage  notes.md  0.063\n2 hits\ntiers: rerank=off, seeds=bm25",
+            "entity   person:ann  1.288  ann, annie\npassage  notes.md  0.063\npassage  ann.md  0.050  via Ann Lee\n3 hits\ntiers: rerank=off, seeds=bm25",
         ),
         (
             INSERT,
@@ -134,7 +146,8 @@ EVIDENCE = {"source_id": "s1", "source_version": "sv:1", "quote": "Ann knows Bob
         (
             CODE,
             {},
-            "updated a.py (1 added, 2 kept, 0 retired)\n2 files: 1 updated, 1 unchanged, 2 skipped (1 too_large, 1 unsupported); 5 entities, 1 relation",
+            "updated a.py (1 added, 2 kept, 0 retired)\n2 files: 1 updated, 1 unchanged, 2 skipped (1 too_large, 1 unsupported); "
+            "5 entities, 1 relation",
         ),
         (NOT_READY, {}, "not ready: namespace empty on SQLiteStore holds no entities\nlint orphan_entity: 2"),
         (UNREACHABLE, {"quiet": True}, "not ready: the store is unreachable: connection refused"),
@@ -194,18 +207,28 @@ def test_text_summaries_match_the_typescript_cli(data, options, expected):
     assert summary(data, **options) == expected
 
 
-def test_text_summaries_warnings_output_mode_and_color():
+def test_text_summaries_add_warnings_when_verbose_and_color_statuses_on_request():
     assert "warning:" not in summary(INSERT, verbose=1)
     assert summary({**ANN, "warnings": [{"code": "c", "message": "m"}]}, verbose=1).endswith("\nwarning: c: m")
     assert summary(SYNC, color=True).startswith("\x1b[32madded\x1b[0m a.md (120 added")
-    for flag, env, tty, expected in [
+
+
+@pytest.mark.parametrize(
+    ("flag", "env", "tty", "expected"),
+    [
         (None, None, True, "text"),
         (None, None, False, "json"),
         (None, "text", False, "text"),
         ("json", "text", True, "json"),
-    ]:
-        assert output_mode(flag, env, tty) == expected
-    for flag, env, tty, expected in [
+    ],
+)
+def test_output_mode_prints_text_on_a_terminal_and_json_when_piped(flag, env, tty, expected):
+    assert output_mode(flag, env, tty) == expected
+
+
+@pytest.mark.parametrize(
+    ("flag", "env", "tty", "expected"),
+    [
         ("never", {"FORCE_COLOR": "1"}, True, False),
         ("always", {"NO_COLOR": "1"}, False, True),
         (None, {"NO_COLOR": "1", "FORCE_COLOR": "1"}, True, False),
@@ -216,11 +239,13 @@ def test_text_summaries_warnings_output_mode_and_color():
         (None, {"TERM": "dumb"}, True, False),
         (None, {"TERM": "dumb", "FORCE_COLOR": "1"}, True, True),
         ("always", {"TERM": "dumb"}, True, True),
-    ]:
-        assert color_on(flag, env, tty) is expected
+    ],
+)
+def test_color_honours_the_flag_then_no_color_then_force_color_then_the_terminal(flag, env, tty, expected):
+    assert color_on(flag, env, tty) is expected
 
 
-def test_cli_prints_text_summaries_quiet_ids_json_fallbacks_and_colored_errors(capsys, monkeypatch, tmp_path):
+def test_cli_prints_text_summaries_quiet_ids_and_colored_errors(capsys, monkeypatch, tmp_path):
     monkeypatch.delenv("SELFGRAPH_OUTPUT", raising=False)
     monkeypatch.delenv("NO_COLOR", raising=False)
     store = ["--store", "sqlite", "--uri", str(tmp_path / "g.sqlite")]
@@ -228,11 +253,8 @@ def test_cli_prints_text_summaries_quiet_ids_json_fallbacks_and_colored_errors(c
     assert capsys.readouterr() == ("person:ann\n", "")
     assert main([*store, "search", "Ann", "--output", "text", "-v"]) == 0
     lines = capsys.readouterr().out.splitlines()
-    assert (
-        lines[0].startswith("entity   person:ann  ")
-        and lines[1:3] == ["1 hit", "tiers: rerank=off, seeds=bm25"]
-        and lines[3].startswith("took ")
-    )
+    assert lines[0].startswith("entity   person:ann  ") and lines[1:3] == ["1 hit", "tiers: rerank=off, seeds=bm25"]
+    assert lines[3].startswith("took ") and len(lines) == 4
     assert json.loads((main([*store, "search", "Ann"]), capsys.readouterr().out)[1])["hits"][0]["id"] == "person:ann"
     monkeypatch.setenv("SELFGRAPH_OUTPUT", "text")
     assert (main([*store, "entity", "list"]), capsys.readouterr().out) == (0, "person:ann  Ann  (Person)\n")

@@ -3,7 +3,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { afterAll, expect, it, vi } from "vitest";
-
+import type { SyncResult } from "../src/index.js";
+import { BriefResults } from "../src/internal/briefResults.js";
 import { boundedSync, callTool, close, configure } from "../src/mcp.js";
 import { toJsonable } from "../src/output.js";
 import { DEFAULT_SETTINGS, globPattern, scanFolder, surfaced, syncFiles } from "../src/runtime.js";
@@ -26,21 +27,13 @@ type Synced = {
   warnings: Array<{ code: string; source_id: string; message: string }>;
 };
 
-async function withServer(root: string, namespace: string, body: () => Promise<void>): Promise<void> {
-  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs(namespace) });
-  const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
-  try {
-    await body();
-  } finally {
-    cwd.mockRestore();
-  }
-}
-
 it("refuses an empty globs list", async () => {
   const root = join(dir, "no-globs");
   mkdirSync(join(root, "notes"), { recursive: true });
   writeFileSync(join(root, "notes", "a.md"), "Alice works at Acme.");
-  await withServer(root, "mcp_sync_globs", async () => {
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_sync_globs") });
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+  try {
     const { result, isError } = await callTool("sync_folder", { directory: "notes", globs: [] });
     const failure = result as { error: string; field: string };
     expect([isError, failure.error, failure.field]).toEqual([
@@ -49,13 +42,17 @@ it("refuses an empty globs list", async () => {
       "globs",
     ]);
     expect(((await callTool("list_sources", {})).result as { items?: unknown[] }).items ?? []).toEqual([]);
-  });
+  } finally {
+    cwd.mockRestore();
+  }
 });
 
 it("sends each synced insert result as ids and counts unless full_result", async () => {
   const root = join(dir, "ids");
   mkdirSync(join(root, "notes"), { recursive: true });
   writeFileSync(join(root, "notes", "a.md"), "Alice works at Acme.");
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_sync_ids") });
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
   type Reply = {
     counts?: { unchanged: number; warnings: number };
     truncated?: boolean;
@@ -65,7 +62,7 @@ it("sends each synced insert result as ids and counts unless full_result", async
       result: { entities: unknown[]; counts?: { entities: number }; truncated?: boolean } | null;
     }>;
   };
-  await withServer(root, "mcp_sync_ids", async () => {
+  try {
     const out = (await callTool("sync_folder", { directory: "notes" })).result as Reply;
     expect([out.counts, out.truncated, out.sources[0]!.counts!.source_diff.added]).toEqual([
       { unchanged: 0, warnings: 1 },
@@ -85,14 +82,18 @@ it("sends each synced insert result as ids and counts unless full_result", async
     const full = whole.sources[0]!.result!;
     expect(full.entities.length > 0 && full.entities.every((e) => typeof e === "object")).toBe(true);
     expect(["counts" in full, "counts" in whole, "counts" in whole.sources[0]!]).toEqual([false, false, false]);
-  });
+  } finally {
+    cwd.mockRestore();
+  }
 });
 
 it("moves a renamed file, and only lists it with dry_run", async () => {
   const root = join(dir, "renamed");
   mkdirSync(join(root, "notes"), { recursive: true });
   writeFileSync(join(root, "notes", "b.md"), "Alice works at Acme.");
-  await withServer(root, "mcp_sync_move", async () => {
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_sync_move") });
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+  try {
     await callTool("sync_folder", { directory: "notes" });
     renameSync(join(root, "notes", "b.md"), join(root, "notes", "moved.md"));
     for (const dry_run of [true, false]) {
@@ -103,7 +104,37 @@ it("moves a renamed file, and only lists it with dry_run", async () => {
         [],
       ]);
     }
-  });
+  } finally {
+    cwd.mockRestore();
+  }
+});
+
+it("lets the records of each file go once it knows what to return", async () => {
+  const folder = join(dir, "brief");
+  mkdirSync(folder);
+  const names = [..."ABCDEFGHIJKL"].flatMap((a) => [..."aeiou"].map((b) => `${a}${b}n Lee works at Acme Corp.`));
+  writeFileSync(join(folder, "many.md"), names.join("\n"));
+  writeFileSync(join(folder, "one.md"), "Bob knows Carol.");
+  const scan = scanFolder(folder, [globPattern("**/*.md")]);
+  const taken = new BriefResults();
+  const [whole, brief] = await Promise.all(
+    [null, taken].map((each) => {
+      const g = open({ extraction: "regex" });
+      const sync = () => syncFiles(g, folder, scan, new Set(scan.found.keys()), {});
+      return each === null ? sync() : each.taking(sync);
+    }),
+  );
+  const records = (r: SyncResult) => r.sources.map((s) => s.result!.entities.length + s.result!.relations.length);
+  expect([records(whole!), records(brief!)]).toEqual([
+    [121, 3],
+    [0, 0],
+  ]);
+  const shown = (r: SyncResult) => {
+    const out = boundedSync(toJsonable(surfaced(r)) as Record<string, unknown>);
+    for (const source of out.sources as { result: { created_at: unknown } }[]) source.result.created_at = null;
+    return out;
+  };
+  expect(taken.fill(shown(brief!))).toEqual(shown(whole!));
 });
 
 it("keeps every failed source's warning", async () => {
@@ -205,13 +236,17 @@ it("skips what .gitignore and .selfgraphignore exclude", async () => {
   ]) {
     writeFileSync(join(root, name), "Alice met Bob at Acme.");
   }
-  await withServer(root, "mcp_sync_ignore", async () => {
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_sync_ignore") });
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(root);
+  try {
     const out = (await callTool("sync_folder", { directory: "." })).result as Synced;
     expect(out.sources.map((s) => s.source_id)).toEqual(["ignored/drafts/keep.md", "ignored/meeting.md"]);
     expect(out.warnings[0]!.message).toBe(
       "ignored/linked/ was skipped: its .gitignore is a link, over 64 KiB, or cannot be read",
     );
-  });
+  } finally {
+    cwd.mockRestore();
+  }
 });
 
 it("retires a file deleted after the project folder moved", async () => {
@@ -233,6 +268,12 @@ it("retires a file deleted after the project folder moved", async () => {
   }
 });
 
+/**
+ * Build a repository whose ignore rules sit above its notes folder, with a fake home for git's global files.
+ *
+ * @param name (string): the test directory name.
+ * @return ([string, string]): the fake home and the repository root.
+ */
 function outerRepo(name: string): [string, string] {
   const home = join(dir, name, "home");
   const repo = join(dir, name, "repo");
@@ -253,12 +294,13 @@ it("applies the repository ignore rules above the synced folder", async () => {
   const [home, repo] = outerRepo("outer");
   writeFileSync(join(home, ".gitconfig"), '[user]\n\tname = x\n[core]\n\texcludesFile = "~/global-ignore"\n');
   writeFileSync(join(home, "global-ignore"), "*.draft.md\n");
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_sync_outer") });
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(repo);
   try {
-    await withServer(repo, "mcp_sync_outer", async () => {
-      const out = (await callTool("sync_folder", { directory: "notes" })).result as Synced;
-      expect(out.sources.map((s) => s.source_id)).toEqual(["notes/a.md"]);
-    });
+    const out = (await callTool("sync_folder", { directory: "notes" })).result as Synced;
+    expect(out.sources.map((s) => s.source_id)).toEqual(["notes/a.md"]);
   } finally {
+    cwd.mockRestore();
     vi.unstubAllEnvs();
   }
 });
@@ -359,20 +401,21 @@ it("skips a link to a file the scan also finds", () => {
 
 it("warns and retires nothing when the synced folder is ignored", async () => {
   const [, repo] = outerRepo("outer-ignored-dir");
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_sync_ignored_dir") });
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(repo);
   try {
-    await withServer(repo, "mcp_sync_ignored_dir", async () => {
-      await callTool("sync_folder", { directory: "notes" });
-      writeFileSync(join(repo, ".gitignore"), "/notes/\n");
-      const out = (await callTool("sync_folder", { directory: "notes", remove_missing: true })).result as Synced;
-      writeFileSync(join(repo, ".gitignore"), "notes/private/\n*.secret.md\n");
-      const again = (await callTool("sync_folder", { directory: "notes" })).result as Synced;
-      expect(out.sources).toEqual([]);
-      expect(out.warnings.map((w) => [w.code, w.message])).toEqual([
-        ["source_skipped", "notes/ was skipped: an ignore rule above it excludes it"],
-      ]);
-      expect(again.sources).toEqual([]);
-    });
+    await callTool("sync_folder", { directory: "notes" });
+    writeFileSync(join(repo, ".gitignore"), "/notes/\n");
+    const out = (await callTool("sync_folder", { directory: "notes", remove_missing: true })).result as Synced;
+    writeFileSync(join(repo, ".gitignore"), "notes/private/\n*.secret.md\n");
+    const again = (await callTool("sync_folder", { directory: "notes" })).result as Synced;
+    expect(out.sources).toEqual([]);
+    expect(out.warnings.map((w) => [w.code, w.message])).toEqual([
+      ["source_skipped", "notes/ was skipped: an ignore rule above it excludes it"],
+    ]);
+    expect(again.sources).toEqual([]);
   } finally {
+    cwd.mockRestore();
     vi.unstubAllEnvs();
   }
 });
@@ -380,38 +423,39 @@ it("warns and retires nothing when the synced folder is ignored", async () => {
 it("warns and retires nothing when ignore rules exclude every file in the synced folder", async () => {
   const [, repo] = outerRepo("outer-ignored-files");
   writeFileSync(join(repo, "notes", ".gitkeep"), "");
+  await configure({ ...DEFAULT_SETTINGS, store: "kuzu", uri, namespace: uniqueNs("mcp_sync_ignored_files") });
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(repo);
   const sync = async (directory: string, remove_missing = false) =>
     (await callTool("sync_folder", { directory, remove_missing })).result as Synced;
   try {
-    await withServer(repo, "mcp_sync_ignored_files", async () => {
-      await sync("notes");
-      const outs: Synced[] = [];
-      for (const rules of ["notes/*\n!notes/.gitkeep\n", "notes/**\n"]) {
-        writeFileSync(join(repo, ".gitignore"), rules);
-        outs.push(await sync("notes", true));
-      }
-      writeFileSync(join(repo, ".gitignore"), "notes/private/\n*.secret.md\n");
-      writeFileSync(join(repo, "notes", ".gitignore"), "*\n");
+    await sync("notes");
+    const outs: Synced[] = [];
+    for (const rules of ["notes/*\n!notes/.gitkeep\n", "notes/**\n"]) {
+      writeFileSync(join(repo, ".gitignore"), rules);
       outs.push(await sync("notes", true));
-      rmSync(join(repo, "notes", ".gitignore"));
-      const again = await sync("notes");
-      mkdirSync(join(repo, "logs"));
-      writeFileSync(join(repo, "logs", "a.md"), "Alice met Bob at Acme.");
-      await sync("logs");
-      rmSync(join(repo, "logs", "a.md"));
-      writeFileSync(join(repo, "logs", "run.tmp"), "x");
-      writeFileSync(join(repo, "logs", ".gitignore"), "*.tmp\n");
-      const gone = await sync("logs", true);
-      for (const out of outs) {
-        expect(out.sources).toEqual([]);
-        expect(out.warnings.map((w) => [w.code, w.message])).toEqual([
-          ["source_skipped", "notes/ was skipped: an ignore rule excludes every file it would sync"],
-        ]);
-      }
-      expect(again.sources).toEqual([]);
-      expect(gone.sources.map((s) => [s.source_id, s.status])).toEqual([["logs/a.md", "removed"]]);
-    });
+    }
+    writeFileSync(join(repo, ".gitignore"), "notes/private/\n*.secret.md\n");
+    writeFileSync(join(repo, "notes", ".gitignore"), "*\n");
+    outs.push(await sync("notes", true));
+    rmSync(join(repo, "notes", ".gitignore"));
+    const again = await sync("notes");
+    mkdirSync(join(repo, "logs"));
+    writeFileSync(join(repo, "logs", "a.md"), "Alice met Bob at Acme.");
+    await sync("logs");
+    rmSync(join(repo, "logs", "a.md"));
+    writeFileSync(join(repo, "logs", "run.tmp"), "x");
+    writeFileSync(join(repo, "logs", ".gitignore"), "*.tmp\n");
+    const gone = await sync("logs", true);
+    for (const out of outs) {
+      expect(out.sources).toEqual([]);
+      expect(out.warnings.map((w) => [w.code, w.message])).toEqual([
+        ["source_skipped", "notes/ was skipped: an ignore rule excludes every file it would sync"],
+      ]);
+    }
+    expect(again.sources).toEqual([]);
+    expect(gone.sources.map((s) => [s.source_id, s.status])).toEqual([["logs/a.md", "removed"]]);
   } finally {
+    cwd.mockRestore();
     vi.unstubAllEnvs();
   }
 });

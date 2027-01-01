@@ -13,12 +13,25 @@ from selfgraph._telemetry import UsageReporter
 
 
 def methods(cls):
+    """Map each public method of a class to its signature.
+
+    @param cls (type): the class.
+    @return (dict[str, inspect.Signature]): the signature of every public callable.
+    """
     return {
-        n: inspect.signature(getattr(cls, n)) for n in dir(cls) if not n.startswith("_") and callable(getattr(cls, n))
+        name: inspect.signature(getattr(cls, name))
+        for name in dir(cls)
+        if not name.startswith("_") and callable(getattr(cls, name))
     }
 
 
 def blocking(sig, owner):
+    """Rewrite an async method's signature as its blocking mirror should read.
+
+    @param sig (inspect.Signature): the async signature.
+    @param owner (str): the async class name, which the mirror returns as its sync class.
+    @return (inspect.Signature): the same parameters, returning an Iterator for an AsyncIterator and the sync class for the async one.
+    """
     ret = sig.return_annotation
     if ret == owner:
         ret = f"Sync{owner}"
@@ -30,9 +43,17 @@ def blocking(sig, owner):
 
 
 def mirrored(async_obj, sync_obj):
-    want = {n: blocking(sig, type(async_obj).__name__) for n, sig in methods(type(async_obj)).items()}
+    """Collect every public method whose blocking mirror is missing or has another signature.
+
+    @param async_obj (Any): the async graph or resource.
+    @param sync_obj (Any): its blocking mirror.
+    @return (dict[str, tuple]): each drifted name with the expected and the actual signature.
+    """
+    want = {name: blocking(sig, type(async_obj).__name__) for name, sig in methods(type(async_obj)).items()}
     have = methods(type(sync_obj))
-    return {n: (want.get(n), have.get(n)) for n in want.keys() | have.keys() if want.get(n) != have.get(n)}
+    return {
+        name: (want.get(name), have.get(name)) for name in want.keys() | have.keys() if want.get(name) != have.get(name)
+    }
 
 
 def test_sync_graph_mirrors_every_public_method_signature_and_result_type():
@@ -40,9 +61,9 @@ def test_sync_graph_mirrors_every_public_method_signature_and_result_type():
     sync = SyncSelfGraph(SQLiteStore(":memory:"))
     try:
         assert mirrored(graph, sync).keys() == {"from_graph"}
-        attrs = {n for n in vars(graph) if not n.startswith("_")}
-        assert attrs == {n for n in vars(sync) if not n.startswith("_")}
-        resources = [n for n in sorted(attrs) if type(getattr(sync, n)) is not type(getattr(graph, n))]
+        attrs = {name for name in vars(graph) if not name.startswith("_")}
+        assert attrs == {name for name in vars(sync) if not name.startswith("_")}
+        resources = [name for name in sorted(attrs) if type(getattr(sync, name)) is not type(getattr(graph, name))]
         assert resources == [
             "code",
             "content",
@@ -56,8 +77,8 @@ def test_sync_graph_mirrors_every_public_method_signature_and_result_type():
         ]
         for name in resources:
             assert mirrored(getattr(graph, name), getattr(sync, name)) == {}, name
-        props = {n for n, v in vars(SelfGraph).items() if isinstance(v, property) and n[0] != "_"}
-        assert props | {"graph"} == {n for n, v in vars(SyncSelfGraph).items() if isinstance(v, property)}
+        props = {name for name, value in vars(SelfGraph).items() if isinstance(value, property) and name[0] != "_"}
+        assert props | {"graph"} == {name for name, value in vars(SyncSelfGraph).items() if isinstance(value, property)}
     finally:
         sync.close()
 
@@ -79,7 +100,8 @@ def test_sync_graph_wraps_a_selfgraph_and_hands_it_back():
     graph = SelfGraph(make_store(), namespace=unique_ns("sync-bridge"))
     with SyncSelfGraph.from_graph(graph) as sync:
         sync.insert.facts(AB_FACTS)
-        assert sync.graph is graph and (sync.namespace, sync.store) == (graph.namespace, graph.store)
+        assert sync.graph is graph
+        assert (sync.namespace, sync.store) == (graph.namespace, graph.store)
         assert sync.entities.get("t:a").name == "A"
     with pytest.raises(ValidationError) as err:
         SyncSelfGraph.from_graph(sync)  # type: ignore[arg-type]
@@ -109,10 +131,12 @@ def test_a_shared_graph_with_telemetry_closes_from_either_side(monkeypatch, sync
 
 
 def test_closing_the_wrapper_waits_for_a_read_on_another_loop():
-    graph = SelfGraph(make_store(), namespace=unique_ns("sync-wait"))
+    store = make_store()
+    graph = SelfGraph(store, namespace=unique_ns("sync-wait"))
     sync = SyncSelfGraph.from_graph(graph)
     sync.insert.facts(AB_FACTS)
-    entered, found = threading.Event(), []
+    entered = threading.Event()
+    found = []
 
     async def read():
         async with graph._writing(read=True):

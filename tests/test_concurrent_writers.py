@@ -28,9 +28,20 @@ class _Meet:
     within_batch = False
 
     def __init__(self, arrived: asyncio.Event, other: asyncio.Event) -> None:
-        self.arrived, self.other = (arrived, other)
+        """A resolver that first waits a moment for the other writer, so both read before either writes.
+
+        @param arrived (asyncio.Event): set when this writer reaches resolution.
+        @param other (asyncio.Event): set when the other writer reaches resolution.
+        """
+        self.arrived, self.other = arrived, other
 
     async def resolve(self, candidate, existing):
+        """Wait for the other writer, then resolve as the default resolver does.
+
+        @param candidate (EntityInput): the candidate entity.
+        @param existing (list[Entity]): the entities it may merge into.
+        @return (ResolutionDecision): the default resolver's decision.
+        """
         if not self.arrived.is_set():
             self.arrived.set()
             with suppress(asyncio.TimeoutError):
@@ -39,8 +50,8 @@ class _Meet:
 
 
 def _meeting() -> tuple[_Meet, _Meet]:
-    first, second = (asyncio.Event(), asyncio.Event())
-    return (_Meet(first, second), _Meet(second, first))
+    first, second = asyncio.Event(), asyncio.Event()
+    return _Meet(first, second), _Meet(second, first)
 
 
 def _on_call(who: str) -> dict:
@@ -99,7 +110,7 @@ def test_a_write_on_another_store_object_waits_for_the_running_one():
     second = new_graph(namespace=first.namespace)
 
     async def race() -> bool:
-        held, release = (asyncio.Event(), asyncio.Event())
+        held, release = asyncio.Event(), asyncio.Event()
 
         async def hold() -> None:
             async with first.store.transaction():
@@ -126,7 +137,10 @@ ONE_EMPLOYEE = {
 
 def _joins(who: str, alias: str) -> dict:
     return {
-        "entities": [{"type": "Person", "name": who}, {"type": "Company", "name": "Acme", "aliases": [alias]}],
+        "entities": [
+            {"type": "Person", "name": who},
+            {"type": "Company", "name": "Acme", "aliases": [alias]},
+        ],
         "relations": [{"from_entity": f"person:{who.lower()}", "type": "WORKS_AT", "to_entity": "company:acme"}],
     }
 

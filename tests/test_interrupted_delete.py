@@ -66,6 +66,7 @@ def test_1569_pending_delete_keeps_entity_updates_and_relation_certifications():
     assert not run(g.diff(since, instant())).entities_deleted
     run(g.entities.delete("person:ann"))
     assert [t.id for t in run(g.diff(since, instant())).entities_deleted] == ["person:ann"]
+
     g = _graph()
     ns = g.namespace
     since = instant()
@@ -125,6 +126,7 @@ def test_1569_operations_dropping_ids_clear_pending_tombstones():
     assert not run(g.diff(since, instant())).entities_deleted
     assert not run(g.diff(since, instant())).relations_deleted
     assert run(g.relations.get("relation:works")).from_entity == "person:bob"
+
     g = _graph()
     derived = run(g.relations.create("person:ann", "FOLLOWS", "company:acme"))
     since = instant()
@@ -133,6 +135,7 @@ def test_1569_operations_dropping_ids_clear_pending_tombstones():
     diff = run(g.diff(since, instant()))
     assert not diff.entities_deleted
     assert not diff.relations_deleted
+
     g = _graph()
     derived = run(g.relations.create("person:ann", "FOLLOWS", "company:acme"))
     since = instant()
@@ -140,6 +143,7 @@ def test_1569_operations_dropping_ids_clear_pending_tombstones():
     run(_ops.bury(g.store, g.namespace, "delete", [], [history[-1]], history=history))
     run(g.maintenance.rename_type("FOLLOWS", "TRACKS", kind="relation", dry_run=False))
     assert not run(g.diff(since, instant())).relations_deleted
+
     g = _graph()
     res = run(g.entities.merge("person:bob", "person:ann"))
     since = instant()

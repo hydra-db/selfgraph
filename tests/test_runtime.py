@@ -117,13 +117,15 @@ def test_choice_settings_from_the_environment_ignore_letter_case(monkeypatch):
     for key, value in [("LEVEL", "MAX"), ("MAX_TIER", "Balanced"), ("SCHEMA_MODE", "Strict"), ("RESOLVER", "Fuzzy")]:
         monkeypatch.setenv(f"SELFGRAPH_{key}", value)
     monkeypatch.setenv("SELFGRAPH_CONTRADICTION", "WARN")
+    monkeypatch.setenv("SELFGRAPH_EXTRACTION", "OFF")
     s = settings_from_env()
-    assert (s.level, s.max_tier, s.schema_mode, s.resolver, s.contradiction) == (
+    assert (s.level, s.max_tier, s.schema_mode, s.resolver, s.contradiction, s.extraction) == (
         "max",
         "balanced",
         "strict",
         "fuzzy",
         "warn",
+        "off",
     )
     assert settings_from_env(level="MAX").level == "MAX"
     monkeypatch.setenv("SELFGRAPH_LEVEL", "HUGE")
@@ -435,6 +437,17 @@ def test_blank_namespace_rejected_unset_defaults(monkeypatch):
     g = build_graph(GraphSettings(store="neo4j", uri=NEO4J_URI, namespace=None))
     assert g.namespace == "default"
     run(g.close())
+
+
+@pytest.mark.parametrize("userinfo", ["default:100%", "u:%ff", "u%zz:p", "u:%e2%82"])
+def test_falkordb_url_credentials_reject_a_malformed_escape_without_quoting_them(userinfo):
+    with pytest.raises(ValidationError) as err:
+        build_graph(GraphSettings(store="falkordb", uri=f"redis://{userinfo}@db:6390"))
+    assert (err.value.code, err.value.field) == ("invalid_setting", "uri")
+    assert str(err.value) == (
+        "the store URI has a malformed percent escape in its user or password; "
+        "write a literal % as %25 and percent-encode other characters as UTF-8"
+    )
 
 
 def test_falkordb_settings_pass_credentials_and_graph():

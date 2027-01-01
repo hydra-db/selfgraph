@@ -86,7 +86,7 @@ unchanged. The exceptions are camelCase: the server options of `runStdio` and
 | `graph.relations.versions(id, newest_first=False)` | `graph.relations.versions(id, { newest_first: false })` |
 | `graph.retrieve(q, max_nodes=100)` | `graph.retrieve(q, { max_nodes: 100 })` |
 | `graph.neighbors(id, depth=2)`, `graph.find_path(a, b, direction="out")` | `graph.neighbors(id, { depth: 2 })`, `graph.findPath(a, b, { direction: "out" })` |
-| `neighbors_mermaid(result)`, `neighbors_dot(result)` | `neighborsMermaid(result)`, `neighborsDot(result)` |
+| `neighbors_mermaid(result)`, `neighbors_dot(result)`, `neighbors_graphml(result)` | `neighborsMermaid(result)`, `neighborsDot(result)`, `neighborsGraphml(result)` |
 | `graph.code.impact(id, direction="out", max_depth=3)` | `graph.code.impact(id, { direction: "out", max_depth: 3 })` |
 | `graph.code.change_impact(diff, max_depth=3)` | `graph.code.changeImpact(diff, { max_depth: 3 })` |
 | `graph.code.unused(skip_tests=True)` | `graph.code.unused({ skip_tests: true })` |
@@ -98,6 +98,7 @@ unchanged. The exceptions are camelCase: the server options of `runStdio` and
 | `Schema.from_tables(tables, name="sales")` | `fromTables(tables, { name: "sales" })` |
 | `SelfGraph(store, level="light", max_tier="balanced", embedder=e)`, `graph.tiers` | `new SelfGraph(store, { level: "light", max_tier: "balanced", embedder: e })`, `graph.tiers` |
 | `schema.to_ossie()`, `Schema.from_ossie(document)` | `toOssie(schema)`, `fromOssie(document)` |
+| `schema.to_ogs()`, `Schema.from_ogs(document)` | `toOgs(schema)`, `fromOgs(document)` |
 | `(await graph.diff(since)).timeline()` | `diffTimeline(await graph.diff(since))` |
 | `graph.check_answerable(q, terms=[...])`, `graph.readiness()`, `graph.namespaces()`, `graph.export_obsidian()`, `graph.export_facts()`, `graph.export_snapshot()`, `graph.import_snapshot(rows)`, `graph.drop_namespace(dry_run=True)`, `graph.suggest_schema(extend=True)` | `graph.checkAnswerable(q, { terms: [...] })`, `graph.readiness()`, `graph.namespaces()`, `graph.exportObsidian()`, `graph.exportFacts()`, `graph.exportSnapshot()`, `graph.importSnapshot(rows)`, `graph.dropNamespace({ dry_run: true })`, `graph.suggestSchema({ extend: true })` |
 | `graph.relations.certify(id, by="hr")` | `graph.relations.certify(id, { by: "hr" })` |

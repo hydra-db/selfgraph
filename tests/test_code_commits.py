@@ -320,9 +320,14 @@ def test_messages_and_pull_requests_are_masked_like_insert_text(repo):
     redacted = sorted((w.source_id, w.message) for w in result.warnings if w.code == "redacted")
     assert redacted == [
         (f"commit:{sha}", "masked 2 secrets and 0 private blocks before the text was stored or sent to the LLM"),
-        ("pullrequest:3", "masked 1 secret and 1 private block before the text was stored or sent to the LLM"),
+        (
+            "pullrequest:3",
+            "masked 1 secret and 1 private block, 41% of the text, before the text was stored or sent to the LLM",
+        ),
     ]
     assert run(g.entities.get(f"commit:{sha}")).name == "Rotate [redacted]"
     assert run(g.entities.get("pullrequest:3")).name == "Use [redacted]"
     assert llm.calls and not any(leaks(call) for call in llm.calls)
-    assert not leaks([row.model_dump() for row in run(g.export_snapshot()) if row.kind != "snapshot"])
+    assert not leaks(
+        [row.model_dump() for row in run(g.export_snapshot(allow_inconsistent=True)) if row.kind != "snapshot"]
+    )

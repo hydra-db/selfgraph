@@ -15,7 +15,16 @@ from typing_extensions import Unpack
 from .. import _ops
 from .._execution import _store_call
 from .._redact import redacted_warning
-from .._serde import L_ENTITY, L_EVIDENCE, L_SOURCE, L_SOURCE_VERSION, R_HAS_VERSION, decode_entity, now
+from .._serde import (
+    L_ENTITY,
+    L_EVIDENCE,
+    L_SOURCE,
+    L_SOURCE_VERSION,
+    R_HAS_VERSION,
+    _stored_json,
+    decode_entity,
+    now,
+)
 from .._telemetry import counted
 from .._tracing import code_index_attributes, traced_method
 from ..errors import ValidationError, install_command
@@ -38,7 +47,6 @@ from ..models import (
     SyncResult,
     UnusedResult,
     _NoOptions,
-    as_input,
     check_options,
     did_you_mean,
     suggest_key,
@@ -58,7 +66,7 @@ from ._commits import (
     read_commits,
     read_pull_request,
 )
-from ._facts import CALL_EDGES, assign_ids, file_facts
+from ._facts import CALL_EDGES, as_extraction, assign_ids, file_facts
 from ._files import check_limits, check_roots, walk
 from ._git import COMMIT_SOURCE, user_config, work_tree_commit
 from ._ignore import ignored, parse_rules
@@ -222,8 +230,18 @@ def _parse_all(files: list[SourceFile]) -> list[FileModel | None]:
         return list(pool.map(run, files))
 
 
+def _header(model: FileModel) -> FileModel:
+    """Copy the source and id of a parsed file, so a run can free what the parser found once it has the facts.
+
+    @param model (FileModel): the parsed file.
+    @return (FileModel): the file with no declarations or references.
+    """
+    return FileModel(source=model.source, lines=model.lines, id=model.id)
+
+
 async def _current_versions(reader: GraphPrimitives, ns: str, source_ids: list[str]) -> dict[str, list[str]]:
-    """Read the linked versions no other version replaced of many sources at once, oldest first per source.
+    """Read the linked versions no other version replaced of many sources at once, oldest first per source, without
+    those a stopped run left unfinished.
 
     @param reader (GraphPrimitives): the graph reader.
     @param ns (str): the namespace.
@@ -232,15 +250,17 @@ async def _current_versions(reader: GraphPrimitives, ns: str, source_ids: list[s
     """
     versions: dict[str, list[str]] = {}
     if len(source_ids) == 1:
-        source = source_ids[0]
-        current = await _ops.current_versions(reader, ns, source)
-        return {source: current} if current else {}
-    sources = {source_node_id(source): source for source in source_ids}
-    links = await _ops._edges_into(reader, ns, L_SOURCE, L_SOURCE_VERSION, "from_in", list(sources), type=R_HAS_VERSION)
-    linked = {edge["to_id"]: sources[edge["from_id"]] for edge in links}
-    rows = (await _ops._nodes_by_id(reader, ns, L_SOURCE_VERSION, list(linked))).values()
+        rows = await _ops._versions(reader, ns, source_ids[0])
+        linked = {row["id"]: source_ids[0] for row in rows}
+    else:
+        sources = {source_node_id(source): source for source in source_ids}
+        links = await _ops._edges_into(
+            reader, ns, L_SOURCE, L_SOURCE_VERSION, "from_in", list(sources), type=R_HAS_VERSION
+        )
+        linked = {edge["to_id"]: sources[edge["from_id"]] for edge in links}
+        rows = list((await _ops._nodes_by_id(reader, ns, L_SOURCE_VERSION, list(linked))).values())
     for row in sorted(rows, key=lambda row: (row["created_at"], row["id"])):
-        if row.get("replaced_by") is None and linked[row["id"]] == row["source_id"]:
+        if row.get("replaced_by") is None and not row.get("unfinished") and linked[row["id"]] == row["source_id"]:
             versions.setdefault(row["source_id"], []).append(row["id"])
     return versions
 
@@ -257,7 +277,8 @@ def _limited(limit: int) -> None:
 
 
 async def _held_sources(reader: GraphPrimitives, ns: str, source_ids: list[str]) -> set[str]:
-    """Pick the sources with something to retire: a version no other replaced, linked or left unlinked by a stopped run.
+    """Pick the sources with something to retire: a version no other replaced, linked or left unlinked by a stopped run,
+    or left unfinished by one. A damaged history of any version refuses the write that is about to replace them.
 
     @param reader (GraphPrimitives): the graph reader.
     @param ns (str): the namespace.
@@ -265,7 +286,9 @@ async def _held_sources(reader: GraphPrimitives, ns: str, source_ids: list[str])
     @return (set[str]): the ids of the sources that hold such a version.
     """
     rows = await _ops._nodes_where(reader, ns, L_SOURCE_VERSION, "source_id", source_ids)
-    return {row["source_id"] for row in rows if row.get("replaced_by") is None}
+    for row in rows:
+        _stored_json(row, "replacements_json", [], list)
+    return {row["source_id"] for row in rows if _ops.retirable(row)}
 
 
 class _SourceTaken(Exception):
@@ -273,8 +296,8 @@ class _SourceTaken(Exception):
 
 
 async def _taken(reader: GraphPrimitives, ns: str, paths: list[str], key: str, values: list[str]) -> list[str]:
-    """Find the sources that hold a current version code.index did not write, such as a note: one no File entity has
-    as evidence.
+    """Find the sources that hold a current version another insert wrote to, such as a note: one whose mark says so, or
+    one without a mark that no File entity has as evidence.
 
     @param reader (GraphPrimitives): the graph reader.
     @param ns (str): the namespace.
@@ -284,9 +307,12 @@ async def _taken(reader: GraphPrimitives, ns: str, paths: list[str], key: str, v
     @return (list[str]): the source ids another insert wrote to.
     """
     versions = await _current_versions(reader, ns, paths)
-    rows = await _ops._nodes_where(reader, ns, L_EVIDENCE, key, values) if versions else []
-    indexed = {row.get("source_version") for row in rows if row["target_id"].startswith("file:")}
-    return [path for path, held in versions.items() if not indexed.issuperset(held)]
+    held = await _ops._nodes_by_id(reader, ns, L_SOURCE_VERSION, [v for ids in versions.values() for v in ids])
+    marks = {version: row.get("code_index") for version, row in held.items()}
+    rows = await _ops._nodes_where(reader, ns, L_EVIDENCE, key, values) if None in marks.values() else []
+    stated = {row.get("source_version") for row in rows if row["target_id"].startswith("file:")}
+    indexed = {version for version, mark in marks.items() if mark or (mark is None and version in stated)}
+    return [path for path, current in versions.items() if not indexed.issuperset(current)]
 
 
 async def _require_own(ns: str, path: str, tx: GraphPrimitives) -> None:
@@ -299,6 +325,45 @@ async def _require_own(ns: str, path: str, tx: GraphPrimitives) -> None:
     """
     if await _taken(tx, ns, [path], "source_id", [path]):
         raise _SourceTaken
+
+
+async def _lost_edges(
+    reader: GraphPrimitives,
+    ns: str,
+    facts: list[tuple[FileModel, dict[str, Any]]],
+    stored: dict[str, dict],
+    same: set[str],
+) -> dict[str, set[str]]:
+    """Find the unchanged files that state an edge into a File entity a delete took it away with, whatever became of
+    that file's source since.
+
+    @param reader (GraphPrimitives): the graph reader.
+    @param ns (str): the namespace.
+    @param facts (list[tuple[FileModel, dict[str, Any]]]): each parsed file with the facts it states.
+    @param stored (dict[str, dict]): the stored File entities by id.
+    @param same (set[str]): the paths of the files whose text and facts are unchanged.
+    @return (dict[str, set[str]]): by path of a file to write again, the ids of the File entities its lost edges reach.
+    """
+    unwritten = {
+        model.id
+        for model, _ in facts
+        if (props := stored.get(model.id)) is None or "digest" not in decode_entity(props).properties
+    }
+    stated = [
+        (model.source.source_id, rel["from_entity"], rel["to_entity"])
+        for model, fact in facts
+        if unwritten and model.source.source_id in same
+        for rel in fact["relations"]
+        if rel["to_entity"] in unwritten
+    ]
+    ends = sorted({to_id for _, _, to_id in stated})
+    edges = await _ops._edges_into(reader, ns, L_ENTITY, L_ENTITY, "to_in", ends, current_only=True)
+    held = {(edge["from_id"], edge["to_id"]) for edge in edges}
+    lost: dict[str, set[str]] = {}
+    for path, from_id, to_id in stated:
+        if (from_id, to_id) not in held:
+            lost.setdefault(path, set()).add(to_id)
+    return lost
 
 
 def _taken_skip(path: str) -> CodeSkip:
@@ -476,7 +541,7 @@ class Code:
             edges.setdefault(edge.source_id, []).append(edge)
         models = [model for model in models if not model.source.context]
         notices.extend(notice for model in models for notice in model.notices)
-        facts = [(model, file_facts(model, edges.get(model.source.source_id, []))) for model in models]
+        facts = [(_header(model), file_facts(model, edges.get(model.source.source_id, []))) for model in models]
         missed = sum(r["properties"].get("unresolved", 0) for _, f in facts for r in f["relations"])
         calls = {"resolved": sum(len(m.calls) for m in models) - missed, "unresolved": missed}
         for kind, bound in (("entities", bounds.entities), ("relations", bounds.relations)):
@@ -484,22 +549,25 @@ class Code:
                 raise ValidationError(
                     f"code index exceeds {bound} {kind}; index a narrower folder or raise the {kind} limit"
                 )
+        headers = [_header(model) for model in selected_models]
+        del parsed, project, resolved, edges, models, selected_models
         files: list[CodeFile] = []
         warnings: list[InsertWarning] = []
         out = (files, warnings, skipped)
-        if remove_missing and selected_models and indexed and set(indexed.values()) <= set(gone.values()):
+        if remove_missing and headers and indexed and set(indexed.values()) <= set(gone.values()):
             message = (
                 f"every file an earlier run indexed is retired, {len(set(indexed.values()))} in all, as when a "
                 "subfolder or a file:// URL of the same code is indexed; index the earlier root to keep them"
             )
             warnings.append(InsertWarning(code="code_root_changed", message=message))
+        counts = len(found.files), len(facts)
         track: list[Any] = [gen_before, True, False, self._c]
         tok = _ops._GEN_TRACK.set(track)
         try:
             await self._write(facts, gone, out)
             if remove_missing:
                 await self._remove(list(dict.fromkeys(gone.values())), out)
-            await self._mark(selected_models, commits, patterns)
+            await self._mark(headers, commits, patterns)
         finally:
             _ops._GEN_TRACK.reset(tok)
         langs = [
@@ -527,7 +595,7 @@ class Code:
             warnings=warnings,
             totals=_totals(files, skipped, calls),
         )
-        await save_cache(self._c, (digest, track[0], track[1], track[2]), (len(found.files), len(facts)), result)
+        await save_cache(self._c, (digest, track[0], track[1], track[2]), counts, result)
         return result
 
     @counted("code.commits")
@@ -609,18 +677,23 @@ class Code:
                 )
             return SyncResult(sources=sorted(synced, key=lambda s: s.source_id), warnings=warnings)
 
-    def _masked(self, text: str) -> tuple[str, int, int]:
+    def _masked(self, text: str) -> tuple[str, int, int, int | None]:
         """Mask a commit or pull request text with the graph's redactor, as insert.text does.
 
         @param text (str): the text.
-        @return (tuple[str, int, int]): the masked text, the secrets masked, and the private blocks masked.
+        @return (tuple[str, int, int, int | None]): the masked text, the secrets masked, the private blocks masked, and
+            the percent of the text those hide, or None without any.
         """
-        return (text, 0, 0) if self._c._redact is None else self._c._redact.mask(text)
+        rules = self._c._redact
+        if rules is None:
+            return text, 0, 0, None
+        masked, secrets, private = rules.mask(text)
+        return masked, secrets, private, rules.private_percent(text) if private else None
 
     async def _source(
         self,
         source_id: str,
-        masked: tuple[str, int, int],
+        masked: tuple[str, int, int, int | None],
         facts: dict[str, Any],
         metadata: dict[str, Any],
         event_time: str | None,
@@ -630,8 +703,8 @@ class Code:
         """Write a commit or pull request source unless its text and digested facts are unchanged.
 
         @param source_id (str): the source id; a pull request replaces its source, a commit only adds to it.
-        @param masked (tuple[str, int, int]): the source text, masked when the graph redacts, with the secrets and
-            private blocks masked.
+        @param masked (tuple[str, int, int, int | None]): the source text, masked when the graph redacts, with the
+            secrets and private blocks masked and the percent of the text the blocks hide.
         @param facts (dict[str, Any]): the facts, whose first entity carries their digest.
         @param metadata (dict[str, Any]): the source metadata.
         @param event_time (str | None): the ISO 8601 event time, or None.
@@ -640,7 +713,7 @@ class Code:
         @param warnings (list[InsertWarning]): the run's warnings, appended to.
         @return (SyncedSource): the source's status, with its insert result when written.
         """
-        text, secrets, private = masked
+        text, secrets, private, percent = masked
         current = state[1].get(source_id, [])
         stored = state[0].get(canonical_entity_id(source_id))
         version = source_version_id(source_id, content_hash(text.encode("utf-8")))
@@ -667,7 +740,7 @@ class Code:
             media_type="text/plain",
             metadata=metadata,
             default_event_time=_ops.parse_time(event_time, "event_time"),
-            warnings=[*notes, *redacted_warning(secrets, private)],
+            warnings=[*notes, *redacted_warning(secrets, private, percent)],
             extraction=None if extracted is None else "llm",
             replace_source=replace,
             restated=replace,
@@ -861,8 +934,15 @@ class Code:
         _ops._require_bool("tests", tests)
         return frozenset(follow or ())
 
+    async def _unfinished(self) -> list[str]:
+        """Read the paths of the files a stopped run was writing or retiring. @return (list[str]): the source ids."""
+        reader = await self._c._reader()
+        rows = await _ops._nodes_where(reader, self._c.namespace, L_SOURCE_VERSION, "unfinished", [True])
+        return sorted({row["source_id"] for row in rows})
+
     async def _indexed(self) -> dict[str, str]:
-        """Read the path of every file entity an earlier run wrote.
+        """Read the path of every file entity an earlier run wrote, with those a stopped run left without their
+        properties or did not write yet, and those deleted while their source is still current.
 
         @return (dict[str, str]): each path by file entity id.
         """
@@ -870,7 +950,47 @@ class Code:
         ns = self._c.namespace
         listed = await _ops._paged(partial(_ops.list_entities, reader, ns, type="File", name=None, placeholder=False))
         paths = {e.id: e.properties.get("path") for e in listed if "digest" in e.properties}
+        for row in await _ops._nodes_where(reader, ns, L_EVIDENCE, "source_id", await self._unfinished()):
+            stated = _ops.evidence_values(row).get("properties", {})
+            if "digest" in stated and stated.get("path") == row["source_id"]:
+                paths.setdefault(row["target_id"], row["source_id"])
+        marked = await _ops._nodes_where(reader, ns, L_SOURCE_VERSION, "code_index", [True])
+        listed_paths = {path for path in paths.values() if isinstance(path, str)}
+        for path in sorted({row["source_id"] for row in marked if _ops.retirable(row)} - listed_paths):
+            eid = canonical_entity_id(f"file:{path}")
+            paths[f"source:{path}" if eid in paths else eid] = path
         return {eid: path for eid, path in paths.items() if isinstance(path, str)}
+
+    async def _claim(self, versions: list[str]) -> None:
+        """Mark versions an earlier release of code.index wrote as its own, leaving those another insert wrote to.
+
+        @param versions (list[str]): the current version ids of files whose stored facts are unchanged.
+        @return (None): nothing.
+        """
+
+        def unmarked(rows: dict[str, dict]) -> list[tuple[str, dict]]:
+            """Pick the versions without the mark that hold no settings of another insert.
+
+            @param rows (dict[str, dict]): the version rows by id.
+            @return (list[tuple[str, dict]]): the id of each with its marked row.
+            """
+            others = ("code_index", "replaced_by", "extraction_fingerprint", "applied_json", "facts_state")
+            return [
+                (version, {**row, "code_index": True})
+                for version, row in rows.items()
+                if all(row.get(key) is None for key in others)
+            ]
+
+        async def mark(tx: GraphPrimitives) -> None:
+            """Mark the versions that still qualify. @param tx (GraphPrimitives): the transaction."""
+            await _ops.lock_keys(tx, ns, [source_node_id(row["source_id"]) for _, row in found])
+            rows = unmarked(await _ops._nodes_by_id(tx, ns, L_SOURCE_VERSION, [version for version, _ in found]))
+            await tx.upsert_nodes(ns, L_SOURCE_VERSION, rows)
+
+        ns = self._c.namespace
+        found = unmarked(await _ops._nodes_by_id(await self._c._reader(), ns, L_SOURCE_VERSION, versions))
+        if found:
+            await self._c._in_tx(mark)
 
     async def _stored_edges(self, models: list[FileModel], edges: list[ResolvedEdge]) -> list[ResolvedEdge]:
         """Drop the edges into a file this run reads but does not write, unless its stored index states their target.
@@ -900,7 +1020,8 @@ class Code:
     ) -> None:
         """Write each file whose facts or text changed, as a replacement of its source, and skip the rest.
 
-        @param facts (list[tuple[FileModel, dict[str, Any]]]): each parsed file with the facts it states.
+        @param facts (list[tuple[FileModel, dict[str, Any]]]): each parsed file with the facts it states; emptied as
+            the files are written, to free their facts.
         @param gone (dict[str, str]): by file entity id, the paths this run did not find; a file that takes over
             such an entity, as after a rename that changes only letter case, retires the old path's source.
         @param out (tuple[list[CodeFile], list[InsertWarning], list[CodeSkip]]): the run's file statuses, warnings, and
@@ -911,17 +1032,34 @@ class Code:
         ns = self._c.namespace
         stored = await _ops._nodes_by_id(reader, ns, L_ENTITY, [model.id for model, _ in facts])
         versions = await _current_versions(reader, ns, [model.source.source_id for model, _ in facts])
-        for model, fact in facts:
+        unfinished = set(await self._unfinished())
+        same = {
+            model.source.source_id
+            for model, fact in facts
+            if (path := model.source.source_id) not in unfinished
+            and versions.get(path) == [source_version_id(path, content_hash(model.source.text.encode("utf-8")))]
+            and (props := stored.get(model.id)) is not None
+            and decode_entity(props).properties.get("digest") == fact["entities"][0]["properties"]["digest"]
+        }
+        lost = await _lost_edges(reader, ns, facts, stored, same)
+        same -= lost.keys()
+        returning = {eid for ids in lost.values() for eid in ids}
+        await self._claim([version for path in sorted(same) for version in versions[path]])
+        changed = [path for model, _ in facts if (path := model.source.source_id) not in same]
+        await _held_sources(reader, ns, changed)
+        facts.sort(key=lambda entry: entry[0].id in returning)
+        facts.reverse()
+        while facts:
+            model, fact = facts.pop()
             source = model.source
             path = source.source_id
-            version = source_version_id(path, content_hash(source.text.encode("utf-8")))
             current = versions.get(path, [])
             counts = {"entities": len(fact["entities"]), "relations": len(fact["relations"])}
-            props = stored.get(model.id)
-            digest = fact["entities"][0]["properties"]["digest"]
-            if current == [version] and props is not None and decode_entity(props).properties.get("digest") == digest:
+            if path in same:
                 files.append(
-                    CodeFile(path=path, status="unchanged", language=source.language, source_version=version, **counts)
+                    CodeFile(
+                        path=path, status="unchanged", language=source.language, source_version=current[0], **counts
+                    )
                 )
                 continue
             for rel in fact["relations"]:
@@ -929,7 +1067,7 @@ class Code:
                     rel["properties"].setdefault(_LAPSING[rel["type"]], None)
             try:
                 result = await self._c._apply_facts(
-                    as_input(Extraction, fact, "facts"),
+                    as_extraction(fact),
                     source_id=path,
                     parsed_text=source.text,
                     media_type="text/plain",
@@ -938,7 +1076,9 @@ class Code:
                     replace_source=True,
                     placeholders=True,
                     restated=True,
+                    generated=True,
                     guard=partial(_require_own, ns, path),
+                    stopped=path in unfinished,
                 )
             except _SourceTaken:
                 skipped.append(_taken_skip(path))
@@ -1020,7 +1160,7 @@ class Code:
             @return (tuple[list[str], list[InsertWarning]] | None): what remove_source returns.
             """
             await self._c._lock_source(tx, path, partial(_require_own, ns, path))
-            return await _ops.remove_source(tx, ns, path, at, at, settle)
+            return await _ops.remove_source(tx, ns, path, at, at, settle, resumes=True)
 
         for path in paths:
             if path not in held:

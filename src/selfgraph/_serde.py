@@ -168,7 +168,7 @@ def aware(dt: datetime) -> datetime:
 def to_iso(dt: datetime | None) -> str | None:
     if dt is None:
         return None
-    return aware(dt).astimezone(timezone.utc).isoformat()
+    return (dt if dt.tzinfo is timezone.utc else aware(dt).astimezone(timezone.utc)).isoformat()
 
 
 def json_iso(dt: datetime | None) -> str | None:
@@ -252,9 +252,14 @@ def from_iso(value: object) -> datetime | None:
     return _cached_iso(value) if isinstance(value, str) and len(value) <= 40 else _parse_iso(cast(str, value))
 
 
+_encode = json.JSONEncoder(sort_keys=True, allow_nan=False).encode
+
+
 def _dumps(value: object) -> str:
+    if type(value) is dict and not value:
+        return "{}"
     try:
-        return json.dumps(value, sort_keys=True, allow_nan=False)
+        return _encode(value)
     except ValueError as exc:
         raise ValidationError(f"value is not JSON-serializable: {str(exc).partition(': ')[0]}") from exc
     except (TypeError, RecursionError) as exc:
@@ -292,6 +297,9 @@ def _reject_json_constant(value: str) -> NoReturn:
     raise ValueError(f"non-standard JSON constant: {value}")
 
 
+_decode_stored = json.JSONDecoder(parse_constant=_reject_json_constant).decode
+
+
 def _stored_json(props: Mapping[str, Any], key: str, fallback: _T, expect: type | None = None) -> _T:
     """Decode a persisted *_json field, taking the fallback only when the field is absent or null.
 
@@ -309,10 +317,12 @@ def _stored_json(props: Mapping[str, Any], key: str, fallback: _T, expect: type 
     value = props[key]
     if value is None:
         return fallback
+    if value == "{}" and expect is dict:
+        return cast(_T, {})
     holds = "a JSON value" if expect is None else _JSON_SHAPES[expect]
     if isinstance(value, str):
         try:
-            value = json.loads(value, parse_constant=_reject_json_constant)
+            value = _decode_stored(value)
         except (ValueError, RecursionError) as exc:
             raise stored_data_error(props, key, holds) from exc
     elif not isinstance(value, dict | list):
@@ -323,7 +333,7 @@ def _stored_json(props: Mapping[str, Any], key: str, fallback: _T, expect: type 
 
 
 def encode_evidence_props(*, ns: str, id: str, target_id: str, evidence: Evidence) -> dict[str, Any]:
-    return {"id": id, "ns": ns, "target_id": target_id, **evidence.model_dump()}
+    return {"id": id, "ns": ns, "target_id": target_id, **evidence.__dict__}
 
 
 def _stored_decode(fn):

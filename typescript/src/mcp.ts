@@ -20,6 +20,7 @@ import {
   ValidationError,
 } from "./errors.js";
 import { toOssie } from "./export.js";
+import { BriefResults } from "./internal/briefResults.js";
 import {
   BLANK,
   blankLexicalTokens,
@@ -48,6 +49,7 @@ import {
   validationError,
 } from "./models.js";
 import { toNeo4jOntology } from "./neo4jSchema.js";
+import { toOgs } from "./ogs.js";
 import { DECISION_CLEARABLE, PREFERENCE_CLEARABLE, requireChanges, similarNamespaces, VALID_MODES } from "./ops.js";
 import { toJsonable } from "./output.js";
 import { RESOLVER_MODES } from "./resolution.js";
@@ -716,10 +718,12 @@ export const TOOLS: Tool[] = [
     description:
       "Return the schema inserts are checked against (entity and relation types), or null when none is set. " +
       'format "neo4j" renders it as a Neo4j graph schema (node_types, relationship_types, patterns, constraints); ' +
-      '"ossie" as an Apache Ossie ontology (concepts and relationships).',
-    input: { format: z.enum(["selfgraph", "neo4j", "ossie"]).default("selfgraph") },
+      '"ossie" as an Apache Ossie ontology (concepts and relationships); ' +
+      '"ogs" as an Ontology Graph Specification document (nodes and relationships).',
+    input: { format: z.enum(["selfgraph", "neo4j", "ossie", "ogs"]).default("selfgraph") },
     run: async (g, a) => {
       if (g.schema === null || a.format === "selfgraph") return g.schema;
+      if (a.format === "ogs") return toOgs(g.schema);
       return a.format === "neo4j" ? toNeo4jOntology(g.schema) : toOssie(g.schema);
     },
   }),
@@ -984,8 +988,11 @@ export const TOOLS: Tool[] = [
         force: a.force,
         dry_run: a.dry_run,
       };
-      const result = await syncFiles(g, folder, scan, new Set(scan.found.keys()), options, inside);
-      return boundedSync(toJsonable(surfaced(result)) as Record<string, unknown>, a.full_result);
+      const sync = () => syncFiles(g, folder, scan, new Set(scan.found.keys()), options, inside);
+      if (a.full_result) return toJsonable(surfaced(await sync()));
+      const brief = new BriefResults();
+      const result = toJsonable(surfaced(await brief.taking(sync))) as Record<string, unknown>;
+      return brief.fill(boundedSync(result));
     },
   }),
   tool({
@@ -1741,7 +1748,9 @@ export const TOOLS: Tool[] = [
       "rerank are tiers as in retrieve. Use it to find ids for neighbors, find_path, or retrieve with entity_ids. " +
       "Decisions, preferences, and relations are not hits, so no hits does not mean the graph holds nothing on the " +
       "topic: call retrieve for them. as_of, known_at, valid_from, valid_to, and valid_mode work as in retrieve. " +
-      "explain gives each hit parts: words (BM25), substring, phrase, embedding, and rerank.",
+      "explain gives each hit parts: words (BM25), substring, phrase, link, embedding, and rerank. With kinds " +
+      "passage only, a rare name in a best passage also raises the passages that share it; via names it, and matched " +
+      "can then be empty.",
     input: {
       query: str,
       types: optList,

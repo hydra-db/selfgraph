@@ -10,7 +10,18 @@ pytest.importorskip("tree_sitter_python")
 pytest.importorskip("tree_sitter_typescript")
 
 RESOLVE = Path(__file__).parent / "fixtures" / "code-resolve"
+SELF = Path(__file__).parent / "fixtures" / "code-self"
+TYPES = Path(__file__).parent / "fixtures" / "code-types"
+WRAPPED = Path(__file__).parent / "fixtures" / "code-wrapped"
+NARROW = Path(__file__).parent / "fixtures" / "code-narrow"
+CALLBACKS = Path(__file__).parent / "fixtures" / "code-callbacks"
+CPP = Path(__file__).parent / "fixtures" / "code-cpp"
+SCRIPTS = Path(__file__).parent / "fixtures" / "code-ruby-php"
+GO = Path(__file__).parent / "fixtures" / "code-go"
+GO_METHODS = Path(__file__).parent / "fixtures" / "code-go-methods"
 RUST = Path(__file__).parent / "fixtures" / "code-rust"
+JVM = Path(__file__).parent / "fixtures" / "code-jvm"
+SCALA_CSHARP = Path(__file__).parent / "fixtures" / "code-scala-csharp"
 FLOWS = [
     ("method:py/basic/a.py:service.go", "method:py/basic/a.py:widget.run"),
     ("function:py/basic/main.py:main", "method:py/basic/a.py:widget.run"),
@@ -39,6 +50,31 @@ STATIC_MEMBER = (
     'class Worker extends Base {\n  run(): string {\n    return "worker";\n  }\n}\n\n'
     "export function use(): string {\n  const callback = Worker.run;\n  return callback();\n}\n"
 )
+LANGUAGES = [
+    ("CALLS", "function:ts/app.ts:main", "method:ts/lib/widget.ts:widget.render", "member"),
+    ("CALLS", "method:py/inherit/dog.py:dog.__init__", "method:py/inherit/base.py:animal.__init__", "member"),
+    ("IMPORTS", "file:ts/app.ts", "file:ts/lib/index.ts", "path"),
+    ("IMPORTS", "file:go/app/b.go", "file:go/util/util.go", "path"),
+    ("CALLS", "function:go/app/b.go:main", "function:go/app/a.go:helper", "scope"),
+    ("CONSTRUCTS", "function:go/app/b.go:main", "struct:go/app/a.go:widget", "scope"),
+    ("CALLS", "function:go/app/b.go:use", "method:go/app/a.go:widget.run", "member"),
+    ("CALLS", "method:go/app/b.go:server.start", "method:go/util/util.go:store.save", "member"),
+    ("CALLS", "method:go/app/b.go:server.listen", "function:go/util/util.go:newstore", "import"),
+    ("CALLS", "function:rust/src/app.rs:main", "method:rust/src/widget.rs:widget.new", "import"),
+    ("CALLS", "function:rust/src/app.rs:main", "function:rust/src/widget.rs:helper", "import"),
+    ("CALLS", "method:rust/src/widget.rs:widget.draw", "method:rust/src/widget.rs:widget.helper", "member"),
+    ("IMPLEMENTS", "struct:rust/src/widget.rs:widget", "interface:rust/src/widget.rs:draw", "scope"),
+    ("EXTENDS", "class:java/app/service.java:service", "class:java/app/widget.java:widget", "scope"),
+    ("CALLS", "method:java/app/service.java:service.go", "method:java/app/gadget.java:gadget.tick", "member"),
+    ("EXTENDS", "class:ruby/dog.rb:dog", "class:ruby/animal.rb:animal", "scope"),
+    ("CONSTRUCTS", "method:ruby/dog.rb:dog.make", "class:ruby/animal.rb:animal", "scope"),
+    ("CALLS", "method:ruby/dog.rb:dog.bark", "method:ruby/animal.rb:animal.speak", "member"),
+    ("CALLS", "method:kotlin/widget.kt:widget.run", "method:kotlin/widget.kt:widget.render", "member"),
+    ("CALLS", "method:php/widget.php:widget.run", "method:php/widget.php:widget.render", "member"),
+    ("CALLS", "method:cpp/kernel.cu:tensor.size", "method:cpp/kernel.cu:tensor.rows", "member"),
+    ("IMPLEMENTS", "class:csharp/shapes.cs:shapes.square", "interface:csharp/shapes.cs:shapes.ishape", "scope"),
+    ("CALLS", "method:csharp/shapes.cs:shapes.board.total", "method:csharp/shapes.cs:shapes.square.area", "member"),
+]
 ONE_DEFINITION = [
     (
         "ruby",
@@ -155,6 +191,120 @@ def test_package_names_tsconfig_paths_and_lua_tables_resolve_across_files(tmp_pa
         "CALLS file:app/main.lua function:app/util.lua:m.helper import",
         "CALLS file:app/main.lua function:app/util.lua:m:size import",
     } <= resolved(g)
+
+
+def test_a_package_root_imports_itself_by_name_and_a_directory_import_reaches_its_index():
+    g = fresh_graph("code-self-package")
+    run(g.code.index([str(SELF / "pkg"), str(SELF / "web")]))
+    assert resolved(g) == {
+        "IMPORTS file:pkg/main.py file:pkg/__init__.py path",
+        "IMPORTS file:pkg/main.py file:pkg/cli/app.py path",
+        "CONSTRUCTS function:pkg/main.py:go class:pkg/cli/app.py:app import",
+        "CALLS function:pkg/main.py:go function:pkg/cli/app.py:helper import",
+        "IMPORTS file:web/sub/use.ts file:web/index.ts path",
+        "IMPORTS file:web/sub/use.ts file:web/sub/index.ts path",
+        "IMPORTS file:web/sub/use.ts file:web/core.ts path",
+        "CALLS function:web/sub/use.ts:go function:web/index.ts:hello import",
+        "CALLS function:web/sub/use.ts:go function:web/sub/index.ts:local import",
+        "CALLS function:web/sub/use.ts:go function:web/core.ts:ok import",
+    }
+
+
+def test_receivers_resolve_through_declared_types_attributes_aliases_and_call_results():
+    g = fresh_graph("code-types")
+    run(g.code.index(str(TYPES)))
+    found = {
+        (r.type, r.from_entity, r.to_entity): r.properties["lines"]
+        for r in relations(g)
+        if r.properties.get("resolution") == "member" or r.type in ("EXTENDS", "CONSTRUCTS")
+    }
+    assert found == {
+        ("EXTENDS", "class:py/car.py:car", "class:py/engine.py:base"): [6],
+        ("EXTENDS", "class:ts/app.ts:app", "class:ts/base.ts:base"): [3],
+        ("CONSTRUCTS", "function:py/engine.py:make", "class:py/engine.py:engine"): [20],
+        ("CONSTRUCTS", "method:py/car.py:car.__init__", "class:py/engine.py:engine"): [9, 10],
+        ("CONSTRUCTS", "function:py/car.py:run_all", "class:py/engine.py:engine"): [31],
+        ("CONSTRUCTS", "function:py/car.py:restart", "class:py/engine.py:engine"): [42],
+        ("CALLS", "method:py/car.py:car.drive", "method:py/engine.py:engine.start"): [17, 18, 19],
+        ("CALLS", "method:py/car.py:car.drive", "method:py/engine.py:engine.stop"): [20],
+        ("CALLS", "method:py/car.py:car.drive", "method:py/engine.py:base.ping"): [21],
+        ("CALLS", "function:py/car.py:ignite", "method:py/engine.py:engine.start"): [25],
+        ("CALLS", "function:py/car.py:run_all", "method:py/engine.py:engine.stop"): [30, 34],
+        ("CALLS", "function:py/car.py:run_all", "method:py/engine.py:engine.start"): [32, 37],
+        ("CONSTRUCTS", "method:ts/app.ts:app.create", "class:ts/app.ts:app"): [6],
+        ("CONSTRUCTS", "function:ts/app.ts:use", "class:ts/app.ts:app"): [24, 26, 31],
+        ("CONSTRUCTS", "function:ts/app.ts:use", "class:ts/app.ts:box"): [27],
+        ("CONSTRUCTS", "function:ts/app.ts:use", "interface:ts/base.ts:thing"): [37],
+        ("CALLS", "method:ts/app.ts:app.run", "method:ts/base.ts:engine.start"): [9],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/base.ts:base.request"): [25, 26],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/app.ts:box.get"): [27],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/app.ts:app.run"): [28, 32],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/base.ts:engine.start"): [30, 35, 38],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/base.ts:ctor.init"): [36],
+    }
+
+
+def test_type_checks_narrow_receivers_and_conditional_imports_resolve_only_when_they_agree():
+    g = fresh_graph("code-narrow")
+    run(g.code.index(str(NARROW)))
+    found = {
+        (r.type, r.from_entity, r.to_entity): r.properties["lines"]
+        for r in relations(g)
+        if r.type in ("CALLS", "CONSTRUCTS") and r.from_entity.split(":")[1] in ("py/use.py", "ts/use.ts")
+    }
+    assert found == {
+        ("CALLS", "function:py/use.py:guarded", "method:py/shapes.py:square.side"): [23, 27],
+        ("CALLS", "function:py/use.py:asserted", "method:py/shapes.py:shape.area"): [31],
+        ("CALLS", "function:py/use.py:asserted", "method:py/shapes.py:square.area"): [36],
+        ("CONSTRUCTS", "function:py/use.py:asserted", "class:py/shapes.py:shape"): [34],
+        ("CALLS", "function:py/use.py:imported", "function:py/_pure.py:fast"): [52],
+        ("CONSTRUCTS", "function:py/use.py:imported", "class:py/shapes.py:plain"): [55],
+        ("CALLS", "function:py/use.py:imported", "function:py/shapes.py:helper"): [55],
+        ("CALLS", "function:py/use.py:imported", "method:py/shapes.py:square.side"): [56],
+        ("CONSTRUCTS", "function:py/use.py:looped", "class:py/shapes.py:shape"): [63],
+        ("CALLS", "function:ts/use.ts:guarded", "method:ts/shapes.ts:square.side"): [4, 10],
+        ("CALLS", "function:ts/use.ts:guarded", "method:ts/shapes.ts:shape.area"): [6],
+        ("CALLS", "function:ts/use.ts:nested", "method:ts/shapes.ts:square.side"): [17],
+        ("CALLS", "function:ts/use.ts:route", "function:ts/shapes.ts:match"): [23],
+        ("CONSTRUCTS", "function:ts/use.ts:looped", "class:ts/shapes.ts:shape"): [30],
+    }
+
+
+def test_callbacks_destructured_names_and_factory_bases_take_their_declared_types():
+    g = fresh_graph("code-callbacks")
+    run(g.code.index(str(CALLBACKS)))
+    found = {
+        (r.type, r.from_entity, r.to_entity): r.properties["lines"]
+        for r in relations(g)
+        if r.type in ("CALLS", "CONSTRUCTS", "EXTENDS") and r.from_entity.split(":")[1] in ("py/app.py", "ts/app.ts")
+    }
+    assert found == {
+        ("EXTENDS", "class:py/app.py:mixed", "class:py/core.py:base"): [4],
+        ("CALLS", "class:py/app.py:mixed", "function:py/core.py:make_base"): [4],
+        ("CALLS", "method:py/app.py:mixed.run", "method:py/core.py:base.ping"): [6],
+        ("CALLS", "function:py/app.py:use", "method:py/core.py:app.get"): [10],
+        ("CALLS", "function:py/app.py:use", "method:py/core.py:context.render"): [10, 13, 16],
+        ("CALLS", "function:py/app.py:use", "function:py/core.py:pair"): [12, 15],
+        ("CALLS", "function:py/app.py:use", "method:py/core.py:base.ping"): [14],
+        ("CALLS", "function:py/app.py:extra", "function:py/core.py:either"): [20],
+        ("CALLS", "function:py/app.py:extra", "function:py/core.py:register"): [22],
+        ("EXTENDS", "class:ts/app.ts:stamp", "class:ts/core.ts:base"): [7],
+        ("EXTENDS", "class:ts/app.ts:kept", "class:ts/core.ts:base"): [9],
+        ("CALLS", "class:ts/app.ts:stamp", "function:ts/core.ts:stamped"): [7],
+        ("CALLS", "class:ts/app.ts:kept", "function:ts/core.ts:plain"): [9],
+        ("CALLS", "function:ts/app.ts:use", "function:ts/core.ts:on"): [12],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/core.ts:context.render"): [12, 13, 14, 17, 20],
+        ("CALLS", "function:ts/app.ts:use", "function:ts/core.ts:generic"): [15],
+        ("CONSTRUCTS", "function:ts/app.ts:use", "class:ts/core.ts:base"): [15],
+        ("CALLS", "function:ts/app.ts:use", "function:ts/core.ts:parse"): [16],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/core.ts:base.ping"): [18, 21, 23, 24],
+        ("CALLS", "function:ts/app.ts:use", "function:ts/core.ts:list"): [19],
+        ("CALLS", "function:ts/app.ts:use", "method:ts/core.ts:stamped.stamp"): [22],
+        ("CONSTRUCTS", "function:ts/app.ts:use", "class:ts/app.ts:stamp"): [22, 24],
+        ("CONSTRUCTS", "function:ts/app.ts:use", "class:ts/app.ts:kept"): [23],
+        ("CALLS", "function:ts/app.ts:extra", "function:ts/core.ts:res"): [28],
+        ("CALLS", "function:ts/app.ts:extra", "function:ts/core.ts:pairs"): [30],
+    }
 
 
 def test_receivers_resolve_through_the_types_variables_fields_and_returns_hold():
@@ -449,6 +599,29 @@ def test_changing_a_callee_re_resolves_its_callers_and_deleting_it_retires_their
     assert {f.status for f in run(g.code.index(str(root))).files} == {"unchanged"}
 
 
+def test_a_wrapped_callee_or_receiver_links_as_the_plain_call_does():
+    g = fresh_graph("code-wrapped")
+    run(g.code.index(str(WRAPPED)))
+    linked = {}
+    for edge in resolved(g):
+        kind, caller, target, _ = edge.split(" ")
+        linked.setdefault(target.rpartition(":")[2], set()).add(caller.rpartition(":")[2])
+    receivers = "bang twice paren as angle satisfies loose built held chain bound typed either"
+    assert linked == {
+        "k.m": set(receivers.split()),
+        "k.make": {"chain"},
+        "dep.go": {"k.own", "deep"},
+        "other.m": {"swapped"},
+        "box.m": {"boxed", "boxedangle", "boxedlist", "boxedmap", "boxedornull"},
+        "make": {"held", "bound"},
+        "free": {"f1", "f2", "f3", "f4"},
+        "k": {"make", "built", "ctor"},
+        "run": {"go"},
+    }
+    unused = run(g.code.unused())
+    assert not {"function:w.ts:free", "method:w.ts:k.m"} & {found.entity.id for found in unused.unused}
+
+
 def test_a_local_name_that_hides_a_function_keeps_its_calls_as_call_sites(tmp_path):
     from selfgraph.code._model import SourceFile
     from selfgraph.code._parse import parse_file
@@ -469,6 +642,23 @@ def test_a_local_name_that_hides_a_function_keeps_its_calls_as_call_sites(tmp_pa
     for rebound in ("if router := make():", "if [(router := r) for r in made]:"):
         text = f'router = APIRouter(prefix="/a")\n{rebound}\n    @router.get("/b")\n    def b(): ...\n'
         assert [r.path for r in parse_file(SourceFile(0, "r.py", "r.py", "python", text)).routes] == ["/b"]
+
+
+def test_cpp_headers_macros_and_out_of_line_members_resolve_through_their_namespaces():
+    pytest.importorskip("tree_sitter_cpp")
+    pytest.importorskip("tree_sitter_c")
+    g = fresh_graph("code-cpp")
+    result = run(g.code.index(str(CPP)))
+    assert {f.path: f.language for f in result.files}["store/api.h"] == "cpp"
+    assert {line for line in resolved(g) if not line.startswith("IMPORTS")} == {
+        "CALLS function:src/main.cc:run function:src/table.cc:store.tablename scope",
+        "CALLS function:src/main.cc:run function:store/util.h:clamp scope",
+        "CALLS function:src/main.cc:run method:src/table.cc:store.table.add member",
+        "CALLS function:src/main.cc:run method:src/table.cc:store.table.count member",
+        "CALLS method:src/table.cc:store.table.add method:src/table.cc:store.table.rep.weight member",
+        "CALLS method:src/table.cc:store.table.count function:store/util.h:clamp scope",
+    }
+    assert "IMPORTS file:src/main.cc file:store/api.h path" in resolved(g)
 
 
 def test_a_header_reads_as_cpp_only_beside_cpp_sources(tmp_path):
@@ -492,6 +682,57 @@ def test_a_declaration_name_with_a_control_character_is_skipped_with_a_notice():
     model = parse_file(SourceFile(0, "a.cpp", "a.cpp", "cpp", "void A\x01::f() {}\nvoid g() {}\n"))
     assert [d.qualified for d in model.declarations] == ["g"]
     assert ("invalid_name", 1) in {(n.code, n.line) for n in model.notices}
+
+
+def test_ruby_and_php_calls_resolve_through_modules_mixins_and_namespaces():
+    pytest.importorskip("tree_sitter_ruby")
+    pytest.importorskip("tree_sitter_php")
+    g = fresh_graph("code-ruby-php")
+    run(g.code.index(str(SCRIPTS)))
+    assert {line for line in resolved(g) if line.startswith("IMPORTS")} == {
+        "IMPORTS file:php/src/shop/formatter/lineformatter.php file:php/src/shop/utils.php path",
+        "IMPORTS file:php/tests/shop/lineformattertest.php file:php/src/shop/formatter/lineformatter.php path",
+    }
+    assert {line for line in resolved(g) if not line.startswith("IMPORTS")} == {
+        "CALLS method:ruby/lib/shop.rb:shop.helpers.price method:ruby/lib/shop/tax.rb:shop.helpers.tax member",
+        "CALLS method:ruby/lib/shop/cart.rb:shop.cart.total method:ruby/lib/shop.rb:shop.helpers.price member",
+        "CALLS method:ruby/lib/shop/cart.rb:shop.cart.total method:ruby/lib/shop/cart.rb:shop.cart.empty? member",
+        "CONSTRUCTS method:ruby/lib/shop/cart.rb:shop.order.run class:ruby/lib/shop/cart.rb:shop.cart scope",
+        "EXTENDS class:ruby/lib/shop/cart.rb:shop.cart namespace:ruby/lib/shop.rb:shop.helpers scope",
+        "CALLS method:php/src/shop/formatter/lineformatter.php:lineformatter.format "
+        "method:php/src/shop/formatter/rendertrait.php:rendertrait.render member",
+        "CALLS method:php/src/shop/formatter/lineformatter.php:lineformatter.format "
+        "method:php/src/shop/utils.php:utils.substr import",
+        "CALLS method:php/tests/shop/lineformattertest.php:lineformattertest.testformat "
+        "method:php/src/shop/formatter/lineformatter.php:lineformatter.format member",
+        "CALLS method:php/tests/shop/lineformattertest.php:lineformattertest.testformat "
+        "method:php/src/shop/test/testcase.php:testcase.getrecord member",
+        "CONSTRUCTS method:php/tests/shop/lineformattertest.php:lineformattertest.testformat "
+        "class:php/src/shop/formatter/lineformatter.php:lineformatter import",
+        "EXTENDS class:php/tests/shop/lineformattertest.php:lineformattertest "
+        "class:php/src/shop/test/testcase.php:testcase scope",
+        "IMPLEMENTS class:php/src/shop/formatter/lineformatter.php:lineformatter "
+        "interface:php/src/shop/formatter/renderable.php:renderable scope",
+        "IMPLEMENTS class:php/src/shop/formatter/lineformatter.php:lineformatter "
+        "interface:php/src/shop/formatter/rendertrait.php:rendertrait scope",
+    }
+
+
+def test_go_calls_resolve_through_versioned_modules_literals_assertions_and_embedding():
+    pytest.importorskip("tree_sitter_go")
+    g = fresh_graph("code-go")
+    run(g.code.index(str(GO)))
+    assert {line for line in resolved(g) if not line.startswith("IMPORTS")} == {
+        "CALLS function:mw/mw.go:wrap function:shop.go:newrouter import",
+        "CALLS function:mw/mw.go:wrap method:shop.go:router.use member",
+        "CALLS function:reset.go:reset method:shop.go:router.use member",
+        "EXTENDS struct:shop.go:fancy struct:shop.go:writer scope",
+        "CONSTRUCTS function:shop.go:newrouter struct:shop.go:router scope",
+        "CALLS function:shop.go:load method:shop.go:router.use member",
+        "CALLS function:shop.go:load method:shop.go:writer.flush member",
+        "CALLS function:shop.go:each method:shop.go:router.use member",
+        "CONSTRUCTS file:state.go struct:shop.go:router scope",
+    }
 
 
 GO_ALIASES = {
@@ -538,9 +779,151 @@ def test_calls_through_a_go_alias_reach_the_methods_of_the_type_it_stands_for(tm
     }
 
 
+def test_go_types_link_to_the_interfaces_their_methods_satisfy():
+    pytest.importorskip("tree_sitter_go")
+    g = fresh_graph("code-go-methods")
+    run(g.code.index(str(GO_METHODS)))
+    assert {line for line in resolved(g) if not line.startswith(("IMPORTS", "CONSTRUCTS"))} == {
+        "CALLS function:model/model.go:lock method:model/model.go:sealed.seal member",
+        "CALLS function:store/more.go:run method:model/model.go:closer.close member",
+        "CALLS function:store/more.go:run method:model/model.go:keeper.keep member",
+        "CALLS function:store/more.go:run method:model/model.go:lister.all member",
+        "EXTENDS interface:model/model.go:keeper interface:model/model.go:closer scope",
+        "EXTENDS struct:store/disk.go:cached struct:store/disk.go:disk scope",
+        "EXTENDS struct:store/disk.go:held struct:store/disk.go:disk scope",
+        "EXTENDS struct:store/disk.go:hidden struct:store/disk.go:disk scope",
+        "EXTENDS struct:store/disk.go:local struct:store/disk.go:disk scope",
+        "EXTENDS struct:store/disk.go:pair struct:store/disk.go:disk scope",
+        "EXTENDS struct:store/disk.go:pair struct:store/more.go:other scope",
+        "EXTENDS struct:store/disk.go:sub struct:model/model.go:base import",
+        "IMPLEMENTS struct:model/model.go:base interface:model/model.go:sealed methods",
+        "IMPLEMENTS struct:model/model.go:base type:model/model.go:locked methods",
+        "IMPLEMENTS struct:store/disk.go:cached interface:model/model.go:closer methods",
+        "IMPLEMENTS struct:store/disk.go:cached interface:model/model.go:keeper methods",
+        "IMPLEMENTS struct:store/disk.go:cached interface:model/model.go:lister methods",
+        "IMPLEMENTS struct:store/disk.go:disk interface:model/model.go:closer methods",
+        "IMPLEMENTS struct:store/disk.go:disk interface:model/model.go:keeper methods",
+        "IMPLEMENTS struct:store/disk.go:disk interface:model/model.go:lister methods",
+        "IMPLEMENTS struct:store/disk.go:held interface:model/model.go:closer methods",
+        "IMPLEMENTS struct:store/disk.go:held interface:model/model.go:keeper methods",
+        "IMPLEMENTS struct:store/disk.go:held interface:model/model.go:lister methods",
+        "IMPLEMENTS struct:store/disk.go:hidden interface:model/model.go:lister methods",
+        "IMPLEMENTS struct:store/disk.go:local interface:model/model.go:closer methods",
+        "IMPLEMENTS struct:store/disk.go:local interface:model/model.go:keeper methods",
+        "IMPLEMENTS struct:store/disk.go:own interface:model/model.go:sizer methods",
+        "IMPLEMENTS struct:store/disk.go:sub interface:model/model.go:sealed methods",
+        "IMPLEMENTS struct:store/disk.go:sub type:model/model.go:locked methods",
+        "IMPLEMENTS struct:store/more.go:box interface:model/model.go:closer methods",
+        "IMPLEMENTS struct:store/more.go:other interface:model/model.go:closer methods",
+    }
+    listed = {r.to_entity for r in relations(g) if r.from_entity == "interface:model/model.go:keeper"}
+    assert "method:model/model.go:keeper.keep" in listed
+
+
+def test_rust_calls_resolve_through_the_crate_name_modules_and_trait_bounds():
+    pytest.importorskip("tree_sitter_rust")
+    g = fresh_graph("code-rust")
+    run(g.code.index(str(RUST)))
+    assert {line for line in resolved(g) if line.startswith("IMPORTS")} == {
+        "IMPORTS file:src/lib.rs file:src/buf.rs path",
+        "IMPORTS file:tests/parse.rs file:src/parse.rs path",
+        "IMPORTS file:src/nested.rs file:src/parse.rs path",
+        "IMPORTS file:src/nested.rs file:src/units.rs path",
+        "IMPORTS file:src/nested.rs file:src/units/deep.rs path",
+    }
+    assert {line for line in resolved(g) if not line.startswith("IMPORTS")} == {
+        "CALLS function:cli/src/main.rs:main function:cli/src/main.rs:helper import",
+        "CALLS method:src/buf.rs:chain.left method:src/buf.rs:buf.remaining member",
+        "CALLS function:src/buf.rs:total method:src/buf.rs:buf.remaining member",
+        "CALLS function:src/buf.rs:total function:src/lib.rs:helper import",
+        "CALLS function:src/lib.rs:small.add function:src/lib.rs:helper import",
+        "CALLS function:src/lib.rs:small.twice function:src/lib.rs:small.add scope",
+        "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.new import",
+        "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.next member",
+        "CALLS function:tests/parse.rs:parse method:src/parse.rs:parser.done member",
+        "CALLS function:tests/parse.rs:parse function:src/lib.rs:helper import",
+        "CALLS function:src/nested.rs:run function:src/units.rs:one import",
+        "CALLS function:src/nested.rs:run function:src/units.rs:two import",
+        "CALLS function:src/nested.rs:run function:src/units.rs:five import",
+        "CALLS function:src/nested.rs:run function:src/units/deep.rs:three import",
+        "CALLS function:src/nested.rs:run function:src/units/deep.rs:four import",
+        "CALLS function:src/nested.rs:run method:src/parse.rs:parser.new import",
+    }
+
+
 def test_a_language_with_anchors_and_no_separator_joins_module_paths_with_a_slash(monkeypatch):
     pytest.importorskip("tree_sitter_rust")
     monkeypatch.delitem(TABLE["rust"]["resolve"]["modules"], "separator")
     g = fresh_graph("code-rust-slash")
     run(g.code.index(str(RUST)))
     assert "CALLS function:src/lib.rs:small.add function:src/lib.rs:helper import" in resolved(g)
+
+
+def test_kotlin_calls_resolve_through_extension_functions_and_local_functions():
+    for grammar in ("java", "kotlin"):
+        pytest.importorskip(f"tree_sitter_{grammar}")
+    g = fresh_graph("code-jvm")
+    run(g.code.index(str(JVM)))
+    java = "java/src/main/java/shop"
+    kotlin = "kotlin/src/main/kotlin/app"
+    assert {line for line in resolved(g) if line.startswith("IMPORTS")} == {
+        f"IMPORTS file:{java}/store.java file:{java}/model/element.java path",
+        f"IMPORTS file:{kotlin}/main.kt file:{kotlin}/util/helper.kt path",
+        f"IMPORTS file:{kotlin}/main.kt file:{kotlin}/util/limits.kt path",
+    }
+    assert {line for line in resolved(g) if not line.startswith("IMPORTS")} == {
+        f"CONSTRUCTS class:{java}/store.java:store class:{java}/model/element.java:element import",
+        f"CALLS method:{java}/store.java:store.name method:{java}/model/element.java:element.settings.charset member",
+        f"CALLS method:{java}/store.java:store.name method:{java}/model/element.java:element.settings member",
+        f"CALLS method:{java}/store.java:store.name method:{java}/model/element.java:element.attr member",
+        f"CALLS method:{java}/store.java:store.name method:{java}/model/node.java:node.attr member",
+        f"EXTENDS class:{java}/model/element.java:element class:{java}/model/node.java:node scope",
+        f"CONSTRUCTS method:{java}/model/element.java:element.settings class:{java}/model/element.java:element.settings "
+        "member",
+        f"CONSTRUCTS method:java/src/test/java/shop/storetest.java:storetest.names class:{java}/store.java:store scope",
+        f"CALLS method:java/src/test/java/shop/storetest.java:storetest.names method:{java}/store.java:store.name member",
+        f"CALLS method:{kotlin}/main.kt:builder.build function:{kotlin}/main.kt:builder.build.newparagraph scope",
+        f"CALLS method:{kotlin}/main.kt:builder.build method:{kotlin}/main.kt:builder.newparagraph member",
+        f"CALLS method:{kotlin}/main.kt:builder.build method:{kotlin}/main.kt:builder.pad member",
+        f"CALLS method:{kotlin}/main.kt:builder.build method:{kotlin}/main.kt:builder.indent member",
+        f"CALLS function:{kotlin}/main.kt:builder.build.depth function:{kotlin}/main.kt:builder.build.depth scope",
+        f"CONSTRUCTS method:{kotlin}/main.kt:builder.build class:{kotlin}/util/helper.kt:aligninghelper import",
+        f"CALLS method:{kotlin}/main.kt:builder.build method:{kotlin}/util/helper.kt:aligninghelper.align member",
+        f"CALLS method:{kotlin}/main.kt:builder.build method:{kotlin}/main.kt:builder.check member",
+        f"CALLS method:{kotlin}/main.kt:builder.build method:{kotlin}/util/helper.kt:string.shout import",
+        f"CALLS method:{kotlin}/main.kt:builder.build method:{kotlin}/util/helper.kt:formatter.format import",
+    }
+
+
+def test_scala_and_csharp_calls_resolve_through_packages_namespaces_usings_and_traits():
+    for grammar in ("scala", "c_sharp"):
+        pytest.importorskip(f"tree_sitter_{grammar}")
+    g = fresh_graph("code-scala-csharp")
+    run(g.code.index(str(SCALA_CSHARP)))
+    scala = "scala/src/main/scala/shop"
+    render = "method:csharp/renderers/html/htmlrenderer.cs:shop.renderers.html.htmlrenderer.render"
+    assert {line for line in resolved(g) if not line.startswith("IMPORTS")} == {
+        "EXTENDS class:csharp/renderers/html/htmlrenderer.cs:shop.renderers.html.htmlrenderer "
+        "class:csharp/renderers/textrendererbase.cs:shop.renderers.textrendererbase#2 scope",
+        "EXTENDS class:csharp/renderers/textrendererbase.cs:shop.renderers.textrendererbase "
+        "class:csharp/renderers/rendererbase.cs:shop.renderers.rendererbase scope",
+        "EXTENDS class:csharp/renderers/textrendererbase.cs:shop.renderers.textrendererbase#2 "
+        "class:csharp/renderers/textrendererbase.cs:shop.renderers.textrendererbase scope",
+        f"CALLS {render} method:csharp/renderers/textrendererbase.cs:shop.renderers.textrendererbase.write member",
+        f"CALLS {render} method:csharp/syntax/document.cs:shop.syntax.document.setdata member",
+        f"CALLS {render} method:csharp/renderers/html/links.cs:shop.renderers.html.links.escape import",
+        f"CALLS {render} method:csharp/helpers/documentextensions.cs:shop.helpers.documentextensions.countlinks import",
+        "CALLS method:csharp/renderers/html/linkrenderer.cs:shop.renderers.html.linkrenderer.render "
+        "method:csharp/helpers/text/escaper.cs:shop.helpers.text.escaper.escape import",
+        f"IMPLEMENTS class:{scala}/page.scala:page interface:{scala}/page.scala:fancy scope",
+        f"IMPLEMENTS class:{scala}/page.scala:page interface:{scala}/page.scala:plain scope",
+        f"CALLS method:{scala}/page.scala:page.show method:{scala}/page.scala:fancy.render member",
+        f"CONSTRUCTS method:{scala}/text.scala:text.empty class:{scala}/text.scala:text scope",
+        f"IMPLEMENTS class:{scala}/xml.scala:xml interface:{scala}/factory/loader.scala:loader import",
+        f"CALLS method:{scala}/xml.scala:xml.load method:{scala}/factory/loader.scala:loader.loadstring member",
+        f"CONSTRUCTS method:{scala}/factory/loader.scala:loader.loadstring class:{scala}/text.scala:text scope",
+        f"CALLS method:scala/src/test/scala/shop/xmltest.scala:xmltest.run method:{scala}/factory/loader.scala:"
+        "loader.loadstring scope",
+        f"CALLS method:scala/src/test/scala/shop/xmltest.scala:xmltest.run method:{scala}/text.scala:text.empty scope",
+        f"CALLS method:scala/src/test/scala/shop/xmltest.scala:xmltest.run method:{scala}/text.scala:text.size member",
+    }

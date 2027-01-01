@@ -10,6 +10,7 @@ import re
 import socket
 import sys
 import threading
+import time
 import types
 from concurrent.futures import Future
 from datetime import datetime, timezone
@@ -46,6 +47,7 @@ from selfgraph.errors import (
     ErrorCode,
     SelfGraphError,
     escape_controls,
+    inconsistent_snapshot,
     internal_error,
 )
 from selfgraph.llm.base import _fatal
@@ -174,6 +176,165 @@ def test_falkordb_warns_once_when_it_cannot_read_the_resultset_size(monkeypatch,
     ]
 
 
+@pytest.fixture
+def lease_client(request):
+    def client():
+        store = HydraDBStore(CLOSED_PORT)
+        store._lease = AsyncMock(return_value=None)
+        store._set_lease = AsyncMock(return_value=True)
+        store._free_lease = AsyncMock()
+        store._fetch = AsyncMock()
+        request.addfinalizer(lambda: run(store.close()))
+        return store
+
+    return client
+
+
+_DRAIN_FAILURES = ("query_failed", "write_conflict", "no_reply")
+
+
+def _drain_error(kind):
+    return {
+        "query_failed": StoreError("boom", code="query_failed"),
+        "write_conflict": TransientError("lost", code="write_conflict"),
+        "no_reply": StoreError("the server sent no reply within 1 seconds", code="store_unreachable"),
+    }[kind]
+
+
+def test_a_joined_write_during_the_final_drain_reaches_hydradb(lease_client):
+    async def write(outcome):
+        store, sent_ids = lease_client(), []
+        mixed, kind = outcome.startswith("mixed_"), outcome.removeprefix("mixed_")
+        draining = asyncio.Event()
+
+        async def child():
+            async with store.transaction() as tx:
+                await draining.wait()
+                await tx.upsert_node("ns", "Source", "late", {"id": "late"})
+
+        async def send(_query, params=None):
+            sids = [row["sid"] for row in (params or {}).get("rows", ()) if "sid" in row]
+            sent_ids.extend(sids)
+            if mixed and sids == ["first"]:
+                raise _drain_error("query_failed")
+            first = not draining.is_set()
+            draining.set()
+            await task
+            if first and kind != "ok":
+                raise _drain_error(kind)
+
+        store._fetch.side_effect = send
+        try:
+            async with store.transaction() as tx:
+                await tx.upsert_node("ns", "Source", "first", {"id": "first"})
+                if mixed:
+                    await tx.upsert_node("ns", "Source", "second", {"id": "second"})
+                task = asyncio.create_task(child())
+        except StoreError as raised:
+            assert kind != "ok" and raised.code == _drain_error(kind).code
+        else:
+            assert kind == "ok"
+        await task
+        async with store.transaction():
+            pass
+        return sent_ids
+
+    for outcome in ("ok", *_DRAIN_FAILURES, "mixed_write_conflict", "mixed_no_reply"):
+        mixed, kind = outcome.startswith("mixed_"), outcome.removeprefix("mixed_")
+        expected = ["first", "second"] if mixed else ["first", "late"] if kind in ("ok", "query_failed") else ["first"]
+        assert run(asyncio.wait_for(write(outcome), 5)) == expected, outcome
+
+
+def test_only_terminal_read_drain_errors_stop_later_hydradb_writes(lease_client):
+    async def write(outcome):
+        store, sent_ids = lease_client(), []
+        draining, queued = asyncio.Event(), asyncio.Event()
+
+        async def send(_query, params=None):
+            first = not draining.is_set()
+            sent_ids.extend(row["sid"] for row in (params or {}).get("rows", ()) if "sid" in row)
+            if first:
+                draining.set()
+                await queued.wait()
+                raise _drain_error(outcome)
+
+        store._fetch.side_effect = send
+        with pytest.raises(StoreError) as raised:
+            async with store.transaction() as tx:
+                await tx.upsert_node("ns", "Source", "first", {"id": "first"})
+                reader = asyncio.create_task(store.node_exists("ns", "Source", "first"))
+                await draining.wait()
+                await tx.upsert_node("ns", "Source", "second", {"id": "second"})
+                queued.set()
+                with pytest.raises(StoreError):
+                    await reader
+        assert raised.value.code == _drain_error(outcome).code
+        return sent_ids
+
+    for outcome in _DRAIN_FAILURES:
+        sent = run(asyncio.wait_for(write(outcome), 5))
+        assert sent == (["first", "second"] if outcome == "query_failed" else ["first"]), outcome
+
+
+@pytest.mark.parametrize("case", ["same_client", "second_client", "queued_before_release"])
+def test_a_joined_hydradb_write_cannot_escape_its_lease(lease_client, case):
+    owner = lease_client()
+    client = owner if case == "same_client" else lease_client()
+    queued_before = case == "queued_before_release"
+
+    async def write():
+        joined, released = asyncio.Event(), asyncio.Event()
+
+        async def child():
+            async with client.transaction() as tx:
+                if queued_before:
+                    await tx.upsert_node("ns", "Source", "x", {"id": "x"})
+                joined.set()
+                await released.wait()
+                with pytest.raises(StoreError) as snap:
+                    async with client.read_snapshot() as reader:
+                        await reader.run_cypher("MATCH (n) RETURN n")
+                assert snap.value.code == "inconsistent_snapshot"
+                if not queued_before:
+                    await tx.upsert_node("ns", "Source", "x", {"id": "x"})
+
+        async def background():
+            await released.wait()
+            async with client.transaction() as tx:
+                await tx.upsert_node("ns", "Source", "fresh", {"id": "fresh"})
+
+        async with owner.transaction():
+            task = asyncio.create_task(child())
+            bg = asyncio.create_task(background())
+            await asyncio.wait_for(joined.wait(), 5)
+        if queued_before:
+            async with client.transaction():
+                pass
+        released.set()
+        with pytest.raises(TransientError) as raised:
+            await task
+        assert raised.value.code == "write_conflict"
+        await bg
+        client._fetch.assert_awaited_once()
+        assert client._set_lease.await_count == (2 if case in ("same_client", "queued_before_release") else 1)
+
+    run(write())
+
+
+def test_a_second_hydradb_client_stops_when_the_write_lease_expires(monkeypatch, lease_client):
+    monkeypatch.setattr("selfgraph.stores.hydradb._WRITE_LEASE_MS", 0)
+    first, second = lease_client(), lease_client()
+
+    async def write():
+        async with first.transaction(), second.transaction() as tx:
+            await tx.run_cypher("CREATE (:Late)")
+
+    with pytest.raises(TransientError) as caught:
+        run(write())
+    assert caught.value.code == "write_conflict"
+    second._fetch.assert_not_called()
+
+
 def test_a_falkordb_write_stops_once_its_lease_is_not_renewed(monkeypatch):
     sent = []
 
@@ -182,11 +343,27 @@ def test_a_falkordb_write_stops_once_its_lease_is_not_renewed(monkeypatch):
             sent.append(query)
             return types.SimpleNamespace(header=[], result_set=[])
 
-    async def write(store):
+    async def write(store, renewal):
         async with store.transaction():
             await store.run_cypher("CREATE (:First)")
             await asyncio.sleep(0.4)
+            second = _busy_falkordb(monkeypatch, Graph())
+
+            async def joined():
+                async with second.transaction() as tx:
+                    await tx.run_cypher("CREATE (:Joined)")
+
+            if renewal == 1:
+                await joined()
+            else:
+                with pytest.raises(TransientError) as lost:
+                    await joined()
+                assert lost.value.code == "write_conflict"
             await store.run_cypher("CREATE (:Late)")
+
+    async def read(store):
+        async with store.read_snapshot():
+            await asyncio.sleep(0.4)
 
     monkeypatch.setattr("selfgraph.stores.falkordb._WRITE_LEASE_MS", 300)
     for renewal in (0, RuntimeError("down"), 1):
@@ -200,17 +377,90 @@ def test_a_falkordb_write_stops_once_its_lease_is_not_renewed(monkeypatch):
         store._db.connection = types.SimpleNamespace(execute_command=reply)
         sent.clear()
         if renewal == 1:
-            run(write(store))
-            assert sent == ["CREATE (:First)", "CREATE (:Late)"]
+            run(write(store, renewal))
+            run(read(store))
+            assert sent == ["CREATE (:First)", "CREATE (:Joined)", "CREATE (:Late)"]
             continue
         with pytest.raises(TransientError) as caught:
-            run(write(store))
+            run(write(store, renewal))
         assert (caught.value.code, str(caught.value)) == (
             "write_conflict",
             "lost the write lease on FalkorDB graph selfgraph, so another writer may hold it; retry the write",
         )
+        with pytest.raises(TransientError) as caught:
+            run(read(store))
+        assert caught.value.code == "write_conflict"
         run(store.run_cypher("CREATE (:After)"))
         assert sent == ["CREATE (:First)", "CREATE (:After)"]
+
+
+def test_a_falkordb_write_drains_its_last_renewal_before_it_frees_the_lease(monkeypatch):
+    monkeypatch.setattr("selfgraph.stores.falkordb._WRITE_LEASE_MS", 600)
+    seen, paused = [], threading.Event()
+
+    async def execute_command(command, *args):
+        if command == "SET":
+            seen.append("take")
+            return "OK"
+        if "del" in args[0]:
+            seen.append("free")
+            return 1
+        seen.append("renew_start")
+
+        def answer_the_reply_already_owed():
+            paused.wait(5)
+            seen.append("renew_end")
+
+        await asyncio.to_thread(answer_the_reply_already_owed)
+        return 1
+
+    def answer_the_paused_renewal():
+        deadline = time.monotonic() + 0.5
+        while "free" not in seen and time.monotonic() < deadline:
+            time.sleep(0.005)
+        paused.set()
+
+    store = _busy_falkordb(monkeypatch)
+    store._db.connection = types.SimpleNamespace(execute_command=execute_command)
+    threading.Thread(target=answer_the_paused_renewal, daemon=True).start()
+
+    async def write():
+        async with store._hold_writers():
+            while "renew_start" not in seen:
+                await asyncio.sleep(0.005)
+
+    try:
+        run(write())
+    finally:
+        paused.set()
+    assert seen == ["take", "renew_start", "renew_end", "free"]
+
+
+def test_a_falkordb_write_frees_its_lease_when_the_renewal_reply_lags_past_the_drain(monkeypatch):
+    monkeypatch.setattr("selfgraph.stores.falkordb._WRITE_LEASE_MS", 600)
+    seen = []
+
+    async def execute_command(command, *args):
+        if command == "SET":
+            seen.append("take")
+            return "OK"
+        if "del" in args[0]:
+            seen.append("free")
+            return 1
+        seen.append("renew_start")
+        await asyncio.sleep(5)
+        return 1
+
+    store = _busy_falkordb(monkeypatch)
+    store._db.connection = types.SimpleNamespace(execute_command=execute_command)
+
+    async def write():
+        async with store._hold_writers():
+            while "renew_start" not in seen:
+                await asyncio.sleep(0.005)
+
+    run(write())
+    assert seen == ["take", "renew_start", "free"]
 
 
 class _PreferenceGraph:
@@ -528,11 +778,20 @@ def test_every_code_is_documented_and_its_hint_is_the_first_paragraph_of_its_sec
     assert get_args(ErrorCode) == tuple(HINTS)
     assert _sections("Warning codes", "Warnings and logging") == WARNING_HINTS
     assert _warning_codes() <= WARNING_HINTS.keys()
-    for code, hint in HINTS.items():
-        exc = SelfGraphError("invalid input", code=code)
-        assert exc.hint == hint
-        assert exc.to_dict()["hint"] == hint
-        assert "\n" not in hint
+
+
+def test_inconsistent_snapshot_hint_and_export_docs_cover_both_cases():
+    hint = HINTS["inconsistent_snapshot"]
+    assert "inside a write on the same store" in hint
+    assert "wait for the write on the same store to finish" in hint
+    assert "Stop every writer first, then set `allow_inconsistent`" in hint
+    assert "Ask the user before you set `allow_inconsistent` while anything writes." in hint
+    exports = " ".join((ROOT / "docs" / "exports.md").read_text().split())
+    assert (
+        "When the export replaces an old file and the group cannot be kept, the old file has "
+        "such a list, or the folder gives new files one, only the owner can read it."
+    ) in exports
+    assert "When the group cannot be kept, the old file has such a list" not in exports
 
 
 def test_insert_warning_code_is_typed_as_the_documented_set_and_takes_a_custom_one():
@@ -682,6 +941,7 @@ def test_every_code_comes_back_from_a_real_call(monkeypatch, tmp_path):
         "wrong_engine": lambda: _raise(hydradb._error(DriverError("", "unsupported protocol version"))),
         "read_only_store": lambda: postgres.upsert_node("n", "Entity", "x", {}),
         "unsupported_read": lambda: postgres.count_nodes_by_ns("Entity"),
+        "inconsistent_snapshot": lambda: _raise(inconsistent_snapshot("Neo4jStore")),
         "graph_unavailable": lambda: _raise(postgres._error(denied)),
         "write_too_large": lambda: hydradb.upsert_node("n", "Entity", "x", {"id": "x", "blob": "x" * 3_000_000}),
         "write_conflict": lambda: _raise(hydradb._error(DriverError("", "transaction conflict"))),
@@ -999,6 +1259,23 @@ def test_query_failed_escapes_control_characters():
     assert "\\x1b" in str(exc.value)
 
 
+def test_only_a_selfgraph_key_violation_is_retried():
+    neo4j, memgraph = (
+        "Neo.ClientError.Schema.ConstraintValidationFailed",
+        "Memgraph.ClientError.MemgraphError.MemgraphError",
+    )
+    cases = [
+        (neo4j, "Node(7) already exists with label `Employee` and property `name` = 'Jane Doe'", False),
+        (neo4j, "Node(7) already exists with label `Entity` and properties `id` = 'p:j', `ns` = 'x'", True),
+        (memgraph, "Unable to commit due to unique constraint violation on :Employee(name)", False),
+        (memgraph, "Unable to commit due to unique constraint violation on :Entity(id, ns)", True),
+    ]
+    mapped = [_translate_cypher_error(DriverError(code, message), "bolt://h:1", None) for code, message, _ in cases]
+    assert [(e.retryable, e.code) for e in mapped] == [
+        (retryable, "write_conflict" if retryable else "query_failed") for _, _, retryable in cases
+    ]
+
+
 @pytest.mark.parametrize("kind", ["list", "map"])
 def test_cypher_result_depth_is_a_coded_error(kind):
     from selfgraph.errors import ValidationError
@@ -1016,21 +1293,72 @@ def test_cypher_result_depth_is_a_coded_error(kind):
     assert str(caught.value) == "run_cypher result exceeds the maximum nesting depth of 254"
 
 
-def test_only_a_selfgraph_key_violation_is_retried():
-    neo4j, memgraph = (
-        "Neo.ClientError.Schema.ConstraintValidationFailed",
-        "Memgraph.ClientError.MemgraphError.MemgraphError",
-    )
-    cases = [
-        (neo4j, "Node(7) already exists with label `Employee` and property `name` = 'Jane Doe'", False),
-        (neo4j, "Node(7) already exists with label `Entity` and properties `id` = 'p:j', `ns` = 'x'", True),
-        (memgraph, "Unable to commit due to unique constraint violation on :Employee(name)", False),
-        (memgraph, "Unable to commit due to unique constraint violation on :Entity(id, ns)", True),
-    ]
-    mapped = [_translate_cypher_error(DriverError(code, message), "bolt://h:1", None) for code, message, _ in cases]
-    assert [(e.retryable, e.code) for e in mapped] == [
-        (retryable, "write_conflict" if retryable else "query_failed") for _, _, retryable in cases
-    ]
+@pytest.mark.parametrize(
+    ("code", "hint"),
+    [
+        (
+            "invalid_argument",
+            "An argument, input field, or option has an invalid value. Use the message and `field` to locate it and supply the required type, format, or range.",
+        ),
+        (
+            "unknown_key",
+            "The call does not accept the key or option named in the message. Rename it to the `did you mean` suggestion when present; otherwise check the accepted keys for that call. Preserve the intended value.",
+        ),
+        (
+            "invalid_setting",
+            "A graph setting is missing or invalid. Correct the setting named by the message or `field` in the graph options, CLI flag, or corresponding `SELFGRAPH_*` environment variable, then reconnect.",
+        ),
+        (
+            "schema_violation",
+            "The write contains facts that do not match the strict schema. Correct the types, properties, endpoints, or relation counts identified in the message and retry the write. Ask the user before changing the schema or its mode.",
+        ),
+        (
+            "unknown_reference",
+            "An entity or relation id in the input does not exist in the active namespace. Correct the referenced id or namespace, or create the referenced object first when supported by the facts.",
+        ),
+        (
+            "invalid_cursor",
+            "The cursor is malformed or does not match this listing. Restart the listing without a cursor, then pass its returned `next_cursor` unchanged with the same filters.",
+        ),
+        (
+            "not_found",
+            "The requested object id was not found in the active namespace. Check the id and namespace in the message; use the `did you mean` id when present, or list objects in that namespace to find the correct id. Do not create a placeholder to bypass the error.",
+        ),
+        (
+            "graph_closed",
+            "This graph instance has been closed and cannot be reused. Create a new store and graph instance before making another call.",
+        ),
+        (
+            "store_closed",
+            "This store instance has been closed because the last SelfGraph using it closed or close() was called on the store. Open a new store for the next graph; do not reuse the closed store.",
+        ),
+        (
+            "store_unreachable",
+            "The connection to the backend failed. Check the host, port, and reason in the message, verify the server is running and reachable from this process, and correct the address or network access before retrying.",
+        ),
+        (
+            "store_locked",
+            "Another process has the embedded database open. On Linux and macOS, `lsof` with the file's path lists that process's id. Stop it, set `kuzu_busy_timeout` to wait for it, or use a different database path, then open the store again. Do not delete database files to release the lock.",
+        ),
+        (
+            "store_auth_failed",
+            "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, `--auth`, or `SELFGRAPH_AUTH`, then reconnect. Keep credentials out of source code and error reports.",
+        ),
+        (
+            "database_not_found",
+            "The database named in the connection settings does not exist: the server has no database of that name, or read-only mode found no store file or graph to open. Correct the database name or path, or ask the user to create that database, then reconnect.",
+        ),
+        (
+            "wrong_engine",
+            "The server does not match the configured store backend. Check which engine is running at the configured host and port, then correct the `store` setting or server address before reconnecting.",
+        ),
+    ],
+)
+def test_actionable_error_hints(code, hint):
+    exc = SelfGraphError("invalid input", code=code)
+    assert exc.hint == hint
+    assert exc.to_dict()["hint"] == hint
+    assert "\n" not in hint
 
 
 def test_a_postgres_password_in_the_uri_query_stays_out_of_errors():
@@ -1163,9 +1491,12 @@ def test_library_warnings_carry_an_origin_and_host_loggers_stay_as_they_are(monk
 
 def test_a_graph_dropped_without_close_warns_naming_its_store():
     graph = SelfGraph(SQLiteStore(":memory:"))
-    with pytest.warns(ResourceWarning, match="^SelfGraph on SQLiteStore was not closed"):
+    with pytest.warns(ResourceWarning, match="^SelfGraph on SQLiteStore was not closed") as caught:
         del graph
-        gc.collect()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not any("was not closed" in str(w.message) for w in caught):
+            gc.collect()
+            time.sleep(0.01)
 
 
 def test_a_record_read_back_prints_without_empty_write_fields():

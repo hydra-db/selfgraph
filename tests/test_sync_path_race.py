@@ -21,7 +21,7 @@ def test_folder_sync_never_reads_a_path_replaced_after_validation(tmp_path, monk
     assert runtime._source_text(root, "link.md", inside) == (text, None)
     assert runtime._source_text(root, "link.md", None) == (text, None)
     assert runtime._source_text(root, "outside.md", inside)[0] is None
-    realpath, open_file = (os.path.realpath, os.open)
+    realpath, open_file = os.path.realpath, os.open
     swapped = False
     descriptors = []
 
@@ -42,7 +42,7 @@ def test_folder_sync_never_reads_a_path_replaced_after_validation(tmp_path, monk
 
     def resolve(path, *args, **kwargs):
         resolved = realpath(path, *args, **kwargs)
-        if os.fspath(path) == os.fspath(notes / "note-é.md") and phase in ("file", "parent") and (not swapped):
+        if os.fspath(path) == os.fspath(notes / "note-é.md") and phase in ("file", "parent") and not swapped:
             swap()
         return resolved
 
@@ -94,7 +94,7 @@ def test_folder_sync_closes_the_file_when_descriptor_verification_fails(tmp_path
 @pytest.mark.skipif(os.name != "nt", reason="Windows path comparison")
 def test_folder_sync_keeps_distinct_unicode_directories_outside(tmp_path):
     root = tmp_path / "İ"
-    outside = tmp_path / "i̇"
+    outside = tmp_path / "i\u0307"
     root.mkdir()
     outside.mkdir()
     (outside / "note.md").write_text("OUTSIDE_SENTINEL")

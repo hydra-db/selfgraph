@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 import pytest
 from helpers import KUZU, fresh_graph, new_graph, run, t_entities
 
-from selfgraph import ValidationError, preference_id, relation_id
+from selfgraph import Extraction, ValidationError, entity_id, preference_id, relation_id
 
 PAYLOAD = {
     "entities": [
@@ -21,6 +21,32 @@ PAYLOAD = {
         }
     ],
 }
+
+
+def test_484_plus_and_sharp_names_stay_separate_entities():
+    g = new_graph()
+    langs = ["C++", "C#", "C", "F#"]
+    run(
+        g.insert.facts(
+            {
+                "entities": [{"type": "Person", "name": "Ann"}, {"type": "Person", "name": "Bob"}]
+                + [{"type": "Language", "name": n} for n in langs],
+                "relations": [
+                    {"from_entity": "person:ann", "type": "USES", "to_entity": entity_id("Language", "C++")},
+                    {"from_entity": "person:bob", "type": "USES", "to_entity": entity_id("Language", "C#")},
+                ],
+            }
+        )
+    )
+    found = {e.id: (e.name, e.aliases) for e in run(g.entities.list(type="Language")).items}
+    assert found == {
+        "language:c-plus-plus": ("C++", []),
+        "language:c-sharp": ("C#", []),
+        "language:c": ("C", []),
+        "language:f-sharp": ("F#", []),
+    }
+    used = {r.from_entity: r.to_entity for r in run(g.relations.list(type="USES")).items}
+    assert used == {"person:ann": "language:c-plus-plus", "person:bob": "language:c-sharp"}
 
 
 def test_insert_is_upsert_idempotent_and_keeps_updated_at():
@@ -408,9 +434,9 @@ def test_relation_id_preflight_batches_kuzu_reads(monkeypatch):
     single_reads = []
 
     async def capture(query, params=None, **kwargs):
-        if "r.sid IN $ids" in query:
-            batches.append(len(params["ids"]))
-        if "r.sid = $sid" in query and "RETURN r.doc" in query:
+        if "MATCH (e:E {pk:seek})" in query:
+            batches.append(len(params["pks"]))
+        if "r.sid IN $ids" in query or ("r.sid = $sid" in query and "RETURN r.doc" in query):
             single_reads.append(query)
         return await original(query, params, **kwargs)
 
@@ -421,6 +447,13 @@ def test_relation_id_preflight_batches_kuzu_reads(monkeypatch):
     assert len(result.relations) == 257
     assert batches == [256, 1, 256, 1]
     assert single_reads == []
+
+
+@pytest.mark.parametrize("value, key", [({"a": 9007199254740993}, "a"), ({"\x01": 1}, "\x01")])
+def test_other_external_id_errors_keep_value_type_validation(value, key):
+    with pytest.raises(ValidationError) as exc:
+        Extraction.model_validate({"entities": [{"type": "Person", "name": "Ann", "external_ids": value}]})
+    assert str(exc.value) == f"invalid facts: entities[0].external_ids.{key}: expected string"
 
 
 FOLD_ENTITIES = {
@@ -618,6 +651,7 @@ def test_a_large_insert_lets_other_tasks_run_between_entities(monkeypatch):
     check = _ops._validate_entity_identity
 
     def counted(*args):
+        """Note how often the other task ran, then check. @return (None): nothing."""
         seen.append(turns[0])
         return check(*args)
 

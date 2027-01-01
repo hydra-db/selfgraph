@@ -11,6 +11,46 @@ from selfgraph.code._resolve import resolve
 for grammar in ("tree_sitter_javascript", "tree_sitter_typescript", "tree_sitter_c", "tree_sitter_cpp"):
     pytest.importorskip(grammar)
 
+FIXTURE = Path(__file__).parent / "fixtures" / "code-may-call"
+LINKS = [
+    ("bus.ts:fire", "handlers.ts:onHub", "event"),
+    ("bus.ts:fire", "handlers.ts:onSave", "event"),
+    ("bus.ts:fire", "handlers.ts:onSaveOnce", "event"),
+    ("bus.ts:fireLoop", "handlers.ts:onHub", "event"),
+    ("bus.ts:fireLoop", "handlers.ts:onSave", "event"),
+    ("bus.ts:fireLoop", "handlers.ts:onSaveOnce", "event"),
+    ("bus.ts:fireOther", "handlers.ts:onOther", "event"),
+    ("bus.ts:fireSwitch", "bus.ts:inLoop", "event"),
+    ("bus.ts:fireSwitch", "handlers.ts:onOther", "event"),
+    ("bus.ts:fireVarLoop", "bus.ts:inVarLoop", "event"),
+    ("handlers.ts:fireRemote", "handlers.ts:onRemote", "event"),
+    ("ops.cc:File.read", "ops.cc:do_read", "field"),
+    ("ops.cc:File.write", "ops.cc:do_write", "field"),
+    ("ops.cc:run_lambda", "ops.cc:do_read", "field"),
+    ("private.c:run_private", "private.c:hidden", "field"),
+    ("run.c:run", "table.c:add", "field"),
+    ("run.c:run", "table.c:late", "field"),
+    ("run.c:run", "table.c:sub", "field"),
+    ("run.c:run_cast", "table.c:add", "field"),
+    ("run.c:run_cast", "table.c:late", "field"),
+    ("run.c:run_cast", "table.c:sub", "field"),
+    ("run.c:run_other", "run.c:other", "field"),
+    ("run.c:run_shadowed", "run.c:other", "field"),
+    ("run.c:run_step", "table.c:first", "field"),
+    ("run.c:run_step", "table.c:second", "field"),
+    ("run.c:run_undo", "run.c:swap", "field"),
+    ("run.c:run_undo", "table.c:undo_add", "field"),
+    ("service.js:Base.fire", "service.js:Base.onBase", "event"),
+    ("service.js:Base.fire", "service.js:Job.onDone", "event"),
+    ("service.js:Job.finish", "service.js:Base.onBase", "event"),
+    ("service.js:Job.finish", "service.js:Job.onDone", "event"),
+    ("service.js:Job.finishOwn", "service.js:Job.onOwn", "event"),
+    ("service.js:ReportJob.finish", "service.js:Base.onBase", "event"),
+    ("service.js:finishJob", "service.js:Base.onBase", "event"),
+    ("service.js:finishJob", "service.js:Job.onDone", "event"),
+    ("table.c:run_guard", "table.c:late", "field"),
+    ("table.c:run_plugin", "table.c:plug", "field"),
+]
 BUS = 'import { EventEmitter } from "node:events";\nexport const bus = new EventEmitter();\n'
 FIRE = 'import { bus } from "./bus";\nexport function fire() {\n  bus.emit("save");\n}\n'
 WIRE = 'import { bus } from "./bus";\nexport function onSave() {}\nbus.on("save", onSave);\n'
@@ -62,6 +102,12 @@ def stored(g, **options) -> list[tuple[str, str]]:
     """
     rows = run(g.relations.list(type="MAY_CALL", limit=100, **options)).items
     return sorted((r.from_entity, r.to_entity) for r in rows)
+
+
+def test_events_and_struct_fields_link_the_trigger_to_what_is_registered_on_the_same_emitter_or_type():
+    links, cut = possible(FIXTURE)
+    assert links == LINKS
+    assert cut == []
 
 
 @pytest.mark.parametrize(

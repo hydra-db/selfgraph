@@ -66,7 +66,8 @@ working directory before any checkout or fetch. This includes `file://`,
 `file:/absolute/path`, and `file:relative/path` forms. Percent escapes are decoded
 and symbolic links are resolved on the source, so neither can bypass containment.
 The repository's git directory and the common directory its `.git/commondir`
-names must resolve inside the working directory too.
+names must resolve inside the working directory too, and so must its `objects`
+folder, every link in it, and every folder its `objects/info/alternates` names.
 Every source in the call is checked before the first checkout. An outside source
 raises `invalid_argument` with `field="roots"`. True network URLs and SSH paths
 remain remote. SDK and CLI calls may index file URLs outside their working directory.
@@ -251,6 +252,10 @@ A call through a receiver resolves when the receiver names a type:
   class they extend, its subclasses, or a declared type outside the roots. When nothing is
   known of the receiver and no type declares that member, they resolve if the file sees
   only one of that name.
+
+In TypeScript and JavaScript, parentheses, `!`, `as`, `satisfies`, and `<T>` around a
+callee or its receiver do not change what a call links to, except that `(x as Box).run()`
+links to `Box.run` when `Box` is inside the roots.
 
 A receiver held in a variable, parameter, or field resolves through the type it
 holds, and `resolution` is `member`. The type comes from a declared type such as
@@ -1054,7 +1059,8 @@ and `relations` the indexed files state, and the relations `retired`), and
 Run `graph.code.index` again after an edit and only what changed is written:
 
 - A file whose text and facts match its current source version is `unchanged`.
-  It costs no write and its `source_diff` is null. Text is read as
+  It costs no write and its `source_diff` is null; only the first run on a graph
+  an earlier release indexed marks each file as indexed. Text is read as
   [`insert.text`](inserting.md#replacing-a-source) reads it, with LF line
   endings and no leading BOM, so a checkout that only changes line endings
   leaves every file `unchanged`, and lines and offsets count into that text.
@@ -1064,7 +1070,15 @@ Run `graph.code.index` again after an edit and only what changed is written:
 - A file whose text is unchanged but whose resolved calls or imports changed,
   because a file it uses changed or was deleted, is `updated` too, and the edges
   it no longer states are retired.
+- A file whose `File` entity was deleted, as with `entities.delete`, is `updated`
+  also when its text is unchanged, and so is each file that imports it, which
+  brings back the edges the delete removed. When the file is gone too, it is
+  `removed`. A file whose source was retired as well is `added`.
 - A new file is `added`.
+- A run that is stopped part way leaves the files before that point indexed, and
+  the next run finishes the rest. SQLite and Kuzu commit each new file as a whole.
+  On a store that commits every statement on its own, the file being written can
+  be stored in part until the next run completes it.
 - With `remove_missing` (the default), a file indexed before that this run did
   not index, because it was deleted, renamed, ignored, or skipped as
   `too_large`, `binary`, `not_utf8`, or `unparsable`, is
@@ -1075,9 +1089,10 @@ Run `graph.code.index` again after an edit and only what changed is written:
   `unreadable`, or `merge_conflict`, or any file under a directory that raised `unreadable_directory`,
   keeps what an earlier run indexed for it.
 - A file whose path is the id of a source another insert wrote, such as a note, is
-  skipped as `source_taken`. The run neither replaces nor retires that source, and
-  an earlier index of the file stays as it was. Other files link only to what that
-  index holds.
+  skipped as `source_taken`, also when that insert added facts to the file's own
+  text. The run neither replaces nor retires that source, and an earlier index of
+  the file stays as it was. Other files link only to what that index holds. After
+  `sources.retire`, the next run indexes the file again.
 
 A second index of an unchanged folder with the same options skips parsing and returns
 the recorded result, unless something else wrote to the namespace in between. The

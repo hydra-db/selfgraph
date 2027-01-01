@@ -21,6 +21,12 @@ import {
   uniqueNs,
 } from "./helpers.js";
 
+/**
+ * Write a window holding every kind of change, some sharing a known time.
+ *
+ * @param g (SelfGraph): the graph.
+ * @return (Promise<[Date, Date]>): the window's since and until.
+ */
 async function history(g: SelfGraph): Promise<[Date, Date]> {
   await g.insert.facts({ entities: ANN_AT_ACME.entities });
   const start = await instant();
@@ -35,6 +41,15 @@ async function history(g: SelfGraph): Promise<[Date, Date]> {
   return [start, await instant()];
 }
 
+/**
+ * Read a diff page by page, passing until only on the first page.
+ *
+ * @param g (SelfGraph): the graph.
+ * @param since (Date): the window start.
+ * @param until (Date): the window end.
+ * @param options ({ entity?: string; limit: number }): the entity and page size.
+ * @return (Promise<GraphDiff[]>): every page.
+ */
 async function pages(g: SelfGraph, since: Date, until: Date, options: { entity?: string; limit: number }) {
   const out = [await g.diff(since, until, options)];
   while (out.at(-1)!.next_cursor !== null)
@@ -125,6 +140,12 @@ await forEachStore("graph diff paging", suite);
 const uri = tempKuzu("selfgraph-diff-paging-");
 afterAll(close);
 
+/**
+ * Run the CLI in process and capture what it prints.
+ *
+ * @param args (string[]): the CLI arguments after the store flags.
+ * @return (Promise<string>): stdout.
+ */
 async function cli(args: string[]): Promise<string> {
   const chunks: string[] = [];
   const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk: unknown, cb?: unknown) => {

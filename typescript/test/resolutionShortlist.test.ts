@@ -1,7 +1,14 @@
 import { expect, it } from "vitest";
 import type { z } from "zod";
 
-import { DefaultResolver, type EntityResolver, type LLMClient, LLMResolver, type SelfGraph } from "../src/index.js";
+import {
+  DefaultResolver,
+  EntityInput,
+  type EntityResolver,
+  type LLMClient,
+  LLMResolver,
+  type SelfGraph,
+} from "../src/index.js";
 import * as ops from "../src/ops.js";
 import * as resolution from "../src/resolution.js";
 import { forEachStore, freshGraphs, type StoreSpec, storedEntity } from "./helpers.js";
@@ -94,6 +101,25 @@ function mutate(next: () => number, base: string): string {
   const name = chars.join("").trim() || "x";
   return next() < 0.2 ? name.toUpperCase() : name;
 }
+
+it("a resolver that scores no names indexes none", () => {
+  const found = [true, false].map((similarNames) => {
+    const offers = new resolution.Offers(ops.entityTypeKey, similarNames);
+    offers.add(storedEntity({ id: "e0", type: "Person", name: "Quentin Oyelaran" }), true);
+    const offered = offers.offer(
+      EntityInput.parse({ type: "Person", name: "quentin oyelaran" }),
+      new Set(["person"]),
+      false,
+      true,
+      Number.POSITIVE_INFINITY,
+    );
+    return [offers.similar("Quentin Oyelaran", "person", 0.5).size, offered.map((e) => e.id)];
+  });
+  expect(found).toEqual([
+    [1, ["e0"]],
+    [0, ["e0"]],
+  ]);
+});
 
 it("833 shortlist holds every name a similarity floor reaches", () => {
   let state = 833;

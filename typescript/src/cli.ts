@@ -1,10 +1,14 @@
-import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import {
+  chmodSync,
+  chownSync,
   closeSync,
   constants,
   createReadStream,
   existsSync,
   fstatSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -14,12 +18,14 @@ import {
   readSync,
   realpathSync,
   renameSync,
+  rmSync,
+  type Stats,
   statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, extname, join, normalize, resolve } from "node:path";
+import { dirname, extname, isAbsolute, join, normalize, parse, resolve, sep } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 import type { Command, OptionValues } from "@commander-js/extra-typings";
@@ -47,8 +53,10 @@ import {
   type GraphHtmlData,
   graphHtml,
   neighborsDot,
+  neighborsGraphml,
   neighborsMermaid,
   subgraphDot,
+  subgraphGraphml,
   subgraphMermaid,
 } from "./diagram.js";
 import { field as diffField, diffTimeline, diffTimelineView } from "./diff.js";
@@ -89,6 +97,7 @@ import {
   secretOf,
   serverCommand,
 } from "./install.js";
+import { BriefResults } from "./internal/briefResults.js";
 import { dumps as jsonText } from "./internal/json.js";
 import { type LogLevel, log, setLogger } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStrip, shellQuote } from "./internal/py.js";
@@ -135,6 +144,7 @@ import {
   type Tombstone,
 } from "./models.js";
 import { fromNeo4jOntology, toNeo4jOntology } from "./neo4jSchema.js";
+import { fromOgs, toOgs } from "./ogs.js";
 import { DECISION_CLEARABLE, missingEntity, PREFERENCE_CLEARABLE, requireChanges, VALID_MODES } from "./ops.js";
 import {
   COLORS,
@@ -296,6 +306,13 @@ const FACTS_EXAMPLES = `
 examples:
   ${selfgraphCommand()} upsert facts graph.json --source-id crm
   echo '{"entities": [{"name": "Ada", "type": "Person"}]}' | ${selfgraphCommand()} upsert facts -`;
+const SYNC_EXAMPLES = `
+examples:
+  ${selfgraphCommand()} sync notes --remove-missing
+  ${selfgraphCommand()} sync notes --extraction off
+
+--extraction off, or SELFGRAPH_EXTRACTION=off, stores the text and extracts
+nothing`;
 const RETRIEVE_EXAMPLES = `
 examples:
   ${selfgraphCommand()} retrieve who works at Acme
@@ -377,7 +394,7 @@ const validModeOption = () =>
     .argParser(choiceArg("--valid-mode", VALID_MODES))
     .default("overlaps" as const);
 const formatOption = () =>
-  new Option("--format <f>", "print JSON, or a mermaid or dot diagram")
+  new Option("--format <f>", "print JSON, or a mermaid, dot, or graphml diagram")
     .choices(DIAGRAM_FORMATS)
     .argParser(choiceArg("--format", DIAGRAM_FORMATS))
     .default("json" as const);
@@ -427,7 +444,10 @@ type GlobalOptions = {
 const collect = (value: string, prev: string[] = []): string[] => [...prev, value];
 
 class Text {
-  constructor(readonly text: string) {}
+  constructor(
+    readonly text: string,
+    readonly sources = "",
+  ) {}
 }
 
 /**
@@ -454,7 +474,7 @@ function mermaidNote(cmd: { optsWithGlobals(): GlobalOptions }, text: string, fl
  * Render a neighbors or path walk as --format asks: the result as JSON, or a diagram's text.
  *
  * @param result (NeighborsResult | PathResult): the walk.
- * @param format (DiagramFormat): json, mermaid, or dot.
+ * @param format (DiagramFormat): json, mermaid, dot, or graphml.
  * @param cmd (Command): the command being run.
  * @return (NeighborsResult | PathResult | Text): the result, or its diagram.
  */
@@ -465,6 +485,7 @@ function drawn(
 ): NeighborsResult | PathResult | Text {
   if (format === "json") return result;
   if (format === "mermaid") return new Text(mermaidNote(cmd, neighborsMermaid(result), "--limit"));
+  if (format === "graphml") return new Text(neighborsGraphml(result));
   return new Text(neighborsDot(result));
 }
 
@@ -589,6 +610,83 @@ function writeCliFile(path: string, content: string, label: string, field: strin
     writeFileSync(path, content, "utf8");
   } catch (exc) {
     throw new ValidationError(`cannot write the ${label} to ${pyRepr(path)}: ${writeError(exc)}`, { field });
+  }
+}
+
+/**
+ * Give a file the owner and group of an older one, or only its group when the owner cannot be changed.
+ *
+ * @param path (string): the file.
+ * @param old (Stats): the older file's stats.
+ * @return (boolean): whether it has the older file's group.
+ */
+function keepOwner(path: string, old: Stats): boolean {
+  const made = statSync(path);
+  if (made.uid === old.uid && made.gid === old.gid) return true;
+  for (const owner of [old.uid, made.uid]) {
+    try {
+      chownSync(path, owner, old.gid);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+/**
+ * Whether a file has an access control list, which its mode does not show, read from ls as in both SDKs.
+ *
+ * @param path (string): the file's absolute path.
+ * @return (boolean): true when it has one, or when ls cannot tell.
+ */
+function hasAccessList(path: string): boolean {
+  const { status, stdout } = spawnSync("ls", [process.platform === "darwin" ? "-lde" : "-ld", path], {
+    encoding: "utf8",
+  });
+  return status !== 0 || stdout[10] === "+" || stdout.split("\n").length > 2;
+}
+
+/**
+ * Write a file beside its target and move it over once complete, so a failed write leaves the old file whole. A link is written through, and an old file keeps its owner, group, and permissions; when its group cannot be kept or a file has an access control list, only the owner can read the new file. A device or pipe is written directly.
+ *
+ * @param path (string): the file.
+ * @param content (string): its new content.
+ */
+function replaceFile(path: string, content: string): void {
+  let kept: Stats | undefined;
+  try {
+    const old = openSync(path, constants.O_WRONLY);
+    try {
+      const found = fstatSync(old);
+      if (!found.isFile()) {
+        writeFileSync(old, content, "utf8");
+        return;
+      }
+      kept = found;
+    } finally {
+      closeSync(old);
+    }
+  } catch (exc) {
+    if ((exc as NodeJS.ErrnoException).code !== "ENOENT") throw exc;
+  }
+  const target = realTarget(resolve(path));
+  const draft = join(dirname(target), `.selfgraph-${randomBytes(8).toString("hex")}.partial`);
+  const fd = openSync(draft, "wx", kept && 0o600);
+  try {
+    try {
+      writeFileSync(fd, content, "utf8");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    if (kept) {
+      const owned = keepOwner(draft, kept);
+      const open = (kept.mode & 0o077) === 0 || (owned && ![target, draft].some(hasAccessList));
+      chmodSync(draft, kept.mode & (open ? 0o7777 : 0o700));
+    }
+    renameSync(draft, target);
+  } catch (exc) {
+    rmSync(draft, { force: true });
+    throw exc;
   }
 }
 
@@ -997,22 +1095,27 @@ function exportedNotes(directory: string): Map<string, unknown> {
 }
 
 /**
- * Resolve a path through every link it and its folders follow, even when its tail does not exist yet.
+ * Resolve a path one part at a time, as the file system does: follow each link, take ".." from the real folder before it, and go on past a part that does not exist yet.
  *
- * @param path (string): the path to resolve.
- * @return (string): the real path a write to it would reach.
+ * @param path (string): the absolute path to resolve.
+ * @return (string): the real path a write to it would reach once its missing folders exist.
  */
 function realTarget(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch (exc) {
-    if ((exc as NodeJS.ErrnoException).code !== "ENOENT") throw exc;
+  let real = "";
+  let left: string[] = [];
+  const enter = (to: string) => {
+    if (isAbsolute(to)) real = parse(to).root;
+    left = [...(isAbsolute(to) ? to.slice(real.length) : to).split(sep === "/" ? "/" : /[\\/]/), ...left];
+  };
+  enter(path);
+  for (let links = 0; left.length; ) {
+    const part = left.shift()!;
+    const next = part === ".." ? dirname(real) : join(real, part);
+    if (part === ".." || !lstatSync(next, { throwIfNoEntry: false })?.isSymbolicLink()) real = next;
+    else if (++links > 40) return realpathSync.native(path);
+    else enter(readlinkSync(next));
   }
-  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
-    return realTarget(resolve(dirname(path), readlinkSync(path)));
-  }
-  const parent = dirname(path);
-  return parent === path ? path : join(realTarget(parent), basename(path));
+  return real;
 }
 
 const sha256 = (content: Buffer) => createHash("sha256").update(content).digest("hex");
@@ -1055,21 +1158,22 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
       );
     }
     mkdirSync(directory, { recursive: true });
-    const root = realpathSync(directory);
+    const root = realpathSync.native(directory);
     for (const path of [...notes.keys(), VAULT_MANIFEST]) {
-      if (!inside(realTarget(join(directory, path)), root)) {
+      if (!inside(realTarget(join(root, path)), root)) {
         throw new ValidationError(
           `cannot write the vault to ${pyRepr(directory)}: ${pyRepr(path)} resolves outside it`,
           { field: "directory" },
         );
       }
     }
-    const recorded = exportedNotes(directory);
+    const recorded = exportedNotes(root);
     const edited = new Map<string, string | null>();
     for (const path of [...recorded.keys()].filter((p) => !notes.has(p)).sort(comparePy)) {
-      const target = join(directory, path);
+      const target = join(root, path);
       try {
-        if (!inside(realpathSync(dirname(target)), root) || !lstatSync(target, { throwIfNoEntry: false })) continue;
+        if (!inside(realpathSync.native(dirname(target)), root) || !lstatSync(target, { throwIfNoEntry: false }))
+          continue;
         const digest = noteDigest(target);
         if (digest === null || digest !== recorded.get(path)) {
           edited.set(path, digest);
@@ -1082,15 +1186,15 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
       }
     }
     for (const [path, content] of notes) {
-      const target = join(directory, path);
+      const target = join(root, path);
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, content);
     }
     const digests = Object.fromEntries(
       [...notes].sort(([a], [b]) => comparePy(a, b)).map(([path, content]) => [path, sha256(content)]),
     );
-    writeFileSync(join(directory, VAULT_MANIFEST), `${dumps({ notes: digests })}\n`, "utf8");
-    kept = [...edited].filter(([path, digest]) => noteDigest(join(directory, path)) === digest).map(([path]) => path);
+    writeFileSync(join(root, VAULT_MANIFEST), `${dumps({ notes: digests })}\n`, "utf8");
+    kept = [...edited].filter(([path, digest]) => noteDigest(join(root, path)) === digest).map(([path]) => path);
   } catch (exc) {
     if (exc instanceof SelfGraphError) throw exc;
     throw new ValidationError(`cannot write the vault to ${pyRepr(directory)}: ${writeError(exc)}`, {
@@ -1098,7 +1202,7 @@ async function exportObsidian(g: SelfGraph, directory: string, force: boolean) {
     });
   }
   return {
-    directory: normalize(directory).replace(/(.)\/+$/, "$1"),
+    directory: (directory.split(/[\\/]/).includes("..") ? directory : normalize(directory)).replace(/(.)\/+$/, "$1"),
     notes: notes.size,
     removed,
     kept,
@@ -1113,9 +1217,13 @@ function inText(cmd: { optsWithGlobals(): GlobalOptions }): boolean {
 }
 
 /** Print a command's result: its JSON, or in text mode its summary, falling back to JSON when it has none. */
-function printResult(cmd: { optsWithGlobals(): GlobalOptions }, result: unknown, started: number): Promise<void> {
+async function printResult(cmd: { optsWithGlobals(): GlobalOptions }, result: unknown, started: number): Promise<void> {
   const o = cmd.optsWithGlobals();
-  if (result instanceof Text) return writeOut(`${result.text}\n`);
+  if (result instanceof Text) {
+    await writeOut(`${result.text}\n`);
+    if (result.sources) note(cmd, `Sources:\n${result.sources}`);
+    return;
+  }
   if (!inText(cmd)) return writeOut(`${dumps(result)}\n`);
   const verbose = Number(o.verbose ?? 0);
   const quiet = o.quiet === true;
@@ -1662,7 +1770,7 @@ export async function* watchFolder(graph: SelfGraph, folder: string, o: SyncFlag
     if (seen === null || changed.size || gone) {
       let result: SyncResult;
       try {
-        result = await syncCliFiles(graph, folder, o, scan, changed);
+        result = await new BriefResults().taking(() => syncCliFiles(graph, folder, o, scan, changed));
         if (seen === null) await stillCurrent(graph, folder, o, scan);
       } catch (exc) {
         log(`sync failed: ${summarizeError(exc)}`);
@@ -1701,10 +1809,13 @@ async function syncCommand(cmd: { optsWithGlobals(): GlobalOptions }, directory:
     const globs = (o.glob.length ? o.glob : SYNC_GLOBS).map(globPattern);
     return emit(cmd, async (g) => {
       const scan = scanFolder(directory, globs);
-      const result = await syncCliFiles(g, directory, o, scan, new Set(scan.found.keys()));
+      const taken = o.fullResult === true ? null : new BriefResults();
+      const sync = () => syncCliFiles(g, directory, o, scan, new Set(scan.found.keys()));
+      const result = await (taken === null ? sync() : taken.taking(sync));
       await stillCurrent(g, directory, o, scan);
       const passed = result.sources.every((source) => source.status !== "failed");
-      return boundedSync(toJsonable(checked(result, passed)) as Record<string, unknown>, o.fullResult === true);
+      const shown = boundedSync(toJsonable(checked(result, passed)) as Record<string, unknown>, taken === null);
+      return taken?.fill(shown) ?? shown;
     });
   }
   const graph = SelfGraph.connect(connectSettings(cmd));
@@ -1836,7 +1947,9 @@ async function buildFirstGraph(settings: GraphSettings, cwd: string | null): Pro
     const lines = [`code: ${count} files, ${totals.entities} entities, ${totals.relations} relations`];
     if (statSync("docs", { throwIfNoEntry: false })?.isDirectory()) {
       const scan = scanFolder("docs", SYNC_GLOBS.map(globPattern));
-      const { sources } = await syncCliFiles(graph, "docs", { glob: [] }, scan, new Set(scan.found.keys()));
+      const { sources } = await new BriefResults().taking(() =>
+        syncCliFiles(graph, "docs", { glob: [] }, scan, new Set(scan.found.keys())),
+      );
       checkFailed ||= sources.some((source) => source.status === "failed");
       lines.push(`docs: ${sources.length} files`);
     }
@@ -3189,13 +3302,13 @@ export function buildParser(): Command<[], GlobalOptions> {
     });
   const schema = program
     .command("schema")
-    .summary("print the active schema, or import or export a Neo4j or Ossie one")
+    .summary("print the active schema, or import or export a Neo4j, Ossie, or OGS one")
     .description(
       "schema: print the active schema (--schema FILE, else the one stored in the namespace), or null\n" +
-        "schema import [--from neo4j|ossie] FILE: convert a Neo4j graph schema or an Apache Ossie ontology\n" +
+        "schema import [--from neo4j|ossie|ogs] FILE: convert a Neo4j graph schema, an Apache Ossie ontology, or an OGS document\n" +
         "schema codegen FILE [--check FILE]: generate TypeScript models from schema JSON, or check a generated file\n" +
         "schema from-tables FILE: draft a schema from table metadata without reading rows or opening a connection\n" +
-        "schema export [--to neo4j|ossie]: print the active schema as a Neo4j graph schema or an Apache Ossie ontology\n" +
+        "schema export [--to neo4j|ossie|ogs]: print the active schema as a Neo4j, Apache Ossie, or OGS document\n" +
         "schema suggest [--extend] [--min-count N] [--format selfgraph|neo4j]: suggest a schema from the stored types",
     )
     .action((_o, cmd) =>
@@ -3228,19 +3341,19 @@ export function buildParser(): Command<[], GlobalOptions> {
     });
   schema
     .command("import")
-    .description("convert a Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin, and print it")
-    .argument("<path>", "the Neo4j graph schema or Ossie ontology JSON file, or '-' for stdin")
+    .description("convert a Neo4j graph schema, Ossie ontology, or OGS JSON file, or '-' for stdin, and print it")
+    .argument("<path>", "the Neo4j graph schema, Ossie ontology, or OGS JSON file, or '-' for stdin")
     .addOption(
       new Option("--from <format>", "the source format")
-        .choices(["neo4j", "ossie"])
-        .argParser(choiceArg("--from", ["neo4j", "ossie"]))
+        .choices(["neo4j", "ossie", "ogs"])
+        .argParser(choiceArg("--from", ["neo4j", "ossie", "ogs"]))
         .default("neo4j"),
     )
     .action((path, o, cmd) =>
       emit(cmd, async () => {
         const data = readJson(path);
-        if (o.from === "ossie") {
-          const { schema: converted, warnings } = fromOssie(data);
+        if (o.from !== "neo4j") {
+          const { schema: converted, warnings } = o.from === "ossie" ? fromOssie(data) : fromOgs(data);
           for (const warning of warnings) log(`schema import: ${warning}`);
           return converted;
         }
@@ -3258,11 +3371,11 @@ export function buildParser(): Command<[], GlobalOptions> {
     );
   schema
     .command("export")
-    .description("print the active schema (--schema) as a Neo4j graph schema or Ossie ontology")
+    .description("print the active schema (--schema) as a Neo4j graph schema, Ossie ontology, or OGS document")
     .addOption(
       new Option("--to <format>", "the target format")
-        .choices(["neo4j", "ossie"])
-        .argParser(choiceArg("--to", ["neo4j", "ossie"]))
+        .choices(["neo4j", "ossie", "ogs"])
+        .argParser(choiceArg("--to", ["neo4j", "ossie", "ogs"]))
         .default("neo4j"),
     )
     .action((o, cmd) =>
@@ -3270,6 +3383,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         if (g.schema === null) await g.initialize();
         if (g.schema === null)
           throw new ValidationError(`no schema to export; ${NO_SCHEMA}`, { code: "schema_required" });
+        if (o.to === "ogs") return toOgs(g.schema);
         return o.to === "ossie" ? toOssie(g.schema) : toNeo4jOntology(g.schema);
       }),
     );
@@ -3369,7 +3483,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       ),
     );
   const exporter = program.command("export").description("export the graph");
-  for (const format of ["mermaid", "dot"] as const) {
+  for (const format of ["mermaid", "dot", "graphml"] as const) {
     exporter
       .command(format)
       .description(`write a namespace or subgraph as ${format}`)
@@ -3394,7 +3508,11 @@ export function buildParser(): Command<[], GlobalOptions> {
                   })
                 ).subgraph;
           const text =
-            format === "mermaid" ? mermaidNote(cmd, subgraphMermaid(subgraph), "--max-nodes") : subgraphDot(subgraph);
+            format === "mermaid"
+              ? mermaidNote(cmd, subgraphMermaid(subgraph), "--max-nodes")
+              : format === "graphml"
+                ? subgraphGraphml(subgraph)
+                : subgraphDot(subgraph);
           if (file === undefined || file === "-") return new Text(text);
           writeCliFile(file, `${text}\n`, "diagram", "file");
           return { file, entities: subgraph.entities.length, relations: subgraph.relations.length };
@@ -3479,10 +3597,11 @@ export function buildParser(): Command<[], GlobalOptions> {
       "write every stored row of the namespace, history included, as JSONL to FILE, or '-' or none for stdout",
     )
     .option("--force", "replace FILE even when the namespace holds nothing to export")
+    .option("--allow-inconsistent", "export from any store without waiting for or holding writers, so stop them first")
     .argument("[file]", STDOUT_FILE)
     .action((file: string | undefined, o, cmd) =>
       emit(cmd, async (g) => {
-        const rows = await g.exportSnapshot();
+        const rows = await g.exportSnapshot({ allow_inconsistent: o.allowInconsistent === true });
         const text = rows.map((row) => pyJsonDumps(row, { sortKeys: true, ensureAscii: false })).join("\n");
         if (file === undefined || file === "-") return new Text(text);
         const empty = o.force !== true && !rows.some((row) => row.kind === "node");
@@ -3494,7 +3613,7 @@ export function buildParser(): Command<[], GlobalOptions> {
               { field: "file" },
             );
           }
-          writeFileSync(file, `${text}\n`, "utf8");
+          replaceFile(file, `${text}\n`);
         } catch (exc) {
           if (exc instanceof ValidationError) throw exc;
           throw new ValidationError(`cannot write the snapshot to ${pyRepr(file)}: ${writeError(exc)}`, {
@@ -3633,7 +3752,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         .argParser(choiceArg("--context-format", CONTEXT_FORMATS))
         .default("prompt"),
     )
-    .option("--context-only", "print only the context text, not the JSON result")
+    .option("--context-only", "print context to stdout and passage sources to stderr")
     .option("--numbered", "number each context record and list them in evidence")
     .option("--number-passages-only", "with --numbered, number only the source passages")
     .option("--explain", EXPLAIN)
@@ -3666,7 +3785,11 @@ export function buildParser(): Command<[], GlobalOptions> {
           source_ids: listOrNull(o.sourceId),
         });
         if (result.reason != null) note(cmd, `retrieve found no context: ${result.reason} (${location(cmd, g)})`);
-        return o.contextOnly ? new Text(result.context) : result;
+        if (!o.contextOnly) return result;
+        const sources = result.context_records
+          .filter((r) => r.kind === "passage")
+          .flatMap((r, i) => (r.source_id ? [`  #${r.n ?? i + 1} ${pyRepr(r.source_id)}`] : []));
+        return new Text(result.context, sources.join("\n"));
       }),
     );
   program
@@ -3961,6 +4084,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     )
     .addOption(callResolver())
     .addOption(contradictionOption())
+    .addHelpText("after", SYNC_EXAMPLES)
     .action((directory, o, cmd) => syncCommand(cmd, directory, o));
 
   const codeGroup = program.command("code").description("index source code into the graph, or follow its calls");

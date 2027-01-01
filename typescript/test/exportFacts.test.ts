@@ -68,6 +68,12 @@ const LATER: Extraction = {
 };
 const ends = (from: string, type: string, to: string) => ({ from_entity: from, type, to_entity: to });
 
+/**
+ * Fill a graph with entities, a placeholder, certified and retired relations, a preference, and a decision.
+ *
+ * @param g (SelfGraph): the graph.
+ * @return (Promise<SelfGraph>): the same graph.
+ */
 async function fill(g: SelfGraph): Promise<SelfGraph> {
   await g.insert.facts(FIRST, { source_id: "hr", placeholders: true });
   await g.relations.certify(ANN_ACME, { by: "alice" });
@@ -154,6 +160,61 @@ function suite(spec: StoreSpec) {
     expect((await back.entities.get(ann.id))!.properties).toEqual({ keep: false, nickname: null });
     await back.sources.erase("import");
     expect((await back.entities.get(ann.id))!.properties).toEqual({ keep: false });
+  });
+
+  it("does not undo what was written since when an old export is inserted", async () => {
+    const g = open();
+    const pref = { subject_entity: "person:ann", key: "db", value_entity: "tool:pg" };
+    const liked = { ...pref, key: "editor", strength: 0.2 };
+    const decision = { title: "Pick a database", actor_entity: "person:ann", outcome_entity: "tool:pg" };
+    const uses = ends("person:ann", "USES", "tool:pg");
+    const knows = ends("person:ann", "KNOWS", "tool:pg");
+    const likes = ends("person:ann", "LIKES", "tool:pg");
+    const entity = (type: string, name: string) => ({ type, name, properties: { note: "old" } });
+    await g.insert.facts({
+      entities: [entity("Person", "Ann"), entity("Tool", "PG"), entity("Tool", "My")],
+      relations: [...[uses, likes].map((r) => ({ ...r, properties: { plan: "old" } })), knows],
+      preferences: [pref, liked],
+      decisions: [{ ...decision, status: "active" }],
+    });
+    const old = await g.exportFacts();
+    expect((await g.insert.facts(old)).status).toBe("unchanged");
+    await g.insert.facts({
+      entities: [{ ...entity("Person", "Ann"), properties: { note: "new" } }],
+      relations: [
+        { ...uses, properties: { plan: "new" }, event_time: "2024-01-01" },
+        { ...likes, properties: { plan: "new" } },
+      ],
+      preferences: [
+        { ...pref, stance: "disinterest" },
+        { ...liked, strength: 0.9 },
+      ],
+      decisions: [{ ...decision, status: "reversed", outcome_entity: "tool:my" }],
+    });
+    await g.relations.end(relationId("person:ann", "KNOWS", "tool:pg"));
+    const before = await g.exportFacts();
+
+    const late = await g.insert.facts(old);
+    const exported = "after these facts were exported, so it";
+    const [db, editor] = ["db", "editor"].map((key) => old.preferences!.find((p) => p.key === key)!.id);
+    expect(late.warnings.every((w) => w.code === "stored_kept")).toBe(true);
+    expect(late.warnings.map((w) => w.message).sort()).toEqual(
+      [
+        `entity person:ann was written ${exported} keeps its stored properties`,
+        `relation ${relationId("person:ann", "USES", "tool:pg")} was written ${exported} keeps its stored properties`,
+        `relation ${relationId("person:ann", "LIKES", "tool:pg")} was written ${exported} keeps its stored properties`,
+        `relation ${relationId("person:ann", "KNOWS", "tool:pg")} was retired ${exported} stays retired`,
+        `preference ${db} was retired ${exported} stays retired`,
+        `preference ${editor} was written ${exported} keeps its stored strength`,
+        `decision ${late.decisions[0]!.id} was written ${exported} keeps its stored outcome_entity, status`,
+      ].sort(),
+    );
+    expect(late.status).toBe("unchanged");
+    const twice = { ...old, decisions: [...old.decisions!, ...old.decisions!] };
+    expect((await g.insert.facts(twice, { event_time: "2022-01-01" })).status).toBe("unchanged");
+    expect({ ...(await g.exportFacts()), exported_at: null }).toEqual({ ...before, exported_at: null });
+    await g.insert.facts({ ...old, exported_at: null });
+    expect((await g.decisions.get(late.decisions[0]!.id))!.status).toBe("active");
   });
 
   it.skipIf(!["sqlite", "kuzu"].includes(spec.name))(

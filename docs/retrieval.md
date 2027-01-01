@@ -36,8 +36,10 @@ built with `insert.facts` returns relation and entity lines but no passages.
 Before answering, an agent can ask whether the graph holds the answer at all with
 [`check_answerable`](trust.md#check_answerable).
 
-From the CLI, run `selfgraph retrieve QUERY` (`--context-only` prints just the
-context). The MCP tool is `retrieve`. To walk from an entity you already know
+From the CLI, run `selfgraph retrieve QUERY`. With `--context-only`, stdout holds
+just the context. Unless you pass `--quiet`, stderr lists each passage's source ID
+by citation number or, without numbering, by passage position starting at 1.
+The MCP tool is `retrieve`. To walk from an entity you already know
 instead of a query, see [Navigating the graph](#navigating-the-graph).
 
 An empty namespace returns `reason="empty_graph"`, and `similar` names any
@@ -439,7 +441,7 @@ in context order, and lists them in `result.evidence` as
 | `source_version` | The source version a passage was quoted from; `None` for other records. |
 | `labels` | The record's [trust labels](#context-format), as in `context_records`. |
 | `metadata` | The `metadata` of the source version a passage was quoted from; `None` for other records. |
-| `start_offset`, `end_offset` | Where the passage starts and ends in the source text, as stored; `None` for other records. For a whole passage they cover the stored chunk: `text` drops its surrounding whitespace and puts a `section` line above it when it has one. For an [extract](#extracts) they cover only the sentences it quotes. |
+| `start_offset`, `end_offset` | Where the passage starts and ends in the source text, as stored; `None` for other records. They count into the text after [secrets are masked](inserting.md#redacting-secrets), so they may not fit the text you inserted. For a whole passage they cover the stored chunk: `text` drops its surrounding whitespace and puts a `section` line above it when it has one. For an [extract](#extracts) they cover only the sentences it quotes. |
 
 Only records that fit the budget are numbered. A whole number such as
 `numbered=7` starts the numbering there, to continue it across calls. Without
@@ -657,7 +659,8 @@ to find a decision or preference.
 Use `graph.search` to inspect ranked entity and passage hits and their scores.
 Use `graph.retrieve` to seed a graph walk and assemble budgeted context with
 relations, preferences, decisions, entities, and source passages for an answer.
-Search stops at the hits; retrieve follows connections from its seeds.
+Search stops at the hits; retrieve follows connections from its seeds. For
+passages that lead from one to the next, use `search` with `kinds=["passage"]`.
 
 ## Search
 
@@ -673,7 +676,7 @@ found.hits[0].id  # "function:src/billing.py:charge_card"
 
 | Field | Holds |
 |-------|-------|
-| `hits` | Each hit as `{kind, id, score, matched, entity, passage}`, best first, then by id. `kind` is `entity` or `passage`, and the other of `entity` and `passage` is null. `matched` lists the query words the hit holds. With `explain=True`, each also has `parts`; see [score parts](#score-parts). |
+| `hits` | Each hit as `{kind, id, score, matched, entity, passage}`, best first, then by id. `kind` is `entity` or `passage`, and the other of `entity` and `passage` is null. `matched` lists the query words the hit holds. With `explain=True`, each also has `parts`; see [score parts](#score-parts). A passage raised by a [linked name](#linked-passages) has `via`, as `{id, name}`. |
 | `tiers` | `seeds` and `rerank`, the tiers that ran. |
 
 - Entities come from the [seeding tiers](#seeding-tiers), with their seed
@@ -719,15 +722,40 @@ found.hits[0].id  # "function:src/billing.py:charge_card"
   unknown kind, or a `k` below 1 raises `ValidationError`.
 
 **Cost.** Entities cost what seeding costs. On `SQLiteStore`, passages come from
-a [word index](backends.md#sqlite) in the file. On other stores, and with
-`as_of`, they read every chunk of the quotable source versions once, a page of
-versions at a time, and keep only the chunks that share a word with the query.
+a [word index](backends.md#sqlite) in the file, also with `as_of` or `known_at`.
+On other stores they read every chunk of the quotable source versions once, a page
+of versions at a time, and keep only the chunks that share a word with the query.
 Each chunk's words are then counted once per process and kept in memory by its
 section and text, up to 40,000 chunks, so later `search` and `retrieve` calls
 reuse them instead of splitting every chunk again. An edited chunk has new text
 and is counted afresh.
 
 CLI: `selfgraph search QUERY` ([flags](cli.md#search)). MCP: `search`.
+
+### Linked passages
+
+With `kinds=["passage"]`, a rare name in one of the best three passages raises
+the other passages that hold it. So a question that needs two texts finds both:
+
+```python
+found = await graph.search("Who made the film Night Harbor?", kinds=["passage"])
+found.hits[0].passage.text  # "The film Night Harbor was directed by Ilse Brandt."
+found.hits[1].passage.text  # "Ilse Brandt grew up near the coast."
+found.hits[1].via  # id of the first passage, name "Ilse Brandt"
+```
+
+- A name counts when 2 to 60 passages hold it, and counts more the fewer do.
+- A link only raises a score. Every other passage keeps the score it has
+  without links, and may move down the list.
+- A raised passage can hold no word of the query, so `matched` can be empty.
+  `via` says why the passage is there: the name, and the `id` of the passage it
+  was reached from. To keep only passages that hold a query word, skip hits with
+  an empty `matched`.
+- A threshold on `score` lets more passages through than the query words alone
+  would. To judge a passage by the query words alone, pass `explain=True` and
+  use `words + phrase`.
+- Links apply only when `kinds` is `["passage"]`. Next to entities, passages rank
+  by the query alone.
 
 ### Score parts
 
@@ -736,7 +764,7 @@ that splits its score. Without it, results have no `parts`.
 
 ```python
 found = await graph.search("charge card", explain=True)
-found.hits[0].parts  # words, substring, phrase, embedding, rerank
+found.hits[0].parts  # words, substring, phrase, link, embedding, rerank
 ```
 
 | Part | Holds |
@@ -744,11 +772,12 @@ found.hits[0].parts  # words, substring, phrase, embedding, rerank
 | `words` | The BM25 word match. For an entity it is divided, like the score, by the log of its source count. |
 | `substring` | For an entity, the boost for query words found inside its text and for a short query word equal to its whole name, divided the same way. `0` for a passage. |
 | `phrase` | For a passage, the bonus for query words next to each other. `0` for an entity. |
+| `link` | For a passage, what a [linked name](#linked-passages) adds, `0` without one. Null for an entity. |
 | `embedding` | The embedder similarity, when `seeds="embeddings"` ranked the entity. |
 | `rerank` | In `search`, the score the rerank tier gave the hit, which is then its `score`. |
 
 A part is null when that ranking did not score the item. Without embeddings or
-rerank, `words + substring + phrase` is the score, to 9 decimals. With
+rerank, `words + substring + phrase + link` is the score, to 8 decimals. With
 `seeds="embeddings"`, an entity's score fuses its place in the two rankings, so
 the parts do not add up to it. A seed from `entity_ids`, or one added from a
 matching preference or decision, has every part null.
@@ -924,7 +953,13 @@ cursor carries the range as given, so pass the same range on every page.
    a fact held only in passage text is quoted even when no entity names it,
    and a preference key or a decision's title, summary, or rationale that holds
    a query word seeds the entities that record names. Such a decision is
-   collected too.
+   collected too. When no seed matches a word outside it, a relation type the
+   query names (`works at` for `WORKS_AT`), by the type or a schema alias, or by a
+   schema synonym from the `synonyms` tier up, seeds the entities at both ends
+   of its relations. A query with other words that match nothing, such as
+   `who owns payments` with no payments entity, gets these seeds only when it
+   writes the type as stored (`What WORKS_AT relationships are recorded?`). These take only seed places left free, at most 10. Beside
+   other seeds they are walked last, as weak ones are.
 2. **Traverse.** Follow relations up to `depth` hops with BFS, DFS, or
    PageRank ranking. Return up to `max_nodes` entities in the subgraph. An
    entity's relations whose type a query word names (`use` names `USES`) are
@@ -1022,20 +1057,22 @@ stops once it has reached more than `limit` entities. `find_path` searches from
 both ends at once, a whole level per query, and grows the smaller side, so a
 path of four hops reads at most four levels.
 
-To draw a walk, `neighbors_mermaid(result)` and `neighbors_dot(result)`
-(TypeScript `neighborsMermaid`, `neighborsDot`) render a neighbors or a path
-result as Mermaid or Graphviz DOT text, the same in both SDKs. Any other value,
-such as a `retrieve` result, raises `ValidationError`:
+To draw a walk, `neighbors_mermaid(result)`, `neighbors_dot(result)`, and
+`neighbors_graphml(result)` (TypeScript `neighborsMermaid`, `neighborsDot`,
+`neighborsGraphml`) render a neighbors or a path result as Mermaid, Graphviz DOT,
+or GraphML text, the same in both SDKs. Any other value, such as a `retrieve`
+result, raises `ValidationError`:
 
 ```python
-from selfgraph import neighbors_dot, neighbors_mermaid
+from selfgraph import neighbors_dot, neighbors_graphml, neighbors_mermaid
 
 print(neighbors_mermaid(await graph.neighbors("company:acme", depth=2)))
 print(neighbors_dot(await graph.find_path("person:ann", "company:globex")))
+print(neighbors_graphml(await graph.neighbors("company:acme", depth=2)))
 ```
 
 From the CLI, run `selfgraph neighbors ID` and `selfgraph path FROM TO`, with
-`--format mermaid` or `--format dot` for a diagram (see
+`--format mermaid`, `--format dot`, or `--format graphml` for a diagram (see
 [CLI](cli.md#neighbors-and-path)). The MCP tools are `neighbors` and
 `find_path`.
 

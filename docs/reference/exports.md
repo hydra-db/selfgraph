@@ -43,6 +43,7 @@ exported name appears on no page, or when a mark here is wrong.
 | `FactsInput`, `ParsedExtraction`, `ParsedRelationInput`, `ParsedPreferenceInput`, `ParsedDecisionTraceInput`, `ParsedEvidenceInput` (TypeScript) | Facts as `insert.facts` takes them, and the zod output types of `Extraction` and its items. |
 | `HeldFact` | An extracted fact whose quote failed the check, listed in `InsertResult.held` ([with an LLM](../inserting.md#with-an-llm)). |
 | `SyncResult`, `SyncedSource` | The result of a folder sync and one file of it ([keeping a folder in sync](../inserting.md#keeping-a-folder-in-sync)). |
+| `WaitingSource` | A source saved without its facts ([saving a text before its facts](../inserting.md#saving-a-text-before-its-facts)). |
 | `SyncStatus` (TypeScript) | The status of a `SyncedSource`. |
 | `DEFAULT_PROMPTS`, `PromptTemplate`, `ExtractionPrompts`, `ExtractionInstructions` | The built-in extraction prompts, one template, the overrides, and the domain guidance ([custom prompts](../inserting.md#custom-prompts)). |
 | `NERExtractor` | The extractor that runs without an LLM: spaCy in Python when installed, else regex ([without an LLM](../inserting.md#without-an-llm)). |
@@ -61,7 +62,7 @@ exported name appears on no page, or when a mark here is wrong.
 | `SchemaViolation` | One entry of `violations` on a strict mode error, as `{code, message, item, property, value}` ([modes](../schema.md#modes)). |
 | `SchemaSuggestion`, `SchemaCounts`, `EntityTypeCount`, `RelationTypeCount` | The result of `suggest_schema` with `counts`, and its counts by type ([suggesting a schema](../schema.md#suggesting-a-schema-from-the-graph)). |
 | `SuggestSchemaOptions`, `SuggestSchemaCountsOptions` (TypeScript) | The options of those calls. |
-| `SchemaImport` | An imported schema and its warnings ([Apache Ossie export and import](../schema.md#apache-ossie-export-and-import)). |
+| `SchemaImport` | An imported schema and its warnings ([Apache Ossie export and import](../schema.md#apache-ossie-export-and-import), [OGS export and import](../schema.md#ogs-export-and-import)). |
 | `FromTablesOptions` (TypeScript) | The options of `fromTables` ([a draft from table metadata](../ontology.md#a-draft-from-table-metadata)). |
 | `checkGeneratedProperties` (TypeScript) | The property check that generated models call ([generating typed models](../schema.md#generating-typed-models)). |
 
@@ -97,7 +98,7 @@ exported name appears on no page, or when a mark here is wrong.
 | `ContextFormat`, `ContextRenderer`, `ContextRecord`, `ContextLabel` | The built-in context formats, a renderer of your own, one context record, and its trust labels ([context format](../retrieval.md#context-format)). |
 | `ContextEvidence`, `CitationReport`, `UnsupportedSentence` | A numbered record, the result of `check_citations`, and a sentence it found no support for ([citing the context](../retrieval.md#citing-the-context)). |
 | `CitationEvidence` (TypeScript) | What `checkCitations` takes as evidence. |
-| `SearchResult`, `SearchPassage` | The result of `search` and a passage in it ([search](../retrieval.md#search)). |
+| `SearchResult`, `SearchPassage`, `SearchLink` | The result of `search`, a passage in it, and the name that raised a passage ([search](../retrieval.md#search)). |
 | `SearchOptions`, `SearchKind` (TypeScript) | The options of `search` and the kinds of hit. |
 | `ScoreParts` | What a seed's or a hit's score is made of, set with `explain` ([score parts](../retrieval.md#score-parts)). |
 | `NeighborsResult`, `PathResult` | The results of `neighbors` and `find_path` ([navigating the graph](../retrieval.md#navigating-the-graph)). |

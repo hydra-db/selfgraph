@@ -12,11 +12,17 @@ under Unreleased here.
 
 ### Added
 
+- `Schema.from_ogs` and `schema.to_ogs` read and write Ontology Graph Specification documents, and the CLI and MCP `get_schema` accept the `ogs` format (#2267).
 - `extraction="off"` on the graph stores texts with their passages and extracts nothing, to load many documents fast (#2085).
 - `readiness` and `check_readiness` report the graph's `tiers`, and the memory block that `selfgraph install` writes tells agents to check them before the first save (#1774).
+- A store can offer `hold_writes` (`holdWrites`) to commit a whole write group at once, as `KuzuStore` and `LadybugStore` do, and `upsert_typed_nodes` (`upsertTypedNodes`) to take the nodes of several types in one call, as they and `SQLiteStore` do (#2136).
+- `insert.text` takes `facts="later"` to save a text that `search` and `retrieve` find at once, and `insert.waiting` lists the sources without facts (#2184).
 
 ### Changed
 
+- `retrieve` lists facts that rank the same in a fixed order: by the walk, then outgoing relations first, then by id. So two such facts can swap places in the context, and where `budget_tokens` ends between them, the context can hold the other one. `subgraph.relations` has this order too (#2331).
+- `export_snapshot` reads every row from one committed state. SQLite, Kuzu, LadybugDB, HydraDB, and FalkorDB can; on Neo4j, Memgraph, a custom store without `read_snapshot`, and inside a write on the same store it raises `inconsistent_snapshot` unless `allow_inconsistent` (`--allow-inconsistent` in the CLI) is set. `selfgraph export snapshot FILE` replaces an old file only once the new one is complete. A raw Cypher write on a store that runs one write at a time waits for its turn, and so does a write inside a write on another store, which raises `write_conflict` after 5 seconds (#1681).
+- `search` with `kinds=["passage"]` raises passages that share a rare name with one of the best three. Such a hit has `via`, its `matched` can be empty, and `explain` splits its score with a new `link` part ([linked passages](docs/retrieval.md#linked-passages)) (#2249).
 - A graph that extracts with an LLM and disables all four extraction passes in `llm_tasks` fails with `invalid_setting`. `decisions.create` and `decisions.update` refuse an outcome that is also an alternative. `entity_merged` warns only for a new merge. `selfgraph diff` prints times with `Z`, and `--timeline` adds a relation's endpoints and type (#1997).
 - On Neo4j and Memgraph, a node or edge row over 8 MiB fails with `write_too_large`, and so does a transaction the server has no memory for. A connection lost during a commit fails once with `connection_lost` and is not run again. A server that refuses the constraint statement gives `wrong_engine` (#2016).
 - `entity find`, `relation versions`, `preference versions`, and `maintenance duplicate-entities` print `{"items": [...], "next_cursor": null}` instead of a bare list, and `diff --timeline --json` always prints the object with `events`. `readiness` gives `counts` as null instead of `{}` when the store could not be read (#2013).
@@ -53,20 +59,36 @@ under Unreleased here.
 - **Python:** `--prop`, `--set`, and `--param` fail with `invalid_argument` on a number too large for a float, such as `1e400`, instead of storing it as text (#2014).
 - A list `Page` has a length and iterates over its items, so in Python an empty page is falsy. The `catalog` method of the SQLite, Kuzu, and Cypher stores returns counts by type instead of lists of type names (#2022).
 - The MCP `maintenance_decay` tool returns at most the 50 lowest entity and relation scores, with `counts` and `truncated`; `full_result: true` returns every score. The MCP tools refuse `globs: []` on `sync_folder` and `tables: []` on `draft_schema_from_tables`. **Python**: the MCP server no longer answers `prompts/*`, `resources/*`, or `subscriptions/*`, which it never served anything for (#2020).
+- The first `code.index` of a folder takes about half the time on SQLite and Kuzu, and stores the same graph (#2136).
 - `search -`, `retrieve -`, and `query -` read the query from stdin instead of using `-` as the query (#2014).
 - `install claude` in a project fails with `invalid_argument` when a skill file is a symlink to another file, instead of writing through it and overwriting that file (#2146).
+- A new SQLite file uses 4 KB pages and a node table with row ids; existing files keep their layout (#2136).
 - `CodeIndexState` is a reserved label, so it cannot be used as an entity type (#2137).
 
 ### Fixed
 
+- An edit or a retirement of a source no longer reads all the evidence of an entity that many sources state, and neither does the next insert that names it ([what still grows](docs/resources.md#evidence)). Text backfilled with an earlier `event_time` no longer counts in the `source_count` of an entity that the source's current text does not name, a backfill no longer miscounts a source with more than one current text, a sync stopped while it moved a renamed source no longer leaves a wrong `source_count`, and `InsertResult.entities` carries the stored `source_count` when an earlier or backfilled text is saved (#2154).
+- `sources.erase` no longer reads all the evidence and relations of an entity that many sources state, unless the source may be the only one that stated a value or alias the entity holds. The next write that names the entity no longer counts its sources again ([what still grows](docs/resources.md#evidence)) (#2352).
+- `code.index` indexes a file again after its `File` entity was deleted, with the edges of the files that import it, and retires its source once the file is gone. Before, every later run skipped the file as `source_taken`, or left its facts current when the file was gone. A graph an earlier release indexed is covered after its next run; a file already skipped this way needs `sources.retire` once. A file whose own text another insert added facts to is now skipped as `source_taken` when it changes or is gone, where the run used to retire those facts (#2282).
+- `insert.sync`, and `insert.text` with `replace_source`, no longer report a source as unchanged while an edit that was stopped part way is still stored, also when it stops during the sync. Putting the earlier text or facts back, with `insert.facts` too, now removes the stopped edit's text from `search` and retires its relations. The source is extracted once more (#2238).
+- A text that only names the `<private>` tag in inline code keeps what comes after it. Before, everything after the tag was masked. The `redacted` warning also says how much of the text the private blocks hide (#2237).
+- Opposite preference stances in one insert rank by effective time. When the times differ, `InsertResult.preferences` now includes the older stance too (#2151).
 - A relation, preference, or decision also written without a source stays when a source that states it is edited, retired, or erased, whichever of the two came first; `sources.erase` also keeps the entities and the values that write gave (#1843).
+- `sources.erase` reaches a decision that `entities.unmerge` gave back to the merged entity. `unmerge` now gives it the evidence of the sources that stated it. A merge recorded by an earlier release does not name them (#2299).
+- `sources.erase` also takes the source's values out of the versions kept by tombstones, and the earlier values of an entity or relation the source changed. Tombstones and changed values stored before this release do not name their source and stay as they are (#2128).
 - `check_citations` reads a number with a superscript, subscript, or fraction as one number: `10²` is held by `10²`, and not by `102` or by a `10` and a `2` apart, and `1½` not by `11/2` (#1864).
-- `code.index` finishes a file whose earlier run was stopped part way, instead of reporting it `unchanged` or skipping it as `source_taken`. (#2136).
+- `code.index` finishes a file whose earlier run was stopped part way, instead of reporting it `unchanged` or skipping it as `source_taken`. On Kuzu a new file is committed in one transaction, so a stopped run leaves it complete or absent (#2136).
+- A `code.index` stopped part way no longer leaves facts current that the file does not state, or a restored file without its relations, when the file changes before the next run (#2257).
 - `retrieve` quotes different passages: the best three for the query, then the next best mixed with passages that share a rare name with one of the best. After the best three, each source is quoted once before any is quoted again. `max_passages` is 20 by default instead of 6, within the same share of `budget_tokens` (#2053).
 - In `retrieve`, passages also take the part of `budget_tokens` that facts do not need. A `RELATED_TO` relation with no properties no longer counts as one and comes after them, with `rerank` too (#2090).
 - With `rerank="embeddings"`, `retrieve` uses the embedder to choose the passages and not only to reorder the chosen ones, and keeps the three that match the words best first. It embeds up to about 100 passages for each query (#2165).
 - `search` and `retrieve` rank a passage that is about the subject of a query above one that only names it: a repeated word counts more, and scores of passages change (#2167).
 - `retrieve` quotes later passages as extracts, so more sources fit: after the first 30% of `budget_tokens`, a long passage is cut to its best run of whole sentences. The `text`, `start_offset`, and `end_offset` of its record cover only the extract. `max_passages` is 40 by default, and a `reranker=` gets as many. Filler words of a question count less when passages are scored (#2183).
+- A preference that comes back after `sources.erase` deletes the opposite stance that superseded it starts from its own start again, not from the time of the erase, so `as_of` reads have no gap (#1978).
+- `export obsidian` in TypeScript refuses a note whose link leads out of the vault through another link, as Python does (#2239).
+- The code index links TypeScript and JavaScript calls whose callee or receiver is written in parentheses or with `!`, `as`, `satisfies`, or `<T>`, so `code unused` and `code impact` no longer miss them (#2212).
+- `sources.erase` takes the erased source's `strength`, `about_entity`, and properties off a preference, and its `summary`, `rationale`, and `outcome_entity` off a decision, that another source also states. Evidence written before this release does not record these values, so erase leaves them. `unmerge` no longer writes a source's values into a decision written by hand that had kept its own (#1976).
+- The MCP `index_code` tool refuses a `file:` repository whose `objects` folder has a link, or an `info/alternates` line, that leads outside the working directory (#2152).
 
 ## 0.4.0
 

@@ -54,6 +54,7 @@ async def judge_contradictions(
     caps: Mapping[str, _ops.RelationCap] | None,
     known: datetime,
     names: Mapping[str, str] | None = None,
+    said_at: datetime | None = None,
 ) -> Callable[[datetime], Awaitable[list[InsertWarning]]]:
     """Validate contradiction verdicts before writing and return their retirement operation.
 
@@ -68,10 +69,11 @@ async def judge_contradictions(
     @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits by relation type.
     @param known (datetime): the timestamp of the write, stamped on each retirement.
     @param names (Mapping[str, str] | None): names of entities in the planned write.
+    @param said_at (datetime | None): when the text was saved, for facts written only now.
     @return (Callable): apply the validated retirements at the write timestamp and return their warnings.
     """
     by_id = {r.id: r for r in written if r.created_at == known}
-    rivals = await _ops.rival_relations(runner, ns, written, caps)
+    rivals = await _ops.rival_relations(runner, ns, written, caps, said_at)
     rivals = {rid: edges for rid, edges in rivals.items() if rid in by_id}
     refs = {x for rid in rivals for x in (by_id[rid].from_entity, by_id[rid].to_entity)}
     refs |= {e["to_id"] for edges in rivals.values() for e in edges}

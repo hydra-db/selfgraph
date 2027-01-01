@@ -204,6 +204,24 @@ export interface GraphPrimitives {
    * @param options (UpsertNodeOptions): an additional label for every node.
    */
   upsertNewNodes?(ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions): Promise<void>;
+  /**
+   * Merge many nodes of one label in one call, given by the second label each takes, for a store that keeps no second label.
+   * @param ns (string): the namespace.
+   * @param label (string): the primary label matched on.
+   * @param byType (ReadonlyMap<string, readonly NodeRow[]>): (node id, properties) pairs by second label.
+   */
+  upsertTypedNodes?(ns: string, label: string, byType: ReadonlyMap<string, readonly NodeRow[]>): Promise<void>;
+  /**
+   * Keep the running transaction's writes until it ends and commit them together, for a store that commits each statement on its own. Reads until then see the graph as it was, so only a write that reads nothing it wrote may ask for this.
+   */
+  holdWrites?(): void;
+  /**
+   * Run reads that all see one committed state, with writers held or isolated until they end. exportSnapshot refuses a store without it.
+   *
+   * @param fn ((reader: GraphPrimitives) => Promise<T>): the reads, on the store to read from.
+   * @return (T): their result.
+   */
+  readSnapshot?<T>(fn: (reader: GraphPrimitives) => Promise<T>): Promise<T>;
   removeNodeLabel(ns: string, label: string, id: string, dropLabel: string): Promise<void>;
   matchNodes(ns: string, label: string, options?: MatchNodesOptions): Promise<Props[]>;
   countNodesInNs(ns: string, label: string): Promise<number>;
@@ -350,6 +368,31 @@ export interface GraphPrimitives {
    * @return (PassageIndex | null): the chunks and the counts, or null when the index is missing or stale.
    */
   passageIndex?(ns: string, words: readonly string[]): Promise<PassageIndex | null>;
+  /**
+   * Read the same for the chunks of some source versions instead of the current ones, so a read of an earlier time needs no scan.
+   *
+   * @param versions (ReadonlySet<string>): the source version ids, those that could be quoted at that time.
+   * @return (PassageSource): where to read them, for one search or retrieve.
+   */
+  passagesAt?(versions: ReadonlySet<string>): PassageSource;
+  /**
+   * List the sources of some facts and entities whose evidence is current or outlived its source version, for a store that can answer without returning the evidence.
+   *
+   * @param ns (string): the namespace.
+   * @param ids (readonly string[]): the entity, relation, preference, and decision ids.
+   * @param unlisted (readonly string[]): the source versions that mark evidence without a source.
+   * @return (Map<string, Set<string>>): the source ids of each id that has such evidence.
+   */
+  evidenceSources?(ns: string, ids: readonly string[], unlisted: readonly string[]): Promise<Map<string, Set<string>>>;
+  /**
+   * Count the current relations of some entities, for a store that can stop at a limit.
+   *
+   * @param ns (string): the namespace.
+   * @param ids (readonly string[]): the entity ids.
+   * @param most (number): stop counting an entity's outgoing or incoming relations here.
+   * @return (Map<string, number>): the count of each entity, exact when it is below most.
+   */
+  relationCounts?(ns: string, ids: readonly string[], most: number): Promise<Map<string, number>>;
   /**
    * Read the stem order of some chunks, for a store that has passageIndex.
    *

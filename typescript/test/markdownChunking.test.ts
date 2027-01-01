@@ -13,6 +13,13 @@ const DOC =
 
 const graph = freshGraphs(KUZU_SPEC, "md");
 
+/**
+ * Read a source version's stored chunk nodes in order.
+ *
+ * @param g (SelfGraph): the graph.
+ * @param sv (string): the source version id.
+ * @return (Promise<Record<string, unknown>[]>): the chunk nodes.
+ */
 async function storedChunks(g: SelfGraph, sv: string): Promise<Record<string, unknown>[]> {
   const rows = await g.store.childNodes(g.namespace, "SourceVersion", sv, "HAS_CHUNK", "Chunk");
   return rows.sort((a, b) => Number(a.index) - Number(b.index));
@@ -26,8 +33,7 @@ afterAll(close);
 
 it("repeats table labels in retrieved markdown continuations", async () => {
   const header = "| Region | FY2024 | FY2023 |\n|---|---|---|\n";
-  const table =
-    header + Array.from({ length: 60 }, (_, i) => `| Unit ${i} | 42 | 31 |\n`).join("") + "| Aurora | 917 | 608 |";
+  const table = `${header + Array.from({ length: 60 }, (_, i) => `| Unit ${i} | 42 | 31 |\n`).join("")}| Aurora | 917 | 608 |`;
   const g = graph();
   const { source_version: sv } = await g.insert.text(table, { source_id: "sales", chunking: "markdown", facts: {} });
   const chunks = chunkMarkdown(table);
@@ -62,9 +68,9 @@ it.each([false, true])("keeps table headers local and bounded (fallback %s)", (f
   try {
     const a = "| West \\| East | Sales |\n|:---|---:|\n";
     const b = "Place | Costs\n--- | ---\n";
-    const small = a + "| Paris | 2 |\n";
+    const small = `${a}| Paris | 2 |\n`;
     expect(chunkMarkdown(small).map((c) => c.text)).toEqual([small]);
-    const text = "# Sales 🚀\n" + a + "| Paris | 2 |\n".repeat(40) + "\n" + b + "Rome | 3\n".repeat(40);
+    const text = `# Sales 🚀\n${a}${"| Paris | 2 |\n".repeat(40)}\n${b}${"Rome | 3\n".repeat(40)}`;
     const chunks = chunkMarkdown(text, { max_tokens: 48, overlap_tokens: 0 });
     expect(chunks.every((c) => countTokens(c.text) <= 48)).toBe(true);
     for (const [name, header] of [
@@ -77,9 +83,9 @@ it.each([false, true])("keeps table headers local and bounded (fallback %s)", (f
       for (const c of pieces.slice(1))
         expect(c.text).toBe(header + Array.from(text).slice(c.start_offset, c.end_offset).join(""));
     }
-    const wide = "A | B\r\n---|---\r\n" + "A | 💵\r\n".repeat(10);
+    const wide = `A | B\r\n---|---\r\n${"A | 💵\r\n".repeat(10)}`;
     expect(chunkMarkdown(wide, { max_tokens: 8 }).every((c) => countTokens(c.text) <= 8)).toBe(true);
-    const fenced = "~~~md\n" + small.repeat(8) + "~~~";
+    const fenced = `~~~md\n${small.repeat(8)}~~~`;
     for (const [doc, size] of [
       [fenced, 48],
       [small, 2],
@@ -166,13 +172,13 @@ it.each([false, true])("markdown keeps fitting blocks whole with fallback %s", (
   if (fallback) setTokenizer(null);
   try {
     const blocks = [
-      "Paragraph words. ".repeat(12) + "\n\n",
-      "```txt\n" + "sample line\n".repeat(10) + "```\n\n",
-      "- first item with detail\n  continuation\n".repeat(6) + "\n",
-      "| Name | Value |\n| --- | --- |\n" + "| row | value |\n".repeat(10) + "\n",
+      `${"Paragraph words. ".repeat(12)}\n\n`,
+      `\`\`\`txt\n${"sample line\n".repeat(10)}\`\`\`\n\n`,
+      `${"- first item with detail\n  continuation\n".repeat(6)}\n`,
+      `| Name | Value |\n| --- | --- |\n${"| row | value |\n".repeat(10)}\n`,
     ];
     for (const block of blocks) {
-      const text = "# Guide\n" + block.repeat(4);
+      const text = `# Guide\n${block.repeat(4)}`;
       const size = countTokens(block) * 2;
       const chunks = chunkMarkdown(text, { max_tokens: size, overlap_tokens: 0 });
       const boundaries = new Set([1, 2, 3, 4].map((i) => "# Guide\n".length + block.length * i));
@@ -195,7 +201,7 @@ it.each([false, true])("markdown keeps fitting blocks whole with fallback %s", (
 it.each([false, true])("markdown balances tiny tails and bounds long sections with fallback %s", (fallback) => {
   if (fallback) setTokenizer(null);
   try {
-    const text = "# Guide\n" + "word ".repeat(130);
+    const text = `# Guide\n${"word ".repeat(130)}`;
     const chunks = chunkMarkdown(text, { max_tokens: 128, overlap_tokens: 0 });
     expect(chunks).toHaveLength(2);
     expect(chunks.every((c) => countTokens(c.text) >= 40 && countTokens(c.text) <= 128)).toBe(true);
@@ -206,7 +212,7 @@ it.each([false, true])("markdown balances tiny tails and bounds long sections wi
         .split(/\s+/)
         .filter(Boolean),
     ).toEqual(text.split(/\s+/).filter(Boolean));
-    const long = "# Guide\n" + "- item with detail\n".repeat(200);
+    const long = `# Guide\n${"- item with detail\n".repeat(200)}`;
     const many = chunkMarkdown(long, { max_tokens: 64, overlap_tokens: 0 });
     expect(many.every((c) => c.text.endsWith("\n") && countTokens(c.text) <= 64)).toBe(true);
     expect(
@@ -235,27 +241,43 @@ it.each([false, true])("markdown balances tiny tails and bounds long sections wi
   }
 });
 
-it("markdown keeps fitting fences and list items whole", () => {
+it("markdown keeps a fenced block whole when its edge fits the budget", () => {
   setTokenizer(null);
   try {
-    const doc = "```txt\n" + "sample line\n".repeat(15) + "```\n\n" + "word ".repeat(20);
-    const block = "```txt\n" + "sample line\n".repeat(15) + "```\n";
-    let chunks = chunkMarkdown(doc, { max_tokens: 64, overlap_tokens: 0 });
+    const doc = `\`\`\`txt\n${"sample line\n".repeat(15)}\`\`\`\n\n${"word ".repeat(20)}`;
+    const block = `\`\`\`txt\n${"sample line\n".repeat(15)}\`\`\`\n`;
+    const chunks = chunkMarkdown(doc, { max_tokens: 64, overlap_tokens: 0 });
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.some((c) => c.text.includes(block))).toBe(true);
     const close = doc.indexOf(block) + block.length;
     expect(chunks.some((c) => c.start_offset < close && close < c.end_offset)).toBe(false);
     expect(chunks.map((c) => c.text).join("")).toBe(doc);
-    const list = "- item\n" + "  detail\n".repeat(21) + "- two\n" + "  tail line\n".repeat(9);
-    const item = "- item\n" + "  detail\n".repeat(21);
-    chunks = chunkMarkdown(list, { max_tokens: 64, overlap_tokens: 0 });
+  } finally {
+    setTokenizer(getEncoding("cl100k_base"));
+  }
+});
+
+it("markdown keeps a list item whole when its edge fits the budget", () => {
+  setTokenizer(null);
+  try {
+    const doc = `- item\n${"  detail\n".repeat(21)}- two\n${"  tail line\n".repeat(9)}`;
+    const item = `- item\n${"  detail\n".repeat(21)}`;
+    const chunks = chunkMarkdown(doc, { max_tokens: 64, overlap_tokens: 0 });
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.some((c) => c.text.includes(item))).toBe(true);
     expect(chunks.some((c) => c.start_offset < item.length && item.length < c.end_offset)).toBe(false);
-    expect(chunks.map((c) => c.text).join("")).toBe(list);
-    const fenced = ("```txt\n" + "sample line\n".repeat(10) + "```\n\n").repeat(4);
-    chunks = chunkMarkdown(fenced, { max_tokens: 64 });
-    const cps = Array.from(fenced);
+    expect(chunks.map((c) => c.text).join("")).toBe(doc);
+  } finally {
+    setTokenizer(getEncoding("cl100k_base"));
+  }
+});
+
+it("markdown overlap starts never land inside a fenced block", () => {
+  setTokenizer(null);
+  try {
+    const doc = `\`\`\`txt\n${"sample line\n".repeat(10)}\`\`\`\n\n`.repeat(4);
+    const chunks = chunkMarkdown(doc, { max_tokens: 64 });
+    const cps = Array.from(doc);
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks.every((c) => c.text.startsWith("```txt"))).toBe(true);
     for (const c of chunks) expect(cps.slice(c.start_offset, c.end_offset).join("")).toBe(c.text);

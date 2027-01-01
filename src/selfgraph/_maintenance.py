@@ -716,7 +716,7 @@ async def _move_evidence(runner: GraphPrimitives, ns: str, moved: Mapping[str, s
     fresh = []
     for row in rows:
         fresh.append(evidence_at(row, moved[row["target_id"]]))
-    await runner.upsert_nodes(ns, L_EVIDENCE, fresh)
+    await runner.upsert_nodes(ns, L_EVIDENCE, await _ops.join_said(runner, ns, fresh))
     await runner.delete_nodes(ns, L_EVIDENCE, [row["id"] for row in rows])
 
 
@@ -956,6 +956,7 @@ async def _retype(
     await runner.create_edges(ns, L_PROFILE, L_ENTITY, rows)
     dids = await _move_traces(runner, ns, tids, swap, rids)
     await _move_evidence(runner, ns, {**pids, **dids})
+    await _ops.rename_stated_refs(runner, ns, [*pids.values(), *dids.values()], moved)
     merges = await _ops._nodes_where(runner, ns, L_MERGE, "survivor_id", eids)
     await runner.upsert_nodes(ns, L_MERGE, [(m["id"], {**m, "survivor_id": swap(m["survivor_id"])}) for m in merges])
     await _move_merge_rewrites(runner, ns, moved, {"relation": rids, "preference": pids, "decision": dids})
@@ -1112,7 +1113,9 @@ async def rename_relation_type(runner: GraphPrimitives, ns: str, old: str, new: 
         return result
     if conflicts:
         raise ConflictError("Relation", conflicts[0])
-    await _ops._repoint_steps(runner, ns, tids, await move_relations(runner, ns, edges, {}, new))
+    await _ops._repoint_steps(
+        runner, ns, tids, await move_relations(runner, ns, edges, {}, new), preserve_timestamp=True
+    )
     await _ops.clear_pending_tombstones(
         runner, ns, "relation", {rid: at for rid, at in _ops._first_created(edges).items() if rid in changed}
     )

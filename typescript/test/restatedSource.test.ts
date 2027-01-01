@@ -5,6 +5,12 @@ type Row = [string, string, string];
 
 const utc = (year: number, month = 1) => new Date(Date.UTC(year, month - 1, 1));
 
+/**
+ * Build facts with one Thing per name and one relation per row.
+ *
+ * @param rows (Row[]): each relation as [from name, type, to name].
+ * @return (object): the facts.
+ */
 function facts(rows: Row[]) {
   const names = [...new Set(rows.flatMap(([a, , b]) => [a, b]))].sort();
   return {
@@ -75,6 +81,18 @@ function suite(spec: StoreSpec): void {
       seen[steps] = (await g.relations.list()).items.map((r) => r.to_entity);
     }
     expect(seen).toEqual(cases);
+  });
+  it("returns the source count of a replaced source that was retired and came back", async () => {
+    const g = open();
+    const source = { source_id: "crm", facts: facts([["ann", "KNOWS", "bob"]]) };
+    await g.insert.text("Ann knows Bob.", source);
+    await g.sources.retire("crm");
+    await g.insert.text("Ann knows Bob.", source);
+    const relations = source.facts.relations.map((r) => ({ ...r, properties: { since: "May" } }));
+    const changed = { source_id: "crm", facts: { ...source.facts, relations }, replace_source: true };
+    const result = await g.insert.text("Ann knows Bob.", changed);
+    expect(result.relations.map((r) => r.source_count)).toEqual([1]);
+    expect((await g.relations.list()).items.map((r) => r.source_count)).toEqual([1]);
   });
 }
 

@@ -632,49 +632,101 @@ function suite(spec: StoreSpec) {
     expect((await g.decisions.get(dec!.id))!.steps.map((s) => s.relation_id)).toEqual([rid]);
   });
 
-  it.each([
-    ["keeps a later survivor source", ["Bob"], "s1", "s2", undefined, ["s2"], 1, ["s1"]],
-    ["splits evidence by merge", ["Bob", "Bobby"], "s1", "s2", "s3", ["s2", "s3"], 2, ["s1"]],
-    ["carries no evidence from another merge", ["Bob", "Bobby"], undefined, "s2", undefined, ["s2"], undefined, []],
-    ["keeps a source another live merge still backs", ["Bob", "Bobby"], "s1", "s1", undefined, ["s1"], 1, ["s1"]],
-  ] as const)("%s", async (_name, aliases, firstSource, secondSource, survivorSource, survivorSources, count, back) => {
+  it("keeps a relation another source asserted on the survivor when a merge is unmerged", async () => {
+    const g = open({ resolver: "default" });
+    const xena = entityId("Person", "Xena");
+    await seed(g, { type: "Person", name: "Robert", aliases: ["Bob"] }, { type: "Person", name: "Xena" });
+    const res = await g.insert.facts(
+      {
+        entities: [{ type: "Person", name: "Bob" }],
+        relations: [{ from_entity: BOB, type: "KNOWS", to_entity: xena }],
+      },
+      { source_id: "s1" },
+    );
+    await g.insert.facts({ relations: [{ from_entity: ROBERT, type: "KNOWS", to_entity: xena }] }, { source_id: "s2" });
+    await g.entities.unmerge(res.merges[0]!.id);
+    const kept = await g.relations.get(relationId(ROBERT, "KNOWS", xena));
+    expect(kept?.source_count).toBe(1);
+    const sources = async (id: string) => (await g.relations.evidence(id)).items.map((e) => e.source_id);
+    expect(await sources(kept!.id)).toEqual(["s2"]);
+    expect(await sources(relationId(BOB, "KNOWS", xena))).toEqual(["s1"]);
+  });
+
+  it("splits the survivor evidence by merge when one merge is unmerged", async () => {
     const g = open({ resolver: "default" });
     const bobby = entityId("Person", "Bobby");
     const xena = entityId("Person", "Xena");
-    await seed(g, { type: "Person", name: "Robert", aliases: [...aliases] }, { type: "Person", name: "Xena" });
+    await seed(g, { type: "Person", name: "Robert", aliases: ["Bob", "Bobby"] }, { type: "Person", name: "Xena" });
+    const merges = new Map<string, string>();
+    for (const [name, id, source] of [
+      ["Bob", BOB, "s1"],
+      ["Bobby", bobby, "s2"],
+    ] as const) {
+      const res = await g.insert.facts(
+        {
+          entities: [{ type: "Person", name }],
+          relations: [{ from_entity: id, type: "KNOWS", to_entity: xena }],
+        },
+        { source_id: source },
+      );
+      merges.set(id, res.merges[0]!.id);
+    }
+    await g.insert.facts({ relations: [{ from_entity: ROBERT, type: "KNOWS", to_entity: xena }] }, { source_id: "s3" });
+    await g.entities.unmerge(merges.get(BOB)!);
+    const sources = async (id: string) => (await g.relations.evidence(id)).items.map((e) => e.source_id).sort();
+    const survivor = relationId(ROBERT, "KNOWS", xena);
+    expect(await sources(relationId(BOB, "KNOWS", xena))).toEqual(["s1"]);
+    expect(await sources(survivor)).toEqual(["s2", "s3"]);
+    expect((await g.relations.get(survivor))?.source_count).toBe(2);
+  });
+
+  it("carries no evidence from another merge when the unmerged merge has no source", async () => {
+    const g = open({ resolver: "default" });
+    const bobby = entityId("Person", "Bobby");
+    const xena = entityId("Person", "Xena");
+    await seed(g, { type: "Person", name: "Robert", aliases: ["Bob", "Bobby"] }, { type: "Person", name: "Xena" });
+    const first = await g.insert.facts({
+      entities: [{ type: "Person", name: "Bob" }],
+      relations: [{ from_entity: BOB, type: "KNOWS", to_entity: xena }],
+    });
+    await g.insert.facts(
+      {
+        entities: [{ type: "Person", name: "Bobby" }],
+        relations: [{ from_entity: bobby, type: "KNOWS", to_entity: xena }],
+      },
+      { source_id: "s2" },
+    );
+    await g.entities.unmerge(first.merges[0]!.id);
+    const sources = async (id: string) => (await g.relations.evidence(id)).items.map((e) => e.source_id);
+    expect(await sources(relationId(BOB, "KNOWS", xena))).toEqual([]);
+    expect(await sources(relationId(ROBERT, "KNOWS", xena))).toEqual(["s2"]);
+  });
+
+  it("keeps a source another live merge still backs", async () => {
+    const g = open({ resolver: "default" });
+    const bobby = entityId("Person", "Bobby");
+    const xena = entityId("Person", "Xena");
+    await seed(g, { type: "Person", name: "Robert", aliases: ["Bob", "Bobby"] }, { type: "Person", name: "Xena" });
     const first = await g.insert.facts(
       {
         entities: [{ type: "Person", name: "Bob" }],
         relations: [{ from_entity: BOB, type: "KNOWS", to_entity: xena }],
       },
-      firstSource ? { source_id: firstSource } : {},
+      { source_id: "s1" },
     );
-    if ((aliases as readonly string[]).includes("Bobby")) {
-      await g.insert.facts(
-        {
-          entities: [{ type: "Person", name: "Bobby" }],
-          relations: [{ from_entity: bobby, type: "KNOWS", to_entity: xena }],
-        },
-        { source_id: secondSource },
-      );
-    } else {
-      await g.insert.facts(
-        { relations: [{ from_entity: ROBERT, type: "KNOWS", to_entity: xena }] },
-        { source_id: secondSource },
-      );
-    }
-    if (survivorSource) {
-      await g.insert.facts(
-        { relations: [{ from_entity: ROBERT, type: "KNOWS", to_entity: xena }] },
-        { source_id: survivorSource },
-      );
-    }
+    await g.insert.facts(
+      {
+        entities: [{ type: "Person", name: "Bobby" }],
+        relations: [{ from_entity: bobby, type: "KNOWS", to_entity: xena }],
+      },
+      { source_id: "s1" },
+    );
     await g.entities.unmerge(first.merges[0]!.id);
-    const sources = async (id: string) => (await g.relations.evidence(id)).items.map((e) => e.source_id).sort();
+    const sources = async (id: string) => (await g.relations.evidence(id)).items.map((e) => e.source_id);
     const survivor = relationId(ROBERT, "KNOWS", xena);
-    expect(await sources(survivor)).toEqual([...survivorSources]);
-    if (count !== undefined) expect((await g.relations.get(survivor))?.source_count).toBe(count);
-    expect(await sources(relationId(BOB, "KNOWS", xena))).toEqual([...back]);
+    expect(await sources(survivor)).toEqual(["s1"]);
+    expect((await g.relations.get(survivor))?.source_count).toBe(1);
+    expect(await sources(relationId(BOB, "KNOWS", xena))).toEqual(["s1"]);
   });
 
   for (const order of [
@@ -1305,50 +1357,58 @@ function suite(spec: StoreSpec) {
     return res.merges[0]!;
   };
 
-  it.each([
-    [
-      "prefs and decisions",
-      {
-        preferences: [{ subject_entity: BOB, key: "tool", value_entity: TOOL }],
-        decisions: [{ title: "Pick a hammer", actor_entity: BOB, outcome_entity: TOOL }],
-      },
-      TOOL,
-    ],
-    ["relation", { relations: [{ from_entity: BOB, type: "USES", to_entity: TOOL }] }, TOOL],
-    [
-      "decision step",
-      {
-        relations: [{ from_entity: BOB, type: "USES", to_entity: TOOL }],
-        decisions: [{ title: "Pick a hammer", actor_entity: BOB, steps: [relationId(BOB, "USES", TOOL)] }],
-      },
-      TOOL,
-    ],
-    [
-      "preference subject",
-      { preferences: [{ subject_entity: ADA, key: "friend", value_entity: BOB, about_entity: BOB }] },
-      ADA,
-    ],
-  ] as const)("skips facts removed with a deleted entity on unmerge (%s)", async (check, facts, gone) => {
+  it("skips preferences and decisions removed with a deleted entity on unmerge", async () => {
     const g = open({ resolver: "default" });
-    const merge = await mergeWithReferences(g, facts);
-    await g.entities.delete(gone);
+    const merge = await mergeWithReferences(g, {
+      preferences: [{ subject_entity: BOB, key: "tool", value_entity: TOOL }],
+      decisions: [{ title: "Pick a hammer", actor_entity: BOB, outcome_entity: TOOL }],
+    });
+    await g.entities.delete(TOOL);
+
     const out = await g.entities.unmerge(merge.id);
     expect(out.merge.reverted_at).not.toBeNull();
-    if (check === "prefs and decisions") {
-      expect(await g.entities.get(BOB)).not.toBeNull();
-      expect([out.preferences, out.decisions]).toEqual([[], []]);
-      expect((await g.preferences.list(null, { limit: 100 })).items).toEqual([]);
-      expect((await g.decisions.list({ limit: 100 })).items).toEqual([]);
-    } else if (check === "relation") {
-      expect(out.relations).toEqual([]);
-      expect(await g.relations.get(relationId(BOB, "USES", TOOL))).toBeNull();
-    } else if (check === "decision step") {
-      expect(out.decisions).toEqual([]);
-      expect((await g.decisions.list({ limit: 100 })).items).toEqual([]);
-    } else {
-      expect(out.preferences).toEqual([]);
-      expect(await g.entities.get(BOB)).not.toBeNull();
-    }
+    expect(await g.entities.get(BOB)).not.toBeNull();
+    expect([out.preferences, out.decisions]).toEqual([[], []]);
+    expect((await g.preferences.list(null, { limit: 100 })).items).toEqual([]);
+    expect((await g.decisions.list({ limit: 100 })).items).toEqual([]);
+  });
+
+  it("does not report a relation to a deleted entity as restored on unmerge", async () => {
+    const g = open({ resolver: "default" });
+    const merge = await mergeWithReferences(g, { relations: [{ from_entity: BOB, type: "USES", to_entity: TOOL }] });
+    await g.entities.delete(TOOL);
+
+    const out = await g.entities.unmerge(merge.id);
+    expect(out.merge.reverted_at).not.toBeNull();
+    expect(out.relations).toEqual([]);
+    expect(await g.relations.get(relationId(BOB, "USES", TOOL))).toBeNull();
+  });
+
+  it("skips a decision whose step relation was deleted on unmerge", async () => {
+    const g = open({ resolver: "default" });
+    const merge = await mergeWithReferences(g, {
+      relations: [{ from_entity: BOB, type: "USES", to_entity: TOOL }],
+      decisions: [{ title: "Pick a hammer", actor_entity: BOB, steps: [relationId(BOB, "USES", TOOL)] }],
+    });
+    await g.entities.delete(TOOL);
+
+    const out = await g.entities.unmerge(merge.id);
+    expect(out.merge.reverted_at).not.toBeNull();
+    expect(out.decisions).toEqual([]);
+    expect((await g.decisions.list({ limit: 100 })).items).toEqual([]);
+  });
+
+  it("skips a preference whose subject was deleted on unmerge", async () => {
+    const g = open({ resolver: "default" });
+    const merge = await mergeWithReferences(g, {
+      preferences: [{ subject_entity: ADA, key: "friend", value_entity: BOB, about_entity: BOB }],
+    });
+    await g.entities.delete(ADA);
+
+    const out = await g.entities.unmerge(merge.id);
+    expect(out.merge.reverted_at).not.toBeNull();
+    expect(out.preferences).toEqual([]);
+    expect(await g.entities.get(BOB)).not.toBeNull();
   });
 
   it("restores a kept decision and preference without the deleted reference on unmerge", async () => {
@@ -1983,7 +2043,7 @@ function suite(spec: StoreSpec) {
     expect(again.created_at.getTime()).toBeGreaterThan(first.created_at.getTime());
   });
 
-  it.runIf(spec.name === "hydradb" || spec.name === "kuzu")(
+  it.runIf(spec.name === "hydradb")(
     "finds alias and external id matches through the key index and drops stale keys",
     async () => {
       const first = open({ resolver: "default" });
@@ -1994,11 +2054,8 @@ function suite(spec: StoreSpec) {
         { type: "Company", name: "International Business Machines", external_ids: { ticker: "IBM" } },
         { type: "Person", name: "Robert Smith", aliases: ["Bob Smith"] },
       );
-      const hydra = spec.name === "hydradb";
-      const keys = hydra
-        ? "MATCH (k:_SgEntityKey) WHERE k.eid IN $iids RETURN count(*) AS n"
-        : "MATCH (k:K) WHERE k.ns = $ns AND k.eid = $eid RETURN count(*) AS n";
-      const own = (hydra ? { iids: [surrogateKey(ns, robert)] } : { ns, eid: robert }) as never;
+      const keys = "MATCH (k:_SgEntityKey) WHERE k.eid IN $iids RETURN count(*) AS n";
+      const own = { iids: [surrogateKey(ns, robert)] } as never;
       expect((await first.runCypher(keys, own)).rows).toEqual([{ n: 5 }]);
 
       const g = new SelfGraph(spec.make(), { namespace: ns, resolver: "default" });
@@ -2024,6 +2081,42 @@ function suite(spec: StoreSpec) {
       }
     },
   );
+
+  it.runIf(spec.name === "kuzu")("indexes keys and drops stale ones", async () => {
+    const first = open({ resolver: "default" });
+    const ns = first.namespace;
+    const robert = entityId("Person", "Robert Smith");
+    await seed(
+      first,
+      { type: "Company", name: "International Business Machines", external_ids: { ticker: "IBM" } },
+      { type: "Person", name: "Robert Smith", aliases: ["Bob Smith"] },
+    );
+    const keys = "MATCH (k:K) WHERE k.ns = $ns AND k.eid = $eid RETURN count(*) AS n";
+    const own = { ns, eid: robert } as never;
+    expect((await first.runCypher(keys, own)).rows).toEqual([{ n: 5 }]);
+
+    const g = new SelfGraph(spec.make(), { namespace: ns, resolver: "default" });
+    try {
+      const { merges } = await g.insert.facts({
+        entities: [
+          { type: "Person", name: "bob smith" },
+          { type: "Company", name: "IBM Corp", external_ids: { ticker: "IBM" } },
+        ],
+      });
+      expect(merges.map((m) => [m.survivor_id, m.reason]).sort()).toEqual([
+        [IBM, "external_id"],
+        [robert, "alias"],
+      ]);
+      await g.entities.update(robert, { remove_aliases: (await g.entities.get(robert))!.aliases });
+      expect((await g.insert.facts({ entities: [{ type: "Person", name: "Bob Smith" }] })).merges).toEqual([]);
+      expect((await g.entities.find("Bob Smith")).map((m) => m.entity.id)).toEqual(["person:bob-smith"]);
+      expect((await g.runCypher(keys, own)).rows).toEqual([{ n: 3 }]);
+      await g.entities.delete(robert);
+      expect((await g.runCypher(keys, own)).rows).toEqual([{ n: 0 }]);
+    } finally {
+      await g.close();
+    }
+  });
 
   it.runIf(spec.name === "kuzu")("reads no entity pages when the default resolver resolves a new entity", async () => {
     const g = open({ resolver: "default" });

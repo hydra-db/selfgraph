@@ -123,12 +123,15 @@ def test_missing_provider_key_warns_when_the_graph_opens_and_fails_at_the_call(m
     assert caplog.records == []
 
 
-def test_llm_errors_mask_credentials_and_match_the_typescript_sdk():
+def test_llm_model_not_found_masks_base_url_credentials():
     config = LLMConfig(provider="openai", model="gpt-x", base_url="https://proxyuser:hunter2@llm.example/v1")
     err = _fatal(NotFoundError("not found"), config, "openai/gpt-x")
     text = str(err)
     assert "hunter2" not in text and "proxyuser" not in text
     assert "was not found for provider openai at https://***@llm.example/v1" in text
+
+
+def test_llm_error_text_matches_the_typescript_sdk_exactly():
     config = LLMConfig(provider="openai", model="m", base_url="http://127.0.0.1:9")
 
     class Forbidden(Exception):
@@ -145,6 +148,9 @@ def test_llm_errors_mask_credentials_and_match_the_typescript_sdk():
         "LLM model 'm' was not found for provider openai at http://127.0.0.1:9: check the "
         "llm_model option (or SELFGRAPH_LLM_MODEL) and the provider"
     )
+
+
+def test_summarize_error_masks_a_base_url_the_provider_quotes():
     exc = RuntimeError("APIConnectionError: request to https://u:secret@llm.example/v1/chat failed")
     summary = summarize_error(exc, "https://u:secret@llm.example/v1")
     assert "secret" not in summary and "u:secret@" not in summary
@@ -407,7 +413,7 @@ def test_unknown_llm_provider_suggests_only_within_one_edit(provider, known, sug
         assert str(exc.value).endswith(f"did you mean '{suggestion}'?")
 
 
-def test_chunk_text_validates_sizes_and_character_chunks_keep_fitting_words():
+def test_chunk_text_validates_sizes_defaults_the_overlap_and_splits_on_word_boundaries():
     for kwargs in ({"max_tokens": 0}, {"overlap_tokens": -1}, {"max_tokens": 8, "overlap_tokens": 8}):
         with pytest.raises(ValidationError):
             chunk_text("some text", **kwargs)
@@ -423,6 +429,9 @@ def test_chunk_text_validates_sizes_and_character_chunks_keep_fitting_words():
         assert chunk.start_offset == 0 or text[chunk.start_offset - 1] == " "
         assert chunk.end_offset == len(text) or text[chunk.end_offset] == " "
         assert len(chunk.text) <= 40
+
+
+def test_character_chunks_keep_a_word_that_fits_after_leading_whitespace():
     assert [c.text for c in _chunk_by_chars("\nSupercalifragilistic rest", size=20, overlap=0)] == [
         "Supercalifragilistic",
         "rest",
@@ -449,22 +458,29 @@ def test_a_tiktoken_that_cannot_load_its_encoding_warns_once_and_falls_back(monk
     assert "Failed to resolve 'openaipublic.blob.core.windows.net'" in warnings[0]
 
 
-def test_token_chunks_are_exact_slices_and_treat_nel_bom_and_special_tokens_as_text():
+def test_token_chunks_are_exact_slices_when_a_token_splits_a_character():
     text = "भारत एक विशाल देश है। 東京は日本の首都です。 Launch 🚀🎉 day, 👩‍💻 café. " * 12
     for max_tokens, overlap in ((50, 10), (7, 0), (1, 0)):
         chunks = chunk_text(text, max_tokens=max_tokens, overlap_tokens=overlap)
         assert chunks
         for chunk in chunks:
             assert chunk.text == text[chunk.start_offset : chunk.end_offset]
-            assert "\ufffd" not in chunk.text
+            assert "�" not in chunk.text
         assert chunks[0].start_offset == 0
         assert chunks[-1].end_offset >= len(text.rstrip())
         for a, b in zip(chunks, chunks[1:], strict=False):
             assert not text[a.end_offset : b.start_offset].strip()
+
+
+def test_token_chunks_end_on_the_token_edge_after_a_literal_replacement_character():
     pytest.importorskip("tiktoken")
     chunks = chunk_text(" \ufffd" * 50, max_tokens=4, overlap_tokens=1)
     assert [c.start_offset for c in chunks] == list(range(0, 97, 6))
     assert [c.text for c in chunks] == [" \ufffd" * 4] * 16 + [" \ufffd" * 2]
+
+
+def test_a_nel_or_byte_order_mark_counts_and_chunks_as_a_space():
+    pytest.importorskip("tiktoken")
     issue = {
         "Line one \x85Line two": (5, [(0, 9), (9, 18)]),
         "End of first file. \ufeffSecond file starts here.": (11, [(0, 12), (12, 19), (19, 38), (38, 44)]),
@@ -488,9 +504,12 @@ def test_token_chunks_are_exact_slices_and_treat_nel_bom_and_special_tokens_as_t
             replace(c, text=text[c.start_offset : c.end_offset])
             for c in chunk_text(spaced, max_tokens=2, overlap_tokens=0)
         ]
-    special = "Models end a sample with <|endoftext|> and fill code with <|fim_prefix|>."
-    assert count_tokens(special) > 0
-    assert "".join(chunk.text for chunk in chunk_text(special, max_tokens=4, overlap_tokens=0)) == special
+
+
+def test_token_chunking_and_counting_read_special_tokens_as_text():
+    text = "Models end a sample with <|endoftext|> and fill code with <|fim_prefix|>."
+    assert count_tokens(text) > 0
+    assert "".join(chunk.text for chunk in chunk_text(text, max_tokens=4, overlap_tokens=0)) == text
 
 
 def test_error_reasons_fill_empty_messages_and_strip_driver_boilerplate():
@@ -586,6 +605,7 @@ def test_every_llm_call_sends_max_tokens_and_a_cut_off_reply_names_it(monkeypatc
 
 LLM_TIMEOUTS = [("30", 30.0), (" 1.5 ", 1.5), ("+2", 2.0), (".5", 0.5), ("5.", 5.0), ("1e1", 10.0), ("1E+1", 10.0)]
 
+
 LLM_CONCURRENCIES = [
     ("7", 7),
     (" 7 ", 7),
@@ -594,6 +614,7 @@ LLM_CONCURRENCIES = [
     ("9007199254740991", 9007199254740991),
     ("0" * 5000 + "5", 5),
 ]
+
 
 BAD_LLM_TIMEOUTS = [
     "1_0",
@@ -612,6 +633,7 @@ BAD_LLM_TIMEOUTS = [
     "1e400",
     "1e-400",
 ]
+
 
 BAD_LLM_CONCURRENCIES = [
     "++5",
@@ -656,6 +678,9 @@ def test_bad_llm_settings_raise_invalid_setting_from_every_entry_point(monkeypat
                 call()
             assert (caught.value.code, caught.value.field, str(caught.value)) == ("invalid_setting", setting, message)
         monkeypatch.delenv(f"SELFGRAPH_{setting.upper()}")
+
+
+def test_non_text_llm_timeouts_that_are_not_finite_positive_numbers_raise_invalid_setting():
     for value in (True, 10**400, float("nan"), float("inf"), -1.5, 0):
         with pytest.raises(ValidationError) as caught:
             check_settings(GraphSettings(llm_timeout=value))
@@ -799,6 +824,13 @@ def test_853_rate_limits_and_server_errors_are_retried_for_every_provider(monkey
 
 
 def _holds(value: object, secret: str, seen: set[int]) -> bool:
+    """Report whether a value, its attributes, items, or exception chain holds a secret string.
+
+    @param value (object): the value to search.
+    @param secret (str): the secret.
+    @param seen (set[int]): ids already searched.
+    @return (bool): True when the secret is found.
+    """
     if id(value) in seen:
         return False
     seen.add(id(value))
@@ -1026,12 +1058,21 @@ def test_one_base_url_reaches_the_same_endpoint_as_typescript_with_the_schema_an
 def test_a_rate_limited_or_overloaded_provider_is_retryable():
     class Busy(Exception):
         def __init__(self, status_code: int, provider_status_code: int | None = None) -> None:
+            """A provider error with an HTTP status.
+
+            @param status_code (int): the status.
+            @param provider_status_code (int | None): what the provider answered, when litellm reports another one.
+            """
             super().__init__(f"provider answered {status_code}")
             self.status_code = status_code
             self.provider_status_code = provider_status_code
 
     class LLM:
         def __init__(self, error: Exception) -> None:
+            """A client whose every call fails.
+
+            @param error (Exception): the error each call raises.
+            """
             self.error = error
 
         async def generate(self, *, system, user, output):

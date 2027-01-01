@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ._context import ContextFormat, ContextRenderer
-from ._diagram import neighbors_dot, neighbors_mermaid
+from ._diagram import neighbors_dot, neighbors_graphml, neighbors_mermaid
 from ._log import install_fallback
 from .citations import check_citations
 from .client import SelfGraph
@@ -131,6 +131,7 @@ from .models import (
     SchemaViolation,
     ScoreParts,
     SearchHit,
+    SearchLink,
     SearchPassage,
     SearchResult,
     SnapshotEdge,
@@ -156,6 +157,7 @@ from .models import (
     UnsupportedSentence,
     UnusedFunction,
     UnusedResult,
+    WaitingSource,
 )
 from .protocols import (
     Embedder,
@@ -328,6 +330,7 @@ __all__ = [
     "RelationConflict",
     "SearchResult",
     "SearchHit",
+    "SearchLink",
     "SearchPassage",
     "Subgraph",
     "NeighborsResult",
@@ -342,6 +345,7 @@ __all__ = [
     "QueryResult",
     "neighbors_mermaid",
     "neighbors_dot",
+    "neighbors_graphml",
     "AnswerabilityReport",
     "TermCoverage",
     "MatchedValue",
@@ -375,6 +379,7 @@ __all__ = [
     "SourceVersion",
     "SyncedSource",
     "SyncResult",
+    "WaitingSource",
     "CodeLimits",
     "CodeFile",
     "CodeSkip",

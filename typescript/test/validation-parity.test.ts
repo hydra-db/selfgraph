@@ -100,56 +100,57 @@ describe("validation parity", () => {
     }
   });
 
-  it.each(booleanCases.flatMap(([schema, field]) => ["false", 0, 1].map((value) => [schema, field, value] as const)))(
-    "#376 rejects a coerced schema boolean",
-    async (schema, field, value) => {
-      const input = JSON.parse(JSON.stringify(schema));
-      let target = input.entities?.[0] ?? input.relations[0];
-      target = target.properties?.[0] ?? target.definitions?.[0] ?? target;
-      target[field.split(".").at(-1)!] = value;
-      const store = new KuzuStore(":memory:", { buffer_pool_size: 128 << 20 });
-      try {
-        await store.initialize();
-        expect(() => new SelfGraph(store, { schema: input })).toThrowError(
-          expect.objectContaining({
+  for (const [schema, field] of booleanCases) {
+    for (const value of ["false", 0, 1]) {
+      it(`#376 rejects ${field}=${value}`, async () => {
+        const input = JSON.parse(JSON.stringify(schema));
+        let target = input.entities?.[0] ?? input.relations[0];
+        target = target.properties?.[0] ?? target.definitions?.[0] ?? target;
+        target[field.split(".").at(-1)!] = value;
+        const store = new KuzuStore(":memory:", { buffer_pool_size: 128 << 20 });
+        try {
+          await store.initialize();
+          expect(() => new SelfGraph(store, { schema: input })).toThrowError(
+            expect.objectContaining({
+              code: "invalid_argument",
+              field,
+              hint: HINTS.invalid_argument,
+              message: `invalid schema: ${field}: expected boolean`,
+            }),
+          );
+        } finally {
+          await store.close();
+        }
+      });
+    }
+  }
+  for (const offset of ["start_offset", "end_offset"]) {
+    for (const value of ["2", true, false]) {
+      it(`#376 rejects ${offset}=${value}`, async () => {
+        const graph = new SelfGraph(new KuzuStore(":memory:", { buffer_pool_size: 128 << 20 }));
+        try {
+          await graph.initialize();
+          const field = `relations[0].evidence[0].${offset}`;
+          await expect(
+            graph.insert.facts({
+              entities: [
+                { type: "T", name: "a" },
+                { type: "T", name: "b" },
+              ],
+              relations: [
+                { from_entity: "t:a", type: "R", to_entity: "t:b", evidence: [{ source_id: "s", [offset]: value }] },
+              ],
+            } as never),
+          ).rejects.toMatchObject({
             code: "invalid_argument",
             field,
             hint: HINTS.invalid_argument,
-            message: `invalid schema: ${field}: expected boolean`,
-          }),
-        );
-      } finally {
-        await store.close();
-      }
-    },
-  );
-  it.each(
-    (["start_offset", "end_offset"] as const).flatMap((offset) =>
-      (["2", true, false] as const).map((value) => [offset, value] as const),
-    ),
-  )("#376 rejects a coerced evidence offset", async (offset, value) => {
-    const graph = new SelfGraph(new KuzuStore(":memory:", { buffer_pool_size: 128 << 20 }));
-    try {
-      await graph.initialize();
-      const field = `relations[0].evidence[0].${offset}`;
-      await expect(
-        graph.insert.facts({
-          entities: [
-            { type: "T", name: "a" },
-            { type: "T", name: "b" },
-          ],
-          relations: [
-            { from_entity: "t:a", type: "R", to_entity: "t:b", evidence: [{ source_id: "s", [offset]: value }] },
-          ],
-        } as never),
-      ).rejects.toMatchObject({
-        code: "invalid_argument",
-        field,
-        hint: HINTS.invalid_argument,
-        message: `invalid facts: ${field}: expected number`,
+            message: `invalid facts: ${field}: expected number`,
+          });
+        } finally {
+          await graph.close();
+        }
       });
-    } finally {
-      await graph.close();
     }
-  });
+  }
 });
