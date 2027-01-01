@@ -1582,6 +1582,7 @@ selfgraph.decision_id(actor_entity: str | None, title: str) -> str
 selfgraph.entity_id(type: str, name: str) -> str
 selfgraph.migrate(source: GraphStore, target: GraphStore) -> list[dict[str, Any]]
 selfgraph.neighbors_dot(result: NeighborsResult | PathResult) -> str
+selfgraph.neighbors_graphml(result: NeighborsResult | PathResult) -> str
 selfgraph.neighbors_mermaid(result: NeighborsResult | PathResult) -> str
 selfgraph.normalize_rel_type(type: str) -> str
 selfgraph.preference_id(subject_entity: str, stance: str, key: str, value_entity: str) -> str

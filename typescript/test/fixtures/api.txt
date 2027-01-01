@@ -161,6 +161,7 @@ src/index.ts loadTokenizer(): Promise<Tokenizer>
 src/index.ts markPartial(): void
 src/index.ts migrate(source: GraphStore, target: GraphStore): Promise<Record<string, unknown>[]>
 src/index.ts neighborsDot(result: NeighborsResult | PathResult): string
+src/index.ts neighborsGraphml(result: NeighborsResult | PathResult): string
 src/index.ts neighborsMermaid(result: NeighborsResult | PathResult): string
 src/index.ts normalizeRelType(type: string): string
 src/index.ts obsidianVault(entities: Entity[], relations: Relation[], preferences: Preference[], decisions: DecisionTrace[]): Record<string, string>

@@ -5,7 +5,7 @@ import type { Entity, Evidence, NeighborsResult, PathResult, Relation, Retrieval
 import { toJsonable } from "./output.js";
 import { typeName } from "./validate.js";
 
-export const DIAGRAM_FORMATS = ["json", "mermaid", "dot"] as const;
+export const DIAGRAM_FORMATS = ["json", "mermaid", "dot", "graphml"] as const;
 export type DiagramFormat = (typeof DIAGRAM_FORMATS)[number];
 export type GraphHtmlData = Subgraph &
   Partial<Pick<RetrievalResult, "context_records" | "evidence" | "hubs" | "conflicts">> & {
@@ -15,6 +15,17 @@ export type GraphHtmlData = Subgraph &
 const MERMAID_UNSAFE = /["#&<>()[\]{}|`\x00-\x1f\x7f\u2028\u2029]/g;
 const DOT_UNSAFE = /[\\"\n\r]/g;
 const DOT_CODES: Record<string, string> = { "\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r" };
+// biome-ignore lint/suspicious/noControlCharactersInRegex: XML 1.0 forbids control characters below 0x20 except tab, LF, CR
+const XML_UNSAFE = /[&<>"'\x00-\x08\x0b\x0c\x0e-\x1f]/g;
+const XML_CODES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" };
+const GRAPHML_KEYS = [
+  '  <key id="d_entity_id" for="node" attr.name="entity_id" attr.type="string"/>',
+  '  <key id="d_name" for="node" attr.name="name" attr.type="string"/>',
+  '  <key id="d_node_type" for="node" attr.name="type" attr.type="string"/>',
+  '  <key id="d_role" for="node" attr.name="role" attr.type="string"/>',
+  '  <key id="d_relation_id" for="edge" attr.name="relation_id" attr.type="string"/>',
+  '  <key id="d_edge_type" for="edge" attr.name="type" attr.type="string"/>',
+] as const;
 const MERMAID_MARKS = { start: "stroke-width:3px", finish: "stroke-width:3px,stroke-dasharray:5 5" } as const;
 const DOT_MARKS = { start: "style=bold", finish: "peripheries=2" } as const;
 const CUT = "truncated: the walk was cut short, so some nodes and relations are missing";
@@ -97,6 +108,68 @@ const dot = (text: string): string =>
   );
 
 /**
+ * Escape text for XML 1.0 character data, writing illegal control and hidden characters as \uXXXX.
+ *
+ * @param text (string): the text.
+ * @return (string): the escaped text.
+ */
+const xml = (text: string): string =>
+  escapeHidden(
+    text.replace(XML_UNSAFE, (c) => XML_CODES[c] ?? `\\u${c.codePointAt(0)!.toString(16).padStart(4, "0")}`),
+    (point) => `\\u${point.toString(16).padStart(4, "0")}`,
+  );
+
+/**
+ * Render entities and edges in id order as a directed GraphML 1.0 document.
+ *
+ * @param entities (Entity[]): entities in id order.
+ * @param names (Map<string, string>): map from entity id to node id.
+ * @param edges (Relation[]): relations in id order.
+ * @param noteLines (string[]): optional XML comment lines.
+ * @param ends ([Mark, string][]): optional [role, entityId] markers.
+ * @return (string): the GraphML XML document.
+ */
+function renderGraphml(
+  entities: Entity[],
+  names: Map<string, string>,
+  edges: Relation[],
+  noteLines: string[] = [],
+  ends: [Mark, string][] = [],
+): string {
+  const lines: string[] = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">',
+    ...GRAPHML_KEYS,
+    '  <graph id="G" edgedefault="directed">',
+    ...noteLines,
+  ];
+  for (const e of entities) {
+    const role = ends
+      .filter(([, id]) => id === e.id)
+      .map(([mark]) => mark)
+      .join(",");
+    lines.push(
+      `    <node id="${names.get(e.id)}">`,
+      `      <data key="d_entity_id">${xml(e.id)}</data>`,
+      `      <data key="d_name">${xml(e.name)}</data>`,
+      `      <data key="d_node_type">${xml(e.type)}</data>`,
+      ...(role ? [`      <data key="d_role">${xml(role)}</data>`] : []),
+      "    </node>",
+    );
+  }
+  edges.forEach((r, i) => {
+    lines.push(
+      `    <edge id="e${i}" source="${names.get(r.from_entity)}" target="${names.get(r.to_entity)}">`,
+      `      <data key="d_relation_id">${xml(r.id)}</data>`,
+      `      <data key="d_edge_type">${xml(r.type)}</data>`,
+      "    </edge>",
+    );
+  });
+  lines.push("  </graph>", "</graphml>");
+  return lines.join("\n");
+}
+
+/**
  * Render a neighbors or path result as a Mermaid flowchart, nodes and edges in id order, the ends and a cut marked.
  *
  * @param result (NeighborsResult | PathResult): the walk, from graph.neighbors or graph.findPath.
@@ -137,6 +210,18 @@ export function neighborsDot(result: NeighborsResult | PathResult): string {
   ].join("\n");
 }
 
+/**
+ * Render a neighbors or path result as a directed GraphML document, nodes and edges in id order.
+ *
+ * @param result (NeighborsResult | PathResult): the walk, from graph.neighbors or graph.findPath.
+ * @return (string): the GraphML XML document.
+ */
+export function neighborsGraphml(result: NeighborsResult | PathResult): string {
+  const { entities, names, edges, ends } = walked(result);
+  const noteLines = notes(result, "<!--").map((line) => `${line} -->`);
+  return renderGraphml(entities, names, edges, noteLines, ends);
+}
+
 function subgraphParts(graph: Subgraph) {
   const entities = [...graph.entities].sort((a, b) => comparePy(a.id, b.id));
   const names = new Map(entities.map((e, i) => [e.id, `n${i}`]));
@@ -175,6 +260,17 @@ export function subgraphDot(graph: Subgraph): string {
     ...edges.map((r) => `    "${names.get(r.from_entity)}" -> "${names.get(r.to_entity)}" [label="${dot(r.type)}"];`),
     "}",
   ].join("\n");
+}
+
+/**
+ * Render a collected subgraph as a directed GraphML document, ordered by record id.
+ *
+ * @param graph (Subgraph): the collected graph.
+ * @return (string): the GraphML XML document.
+ */
+export function subgraphGraphml(graph: Subgraph): string {
+  const { entities, names, edges } = subgraphParts(graph);
+  return renderGraphml(entities, names, edges);
 }
 
 /**

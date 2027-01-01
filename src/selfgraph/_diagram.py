@@ -8,10 +8,20 @@ from .errors import ValidationError
 from .ids import type_name
 from .models import Entity, NeighborsResult, PathResult, Relation, Subgraph
 
-DIAGRAM_FORMATS = ("json", "mermaid", "dot")
+DIAGRAM_FORMATS = ("json", "mermaid", "dot", "graphml")
 _MERMAID_UNSAFE = re.compile(r'["#&<>()\[\]{}|`\x00-\x1f\x7f\u2028\u2029]')
 _DOT_UNSAFE = re.compile(r'[\\"\n\r]')
 _DOT_CODES = {"\\": "\\\\", '"': '\\"', "\n": "\\n", "\r": "\\r"}
+_XML_UNSAFE = re.compile(r'[&<>"\'\x00-\x08\x0b\x0c\x0e-\x1f]')
+_XML_CODES = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;"}
+_GRAPHML_KEYS = (
+    '  <key id="d_entity_id" for="node" attr.name="entity_id" attr.type="string"/>',
+    '  <key id="d_name" for="node" attr.name="name" attr.type="string"/>',
+    '  <key id="d_node_type" for="node" attr.name="type" attr.type="string"/>',
+    '  <key id="d_role" for="node" attr.name="role" attr.type="string"/>',
+    '  <key id="d_relation_id" for="edge" attr.name="relation_id" attr.type="string"/>',
+    '  <key id="d_edge_type" for="edge" attr.name="type" attr.type="string"/>',
+)
 _MERMAID_MARKS = {"start": "stroke-width:3px", "finish": "stroke-width:3px,stroke-dasharray:5 5"}
 _DOT_MARKS = {"start": "style=bold", "finish": "peripheries=2"}
 _CUT = "truncated: the walk was cut short, so some nodes and relations are missing"
@@ -76,6 +86,66 @@ def _dot(text: str) -> str:
     return escape_hidden(_DOT_UNSAFE.sub(lambda m: _DOT_CODES[m.group()], text), lambda point: f"\\\\u{point:04x}")
 
 
+def _xml(text: str) -> str:
+    """Escape text for XML 1.0 character data, writing illegal control and hidden characters as \\uXXXX.
+
+    @param text (str): the text.
+    @return (str): the escaped text.
+    """
+    return escape_hidden(
+        _XML_UNSAFE.sub(lambda m: _XML_CODES.get(m.group()) or f"\\u{ord(m.group()):04x}", text),
+        lambda point: f"\\u{point:04x}",
+    )
+
+
+def _render_graphml(
+    entities: list[Entity],
+    names: dict[str, str],
+    edges: list[Relation],
+    note_lines: list[str] = (),
+    ends: list[tuple[str, str]] = (),
+) -> str:
+    """Render entities and edges in id order as a directed GraphML 1.0 document.
+
+    @param entities (list[Entity]): entities in id order.
+    @param names (dict[str, str]): map from entity id to node id.
+    @param edges (list[Relation]): relations in id order.
+    @param note_lines (list[str]): optional XML comment lines.
+    @param ends (list[tuple[str, str]]): optional (role, entity_id) markers.
+    @return (str): the GraphML XML document.
+    """
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<graphml xmlns="http://graphml.graphdrawing.org/xmlns">',
+        *_GRAPHML_KEYS,
+        '  <graph id="G" edgedefault="directed">',
+        *note_lines,
+    ]
+    for e in entities:
+        role = ",".join(mark for mark, eid in ends if eid == e.id)
+        lines.extend(
+            [
+                f'    <node id="{names[e.id]}">',
+                f'      <data key="d_entity_id">{_xml(e.id)}</data>',
+                f'      <data key="d_name">{_xml(e.name)}</data>',
+                f'      <data key="d_node_type">{_xml(e.type)}</data>',
+                *([f'      <data key="d_role">{_xml(role)}</data>'] if role else []),
+                "    </node>",
+            ]
+        )
+    for i, r in enumerate(edges):
+        lines.extend(
+            [
+                f'    <edge id="e{i}" source="{names[r.from_entity]}" target="{names[r.to_entity]}">',
+                f'      <data key="d_relation_id">{_xml(r.id)}</data>',
+                f'      <data key="d_edge_type">{_xml(r.type)}</data>',
+                "    </edge>",
+            ]
+        )
+    lines.extend(["  </graph>", "</graphml>"])
+    return "\n".join(lines)
+
+
 def neighbors_mermaid(result: NeighborsResult | PathResult) -> str:
     """Render a neighbors or path result as a Mermaid flowchart, nodes and edges in id order, the ends and a cut marked.
 
@@ -105,6 +175,17 @@ def neighbors_dot(result: NeighborsResult | PathResult) -> str:
     lines += [f'    "{names[r.from_entity]}" -> "{names[r.to_entity]}" [label="{_dot(r.type)}"];' for r in edges]
     lines.append("}")
     return "\n".join(lines)
+
+
+def neighbors_graphml(result: NeighborsResult | PathResult) -> str:
+    """Render a neighbors or path result as a directed GraphML document, nodes and edges in id order.
+
+    @param result (NeighborsResult | PathResult): the walk, from graph.neighbors or graph.find_path.
+    @return (str): the GraphML XML document.
+    """
+    entities, names, edges, ends = _walked(result)
+    note_lines = [f"{line} -->" for line in _notes(result, "<!--")]
+    return _render_graphml(entities, names, edges, note_lines, ends)
 
 
 def _subgraph_parts(result: Subgraph) -> tuple[list[Entity], dict[str, str], list[Relation]]:
@@ -150,6 +231,16 @@ def subgraph_dot(result: Subgraph) -> str:
             "}",
         ]
     )
+
+
+def subgraph_graphml(result: Subgraph) -> str:
+    """Render a collected subgraph as a directed GraphML document in stable id order.
+
+    @param result (Subgraph): the collected graph.
+    @return (str): the GraphML XML document.
+    """
+    entities, names, edges = _subgraph_parts(result)
+    return _render_graphml(entities, names, edges)
 
 
 _HTML_HEAD = (
