@@ -6273,7 +6273,8 @@ async def upsert_relations(
     @param returned (Collection[str]): the ids the source states again after its current text dropped them (see
         returned_targets); one a rival retired comes back even when nothing about it changed,
         starting at the write when its stored start is before that retirement.
-    @param unfinished (Collection[str]): the ids the source already supports, which count as returned only to finish a stopped write.
+    @param unfinished (Collection[str]): the ids the source already supports, which are in returned only to finish a
+        stopped write.
     @param resaved (Collection[str]): the ids retired along with a source version that is current again, which come
         back as they do when its text is saved again.
     @param dry_run (bool): compute relation versions without writing them.
