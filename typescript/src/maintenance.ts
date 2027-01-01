@@ -1095,7 +1095,7 @@ async function retype(
   await runner.createEdges(ns, L_PROFILE, L_ENTITY, links);
   await moveTraces(runner, ns, tids, swap, rids);
   await moveEvidence(runner, ns, new Map([...pids, ...dids]));
-  await ops.renameStatedRefs(runner, ns, pids.values(), moved);
+  await ops.renameStatedRefs(runner, ns, [...pids.values(), ...dids.values()], moved);
   const merges = await ops.nodesWhere(runner, ns, L_MERGE, "survivor_id", eids);
   await runner.upsertNodes(
     ns,
@@ -1298,7 +1298,7 @@ export async function renameRelationType(
   result.conflicts = await takenRelations(runner, ns, movedRows(edges, new Map(), type, rids), fresh);
   if (!apply) return result;
   if (result.conflicts.length) throw new ConflictError("Relation", result.conflicts[0]!);
-  await ops.repointSteps(runner, ns, tids.keys(), await moveRelations(runner, ns, edges, new Map(), type));
+  await ops.repointSteps(runner, ns, tids.keys(), await moveRelations(runner, ns, edges, new Map(), type), true);
   const dropped = new Set(changed);
   await ops.clearPendingTombstones(
     runner,

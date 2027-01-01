@@ -7,6 +7,7 @@ import {
   type LLMClient,
   NotFoundError,
   preferenceId,
+  type Relation,
   type RetrieveOptions,
   relationId,
   type Schema,
@@ -43,11 +44,29 @@ const withdraw = async (g: SelfGraph, how: string) => {
   return g.insert.text("Ann works on it.", { source_id: "note", replace_source: true, facts: billing() });
 };
 
+const RESTORED = [
+  ["restated", "Oslo", ["y"]],
+  ["created", "Oslo", ["y"]],
+  ["revived", "Oslo", ["y", "z"]],
+  ["retired", "Paris", ["x"]],
+  ["returned", "Rome", ["x", "y"]],
+] as const;
+
 const WITHDRAWALS = ["replace", "retire", "sync"].flatMap((how) => ["nothing", "source", "hand"].map((b) => [how, b]));
 
 const REMOVALS = ["erase", "delete", "batch", "entity", "prune"].flatMap((remove) =>
   ["replace", "retire"].map((how) => [remove, how] as const),
 );
+
+const ERASE_EVIDENCE = [
+  ["update", 1],
+  ["create", 1],
+  ["both", 1],
+  ["retire", 1],
+  ["hand", 0],
+  ["witness", 20],
+  ["facts", 1],
+] as const;
 
 const JUDGE: LLMClient = {
   generate: async (args) => args.output.parse({ retired: [1] }),
@@ -135,6 +154,62 @@ it("reads an end offset of zero as no place", () => {
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "sources");
+
+  it.each(RESTORED)("counts current sources of a restored relation: %s", async (scenario, city, expected) => {
+    const schema = {
+      entities: [{ name: "Team" }, { name: "City" }],
+      relations: [{ type: "BASED_IN", from: { types: ["Team"], max_count: 1 } }],
+    };
+    const g = scenario === "revived" || scenario === "retired" ? open({ schema, contradiction: "supersede" }) : open();
+    const state = (source_id: string, text: string, cities: string[], dated?: string, replace_source = true) =>
+      g.insert.text(text, {
+        source_id,
+        replace_source,
+        facts: {
+          entities: [{ type: "Team", name: "Core" }, ...cities.map((name) => ({ type: "City", name }))],
+          relations: cities.map((c) => ({
+            from_entity: "team:core",
+            type: "BASED_IN",
+            to_entity: `city:${c.toLowerCase()}`,
+            event_time: c === dated ? "2024-06-01" : null,
+          })),
+        },
+      });
+
+    const target = `city:${city.toLowerCase()}`;
+    const rid = relationId("team:core", "BASED_IN", target);
+    let written: Relation | undefined;
+    if (scenario === "restated" || scenario === "created") {
+      await state("x", "Core is in Oslo.", ["Oslo"], undefined, false);
+      await state("y", "Core sits in Oslo.", ["Oslo"], undefined, false);
+      await g.relations.end(rid);
+      await g.sources.retire("x");
+      written =
+        scenario === "created"
+          ? await g.relations.create("team:core", "BASED_IN", target, { evidence: [{ source_id: "y" }] })
+          : (await state("y", "Core is back in Oslo.", ["Oslo"])).relations[0];
+    } else if (scenario === "revived") {
+      await state("z", "Core is in Oslo.", ["Oslo"], "Oslo");
+      await state("z", "Core is in Rome.", ["Rome"]);
+      await state("y", "Core sits in Oslo.", ["Oslo"], "Oslo");
+      written = (await state("z", "Core is in Oslo.", ["Oslo"], "Oslo")).relations[0];
+    } else if (scenario === "retired") {
+      await state("y", "Core is in Rome and Paris.", ["Rome", "Paris"], "Paris");
+      await state("x", "Core is in Paris.", ["Paris"], "Paris");
+      await g.sources.retire("y");
+    } else {
+      await state("x", "Core is in Rome.", ["Rome"]);
+      await state("y", "Core is in Rome and Paris.", ["Rome", "Paris"]);
+      await state("x", "Core is in Paris and Oslo.", ["Paris", "Oslo"]);
+      written = (await state("x", "Core is in Rome.", ["Rome"])).relations[0];
+    }
+    const live = new Set((await g.relations.evidence(rid)).items.filter((e) => e.is_current).map((e) => e.source_id));
+    expect([...live].sort()).toEqual(expected);
+    const current = await g.relations.get(rid);
+    expect(current).toMatchObject({ is_current: true, source_count: live.size });
+    if (scenario !== "retired")
+      expect(written).toMatchObject({ id: rid, is_current: true, source_count: current!.source_count });
+  });
 
   it("lists, gets, and retires what one source wrote", async () => {
     const g = open();
@@ -387,6 +462,51 @@ function suite(spec: StoreSpec): void {
     await expect(g.sources.erase("wiki", { dry_run: "yes" as never })).rejects.toThrow("dry_run must be a boolean");
   });
 
+  it.each(ERASE_EVIDENCE)("recounts manual relation evidence on erase: %s", async (how, expected) => {
+    const g = open();
+    const args = [WORKS.from_entity, WORKS.type, WORKS.to_entity] as const;
+    const works = relationId(...args);
+    const people = { entities: PEOPLE.slice(0, 2) };
+    const state = (source_id: string) =>
+      g.insert.text(`${source_id}: Ann works at Acme.`, { source_id, facts: { ...people, relations: [WORKS] } });
+    await g.insert.facts(people, { source_id: "y" });
+    if (how === "create" || how === "hand") {
+      await g.insert.facts(people, { source_id: "x" });
+      const evidence = how === "create" ? [{ source_id: "x" }, { source_id: "y" }] : [];
+      await g.relations.create(...args, { evidence });
+    } else {
+      await state("x");
+      if (how === "witness") {
+        for (let i = 0; i < 19; i++) await state(`other-${i}`);
+      }
+    }
+
+    if (how === "facts") {
+      await g.insert.facts({ relations: [{ ...WORKS, evidence: [{ source_id: "y" }] }] });
+    } else if (how !== "create") {
+      await g.relations.update(works, { evidence: [{ source_id: "y" }] });
+    }
+    if (how === "both") await state("y");
+    if (how === "retire") {
+      await g.sources.retire("y");
+      expect((await g.relations.get(works))!.source_count).toBe(2);
+    }
+
+    const plan = await g.sources.erase("y", { dry_run: true });
+    expect((await g.relations.get(works))!.source_count).toBe(expected + 1);
+    const done = await g.sources.erase("y");
+    expect([done.erased, done.evidence]).toEqual([plan.erased, plan.evidence]);
+    const evidence = (await g.relations.evidence(works)).items;
+    const sources = new Set(evidence.filter((e) => e.is_current).map((e) => e.source_id));
+    expect(sources.has("y")).toBe(false);
+    expect(sources.size).toBe(expected);
+    const listed = (await g.relations.list()).items;
+    expect([(await g.relations.get(works))!.source_count, ...listed.map((r) => r.source_count)]).toEqual([
+      sources.size,
+      sources.size,
+    ]);
+  });
+
   it("keeps an alias another source spells with an invisible character", async () => {
     const g = open();
     await g.entities.create("Acme", "Company");
@@ -426,6 +546,372 @@ function suite(spec: StoreSpec): void {
     expect((await g.entities.get("person:bob"))!.properties).toEqual({ nickname: null });
     await g.sources.erase("wiki");
     for (const id of ["person:ann", "person:bob"]) expect((await g.entities.get(id))!.properties).toEqual({});
+  });
+
+  const refused: Record<string, Array<Array<[name: string, ssn: string]>>> = {
+    later: [[["Ann", SSN]], [["Annie", "1"]]],
+    together: [
+      [
+        ["Ann", SSN],
+        ["Annie", "1"],
+      ],
+    ],
+    between: [[["Ann", SSN]], [["Annie", "3"]], [["Ann", "2"]], [["Annie", "1"]]],
+  };
+  it.each(
+    Object.keys(refused).flatMap((how) =>
+      ["wiki", null].flatMap((s) => [true, false].map((t) => [how, s, t] as const)),
+    ),
+  )(
+    "takes back a value when the entity refused another of the source: %s after %s, texts: %s",
+    async (how, first, texts) => {
+      const g = open();
+      await g.insert.facts(person("Ann", { properties: { ssn: "1" } }), { source_id: first });
+      for (const ssn of ["3", "4"]) {
+        await g.insert.facts(person("Annie", { aliases: ["Ann"], properties: { ssn } }), { source_id: "hr" });
+      }
+      for (const said of refused[how]!) {
+        const entities = said.flatMap(
+          ([name, ssn]) => person(name, { aliases: name === "Annie" ? ["Ann"] : [], properties: { ssn } }).entities,
+        );
+        if (texts) await g.insert.text(`The numbers: ${said.at(-1)![1]}.`, { source_id: "crm", facts: { entities } });
+        else await g.insert.facts({ entities }, { source_id: "crm" });
+      }
+      await g.sources.erase("crm");
+      expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: "1" });
+      expect(
+        (await g.exportSnapshot({ allow_inconsistent: true })).filter((row) => JSON.stringify(row).includes(SSN)),
+      ).toEqual([]);
+      if (!first) return;
+      await g.sources.erase(first);
+      expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: "4" });
+    },
+  );
+
+  it("takes back a value from before an imported null the source could not change", async () => {
+    const g = open();
+    await g.insert.facts(person("Ann", { properties: { ssn: "1" } }), { source_id: "wiki" });
+    await g.insert.facts(person("Ann", { properties: { ssn: SSN } }), { source_id: "crm" });
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const cleared = { ...person("Ann", { properties: { ssn: null } }), exported_at: new Date() };
+    await g.insert.facts(cleared, { source_id: "export" });
+    const annie = person("Annie", { aliases: ["Ann"], properties: { ssn: "1" } });
+    await g.insert.facts(annie, { source_id: "crm" });
+    await g.sources.erase("crm");
+    expect(
+      (await g.exportSnapshot({ allow_inconsistent: true })).filter((row) => JSON.stringify(row).includes(SSN)),
+    ).toEqual([]);
+  });
+
+  it("goes back to the value an entity took after a rename", async () => {
+    const g = open();
+    for (const [source_id, name, ssn] of [
+      ["wiki", "Ann", "1"],
+      ["hr", "Annie", "4"],
+      ["crm", "Ann", SSN],
+    ] as const) {
+      await g.insert.facts(person(name, { aliases: name === "Annie" ? ["Ann"] : [], properties: { ssn } }), {
+        source_id,
+      });
+    }
+    await g.maintenance.migrateAttributes("Person", "rename", { from_key: "ssn", to_key: "number", dry_run: false });
+    await g.sources.erase("crm");
+    expect((await g.entities.get("person:ann"))!.properties).toEqual({ number: "1" });
+  });
+
+  it.each(["wiki", null].flatMap((first) => [true, false].map((alias) => [first, alias] as const)))(
+    "takes back every value a replaced source stated in turn, after %s, alias: %s",
+    async (first, alias) => {
+      const g = open();
+      await g.insert.facts(stated({ ssn: "1" }), { source_id: first });
+      for (const i of [1, 2, 3]) await g.insert.facts(stated({ ssn: `${SSN}-${i}` }), { source_id: "crm" });
+      const both = [3, 4].map((i) => stated({ ssn: `${SSN}-${i}` }));
+      const last = { entities: both.flatMap((one) => one.entities), relations: both.flatMap((one) => one.relations) };
+      await g.insert.facts(last, { source_id: "crm" });
+      const annie = person("Annie", { aliases: ["Ann"], properties: { ssn: "2" } });
+      if (alias) await g.insert.facts(annie, { source_id: "crm" });
+      const facts = person("Bob", { properties: { team: "red" } });
+      await g.insert.text("Bob is in the red team.", { source_id: "crm", facts, replace_source: true });
+      expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: "1" });
+      expect((await g.relations.get(knowsId))!.properties).toEqual({ since: "2019", ssn: "1" });
+      await g.sources.erase("crm");
+      expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: "1" });
+      expect(
+        (await g.exportSnapshot({ allow_inconsistent: true })).filter((row) => JSON.stringify(row).includes(SSN)),
+      ).toEqual([]);
+    },
+  );
+
+  it.each([null, "2"])("takes back a refused value that a replacement gave the entity, last: %s", async (last) => {
+    const g = open();
+    await g.insert.facts(person("Ann"), { source_id: "wiki" });
+    for (const [name, ssn] of [
+      ["Ann", `${SSN}-1`],
+      ["Annie", `${SSN}-2`],
+    ] as const) {
+      const facts = person(name, { aliases: name === "Annie" ? ["Ann"] : [], properties: { ssn } });
+      await g.insert.text(`${name}: ${ssn}.`, { source_id: "crm", facts, replace_source: true });
+    }
+    const annie = person("Annie", { aliases: ["Ann"], properties: { ssn: last } });
+    if (last) await g.insert.facts(annie, { source_id: "hr" });
+    await g.sources.erase("crm");
+    expect((await g.entities.get("person:ann"))!.properties).toEqual(last ? { ssn: last } : {});
+    expect(
+      (await g.exportSnapshot({ allow_inconsistent: true })).filter((row) => JSON.stringify(row).includes(SSN)),
+    ).toEqual([]);
+  });
+
+  it.each([
+    [["1", "2"], ["1"], ["3"]],
+    [["2"], ["1"], ["1", "3"]],
+    [["1"], ["5", "1"], ["3"]],
+    [[["1", "2"]], ["1"], ["2"]],
+    [[["4", "2"]], ["1"], ["1", "2"]],
+    [["1"], ["5", "1"], [["2", "3"]]],
+    [["1"], ["5", "1"], [["1", "2", "3"]]],
+  ] as Array<[Array<string | string[]>, string[], Array<string | string[]>]>)(
+    "keeps a value set by hand that a replaced source stated at another time: %j, %j, %j",
+    async (before, hand, after) => {
+      const g = open();
+      await g.insert.facts(stated({ desk: "0" }), { source_id: "wiki" });
+      const state = (desks: string | string[]) => {
+        const said = [desks].flat().map((desk) => stated({ desk }));
+        const facts = {
+          entities: said.flatMap((one) => one.entities),
+          relations: said.flatMap((one) => one.relations),
+        };
+        return g.insert.facts(facts, { source_id: "crm" });
+      };
+      for (const desks of before) await state(desks);
+      for (const desk of hand) {
+        await g.entities.update("person:ann", { properties: { desk } });
+        await g.relations.update(knowsId, { set_properties: { desk } });
+      }
+      for (const desks of after) await state(desks);
+      const facts = person("Bob", { properties: { team: "red" } });
+      await g.insert.text("Bob is in the red team.", { source_id: "crm", facts, replace_source: true });
+      expect((await g.entities.get("person:ann"))!.properties).toEqual({ desk: "1" });
+      expect((await g.relations.get(knowsId))!.properties).toEqual({ since: "2019", desk: "1" });
+    },
+  );
+
+  const handOver: Array<[how: string, steps: string[], left: string]> = [
+    ["by hand", ["hand"], "1"],
+    ["by hand, then the other source erased", ["hand", "erase"], "1"],
+    ["by hand, then the other source replaced", ["hand", "replace"], "1"],
+    ["without a source", ["insert"], "1"],
+    ["given back by a replacement", ["replace"], "0"],
+    ["given back by an erase", ["erase"], "0"],
+    ["given back by both", ["replace", "erase"], "0"],
+  ];
+  it.each(
+    handOver.flatMap(([how, steps, left]) =>
+      [false, true].flatMap((refusal) =>
+        ["erase", "replace"].map((end) => ({ how, steps, left, refusal, end }) as const),
+      ),
+    ),
+  )(
+    "takes back an ended source's value unless a hand write set it: $how, refused: $refusal, $end",
+    async ({ steps, left, refusal, end }) => {
+      const g = open();
+      const bob = person("Bob", { properties: { team: "red" } });
+      const finish = async (source_id: string, step: string) => {
+        if (step === "erase") await g.sources.erase(source_id);
+        else {
+          const text = `Bob is in the red team, says ${source_id}.`;
+          await g.insert.text(text, { source_id, facts: bob, replace_source: true });
+        }
+      };
+      for (const [source_id, desk] of [
+        ["wiki", "0"],
+        ["crm", "1"],
+        ["hr", "2"],
+      ] as const) {
+        const { entities } = person("Ann", { properties: { desk } });
+        const annie = person("Annie", { aliases: ["Ann"], properties: { desk: "3" } }).entities;
+        const both = source_id === "crm" && refusal ? [...entities, ...annie] : entities;
+        await g.insert.facts({ entities: both }, { source_id });
+      }
+      for (const step of steps) {
+        if (step === "hand") await g.entities.update("person:ann", { properties: { desk: "1" } });
+        else if (step === "insert") await g.insert.facts(person("Ann", { properties: { desk: "1" } }));
+        else await finish("hr", step);
+      }
+      expect((await g.entities.get("person:ann"))!.properties).toEqual({ desk: "1" });
+      await finish("crm", end);
+      expect((await g.entities.get("person:ann"))!.properties).toEqual({ desk: left });
+    },
+  );
+
+  it("takes back a value that came back beside one written by hand", async () => {
+    const g = open();
+    await g.insert.facts(person("Ann"), { source_id: "wiki" });
+    await g.insert.facts(person("Ann", { properties: { ssn: SSN } }), { source_id: "crm" });
+    await g.insert.facts(person("Ann", { properties: { ssn: "2" } }), { source_id: "hr" });
+    await g.entities.update("person:ann", { properties: { team: "red" } });
+    await g.sources.erase("hr");
+    expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: SSN, team: "red" });
+    await g.sources.erase("crm");
+    expect((await g.entities.get("person:ann"))!.properties).toEqual({ team: "red" });
+    expect(
+      (await g.exportSnapshot({ allow_inconsistent: true })).filter((row) => JSON.stringify(row).includes(SSN)),
+    ).toEqual([]);
+  });
+
+  it.each([true, false])(
+    "does not keep an erased source's value for a replaced version, replaced before: %s",
+    async (before) => {
+      const g = open();
+      await g.insert.facts(stated({ desk: "0" }), { source_id: "wiki" });
+      await g.insert.facts(stated({ desk: "1" }), { source_id: "hr" });
+      const state = () => g.insert.facts(stated({ desk: "1" }), { source_id: "crm" });
+      if (!before) await state();
+      const facts = person("Bob", { properties: { team: "red" } });
+      await g.insert.text("Bob is in the red team.", { source_id: "hr", facts, replace_source: true });
+      if (before) await state();
+      await g.sources.erase("crm");
+      expect((await g.entities.get("person:ann"))!.properties).toEqual({ desk: "0" });
+      expect((await g.relations.get(knowsId))!.properties.desk).toBe("0");
+    },
+  );
+
+  it.each(["certified", "by hand"])("keeps a relation value that a replacement kept: %s", async (how) => {
+    const g = open();
+    await g.insert.facts(stated({}), { source_id: "wiki" });
+    if (how === "by hand") await g.relations.update(knowsId, { set_properties: { desk: "1" } });
+    await g.insert.facts(stated({ desk: "1" }), { source_id: "hr" });
+    if (how === "certified") await g.relations.certify(knowsId, { by: "ann" });
+    await g.insert.facts(stated({ desk: "1" }), { source_id: "crm" });
+    const facts = person("Bob", { properties: { team: "red" } });
+    await g.insert.text("Bob is in the red team.", { source_id: "hr", facts, replace_source: true });
+    await g.sources.erase("crm");
+    expect((await g.relations.get(knowsId))!.properties.desk).toBe("1");
+  });
+
+  it.each(["certified again", "uncertified", "edited"])(
+    "keeps a value kept on a certified relation: then %s",
+    async (then) => {
+      const g = open();
+      await g.insert.facts(stated({}), { source_id: "wiki" });
+      for (const source_id of ["hr", "crm"]) await g.insert.facts(stated({ desk: "1" }), { source_id });
+      await g.relations.certify(knowsId, { by: "ann" });
+      const facts = person("Bob", { properties: { team: "red" } });
+      await g.insert.text("Bob is in the red team.", { source_id: "hr", facts, replace_source: true });
+      if (then === "uncertified") await g.relations.uncertify(knowsId);
+      else if (then === "edited") await g.relations.update(knowsId, { set_properties: { note: "met" } });
+      else await g.relations.certify(knowsId, { by: "bob" });
+      await g.sources.erase("crm");
+      expect((await g.relations.get(knowsId))!.properties.desk).toBe("1");
+    },
+  );
+
+  it("keeps the hand value that replacing another source goes back to", async () => {
+    const g = open();
+    await g.insert.facts(stated({}), { source_id: "wiki" });
+    await g.entities.update("person:ann", { properties: { desk: "1" } });
+    await g.relations.update(knowsId, { set_properties: { desk: "1" } });
+    for (const [source_id, desk] of [
+      ["hr", "2"],
+      ["hr", "1"],
+      ["crm", "1"],
+    ] as const) {
+      await g.insert.text(`Desk ${desk}, says ${source_id}.`, { source_id, facts: stated({ desk }) });
+    }
+    const facts = person("Bob", { properties: { team: "red" } });
+    await g.insert.text("Bob is in the red team.", { source_id: "hr", facts, replace_source: true });
+    await g.sources.erase("crm");
+    expect((await g.entities.get("person:ann"))!.properties).toEqual({ desk: "1" });
+    expect((await g.relations.get(knowsId))!.properties.desk).toBe("1");
+  });
+
+  it.each(["replace", "retire"])("does not keep a value an ended source had changed: %s", async (end) => {
+    const g = open();
+    await g.insert.facts(stated({}), { source_id: "wiki" });
+    for (const [source_id, desk] of [
+      ["hr", "1"],
+      ["hr", "2"],
+      ["crm", "1"],
+    ] as const) {
+      await g.insert.text(`Desk ${desk}, says ${source_id}.`, { source_id, facts: stated({ desk }) });
+    }
+    const facts = person("Bob", { properties: { team: "red" } });
+    if (end === "retire") await g.sources.retire("hr");
+    else await g.insert.text("Bob is in the red team.", { source_id: "hr", facts, replace_source: true });
+    await g.sources.erase("crm");
+    expect((await g.entities.get("person:ann"))!.properties).toEqual({});
+    expect((await g.relations.get(knowsId))!.properties).toEqual({ since: "2019" });
+  });
+
+  it.runIf(!spec.transactional)("finishes an erase cut off at its last delete when it is retried", async () => {
+    const g = open();
+    await g.insert.facts(stated({ desk: "0" }), { source_id: "wiki" });
+    await g.insert.facts(stated({ desk: "1" }), { source_id: "crm" });
+    const real = g.store.deleteNode.bind(g.store);
+    const spy = vi.spyOn(g.store, "deleteNode").mockImplementation(async (ns, label, id) => {
+      if (label === "Source") throw new Error("cut off");
+      return real(ns, label, id);
+    });
+    await expect(g.sources.erase("crm")).rejects.toThrow("cut off");
+    spy.mockRestore();
+    await g.sources.erase("crm");
+    expect((await g.sources.list()).items.map((source) => source.source_id)).toEqual(["wiki"]);
+    expect((await g.entities.get("person:ann"))!.properties).toEqual({ desk: "0" });
+  });
+
+  it("does not bring back a value removed by hand when a source is replaced", async () => {
+    const g = open();
+    await g.insert.facts(person("Ann"), { source_id: "wiki" });
+    await g.entities.update("person:ann", { properties: { desk: "1" } });
+    await g.entities.update("person:ann", { remove_properties: ["desk"] });
+    await g.insert.facts(person("Ann", { properties: { desk: "2" } }), { source_id: "crm" });
+    const facts = person("Bob", { properties: { team: "red" } });
+    await g.insert.text("Bob is in the red team.", { source_id: "crm", facts, replace_source: true });
+    expect((await g.entities.get("person:ann"))!.properties).toEqual({});
+  });
+
+  it("does not give a relation the value of a replaced version when a source is erased", async () => {
+    const g = open();
+    for (const [source_id, desk] of [
+      ["wiki", "0"],
+      ["crm", "1"],
+      ["hr", "2"],
+    ] as const) {
+      await g.insert.facts(stated({ desk }), { source_id });
+    }
+    const facts = person("Bob", { properties: { team: "red" } });
+    await g.insert.text("Bob is in the red team.", { source_id: "hr", facts, replace_source: true });
+    expect((await g.relations.get(knowsId))!.properties.desk).toBe("1");
+    await g.sources.erase("crm");
+    expect((await g.relations.get(knowsId))!.properties.desk).toBe("0");
+  });
+
+  it("keeps a value set by hand that the entity once refused from the erased source", async () => {
+    const g = open();
+    await g.insert.facts(person("Ann", { properties: { desk: "0" } }), { source_id: "wiki" });
+    for (const [name, desk] of [
+      ["Annie", "1"],
+      ["Ann", "2"],
+    ] as const) {
+      const facts = person(name, { aliases: name === "Annie" ? ["Ann"] : [], properties: { desk } });
+      await g.insert.text(`${name} has desk ${desk}.`, { source_id: "crm", facts });
+    }
+    await g.entities.update("person:ann", { properties: { desk: "1" } });
+    await g.sources.erase("crm");
+    expect((await g.entities.get("person:ann"))!.properties).toEqual({ desk: "1" });
+  });
+
+  it("gives an entity what the current version of another source states", async () => {
+    const g = open();
+    for (const [source_id, desk] of [
+      ["crm", "1"],
+      ["wiki", "2"],
+    ] as const) {
+      await g.insert.facts(person("Annie", { properties: { desk } }), { source_id });
+    }
+    const facts = person("Ann", { aliases: ["Annie"], properties: { desk: "3" } });
+    await g.insert.text("Ann has desk 3.", { source_id: "wiki", facts, replace_source: true });
+    await g.sources.erase("crm");
+    expect((await g.entities.get("person:annie"))!.properties).toEqual({ desk: "3" });
   });
 
   it("takes back a changed value a dedupe or a merge moved (#2128)", async () => {
@@ -1675,6 +2161,57 @@ function suite(spec: StoreSpec): void {
     expect((await g.relations.get(works))!.source_count).toBe(1);
     expect((await g.sources.retire("note")).source_diff!.retired).toEqual([works]);
     expect((await g.relations.list()).items).toEqual([]);
+  });
+
+  it("brings back dated and undated relations when new text is inserted for a retired source", async () => {
+    for (const dated of [{}, { event_time: "2025-01-01T00:00:00Z" }]) {
+      const g = open();
+      const facts = { entities: PEOPLE.slice(0, 2), relations: [{ ...WORKS, ...dated }] };
+      await g.insert.text("Ann works at Acme.", { source_id: "note", facts });
+      await g.sources.retire("note");
+
+      await g.insert.text("Ann works at Acme again.", { source_id: "note", facts });
+
+      const items = (await g.relations.list()).items;
+      expect(items).toHaveLength(1);
+      expect(items[0]!.id).toBe(relationId(WORKS.from_entity, WORKS.type, WORKS.to_entity));
+      if ("event_time" in dated) {
+        expect(items[0]!.event_time).toEqual(new Date("2025-01-01T00:00:00Z"));
+      }
+    }
+
+    const g = open();
+    const facts = { entities: PEOPLE.slice(0, 2), relations: [{ ...WORKS, event_time: "2025-01-01T00:00:00Z" }] };
+    await g.insert.text("Ann works at Acme.", { source_id: "a", facts });
+    await g.insert.text("Ann left.", {
+      source_id: "a",
+      replace_source: true,
+      facts: { entities: PEOPLE.slice(0, 2), relations: [] },
+    });
+    await g.sources.retire("a");
+    await g.insert.text("Ann works at Acme.", { source_id: "b", facts });
+    expect((await g.relations.list()).items).toEqual([]);
+  });
+
+  it("rejects reinserting a retired dated relation when strict max_count would be exceeded", async () => {
+    const schema: Schema = {
+      entities: [{ name: "Person" }, { name: "Company" }],
+      relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
+    };
+    const g = open({ schema, schema_mode: "strict", contradiction: "warn" });
+    const acme = { entities: PEOPLE.slice(0, 2), relations: [{ ...WORKS, event_time: "2025-01-01T00:00:00Z" }] };
+    const globex = {
+      entities: [PEOPLE[0]!, PEOPLE[2]!],
+      relations: [{ ...WORKS, to_entity: "company:globex", event_time: "2025-02-01T00:00:00Z" }],
+    };
+    await g.insert.text("Ann works at Acme.", { source_id: "a", facts: acme });
+    await g.sources.retire("a");
+    await g.insert.text("Ann works at Globex.", { source_id: "b", facts: globex });
+
+    await expect(g.insert.text("Ann works at Acme again.", { source_id: "a", facts: acme })).rejects.toThrow(
+      ValidationError,
+    );
+    expect((await g.relations.list()).items.map((r) => r.to_entity)).toEqual(["company:globex"]);
   });
 }
 
