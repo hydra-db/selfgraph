@@ -169,6 +169,7 @@ const SCHEMA_NAMES = Array.from(
 const READONLY = "attempt to write a readonly database";
 const BATCH = 500;
 const LOAD_BATCH = 125;
+const LOAD_WAIT_MS = 250;
 const ROWS = 200;
 const BUSY_MS = 5000;
 const MAX_PAUSE_MS = 20;
@@ -472,10 +473,11 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * Run one SQLite call, retrying a locked database after a short random pause off the event loop until the busy timeout runs out. A writer that saves many texts frees the file only for a few milliseconds between two, which a longer pause misses.
    *
    * @param call (() => T): the call.
+   * @param waitMs (number): the longest wait in milliseconds.
    * @return (Promise<T>): its result, or a write_conflict TransientError once the wait runs out.
    */
-  private async retry<T>(call: () => T): Promise<T> {
-    const deadline = Date.now() + this.busyMs;
+  private async retry<T>(call: () => T, waitMs: number = this.busyMs): Promise<T> {
+    const deadline = Date.now() + waitMs;
     for (;;) {
       try {
         return this.sqlite(call);
@@ -536,9 +538,10 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * Run the statements inside as one SQLite transaction in the file's write queue, joining the caller's own transaction. Another caller's open transaction is waited for, not joined.
    *
    * @param fn (() => Promise<T> | T): the statements.
+   * @param waitMs (number): the longest wait in milliseconds for a file another process holds.
    * @return (Promise<T>): their result, committed on success and rolled back on error.
    */
-  private atomic<T>(fn: () => Promise<T> | T): Promise<T> {
+  private atomic<T>(fn: () => Promise<T> | T, waitMs: number = this.busyMs): Promise<T> {
     return super.transaction(async () => {
       this.requireOpen();
       if (this.inTransaction) return fn();
@@ -547,7 +550,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
         this.db.exec("BEGIN IMMEDIATE");
         this.inTransaction = true;
         return true;
-      });
+      }, waitMs);
       if (!began) return fn();
       try {
         const out = await fn();
@@ -867,7 +870,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Index one batch of a namespace's new and changed chunks for each full batch this store wrote, without counting those that wait. A failure is left to the next read, because the write before it is already saved.
+   * Index one batch of a namespace's new and changed chunks for each full batch this store wrote, without counting those that wait. The write before it is already saved, so it waits only a moment for a file another process holds and leaves a failure to the next read.
    *
    * @param ns (string): namespace.
    * @param count (number): the chunks just written.
@@ -878,7 +881,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       for (let left = this.unindexed.get(ns)!; left >= LOAD_BATCH; left = this.unindexed.get(ns) ?? 0) {
         this.unindexed.set(ns, left - LOAD_BATCH);
         await super.transaction(async () => {
-          if (this.worded) await this.indexBatch(ns, LOAD_BATCH);
+          if (this.worded) await this.indexBatch(ns, LOAD_BATCH, Math.min(this.busyMs, LOAD_WAIT_MS));
         });
       }
     } catch {
@@ -891,8 +894,9 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    *
    * @param ns (string): namespace.
    * @param size (number): the most chunks to index.
+   * @param waitMs (number): the longest wait in milliseconds for a file another process holds.
    */
-  private async indexBatch(ns: string, size: number): Promise<void> {
+  private async indexBatch(ns: string, size: number, waitMs: number = this.busyMs): Promise<void> {
     const sql =
       "SELECT d.id AS id, n.doc AS doc, (SELECT e.from_id FROM edges e WHERE e.ns = d.ns AND e.to_id = d.id AND " +
       "e.etype = ? LIMIT 1) AS version FROM (SELECT ns, id FROM passage_chunks_v3_dirty WHERE ns = ? LIMIT ?) d " +
@@ -909,7 +913,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
           ns,
           rows.filter((r) => r.doc != null),
         );
-      });
+      }, waitMs);
     } finally {
       if (!this.closed) this.checkpointEvery(32);
     }

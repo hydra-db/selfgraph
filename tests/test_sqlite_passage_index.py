@@ -364,6 +364,44 @@ def test_a_long_write_indexes_its_own_batches_and_a_rolled_back_one_none(tmp_pat
     run(g.close())
 
 
+def test_a_saved_insert_waits_only_a_moment_to_index_when_another_process_holds_the_file(tmp_path, monkeypatch):
+    path = tmp_path / "g.sqlite"
+    monkeypatch.setattr(sqlite, "_LOAD_BATCH", 2)
+    g = open_graph(path)
+    run(g.insert.text("invoice one", source_id="one"))
+    other = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    index, waits = SQLiteStore._index_batch, []
+
+    def held(store, ns, size):
+        other.execute("BEGIN IMMEDIATE")
+        waits.append(store._conn.execute("PRAGMA busy_timeout").fetchone()[0])
+        return index(store, ns, size)
+
+    with monkeypatch.context() as busy:
+        busy.setattr(SQLiteStore, "_index_batch", held)
+        start = time.monotonic()
+        assert run(g.insert.text("invoice two", source_id="two")).source_version
+        assert time.monotonic() - start < 2.5
+    assert waits == [250] and marked(path) == 2
+    release = threading.Timer(0.6, other.execute, ["ROLLBACK"])
+    release.start()
+    assert run(g.insert.text("invoice three", source_id="three")).source_version
+    release.join()
+    assert len(run(g.search("invoice", kinds=["passage"])).hits) == 3
+    assert marked(path) == 0
+    run(g.close())
+    g = SelfGraph(store=SQLiteStore(str(path), busy_timeout=0.1), namespace="words", extraction="off")
+    run(g.insert.text("invoice four", source_id="four"))
+    with monkeypatch.context() as busy:
+        busy.setattr(SQLiteStore, "_index_batch", held)
+        run(g.insert.text("invoice five", source_id="five"))
+    assert waits == [250, 100]
+    other.execute("ROLLBACK")
+    other.close()
+    assert_same_as_scan(g)
+    run(g.close())
+
+
 def test_an_insert_never_counts_or_indexes_the_chunks_that_waited_before_it(tmp_path, monkeypatch):
     path = tmp_path / "g.sqlite"
     g = open_graph(path)

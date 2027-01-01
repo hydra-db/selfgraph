@@ -813,6 +813,36 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     await g.close();
   });
 
+  it("waits only a moment to index a saved insert when another process holds the file", async () => {
+    const [g, store] = open("held.sqlite");
+    await g.insert.text("the invoice", { source_id: "s" });
+    const [chunk] = await store.matchNodes("words", "Chunk");
+    const rows = Array.from({ length: 123 }, (_, i) => [`a${i}`, { ...chunk, id: `a${i}`, text: `the quokka ${i}` }]);
+    await store.upsertNodes("words", "Chunk", rows as never);
+    const holder = new sqlite!.DatabaseSync(join(dir, "held.sqlite"));
+    const inner = store as unknown as { indexBatch(...args: unknown[]): Promise<void> };
+    const index = inner.indexBatch.bind(store);
+    let held = 0;
+    inner.indexBatch = (...args) => {
+      holder.exec("BEGIN IMMEDIATE");
+      held = Date.now();
+      return index(...args);
+    };
+    expect((await g.insert.text("one more invoice", { source_id: "more" })).source_version).toBeTruthy();
+    const waited = Date.now() - held;
+    expect(waited).toBeGreaterThanOrEqual(200);
+    expect(waited).toBeLessThan(2500);
+    expect(waiting("held.sqlite")).toBe(125);
+    Reflect.deleteProperty(store, "indexBatch");
+    setTimeout(() => holder.exec("ROLLBACK"), 600);
+    expect((await g.insert.text("the last invoice", { source_id: "last" })).source_version).toBeTruthy();
+    holder.close();
+    expect((await g.search("invoice", { kinds: ["passage"] })).hits.length).toBe(3);
+    expect(waiting("held.sqlite")).toBe(0);
+    await sameAsScan(g, store);
+    await g.close();
+  });
+
   it("never counts or indexes the chunks that waited before an insert", async () => {
     const [first, seeded] = open("backlog.sqlite");
     await first.insert.text("the invoice", { source_id: "s" });

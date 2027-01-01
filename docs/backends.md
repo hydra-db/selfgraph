@@ -288,7 +288,9 @@ same ids and records as every other store.
   adds, changes, or deletes. For every 125 chunks an open store has written, the
   insert that completes them indexes 125 after its own commit, so it takes
   longer than the others. A document of 1,000 chunks indexes its own, 125 per
-  transaction. If that fails, the insert is still saved; a cancel or a timeout
+  transaction. If another process holds the file, each of these waits at most
+  250 ms, or the busy timeout if that is shorter. If one fails, the insert is
+  still saved and leaves the rest to the next read; a cancel or a timeout
   during it reaches the caller although the insert is saved. The index keeps
   the words in parts of 1,024 consecutive chunks, so a load writes at the end
   of it and not all over it. The next `search` or `retrieve` indexes

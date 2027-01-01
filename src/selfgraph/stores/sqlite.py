@@ -182,6 +182,7 @@ _SCHEMA_NAMES = frozenset(re.findall(r"EXISTS (\w+)", " ".join((*_SCHEMA, *_PROP
 _READONLY = "attempt to write a readonly database"
 _BATCH = 500
 _LOAD_BATCH = 125
+_LOAD_WAIT_MS = 250
 _ROWS = 200
 _BUSY_MS = 5000
 _NO_CYPHER = "the sqlite store cannot run Cypher; it has no Cypher engine, so read through the typed calls"
@@ -846,10 +847,20 @@ class SQLiteStore(AutoCommitStore):
     def _index_load_batch(self, ns: str) -> bool:
         """Index one batch of a namespace's new and changed chunks during a load, without counting those that wait.
 
+        The insert before it is saved, so it waits only a moment for a file another process holds.
+
         @param ns (str): namespace.
         @return (bool): False when the word index is missing, or the file is read-only or locked.
         """
-        return self._worded and self._index_batch(ns, _LOAD_BATCH)
+        if not self._worded:
+            return False
+        wait = _busy_ms(self.busy_timeout)
+        self._execute(f"PRAGMA busy_timeout = {min(wait, _LOAD_WAIT_MS)}")
+        try:
+            return self._index_batch(ns, _LOAD_BATCH)
+        finally:
+            if not self._closed:
+                self._execute(f"PRAGMA busy_timeout = {wait}")
 
     def _index_batch(self, ns: str, size: int) -> bool:
         """Index the words of one batch of a namespace's new and changed chunks, in one transaction.
