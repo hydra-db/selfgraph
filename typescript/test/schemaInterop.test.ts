@@ -416,6 +416,17 @@ const ogs = (fields: Record<string, unknown> = {}) => ({
 });
 
 describe("OGS import", () => {
+  it("reads the example in the skill without a warning", () => {
+    const guide = readFileSync(new URL("../../skill/references/schema.md", import.meta.url), "utf8");
+    const { schema, warnings } = fromOgs(JSON.parse(guide.split("```json\n")[1]!.split("```")[0]!));
+    expect(warnings).toEqual([]);
+    expect(schema.entities.map((entity) => entity.name)).toEqual(["Vehicle", "Repair", "Garage"]);
+    expect(schema.relations.map((r) => [r.type, r.from.max_count, r.to.max_count])).toEqual([
+      ["CONCERNS", 1, null],
+      ["DONE_AT", null, null],
+    ]);
+  });
+
   it("is the inverse of the export", () => {
     const schema = Schema.parse(OGS.round_trip);
     expect(fromOgs(toOgs(schema))).toEqual({ schema, warnings: [] });

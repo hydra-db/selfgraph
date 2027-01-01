@@ -476,6 +476,18 @@ def test_ogs_round_trip_is_the_inverse_of_the_export():
     assert Schema.from_ogs(schema.to_ogs()) == (schema, [])
 
 
+def test_the_skill_example_of_an_ogs_file_imports_without_a_warning():
+    guide = (Path(__file__).parents[1] / "skill/references/schema.md").read_text(encoding="utf-8")
+    example = guide.split("```json\n")[1].split("```")[0]
+    schema, warnings = Schema.from_ogs(json.loads(example))
+    assert warnings == []
+    assert [entity.name for entity in schema.entities] == ["Vehicle", "Repair", "Garage"]
+    assert [(r.type, r.from_.max_count, r.to.max_count) for r in schema.relations] == [
+        ("CONCERNS", 1, None),
+        ("DONE_AT", None, None),
+    ]
+
+
 def test_ogs_import_reads_a_foreign_document_and_lists_what_it_drops():
     imported, warnings = Schema.from_ogs(OGS["document"])
     assert imported == Schema.model_validate(OGS["schema"])

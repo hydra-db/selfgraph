@@ -109,6 +109,13 @@ shell, use `selfgraph code impact`. [Code](code.md) lists the 18 languages.
 changed. Over MCP it is `sync_folder`, with the `write` tools. Without an LLM key
 it finds names and few relations.
 
+## Design a schema from your docs
+
+The skill that `selfgraph install` adds has a guide for this, `references/schema.md`. Ask your
+agent to "make a SelfGraph schema from my docs". It reads the docs, asks what the graph must
+answer, shows a draft, and writes an [OGS file](schema.md#ogs-export-and-import) that
+`selfgraph schema import --from ogs` loads.
+
 ## Settle conflicts
 
 The user can copy a conflict from [Studio](studio.md#agents) and paste it to you.
