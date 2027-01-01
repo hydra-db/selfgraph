@@ -111,6 +111,7 @@ function expectSharedResults(ops: unknown, store: string): void {
     ["note:ai", 0],
     ["note:ux", 134],
   ]);
+  expect(refs["CRLF.md"]).toEqual([["LINKS_TO", "note:real", "See [[Real]].", 22]]);
   expect(refs["Quoted.md"]).toEqual([["LINKS_TO", "note:real", "See [[Real]].", 109]]);
   expect(refs["Ana.md"]!.map(([type, target]) => [type, target])).toEqual([["OWNS", "note:a-meeting"]]);
   const warnings = (ops as { wiki_warnings: string[][] }).wiki_warnings;

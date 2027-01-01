@@ -157,7 +157,7 @@ function blocks(rows: string[], first: number, exported: boolean): Block[] {
     const next = (rows[first + i + 1] ?? "").replace(TRAIL, "");
     let code = false;
     if (!comment || !paragraph || /^[ >\t]*$/.test(row.replace(TRAIL, "")))
-      [fence, code, paragraph] = scanLine(row, next, parents, fence, paragraph, comment);
+      [fence, code, paragraph] = scanLine(row.replace(/\r$/, ""), next, parents, fence, paragraph, comment);
     if (code) continue;
     if (!fence) [row, comment] = visible(row, comment, section);
     const heading = HEADING.test(row);

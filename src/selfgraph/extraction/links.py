@@ -90,7 +90,7 @@ def _body(rows: list[str], first: int, exported: bool) -> list[tuple[int, str, b
         here, offset = offset, offset + len(row) + 1
         following = rows[i + 1].rstrip() if i + 1 < len(rows) else ""
         if not comment or not paragraph or not row.rstrip().strip(" >\t"):
-            line, depth, pos = row.expandtabs(4), 0, 0
+            line, depth, pos = row.removesuffix("\r").expandtabs(4), 0, 0
             for indent in parents:
                 prefix = indent or ((quote := _QUOTE.match(line, pos)) and quote[0])
                 if not prefix or line.rstrip()[pos : pos + len(prefix)].ljust(len(prefix)) != prefix:
