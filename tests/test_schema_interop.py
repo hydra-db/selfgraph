@@ -398,6 +398,25 @@ def test_ossie_import_is_the_inverse_of_the_export(name):
     assert Schema.from_ossie(schema.to_ossie()) == (schema, [])
 
 
+def test_ossie_round_trip_keeps_json_next_to_an_entity_type_called_json():
+    schema = Schema.model_validate(OSSIE["json_names"])
+    assert Schema.from_ossie(schema.to_ossie()) == (schema, [])
+
+
+def test_ossie_import_finds_the_exported_json_type_by_its_contents_not_its_name():
+    schema, warnings = Schema.from_ossie(OSSIE["two_json_types"])
+    assert [prop.type for prop in schema.entities[0].properties] == ["integer", "json"]
+    assert warnings == ["value type Json: read as integer"]
+
+
+def test_editing_an_exported_json_type_leaves_later_exports_and_imports_alone():
+    schema = Schema.model_validate(OSSIE["json_names"])
+    edited, saved = schema.to_ossie(), json.dumps(schema.to_ossie())
+    edited["concepts"][-1]["extends"][0] = "Integer"
+    assert json.dumps(schema.to_ossie()) == saved
+    assert Schema.from_ossie(json.loads(saved)) == (schema, [])
+
+
 def test_ossie_import_drops_a_joined_max_count_stricter_than_the_document():
     schema, warnings = Schema.from_ossie(OSSIE["joins"])
     assert schema.relations == Schema.model_validate({"relations": OSSIE["joined"]["relations"]}).relations
@@ -455,6 +474,24 @@ def _ogs(**fields):
 def test_ogs_round_trip_is_the_inverse_of_the_export():
     schema = Schema.model_validate(OGS["round_trip"])
     assert Schema.from_ogs(schema.to_ogs()) == (schema, [])
+
+
+def test_the_skill_example_of_an_ogs_file_imports_without_a_warning():
+    guide = (Path(__file__).parents[1] / "skill/references/schema.md").read_text(encoding="utf-8")
+    example = guide.split("```json\n")[1].split("```")[0]
+    schema, warnings = Schema.from_ogs(json.loads(example))
+    assert warnings == []
+    assert [
+        (e.name, e.aliases, [(p.name, p.type, p.enum, p.pattern) for p in e.properties]) for e in schema.entities
+    ] == [
+        ("Vehicle", ["Truck"], [("fleet_number", "string", None, "FL-[0-9]{4}")]),
+        ("Repair", [], [("status", "string", ["booked", "done"], None), ("booked_for", "datetime", None, None)]),
+        ("Garage", [], []),
+    ]
+    assert [(r.type, r.from_.max_count, r.to.max_count) for r in schema.relations] == [
+        ("CONCERNS", 1, None),
+        ("DONE_AT", None, None),
+    ]
 
 
 def test_ogs_import_reads_a_foreign_document_and_lists_what_it_drops():
@@ -706,29 +743,36 @@ def _ogs_deep(size):
     return _ogs(nodes={name: {"labels": {"identifier": name, "implied": names[:i]}} for i, name in enumerate(names)})
 
 
-def _ogs_map_seconds(document):
+def _ogs_map_seconds(document, runs=1):
+    """Measure the CPU time of an import; runs makes a small one outlast the 16 ms clock ticks of Windows.
+
+    @param document (dict): the OGS document.
+    @param runs (int): how many times to import it.
+    @return (float): the CPU seconds per import.
+    """
     from selfgraph._ogs import from_ogs
 
-    started = time.perf_counter()
-    from_ogs(document)
-    return time.perf_counter() - started
+    started = time.process_time()
+    for _ in range(runs):
+        from_ogs(document)
+    return (time.process_time() - started) / runs
 
 
 def test_ogs_import_join_grows_with_the_number_of_relationships():
     for one_type in (False, True):
-        small = min(_ogs_map_seconds(_ogs_timed(400, one_type)) for _ in range(3))
+        small = min(_ogs_map_seconds(_ogs_timed(400, one_type), runs=20) for _ in range(3))
         large = min(_ogs_map_seconds(_ogs_timed(4000, one_type)) for _ in range(3))
         assert large < small * 40
 
 
 def test_ogs_import_grows_with_the_types_at_an_end():
-    small = min(_ogs_map_seconds(_ogs_wide(400)) for _ in range(3))
+    small = min(_ogs_map_seconds(_ogs_wide(400), runs=20) for _ in range(3))
     large = min(_ogs_map_seconds(_ogs_wide(4000)) for _ in range(3))
-    assert large < small * 60
+    assert large < small * 40
 
 
 def test_ogs_import_grows_with_the_labels_of_a_deep_hierarchy():
-    small = min(_ogs_map_seconds(_ogs_deep(50)) for _ in range(3))
+    small = min(_ogs_map_seconds(_ogs_deep(50), runs=20) for _ in range(3))
     large = min(_ogs_map_seconds(_ogs_deep(200)) for _ in range(3))
     assert large < small * 90
 

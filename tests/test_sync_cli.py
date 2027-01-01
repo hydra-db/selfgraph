@@ -78,6 +78,27 @@ def test_cli_sync_reads_text_files_and_skips_what_is_not_utf8(capsys, caplog, tm
     assert out["sources"] == []
 
 
+def test_cli_sync_lets_the_records_of_each_file_go_once_it_knows_what_to_print(capsys, tmp_path, monkeypatch):
+    for name in ("a", "b"):
+        (tmp_path / f"{name}.md").write_text("Ann Lee works at Acme Corp.", encoding="utf-8")
+    g = fresh_graph("sync-cli-brief", extraction="regex")
+    real, held = g.insert.sync, []
+
+    async def watched(*args, **options):
+        result = await real(*args, **options)
+        held.append([len(s.result.entities) + len(s.result.relations) for s in result.sources if s.result])
+        return result
+
+    monkeypatch.setattr(g.insert, "sync", watched)
+    brief = cli(g, ["sync", str(tmp_path)], capsys)["sources"]
+    assert held.pop(0) == [0, 0]
+    assert [s["result"]["entities"] for s in brief] == [["thing:ann-lee", "thing:acme-corp"]] * 2
+    assert [s["result"]["counts"]["relations"] for s in brief] == [1, 1]
+    full = cli(g, ["sync", str(tmp_path), "--force", "--full-result"], capsys)["sources"]
+    assert [3, 3] in held
+    assert [[e["id"] for e in s["result"]["entities"]] for s in full] == [s["result"]["entities"] for s in brief]
+
+
 def test_cli_sync_prints_ids_and_counts_unless_full_result_and_logs_progress(capsys, caplog, tmp_path):
     caplog.set_level(logging.INFO, logger="selfgraph")
     names = "\n".join(f"{a}{b}n Lee works at Acme Corp." for a in "ABCDEFGHIJKL" for b in "aeiou")

@@ -87,8 +87,8 @@ export async function insertVersion(
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
- * @param args ({ source_id: string; parsed_text: string | null; media_type: string; metadata: JsonObject | null; created_at: Date; event_time?: Date | null; chunking?: Chunking; incomplete?: boolean; sizes?: [number, number] | null; version?: string | null; unfinished?: boolean; waits?: boolean }): the source id, parsed text, or null for insert.facts, media type, metadata, insert timestamp (content stored before keeps every field of its first insert), the time the content took effect, "markdown" chunking to split on headings and store each chunk's section, whether a chunk failed extraction, which marks the version incomplete until linkVersion, the chunk size and overlap from chunkSizes, or null for the defaults, the version id from insertVersion, or null for the one of the text, whether to mark the version unfinished until linkVersion, so code.index resumes a stopped write, and whether the text is saved without its facts, which marks the version waiting for them.
- * @return ([string, Evidence[]]): the source version id and the base evidence.
+ * @param args ({ source_id: string; parsed_text: string | null; media_type: string; metadata: JsonObject | null; created_at: Date; event_time?: Date | null; chunking?: Chunking; incomplete?: boolean; sizes?: [number, number] | null; version?: string | null; unfinished?: boolean; waits?: boolean; code_index?: boolean }): the source id, parsed text, or null for insert.facts, media type, metadata, insert timestamp (content stored before keeps every field of its first insert), the time the content took effect, "markdown" chunking to split on headings and store each chunk's section, whether a chunk failed extraction, which marks the version incomplete until linkVersion, the chunk size and overlap from chunkSizes, or null for the defaults, the version id from insertVersion, or null for the one of the text, whether to mark the version unfinished until linkVersion, so code.index resumes a stopped write, whether the text is saved without its facts, which marks the version waiting for them, and whether code.index writes the version, which is marked its own unless another insert wrote it too; any other insert takes that mark off until the version is replaced or retired, so the index never replaces or retires what it stored.
+ * @return ([string, Evidence[], Props]): the source version id, the base evidence, and the version row as written.
  */
 export async function recordSource(
   runner: GraphPrimitives,
@@ -106,8 +106,9 @@ export async function recordSource(
     version?: string | null;
     unfinished?: boolean;
     waits?: boolean;
+    code_index?: boolean;
   },
-): Promise<[string, Evidence[]]> {
+): Promise<[string, Evidence[], Props]> {
   const sourceId = args.source_id;
   ids.requireIdSize("source", sourceId);
   const text = args.parsed_text ?? "";
@@ -115,19 +116,25 @@ export async function recordSource(
   const sourceNode = ids.sourceNodeId(sourceId);
 
   await runner.upsertNode(ns, L_SOURCE, sourceNode, { id: sourceNode, ns, source_id: sourceId });
-  const marks = {
-    ...(args.incomplete && { incomplete: true }),
-    ...(args.unfinished && { unfinished: true }),
-  };
   const { chunking = "tokens", sizes = null } = args;
   await loadTokenizer();
   const split = chunkBy(text, chunking, sizes);
-  const stored = await runner.getNode(ns, L_SOURCE_VERSION, sv);
+  let stored = await runner.getNode(ns, L_SOURCE_VERSION, sv);
+  const shared = stored?.code_index === false && (stored.replaced_by ?? null) === null;
+  const marks = {
+    ...(args.incomplete && { incomplete: true }),
+    ...(args.unfinished && { unfinished: true }),
+    ...(args.code_index && !shared && { code_index: true }),
+  };
+  if (stored?.code_index && !args.code_index) {
+    stored = { ...stored, code_index: false };
+    await runner.upsertNode(ns, L_SOURCE_VERSION, sv, stored);
+  }
   const waiting = args.waits
     ? waitingFields(text, split, chunking, sizes, args.created_at, ops.failedInPart(stored))
     : {};
   if (stored === null) {
-    await runner.upsertNode(ns, L_SOURCE_VERSION, sv, {
+    stored = {
       id: sv,
       ns,
       source_id: sourceId,
@@ -136,11 +143,14 @@ export async function recordSource(
       ...versionFields(args.metadata, args.event_time),
       ...marks,
       ...waiting,
-    });
+    };
+    await runner.upsertNode(ns, L_SOURCE_VERSION, sv, stored);
   } else if (args.waits) {
-    await runner.upsertNode(ns, L_SOURCE_VERSION, sv, { ...stored, ...waiting, extraction_fingerprint: null });
-  } else if (Object.keys(marks).some((mark) => !stored[mark])) {
-    await runner.upsertNode(ns, L_SOURCE_VERSION, sv, { ...stored, ...marks });
+    stored = { ...stored, ...waiting, extraction_fingerprint: null };
+    await runner.upsertNode(ns, L_SOURCE_VERSION, sv, stored);
+  } else if (Object.keys(marks).some((mark) => !stored?.[mark])) {
+    stored = { ...stored, ...marks };
+    await runner.upsertNode(ns, L_SOURCE_VERSION, sv, stored);
   }
 
   const chunks: NodeRow[] = split.map((chunk) => {
@@ -160,7 +170,7 @@ export async function recordSource(
   });
   await writeChunks(runner, ns, sv, chunks);
 
-  return [sv, [evidenceOf({ source_id: sourceId, source_version: sv, chunk_id: null })]];
+  return [sv, [evidenceOf({ source_id: sourceId, source_version: sv, chunk_id: null })], stored];
 }
 
 /**
@@ -236,6 +246,7 @@ export function appliedFields(stored: Props | null): { event_time: string | null
  * @param incomplete (boolean): a chunk failed extraction; false clears the incomplete mark a failed chunk left.
  * @param fields (object | null): the insert's versionFields, stored apart from the version's own when they differ from the last applied ones, so the same insert is seen as unchanged next time.
  * @param waits (boolean): the text was saved without its facts, so the waiting mark stays.
+ * @param recorded (Props | null): the row recordSource wrote, for a held group that cannot read it.
  */
 export async function linkVersion(
   runner: GraphPrimitives,
@@ -246,8 +257,9 @@ export async function linkVersion(
   incomplete = false,
   fields: ReturnType<typeof versionFields> | null = null,
   waits = false,
+  recorded: Props | null = null,
 ): Promise<void> {
-  const stored = await runner.getNode(ns, L_SOURCE_VERSION, version);
+  const stored = (await runner.getNode(ns, L_SOURCE_VERSION, version)) ?? recorded;
   let changes: Props = {
     ...(fingerprint === null || stored?.extraction_fingerprint === fingerprint
       ? {}
@@ -485,13 +497,15 @@ export async function moveSource(
   if (!canMove(held, taken, sourceId, targetId)) return false;
   if (await holdsMore(runner, ns, old, sourceId, target)) return false;
   const evidence = await versionEvidence(runner, ns, old, sourceId);
+  const targets = ops.dedupList(evidence.map((row) => row.target_id as string));
+  await ops.lockHubs(runner, ns, targets);
+  await ops.dropWitnesses(runner, ns, targets);
   const since =
     target === null || target.replaced_by
       ? await copyVersion(runner, ns, source, target, next, targetId, evidence)
       : await makeCurrent(runner, ns, target, await copyEvidence(runner, ns, evidence, next, targetId));
   const history = [...replacements(source), { at: since, by: targetId, known_at: since, until: null }];
   const mark = { ...source, replaced_at: since, replaced_by: targetId, replacements_json: dumps(history) };
-  const targets = ops.dedupList(evidence.map((row) => row.target_id as string));
   const support = await ops.nodesWhere(runner, ns, L_EVIDENCE, "target_id", targets);
   const live = await ops.liveSources(runner, ns, support, new Map([[sourceId, mark]]));
   await ops.writeSourceCounts(runner, ns, new Map(targets.map((t) => [t, live.get(t)?.size ?? 0])));
@@ -534,6 +548,7 @@ async function copyVersion(
     ...base,
     extraction_fingerprint: source.extraction_fingerprint,
     ...(base.incomplete ? { incomplete: null } : {}),
+    ...(base.code_index ? { code_index: false } : {}),
     ...(deepEqual(applied, appliedFields(base)) ? {} : { applied_json: pyJsonDumps(applied, { sortKeys: true }) }),
     replaced_at: last.at,
     replaced_by: from,

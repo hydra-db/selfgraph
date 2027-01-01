@@ -8,7 +8,9 @@ export type SchemaTermKind = "type" | "definition" | "relation";
 
 const SINGULARS = new Map([
   ["calories", "calorie"],
+  ["cartouches", "cartouche"],
   ["cookies", "cookie"],
+  ["douches", "douche"],
   ["hoodies", "hoodie"],
   ["movies", "movie"],
   ["rookies", "rookie"],
@@ -60,7 +62,7 @@ const NOT_US = new Set([
   "recluses",
   "refuses",
 ]);
-const ES_AFTER = ["ss", "sh", "x", "zz", "tz"];
+const ES_AFTER = ["ss", "sh", "x", "zz", "tz", "each", "eech", "oach", "ouch"];
 const SIS_PLURALS = ["yses", "theses", "gnoses"];
 const VOWELS = "aeiou";
 
@@ -68,7 +70,7 @@ const VOWELS = "aeiou";
  * Report whether a singular forms its plural with "es", so the plural loses both letters.
  *
  * @param base (string): a plural without its final "es".
- * @return (boolean): true after ss, sh, x, zz, or tz, and after a consonant followed by ch.
+ * @return (boolean): true after ss, sh, x, zz, or tz, and after a consonant, ea, ee, oa, or ou followed by ch.
  */
 function takesEs(base: string): boolean {
   if (ES_AFTER.some((end) => base.endsWith(end))) return true;
