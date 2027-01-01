@@ -111,6 +111,19 @@ function expectSharedResults(ops: unknown, store: string): void {
     ["AI", 0],
     ["UX", 134],
   ]);
+  const targets = (file: string) => refs[file]!.map(([, target]) => target);
+  expect(targets("Comments.md")).toEqual(["A1", "A2", "A3"]);
+  expect(targets("Nested.md")).toEqual(["A1", "A2", "A3"]);
+  for (const file of ["Blocks.md", "Markup.md", "Containers.md", "Scope.md", "Depth.md"]) {
+    expect(targets(file), file).toEqual(["A1", "A2", "A3", "A4"]);
+  }
+  expect(targets("Cells.md")).toEqual(["A1", "A2", "A3", "A4", "A5"]);
+  expect(targets("Continuation.md")).toEqual(["A1", "A2", "A3", "A4", "A5", "A6"]);
+  expect(refs["Continuation.md"]![0]).toEqual(["USES", "A1", "- USES\n  <!--\n  - old\n  -->\n  [[A1]]", 0]);
+  expect(refs["Cells.md"]![1]).toEqual(["LINKS_TO", "A2", "Run `a\nb` - SEE [[A2]]", 38]);
+  expect(targets("Foot.md")).toEqual(["A1", "A2"]);
+  expect(refs["Foot.md"]![1]).toEqual(["LINKS_TO", "A2", "See \\\\[[A2]].", 39]);
+  expect(refs["Label.md"]!.map(([kind]) => kind)).toEqual(["USES", "LINKS_TO"]);
   expect(refs["CRLF.md"]).toEqual([["LINKS_TO", "Real", "See [[Real]].", 22]]);
   expect(refs["Quoted.md"]).toEqual([["LINKS_TO", "Real", "See [[Real]].", 109]]);
   const plural = (ops as { retrieval_plural_seeds: Record<string, { seeds: string[]; verdict: string }> })
