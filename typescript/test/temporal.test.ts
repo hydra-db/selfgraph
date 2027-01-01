@@ -36,11 +36,7 @@ const PEOPLE = [
 const ACME = ids.relationId("person:ann", "WORKS_AT", "company:acme");
 const GLOBEX = ids.relationId("person:ann", "WORKS_AT", "company:globex");
 const INITECH = ids.relationId("person:ann", "WORKS_AT", "company:initech");
-const RETURNED: [string, number][] = [
-  ["globex", 2019],
-  ["acme", 2021],
-  ["globex", 2023],
-];
+const RETURNED = "globex 2019, acme 2021, globex 2023";
 const LATE = ["globex", "initech", "acme", "acme", "globex"];
 
 const annAt = (company: string, year?: number, properties?: JsonObject) =>
@@ -333,23 +329,27 @@ function suite(spec: StoreSpec): void {
   const insert = (g: SelfGraph, relations: object[], contradiction?: ContradictionMode) =>
     g.insert.facts({ relations } as never, { contradiction });
 
-  async function jobGraph(limit: number, jobs: [string, number][]) {
-    const schema: Schema = { relations: [{ type: "WORKS_AT", from: { max_count: limit } }] };
-    const g = open({ schema, contradiction: "supersede" });
+  async function addJob(g: SelfGraph, job: string) {
+    const [who, year] = job.split(" ") as [string, string];
+    const [company, person = "ann"] = who.split("@").reverse();
+    const fact = worksAt(`person:${person}`, `company:${company}`, Number(year));
+    await g.insert.facts({ relations: [fact] }, { source_id: job });
+  }
+
+  async function jobGraph(limit: number, jobs: string, sides = ["from"]) {
+    const caps = Object.fromEntries(sides.map((side) => [side, { max_count: limit }]));
+    const g = open({ schema: { relations: [{ type: "WORKS_AT", ...caps }] }, contradiction: "supersede" });
     const more = ["Hooli", "Umbrella"].map((name) => ({ type: "Company", name }));
     await g.insert.facts({ entities: [...PEOPLE, ...more] });
-    for (const [company, year] of jobs) {
-      await g.insert.facts({ relations: [annAt(company, year)] }, { source_id: `${company}-${year}` });
-    }
+    for (const job of jobs.split(", ")) await addJob(g, job);
     return g;
   }
 
   async function jobsByYear(g: SelfGraph, first: number, last: number, known_at?: Date) {
-    const years = Array.from({ length: last - first + 1 }, (_, i) => first + i);
     const found: string[] = [];
-    for (const year of years) {
+    for (let year = first; year <= last; year++) {
       const { items } = await g.relations.list({ as_of: `${year}-06-01`, known_at });
-      const names = items.map((r) => r.to_entity.replace("company:", ""));
+      const names = items.map((r) => `${r.from_entity.slice(7)}@${r.to_entity.slice(8)}`.replace(/^ann@/, ""));
       found.push(names.sort().join("+"));
     }
     return found;
@@ -2776,61 +2776,34 @@ function suite(spec: StoreSpec): void {
   });
 
   it("shows a late fact when an earlier relation came back, within max_count", async () => {
-    const [globex, acme, back] = RETURNED as [[string, number], [string, number], [string, number]];
-    for (const jobs of [
-      [globex, acme, back],
-      [acme, globex, back],
-    ]) {
-      expect(await jobsByYear(await jobGraph(1, [...jobs, ["initech", 2020]]), 2019, 2023)).toEqual(LATE);
+    for (const jobs of [RETURNED, "acme 2021, globex 2019, globex 2023"]) {
+      expect(await jobsByYear(await jobGraph(1, `${jobs}, initech 2020`), 2019, 2023)).toEqual(LATE);
     }
-    const one = await jobGraph(1, [globex, ["initech", 2021], ["globex", 2021], ["globex", 2024]]);
+    const one = await jobGraph(1, "globex 2018, initech 2021, globex 2021, globex 2024");
     expect(await jobsByYear(one, 2019, 2024)).toEqual(Array(6).fill("globex"));
-    const two = await jobGraph(2, [
-      ["globex", 2018],
-      ["acme", 2020],
-      ["globex", 2022],
-      ["hooli", 2024],
-      ["acme", 2028],
-      ["umbrella", 2021],
-    ]);
-    expect(await jobsByYear(two, 2019, 2024)).toEqual([
-      "globex",
-      "acme+globex",
-      ...Array(3).fill("globex+umbrella"),
-      "globex+hooli",
-    ]);
-    const moved = await jobGraph(1, [
-      ["initech", 2006],
-      ["globex", 2003],
-      ["globex", 2007],
-      ["acme", 2004],
-    ]);
+    const two = await jobGraph(2, "globex 2018, acme 2020, globex 2022, hooli 2024, acme 2028, umbrella 2021");
+    const expected = ["globex", "acme+globex", ...Array(3).fill("globex+umbrella"), "globex+hooli"];
+    expect(await jobsByYear(two, 2019, 2024)).toEqual(expected);
+    const moved = await jobGraph(1, "initech 2006, globex 2003, globex 2007, acme 2004");
     expect(await jobsByYear(moved, 2003, 2007)).toEqual(["globex", "acme", "acme", "initech", "globex"]);
-    await insert(moved, [annAt("acme", 2001)]);
+    await addJob(moved, "acme 2001");
     expect(await jobsByYear(moved, 2002, 2007)).toEqual(["acme", "globex", "globex", "globex", "initech", "globex"]);
   });
 
-  it.each([false, true])("removing a late fact leaves the reads as if it never came (erase %s)", async (erase) => {
-    const jobs: [string, number][] = [
-      ["acme", 2022],
-      ["globex", 2018],
-      ["initech", 2023],
-      ["globex", 2024],
-    ];
-    const g = await jobGraph(2, jobs);
-    const before = await jobsByYear(g, 2018, 2024);
-    await g.insert.facts({ relations: [annAt("umbrella", 2019)] }, { source_id: "late" });
-    expect((await jobsByYear(g, 2022, 2022))[0]).toBe("acme+umbrella");
-    if (erase) await g.sources.erase("late");
-    else await g.relations.delete(ids.relationId("person:ann", "WORKS_AT", "company:umbrella"));
-    expect(await jobsByYear(g, 2018, 2024)).toEqual(before);
-    expect((await g.relations.versions(GLOBEX)).flatMap((v) => v.corrections)).toEqual([]);
+  it("ends a late fact where a fact its source retired had begun", async () => {
+    const g = await jobGraph(1, "hooli 2004, acme 2010");
+    await g.sources.retire("acme 2010", { at: "2011-07-01" });
+    for (const job of ["globex 2007", "hooli 2013"]) {
+      await addJob(g, job);
+      const expected = ["hooli", "globex", "globex", "globex", "acme", "acme", "hooli"];
+      expect(await jobsByYear(g, 2006, 2012)).toEqual(expected);
+    }
   });
 
   it("keeps what the graph knew before a late fact and adds no versions", async () => {
     const g = await jobGraph(1, RETURNED);
     const early = await instant();
-    await insert(g, [annAt("initech", 2020)]);
+    await addJob(g, "initech 2020");
     const known = await instant();
     expect(await jobsByYear(g, 2019, 2023)).toEqual(LATE);
     expect(await jobsByYear(g, 2020, 2020, early)).toEqual(["globex"]);
@@ -2839,17 +2812,17 @@ function suite(spec: StoreSpec): void {
     expect(await jobsByYear(g, 2020, 2020, known)).toEqual(["globex"]);
     expect(await jobsByYear(g, 2020, 2020)).toEqual(["globex"]);
     for (const late of [2, 6]) {
-      const turns = Array.from({ length: 2 * late + 1 }, (_, i) => [i % 2 ? "acme" : "globex", 1900 + 2 * i] as const);
-      const many = await jobGraph(1, turns as never);
+      const turns = Array.from({ length: 2 * late + 1 }, (_, i) => `${i % 2 ? "acme" : "globex"} ${1900 + 2 * i}`);
+      const many = await jobGraph(1, turns.join(", "));
       const stored = (await many.relations.versions(GLOBEX)).length;
-      for (let i = 0; i < late; i++) await insert(many, [annAt("initech", 1901 + 4 * i)]);
+      for (let i = 0; i < late; i++) await addJob(many, `initech ${1901 + 4 * i}`);
       expect(await jobsByYear(many, 1900, 1903)).toEqual(["globex", "initech", "acme", "acme"]);
       expect((await many.relations.versions(GLOBEX)).length).toBe(stored);
     }
   });
 
   it.each([1, 2, 3, 4, 5])("leaves no gap when deleting a late fact stops at write %i and runs again", async (stop) => {
-    const g = await jobGraph(1, [...RETURNED, ["initech", 2020]]);
+    const g = await jobGraph(1, `${RETURNED}, initech 2020`);
     expect(await jobsByYear(g, 2019, 2023)).toEqual(LATE);
     let calls = 0;
     const store = g.store as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
@@ -2870,36 +2843,46 @@ function suite(spec: StoreSpec): void {
     expect(await jobsByYear(g, 2019, 2023)).toEqual(["globex", "globex", "acme", "acme", "globex"]);
   });
 
+  it("ends an earlier stretch only at the side a late fact fills, until an unmerge", async () => {
+    const both = ["from", "to"];
+    const sided = await jobGraph(1, `${RETURNED}, initech 2020, bob@globex 2020`, both);
+    expect(await jobsByYear(sided, 2019, 2020)).toEqual(["globex", "bob@globex+initech"]);
+    await sided.relations.delete(INITECH);
+    const left = ["globex", "bob@globex", "acme+bob@globex", "acme+bob@globex", "globex"];
+    expect(await jobsByYear(sided, 2019, 2023)).toEqual(left);
+    const g = await jobGraph(1, "initech 2015, bob@initech 2022, bob@umbrella 2014, bob@acme 2020", both);
+    const before = await jobsByYear(g, 2014, 2022);
+    expect(before[2]).toBe("bob@umbrella+initech");
+    const merged = await g.entities.merge("company:umbrella", "company:initech");
+    await g.entities.unmerge(merged.merges[0]!.id);
+    expect(await jobsByYear(g, 2014, 2022)).toEqual(before);
+    const late = await jobGraph(1, "initech 2005, hooli 2002, initech 2010, hooli 2009", both);
+    const { merges } = await late.entities.merge("company:acme", "company:hooli");
+    await addJob(late, "bob@acme 2004");
+    await late.entities.unmerge(merges[0]!.id);
+    expect(await jobsByYear(late, 2003, 2005)).toEqual(["hooli", "bob@acme+hooli", "bob@acme+initech"]);
+  });
+
   it.each(["delete", "erase", "retire"])("keeps max_count when one of two late facts goes: %s", async (change) => {
-    const g = await jobGraph(1, [...RETURNED, ["hooli", 2020], ["initech", 2020]]);
+    const g = await jobGraph(1, `${RETURNED}, hooli 2020, initech 2020`);
     expect(await jobsByYear(g, 2019, 2023)).toEqual(LATE);
-    if (change === "retire") await g.sources.retire("initech-2020", { at: "2020-07-01" });
-    else if (change === "erase") await g.sources.erase("initech-2020");
+    if (change === "retire") await g.sources.retire("initech 2020", { at: "2020-07-01" });
+    else if (change === "erase") await g.sources.erase("initech 2020");
     else await g.relations.delete(INITECH);
     const left = change === "retire" ? "initech" : "hooli";
     expect(await jobsByYear(g, 2019, 2023)).toEqual(["globex", left, "acme", "acme", "globex"]);
+    if (change === "retire") return;
+    await g.sources.erase("hooli 2020");
+    expect((await g.relations.versions(GLOBEX)).flatMap((v) => v.corrections)).toEqual([]);
   });
 
   it.each(["globex", "hooli"])("leaves no gap when the entity of a late fact goes, before %s", async (last) => {
-    const g = await jobGraph(1, [...RETURNED, ["initech", 2020], [last, 2023]]);
+    const g = await jobGraph(1, `${RETURNED}, initech 2020, ${last} 2023`);
     const known = await instant();
     expect(await jobsByYear(g, 2019, 2023)).toEqual([...LATE.slice(0, 4), last]);
     await g.entities.delete("company:initech");
     expect(await jobsByYear(g, 2019, 2023)).toEqual(["globex", "globex", "acme", "acme", last]);
     expect(await jobsByYear(g, 2019, 2022, known)).toEqual(["globex", "globex", "acme", "acme"]);
-  });
-
-  it("ends an earlier stretch only at the side a late fact fills", async () => {
-    const limits = { from: { max_count: 1 }, to: { max_count: 1 } };
-    const g = open({ schema: { relations: [{ type: "WORKS_AT", ...limits }] }, contradiction: "supersede" });
-    await g.insert.facts({ entities: PEOPLE });
-    for (const [company, year] of [...RETURNED, ["initech", 2020] as const]) await insert(g, [annAt(company, year)]);
-    await insert(g, [worksAt("person:bob", "company:globex", 2020)]);
-    expect(await jobsByYear(g, 2019, 2020)).toEqual(["globex", "globex+initech"]);
-    await g.relations.delete(INITECH);
-    expect(await jobsByYear(g, 2019, 2023)).toEqual(["globex", "globex", "acme+globex", "acme+globex", "globex"]);
-    const owners = (await g.relations.list({ as_of: "2020-06-01" })).items;
-    expect(owners.map((r) => r.from_entity)).toEqual(["person:bob"]);
   });
 }
 
