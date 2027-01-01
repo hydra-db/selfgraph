@@ -632,6 +632,15 @@ class _ShortRepr(BaseModel):
             object.__setattr__(self, "__pydantic_fields_set__", names)
         return names
 
+    def __setstate__(self, state: dict[Any, Any]) -> None:
+        """Load a pickled record with a set of its own, since pickle keeps one set for all records that shared it.
+
+        @param state (dict[Any, Any]): the pickled state.
+        @return (None): nothing.
+        """
+        super().__setstate__(state)
+        object.__setattr__(self, "__pydantic_fields_set__", set(self.__pydantic_fields_set__))
+
     def __setattr__(self, name: str, value: Any) -> None:
         """Set an attribute, first giving the record a set of its own when that adds a name to a shared one.
 

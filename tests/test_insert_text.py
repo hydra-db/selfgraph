@@ -1,4 +1,5 @@
 import logging
+import pickle
 import random
 import sys
 import types
@@ -522,6 +523,9 @@ def test_the_records_of_a_result_share_one_set_of_field_names_until_one_changes(
     assert "name" not in bob.model_dump(exclude_unset=True) and "name" in cy.model_dump(exclude_unset=True)
     later = run(g.insert.text("Dan Moss met Eve Hart.")).entities[0]
     assert held(cy) == held(later) == names
+    first, second = pickle.loads(pickle.dumps(run(g.insert.text("Fay Ross met Gus Cole.")))).entities
+    first.model_fields_set.discard("name")
+    assert held(second) == names and "name" in second.model_dump(exclude_unset=True)
 
 
 def test_basic_extraction_is_logged_once_per_graph_but_warned_on_every_insert(caplog):
