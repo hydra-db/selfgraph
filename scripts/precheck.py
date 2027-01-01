@@ -28,6 +28,8 @@ TS_PACKAGE = "typescript/package.json"
 BARE_ERROR = "SelfGraphError without a code; raise the subclass whose code fits, or pass code= ({ code } in TypeScript)"
 NEW_CODE = "use a listed code, or add it to ErrorCode and HINTS in both SDKs and to docs/errors.md"
 TS_LITERAL = re.compile(r"""//[^\n]*|/\*.*?\*/|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`""", re.S)
+TS_REGEX = r"(?:(?<=[(,=:\[!&|?{};>])|(?<=\breturn)|^)\s*/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/"
+TS_BLANKED = re.compile(rf"{TS_LITERAL.pattern}|{TS_REGEX}", re.S | re.M)
 
 PY_PRAGMAS = ("type:", "noqa", "pragma", "ruff:", "mypy:", "nosec", "pylint:")
 TS_DIRECTIVES = (
@@ -568,12 +570,12 @@ def _py_error_calls(path, adds, classes, codes):
 
 
 def _blank_ts_literals(source):
-    """Blank the insides of TypeScript strings and comments, keeping offsets and newlines.
+    """Blank the TypeScript strings, comments, and regular expressions, keeping offsets and newlines.
 
     @param source (str): the TypeScript source.
     @return (str): the source with literal and comment text replaced by spaces.
     """
-    return TS_LITERAL.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), source)
+    return TS_BLANKED.sub(lambda m: re.sub(r"[^\n]", " ", m.group()), source)
 
 
 def _ts_error_calls(path, adds):
@@ -725,24 +727,23 @@ def _changed_py_tests(files, merge_base):
 
 
 TS_MARKER = re.compile(r"""\b(it|test|describe)(?:\.\w+)?(?:\([^)]*\))?\s*\(\s*(['"`])(.+?)\2""")
-TS_EACH = re.compile(r"^[ \t]*(it|test|describe)\.each\b[^(]*", re.M)
+TS_EACH = re.compile(r"^[ \t]*(it|test|describe)\.each\s*(?:<.*?(?<!=)>)?\s*\(", re.M | re.S)
 TS_TITLE = re.compile(r"""\s*\(\s*(['"`])(.+?)\1""")
-TS_PAREN = re.compile(rf"{TS_LITERAL.pattern}|[()]", re.S)
 
 
-def _after_parens(source, start):
-    """Find where the parenthesized group at an offset ends, skipping strings and comments.
+def _after_parens(code, start):
+    """Find where the parenthesized group at an offset ends.
 
-    @param source (str): the TypeScript source.
+    @param code (str): the TypeScript source with its literals blanked.
     @param start (int): the offset of the opening parenthesis.
     @return (int): the offset after its closing parenthesis, or the end of the source when it never closes.
     """
     depth = 0
-    for m in TS_PAREN.finditer(source, start):
-        depth += {"(": 1, ")": -1}.get(m.group(), 0)
+    for end in range(start, len(code)):
+        depth += {"(": 1, ")": -1}.get(code[end], 0)
         if depth == 0:
-            return m.end()
-    return len(source)
+            return end + 1
+    return len(code)
 
 
 def _ts_markers(lines):
@@ -751,14 +752,15 @@ def _ts_markers(lines):
     @param lines (list[str]): the file lines.
     @return (list[tuple[int, str, str]]): (line number, kind, title) per marker.
     """
-    markers = {}
-    for i, line in enumerate(lines, start=1):
-        m = TS_MARKER.search(line)
-        if m:
-            markers[i] = (m.group(1), m.group(3))
     source = "\n".join(lines)
-    for m in TS_EACH.finditer(source):
-        title = TS_TITLE.match(source, _after_parens(source, m.end()))
+    code = _blank_ts_literals(source)
+    markers = {}
+    for i, (line, blanked) in enumerate(zip(lines, code.split("\n"), strict=False), start=1):
+        m = TS_MARKER.search(line)
+        if m and blanked[m.start()] != " ":
+            markers[i] = (m.group(1), m.group(3))
+    for m in TS_EACH.finditer(code):
+        title = TS_TITLE.match(source, _after_parens(code, m.end() - 1))
         if title:
             markers[source.count("\n", 0, m.start()) + 1] = (m.group(1), title.group(2))
     return [(i, *markers[i]) for i in sorted(markers)]
