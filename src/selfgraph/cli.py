@@ -29,7 +29,16 @@ from typing import Any, NoReturn, TextIO, TypeVar, cast, get_args
 
 from . import _ops
 from ._context import CONTEXT_FORMATS
-from ._diagram import DIAGRAM_FORMATS, graph_html, neighbors_dot, neighbors_mermaid, subgraph_dot, subgraph_mermaid
+from ._diagram import (
+    DIAGRAM_FORMATS,
+    graph_html,
+    neighbors_dot,
+    neighbors_graphml,
+    neighbors_mermaid,
+    subgraph_dot,
+    subgraph_graphml,
+    subgraph_mermaid,
+)
 from ._diff import _field, timeline_view
 from ._human import (
     COLORS,
@@ -770,7 +779,7 @@ async def _drawn(walk, args: argparse.Namespace):
     """Await a neighbors or path walk and render it as --format asks: the result as JSON, or a diagram's text.
 
     @param walk (Awaitable[NeighborsResult | PathResult]): the walk.
-    @param args (argparse.Namespace): the parsed command, whose format is json, mermaid, or dot.
+    @param args (argparse.Namespace): the parsed command, whose format is json, mermaid, dot, or graphml.
     @return (NeighborsResult | PathResult | _Text): the result, or its diagram.
     """
     result = await walk
@@ -778,6 +787,8 @@ async def _drawn(walk, args: argparse.Namespace):
         return result
     if args.format == "mermaid":
         return _Text(_mermaid_note(args, neighbors_mermaid(result), "--limit"))
+    if args.format == "graphml":
+        return _Text(neighbors_graphml(result))
     return _Text(neighbors_dot(result))
 
 
@@ -1262,7 +1273,7 @@ async def _export_facts(graph, args):
 
 
 async def _diagram_export(graph, args):
-    """Export a namespace, type neighborhood, or retrieval subgraph as Mermaid or DOT.
+    """Export a namespace, type neighborhood, or retrieval subgraph as Mermaid, DOT, or GraphML.
 
     @param graph (SelfGraph): the graph.
     @param args (argparse.Namespace): diagram export arguments.
@@ -1284,6 +1295,8 @@ async def _diagram_export(graph, args):
     text = (
         _mermaid_note(args, subgraph_mermaid(subgraph), "--max-nodes")
         if args.format == "mermaid"
+        else subgraph_graphml(subgraph)
+        if args.format == "graphml"
         else subgraph_dot(subgraph)
     )
     if args.file in (None, "-"):
@@ -2051,7 +2064,7 @@ def _add_walk(p: argparse.ArgumentParser) -> None:
         "--format",
         choices=DIAGRAM_FORMATS,
         default="json",
-        help="print JSON, or a mermaid or dot diagram (default json)",
+        help="print JSON, or a mermaid, dot, or graphml diagram (default json)",
     )
 
 
@@ -2490,7 +2503,7 @@ def build_parser() -> argparse.ArgumentParser:
         )
     )
     ex = sub.add_parser("export", help="export the graph").add_subparsers(dest="target", required=True)
-    for diagram_format in ("mermaid", "dot"):
+    for diagram_format in ("mermaid", "dot", "graphml"):
         diagram = ex.add_parser(diagram_format, help=f"export a namespace or subgraph as {diagram_format}")
         diagram.add_argument("file", nargs="?", help="the file to write, or '-' or none for stdout")
         diagram.add_argument(

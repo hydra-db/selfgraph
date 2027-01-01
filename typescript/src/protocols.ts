@@ -369,6 +369,13 @@ export interface GraphPrimitives {
    */
   passageIndex?(ns: string, words: readonly string[]): Promise<PassageIndex | null>;
   /**
+   * Read the same for the chunks of some source versions instead of the current ones, so a read of an earlier time needs no scan.
+   *
+   * @param versions (ReadonlySet<string>): the source version ids, those that could be quoted at that time.
+   * @return (PassageSource): where to read them, for one search or retrieve.
+   */
+  passagesAt?(versions: ReadonlySet<string>): PassageSource;
+  /**
    * List the sources of some facts and entities whose evidence is current or outlived its source version, for a store that can answer without returning the evidence.
    *
    * @param ns (string): the namespace.

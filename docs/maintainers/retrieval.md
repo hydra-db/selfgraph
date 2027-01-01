@@ -147,8 +147,8 @@ linearly with the graph, but costs far less than reading and tokenizing it.
 With a query, passages read every quotable source version and its chunks once, a
 page of versions at a time, and score them from their word counts, so that cost
 grows linearly with the stored text. `SQLiteStore` reads the query's words and
-the linked names' words from its word index instead, without `as_of` or
-`source_ids`. With `entity_ids`, the chunks of every source behind the collected
+the linked names' words from its word index instead, without `source_ids`; with
+`as_of` it reads the source versions first, to keep the chunks of the quotable ones. With `entity_ids`, the chunks of every source behind the collected
 entities and facts are read, a batch of source versions per query. The evidence
 of the best `max_passages` passages, and every version of the facts it backs that
 the walk did not collect, are read to find the superseded ones; more passages are

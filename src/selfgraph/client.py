@@ -2374,18 +2374,24 @@ class SelfGraph:
             max_count = mode == "strict" and conflicts != "off"
             checked = await enforce_schema(tx, ns, resolved, active_schema, mode, max_count=max_count, upsert=True)
             found = [*outdated, *([] if extracted else _ops.folded_warnings(canonical))]
-            if mode == "strict" and conflicts == "warn":
-                await _ops.require_max_count(tx, ns, caps, resolved.relations, start, created_at)
-            await _ops.require_relation_identities(tx, ns, resolved.relations)
-            await _ops.require_preference_identities(tx, ns, resolved.preferences)
             replaced = source_id if replace_source else None
             prior = await _ops.source_targets(tx, ns, replaced) if replaced else set()
             left = await _recount_stopped(tx, ns, replaced, prior, stopped)
             plain = restated and fingerprint is None and not (judged or caps or (resolution and resolution.changed))
             fresh = plain is True and not prior and await _ops.first_statement(tx, ns, replaced, resolved, warnings)
-            returned = (
-                set() if fresh else await _ops.returned_targets(tx, ns, replaced, () if left else prior, resolved)
-            )
+            had = [] if fresh or source_id is None else await _ops.current_versions(tx, ns, source_id)
+            before = version = None
+            if source_id is not None:
+                version = await insert_version(tx, ns, source_id, parsed_text, sizes, facts, replace_source)
+                before = await tx.get_node(ns, L_SOURCE_VERSION, version)
+            said_at = None if waits else _ops.saved_at(before, had)
+            if mode == "strict" and conflicts == "warn":
+                await _ops.require_max_count(tx, ns, caps, resolved.relations, start, created_at, said_at)
+            await _ops.require_relation_identities(tx, ns, resolved.relations)
+            await _ops.require_preference_identities(tx, ns, resolved.preferences)
+            again = source_id if replaced or said_at is not None else None
+            known = () if left or said_at else prior
+            returned = set() if fresh else await _ops.returned_targets(tx, ns, again, known, resolved, said_at)
             stored = replaced is not None and not fresh and await tx.node_exists(ns, L_SOURCE, source_node_id(replaced))
             added_to = None if replace_source else source_id
             returned |= await _resaved_targets(tx, ns, added_to, parsed_text, sizes, facts, resolved)
@@ -2402,6 +2408,7 @@ class SelfGraph:
                     caps=caps,
                     returned=returned,
                     dry_run=True,
+                    said_at=said_at,
                 )
                 judgment = await judge_contradictions(
                     tx,
@@ -2411,17 +2418,13 @@ class SelfGraph:
                     caps,
                     created_at,
                     {ent.id or entity_id(ent.type, ent.name): ent.name for ent in resolved.entities},
+                    said_at,
                 )
             report = partial(
                 _report, progress, (resolved.entities, resolved.relations, resolved.preferences, resolved.decisions)
             )
             source_version = recorded = None
             base_evidence = []
-            had = [] if fresh or source_id is None else await _ops.current_versions(tx, ns, source_id)
-            before = version = None
-            if source_id is not None:
-                version = await insert_version(tx, ns, source_id, parsed_text, sizes, facts, replace_source)
-                before = await tx.get_node(ns, L_SOURCE_VERSION, version)
             previous = before.get("extraction_fingerprint") if before else None
             linked = str(previous).startswith("links:") or (fingerprint or "").startswith("links:")
             restates = before is not None and (linked if restated is None else restated)
@@ -2509,6 +2512,7 @@ class SelfGraph:
                 unfinished=prior,
                 first=fresh and generated,
                 evidence_first=tracked,
+                said_at=said_at,
             )
             if judgment is not None:
                 found.extend(await judgment(created_at))
@@ -2525,6 +2529,7 @@ class SelfGraph:
                 warnings=found,
                 returned=returned,
                 source_id=source_id,
+                said_at=said_at,
             )
             preferences = await revise_restated(tx, ns, source_id, preferences, created_at)
             report(2)
