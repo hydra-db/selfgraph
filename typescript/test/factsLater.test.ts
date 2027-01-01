@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import {
   ExtractionError,
   type Extractor,
+  type InsertTextOptions,
   type LLMClient,
   SelfGraph,
   type SelfGraphOptions,
@@ -350,6 +351,35 @@ await forEachStore("insert.text with facts later", (spec: StoreSpec) => {
     }
   });
 
+  it("drops what a text synced again no longer yields", async () => {
+    const cases: [InsertTextOptions & { text?: string }, string[]][] = [
+      [{}, ["thing:beta"]],
+      [{ text: "More text" }, ["thing:beta", "thing:gamma"]],
+      [{ facts }, ["thing:zurich"]],
+      [{ facts, replace_source: true, restate: false }, ["thing:omega", "thing:zurich"]],
+    ];
+    for (const [{ text, ...then }, kept] of cases) {
+      for (const change of [{ force: true }, { metadata: { a: { k: 1 } } }]) {
+        for (const failed of [false, true]) {
+          let [says, broken] = ["Omega", false];
+          const extract = async (document: { text: string }) => {
+            if (broken) throw new ExtractionError("model is down");
+            return new Counting().extract({ text: `Alpha ${document.text.startsWith("More") ? "Gamma" : says}` });
+          };
+          const graph = fresh({ extractor: { extract } });
+          await graph.insert.sync({ a: BASE });
+          await graph.insert.sync({ a: BASE }, { ...change, facts: "later" });
+          [says, broken] = ["Beta", failed];
+          if (failed) await graph.insert.buildFacts();
+          broken = false;
+          if (text || then.facts) await graph.insert.text(text ?? BASE, { source_id: "a", ...then });
+          await graph.insert.buildFacts({ retry_failed: true });
+          expect([(await ends(graph)).sort(), await graph.insert.waiting()]).toEqual([kept, []]);
+        }
+      }
+    }
+  });
+
   it("lets a text without facts wait, whatever its chunking was", async () => {
     const graph = fresh();
     await graph.insert.text(BASE, { source_id: "empty", facts: {} });
@@ -358,6 +388,32 @@ await forEachStore("insert.text with facts later", (spec: StoreSpec) => {
     for (const source_id of ["empty", "off", "apart"])
       await graph.insert.text(BASE, { source_id, facts: "later", chunking: "markdown" });
     expect(await states(graph)).toEqual(["empty", "off", "apart"].map((id) => [id, "waiting"]));
+  });
+
+  it("leaves given facts alone in a sync, and brings a retired source back", async () => {
+    const graph = fresh();
+    await graph.insert.text(BASE, { source_id: "a", facts });
+    await graph.insert.text(BASE, { source_id: "b" });
+    await graph.sources.retire("b");
+    const { sources } = await graph.insert.sync({ a: BASE, b: BASE }, { facts: "later" });
+    expect(sources.map((s) => `${s.source_id} ${s.status}`)).toEqual(["a unchanged", "b added"]);
+    expect(await states(graph)).toEqual([["b", "waiting"]]);
+  });
+
+  it("moves a renamed file with its facts, and saves a waiting one again", async () => {
+    const extractor = new Counting();
+    const graph = fresh({ extractor });
+    const options = { folder: "notes", remove_missing: true, facts: "later" } as const;
+    const sync = async (name: string) => {
+      const { sources } = await graph.insert.sync({ [name]: "Alpha leads to Omega" }, options);
+      return sources.map((s) => `${s.source_id} ${s.status}`);
+    };
+    await sync("a");
+    expect(await sync("b")).toEqual(["a removed", "b added"]);
+    expect((await graph.insert.waiting()).map((w) => w.source_id)).toEqual(["b"]);
+    await graph.insert.buildFacts();
+    expect(await sync("c")).toEqual(["c moved"]);
+    expect([extractor.calls, await ends(graph), await graph.insert.waiting()]).toEqual([1, ["thing:omega"], []]);
   });
 
   it("refuses options the build would lose", async () => {

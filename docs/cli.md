@@ -229,6 +229,8 @@ last line break.
 | `neighbors`, `path` | List the entities near an entity, or find how two connect. See [`neighbors` and `path`](#neighbors-and-path). |
 | `upsert text` | Extracts from text, or `-` for stdin, with the configured LLM, else spaCy or the regex fallback ([inserting](inserting.md#from-text)). `--metadata` takes a JSON object or `KEY=VALUE` pairs, repeatable and merged in order. `--replace-source` makes the text [replace](inserting.md#replacing-a-source) the earlier versions of `--source-id`. `--chunking markdown` splits it on [headings](inserting.md#markdown), and `--chunk-size` and `--chunk-overlap` set the [chunk size](inserting.md#chunk-size). `--facts FILE` stores the facts in that JSON file with the text instead of extracting ([facts with their text](inserting.md#facts-with-their-text)); `--no-restate` with `--replace-source` finishes a version written over several calls. `--force` extracts text that `--source-id` already holds [again](inserting.md#inserting-the-same-text-again). |
 | `upsert facts` | Inserts facts from a JSON file, or `-` for stdin. `--placeholders` stores a [placeholder](inserting.md#references-to-entities-not-yet-inserted) for an entity reference not yet in the graph instead of failing. `--replace-source` makes the facts [replace](inserting.md#from-facts) what `--source-id` stated before. `--jsonl` reads one facts object per line and writes `--batch-size` lines per call, 100 by default ([batch size](inserting.md#batch-size)). `insert text` and `insert facts` still work as compatibility aliases. |
+| `build-facts` | Extracts and stores the facts of the texts saved with `upsert text --facts-later`, oldest first, `--at-once N` at a time. `--retry-failed` also builds the sources whose extraction failed. It exits 1 when a source failed. See [saved texts](inserting.md#building-the-facts-of-saved-texts). |
+| `upsert facts` | Inserts facts from a JSON file, or `-` for stdin. `--placeholders` stores a [placeholder](inserting.md#references-to-entities-not-yet-inserted) for an entity reference not yet in the graph instead of failing. `insert text` and `insert facts` still work as compatibility aliases. |
 | `sync DIR` | Syncs the text files under `DIR`, extracting only those that changed, once or with `--watch` until interrupted. Without `--watch`, exits 1 when a source failed. See [`sync`](#sync). |
 | `code index DIR...` | Indexes source code into the graph, writing only the files that changed, once or with `--watch` until interrupted. See [`code index`](#code-index). |
 | `code commits [DIR...]` | Records the commits of git folders as sources linked to the code they change. See [`code commits`](#code-commits). |
@@ -623,6 +625,12 @@ extracts nothing ([without extraction](inserting.md#without-extraction)).
   synced. A `source_skipped` file does not change the exit code.
 - Before it extracts a file, it prints `selfgraph: syncing notes/a.md (3/12)` on
   stderr: the file's place among the files it read.
+- With `--facts-later`, it [saves](inserting.md#saving-a-text-before-its-facts)
+  every changed file first, so `search` and `retrieve` find them all, and then
+  extracts their facts, `--at-once N` files at a time. If it is interrupted, the
+  next `sync --facts-later`, or `selfgraph build-facts`, goes on where it
+  stopped, after a crash [at most 10 minutes later](errors.md#facts_claimed). An unchanged file is left as it is even when the extraction settings
+  changed, and `--resolver` and `--contradiction` cannot be combined with it.
 - With `--watch`, it prints `watching notes: 12 files, every 2s`, syncs once, then checks each file's modification time and
   size every `--watch-interval` seconds and syncs only the files that changed or appeared. With
   `--remove-missing`, a deleted file's source is retired. It prints one line per
@@ -1070,6 +1078,9 @@ methods (`runCypher`) and options in a trailing object
 | `insert.sync(sources, remove_missing=, folder=, path=, chunking=, chunk_size=, chunk_overlap=, force=, dry_run=)` | `sync DIR --remove-missing --chunking --chunk-size --chunk-overlap --force --dry-run --full-result` (reads the files, `DIR` is the folder) | `sync_folder` `directory`, `[remove_missing]`, `[chunking]`, `[force]`, `[dry_run]`, `[full_result]` (reads the files, `directory` is the folder) |
 | `insert.text(..., chunking=, chunk_size=, chunk_overlap=)` | `insert text --chunking --chunk-size --chunk-overlap` | `insert_text` `chunking` |
 | `insert.text(..., force=)` | `insert text --force` | `insert_text` `force` |
+| `insert.text(..., facts="later")`, `insert.sync(..., facts="later")` | `insert text --facts-later`, `sync DIR --facts-later --at-once` | `insert_text` `facts_later` |
+| `insert.build_facts(limit=, at_once=, retry_failed=)` | `build-facts --limit --at-once --retry-failed --full-result` | `build_facts` |
+| `insert.waiting()` | `readiness` (`facts_waiting`, `facts_failed`) | `check_readiness` |
 | `preferences.create(subject_entity, key, value_entity)` | `preference create SUBJECT KEY VALUE` | `create_preference` `subject_entity`, `key`, `value_entity` |
 | `about_entity=` | `preference create --about` | `about_entity` |
 | `preferences.list(subject_entity)` (first positional) | `preference list [SUBJECT]` | `list_preferences` `subject_entity` |

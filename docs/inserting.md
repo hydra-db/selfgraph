@@ -1065,7 +1065,8 @@ for (const source of await graph.insert.waiting()) {
   were saved. The list is stored with the texts, so a process that stops loses
   nothing.
 - Inserting or syncing the same text again extracts it as usual and ends the
-  wait.
+  wait. When a forced sync saved it, that insert also retires what the text
+  stated before and no longer yields, unless `restate` is false.
 - With `replace_source`, the facts of the old text are retired at once, together
   with the text. The source has no facts until the new ones are written, but
   the graph never states what the text no longer says.
@@ -1100,6 +1101,11 @@ print([(s.source_id, s.status) for s in result.sources])
 const result = await graph.insert.buildFacts();
 console.log(result.sources.map((s) => [s.source_id, s.status]));
 ```
+
+On the CLI, use `insert text --facts-later` or `sync --facts-later`, then
+`selfgraph build-facts`. Over MCP, use `facts_later` on `insert_text`, then
+`build_facts`; `check_readiness` lists what waits. `insert.sync` takes
+`facts="later"` too.
 
 It returns the same result type as `insert.sync`. When it returns with no
 `failed` source and no `limit`, every source that waited has its facts, and the

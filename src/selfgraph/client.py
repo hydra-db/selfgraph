@@ -2316,6 +2316,7 @@ class SelfGraph:
         replace_source: bool = False,
         placeholders: bool = False,
         restated: bool = False,
+        keeps: bool = False,
         generated: bool = False,
         chunking: Chunking = "tokens",
         fingerprint: str | None = None,
@@ -2347,7 +2348,9 @@ class SelfGraph:
         @param replace_source (bool): retire what earlier versions of the source stated and this one does not.
         @param placeholders (bool): store a placeholder for each entity reference the graph does not hold yet.
         @param restated (bool): set by a writer that restates the whole source, so when the text's version is already
-            stored replace_source retires what it no longer yields.
+            stored replace_source retires what it no longer yields. A text that waits keeps it for the insert of its
+            facts, which then retires what that text stated before and no longer yields.
+        @param keeps (bool): the caller chose restate=False, so nothing this version stated is retired.
         @param generated (bool): the caller built the facts with canonical ids for this call alone and reads only the
             diff and warnings, so the facts are not copied and the result may leave out the records.
         @param chunking (Chunking): how the source text is split into chunks, "tokens" or "markdown".
@@ -2470,10 +2473,10 @@ class SelfGraph:
             )
             source_version = recorded = None
             base_evidence = []
-            restates = restated and before is not None
+            restates = restated and before is not None and not waits
 
             incomplete = any(w.code == "extraction_partial_failure" and w.chunk_id is not None for w in warnings)
-            completes = not (incomplete or waits) and before is not None and _ops.failed_in_part(before)
+            completes = not (incomplete or waits or keeps) and before is not None and _ops.failed_in_part(before)
             if source_id is not None:
                 source_version, base_evidence, recorded = await record_source(
                     tx,
@@ -2492,6 +2495,7 @@ class SelfGraph:
                     waits=waits,
                     code_index=stopped is not None,
                     rechunk=rechunk,
+                    restated=restated and waits,
                 )
 
             await _ops.preserve_entity_writes(
@@ -2706,7 +2710,8 @@ class SelfGraph:
                     await _ops.keep_witnesses(tx, ns, counted, marks)
                     closed = dict(marks).get(source_version)
                     await _ops.refresh_revived_counts(tx, ns, closed, relations, entities)
-                    diff = SourceDiff(kept=sorted(produced & prior), added=sorted(produced - prior), retired=retired)
+                changes = SourceDiff(kept=sorted(produced & prior), added=sorted(produced - prior), retired=retired)
+                diff = changes if replace_source or said_at is not None else None
 
             if not replace_source and source_id is not None and source_version is not None:
                 await _ops.revive_version(
@@ -2725,6 +2730,9 @@ class SelfGraph:
                 part = incomplete or withheld
                 why = [w.message for w in warnings if w.code == "extraction_partial_failure" and w.chunk_id is not None]
                 error = summarize_error(ExtractionError(why[0]), rules=self._redact) if why else None
+                late = withheld and said_at is not None
+                error = _ops.CANNOT_RETIRE if late else error
+                found.extend([_ops.cannot_retire(source_id)] * late)
                 await link_version(tx, ns, source_id, source_version, fingerprint, part, fields, waits, recorded, error)
             _log.debug(
                 "inserted %d entities, %d relations, %d preferences, %d decisions (source=%s)",

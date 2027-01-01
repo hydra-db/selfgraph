@@ -54,7 +54,7 @@ def test_cli_read_only_flag_and_bad_variable(capsys, monkeypatch):
 @needs_mcp
 def test_read_only_server_lists_only_reads_and_refuses_writes():
     with mcp_session(prefix="ro"):
-        assert len(run(srv.build_server().list_tools())) == 69
+        assert len(run(srv.build_server().list_tools())) == 70
         assert not run(srv.build_server().call_tool("check_readiness", {})).is_error
         assert srv.build_server().instructions == srv.INSTRUCTIONS
     try:
@@ -108,6 +108,7 @@ def test_read_only_server_refuses_a_missing_store_and_creates_nothing(tmp_path, 
 
 
 CORE = [
+    "build_facts",
     "check_answerable",
     "check_citations",
     "check_readiness",
@@ -149,7 +150,7 @@ def test_tools_setting_parses_profiles_and_rejects_others(monkeypatch):
 
 def test_tool_profiles_nest_and_keep_the_aliases_for_all():
     assert sorted(_names(False, "core")) == CORE
-    assert sorted(_names(True, "core")) == [n for n in CORE if not n.startswith("insert_")]
+    assert sorted(_names(True, "core")) == [n for n in CORE if not n.startswith(("insert_", "build_"))]
     assert _names(False, "all") == [fn.__name__ for fn in srv.TOOLS]
     for smaller, larger in (("core", "write"), ("write", "admin"), ("admin", "all")):
         assert set(_names(False, smaller)) < set(_names(False, larger))

@@ -9238,6 +9238,18 @@ def failed_in_part(row: Mapping[str, Any]) -> bool:
     return bool(row.get("incomplete")) and not waiting
 
 
+CANNOT_RETIRE = "the text no longer states some stored facts, and the core tool profile cannot retire them"
+
+
+def cannot_retire(source_id: str) -> InsertWarning:
+    """The warning for a source whose text waits for a graph that may retire. @param source_id (str): the source id.
+
+    @return (InsertWarning): a "stored_kept" warning.
+    """
+    message = f"source {source_id} is not finished: {CANNOT_RETIRE}; build it with retry_failed in the write profile"
+    return InsertWarning(code="stored_kept", message=message, source_id=source_id)
+
+
 def saved_at(row: Mapping[str, Any] | None, current: Collection[str]) -> datetime | None:
     """When a text was saved whose facts are written only now.
 

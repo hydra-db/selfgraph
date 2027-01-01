@@ -649,7 +649,7 @@ type src/index.ts LLMTask<Model = LLMArg>
   .max_tokens?: number | undefined
   .quotes?: boolean | undefined
 type src/index.ts LintIssue
-  .code: "orphan_entity" | "unsupported_fact" | "stale_decision_step" | "type_off_schema" | "missing_required_property" | "property_type_mismatch" | "property_rule_violation" | "undeclared_property" | "endpoint_type_violation" | "cardinality_violation" | "unresolved_placeholder" | "missing_trgm_index" | "similar_namespace"
+  .code: "orphan_entity" | "unsupported_fact" | "stale_decision_step" | "type_off_schema" | "missing_required_property" | "property_type_mismatch" | "property_rule_violation" | "undeclared_property" | "endpoint_type_violation" | "cardinality_violation" | "unresolved_placeholder" | "facts_waiting" | "facts_failed" | "missing_trgm_index" | "similar_namespace"
   .severity: "error" | "info" | "warning"
   .count: number
   .sample: string[]
@@ -1221,6 +1221,7 @@ type src/index.ts SyncOptions
   .dry_run?: boolean | undefined
   .event_time?: Record<string, DateTimeInput> | null | undefined
   .metadata?: Record<string, JsonObject> | null | undefined
+  .facts?: "later" | null | undefined
 type src/index.ts SyncResult
   .sources: SyncedSource[]
   .warnings: InsertWarning[]
@@ -1419,6 +1420,7 @@ type unexported Provenance
   .warnings: InsertWarning[]
   .replace_source: boolean
   .restated?: boolean | undefined
+  .keeps?: boolean | undefined
   .chunking?: Chunking | undefined
   .fingerprint?: string | null | undefined
   .held?: Set<string> | null | undefined

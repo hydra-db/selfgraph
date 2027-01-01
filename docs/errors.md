@@ -798,8 +798,9 @@ Unmerging restores it.
 An insert gave a stored record other values and the stored ones stayed, because
 a decision was written by hand and a source states others, the record changed
 after the facts were exported or after the text was saved whose facts are written
-only now, or the `core` tool profile cannot change a stored decision. Ask the
-user which hold, and update the record if the insert was right.
+only now, or the `core` tool profile cannot change a stored decision or
+retire a fact. Ask the user which hold, and update the record if the insert was
+right.
 
 #### `certified_kept`
 

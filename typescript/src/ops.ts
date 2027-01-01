@@ -10070,6 +10070,15 @@ export function failedInPart(row: Props | null): boolean {
   return row.facts_state !== "waiting" || Boolean(loadsStored<{ partial?: boolean }>(row, "facts_json", {}).partial);
 }
 
+export const CANNOT_RETIRE =
+  "the text no longer states some stored facts, and the core tool profile cannot retire them";
+
+/** The warning for a source whose text waits for a graph that may retire. */
+export function cannotRetire(sourceId: string): InsertWarning {
+  const message = `source ${sourceId} is not finished: ${CANNOT_RETIRE}; build it with retry_failed in the write profile`;
+  return { ...insertWarning("stored_kept", message), source_id: sourceId };
+}
+
 /**
  * When a text was saved whose facts are written only now.
  *

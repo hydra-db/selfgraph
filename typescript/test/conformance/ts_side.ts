@@ -7566,6 +7566,10 @@ async function factsLater(graph: SelfGraph): Promise<unknown> {
   const after = await g.store.matchNodes(g.namespace, "SourceVersion", {});
   const relations = (await g.relations.list()).items.map((r) => [r.id, r.revision, r.source_count] as const);
   const off = new SelfGraph(g.store, { namespace: g.namespace, extraction: "off" });
+  const files = { a: "Mara Lind owns the First File.", b: "Omar Reed owns the Second File." };
+  const synced = [];
+  for (let i = 0; i < 2; i++) synced.push(await g.insert.sync(files, { facts: "later", folder: "f" }));
+  const lint = (await g.readiness()).lint.filter((issue) => issue.code.startsWith("facts_"));
   return toJsonable({
     marks,
     waiting,
@@ -7576,7 +7580,10 @@ async function factsLater(graph: SelfGraph): Promise<unknown> {
     after: after
       .map((v) => [v.id as string, v.facts_state ?? null, v.incomplete ?? null, v.facts_json ?? null] as const)
       .sort((a, b) => comparePy(a[0], b[0])),
+    synced: synced.map((r) => r.sources.map((s) => [s.source_id, s.status, s.source_version])),
+    lint,
     errors: [
+      await errorOf(() => g.insert.sync(files, { facts: "later", resolver: "exact" })),
       await errorOf(() => g.insert.text("a", { source_id: "a", facts: "soon" as never })),
       await errorOf(() => g.insert.text("a", { source_id: "a", facts: "later", schema_mode: "warn" })),
       await errorOf(() => g.insert.text("a", { source_id: "a", facts: "later", resolver: "exact" })),

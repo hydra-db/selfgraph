@@ -71,6 +71,8 @@ const LINT_SEVERITY: Record<LintIssue["code"], LintIssue["severity"]> = {
   endpoint_type_violation: "error",
   cardinality_violation: "error",
   unresolved_placeholder: "warning",
+  facts_waiting: "warning",
+  facts_failed: "warning",
   missing_trgm_index: "info",
   similar_namespace: "warning",
 };
@@ -1512,7 +1514,13 @@ export async function inspect(
   };
   const supported = new Set(evidence.filter((row) => !ops.isHand(row)).map((row) => row.target_id as string));
   const merged = (await scanLiveMerges(runner, ns)).flatMap((m) => [m.survivor_id as string, m.absorbed_id as string]);
-  return [counts, lint(entities, relations, preferences, decisions, supported, schema, merged)];
+  const unbuilt = (state: string) =>
+    versions
+      .filter((row) => ops.waits(row) && (row.replaced_by ?? null) === null && row.facts_state === state)
+      .map((row) => row.source_id as string);
+  const found = lint(entities, relations, preferences, decisions, supported, schema, merged);
+  found.push(...issues((["waiting", "failed"] as const).map((state) => [`facts_${state}`, unbuilt(state)] as const)));
+  return [counts, found];
 }
 
 /**
