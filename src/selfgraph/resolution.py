@@ -36,6 +36,7 @@ from ._serde import (
     _stored_json,
     decode_entity,
     decode_evidence,
+    encode_evidence_props,
     from_iso,
     json_iso,
     now,
@@ -2165,7 +2166,7 @@ def _rewrite_key(rw: MergeRewrite) -> tuple[Any, ...]:
 
 
 def _fold_rewrites(prev: list[MergeRewrite], fresh: list[MergeRewrite]) -> list[MergeRewrite]:
-    """Add the rewrites a repeat of a merge brings, and the evidence it gives each dropped one already recorded.
+    """Add the rewrites a repeat of a merge brings, and the evidence it gives a relation or decision already recorded.
 
     @param prev (list[MergeRewrite]): the rewrites recorded so far.
     @param fresh (list[MergeRewrite]): the repeat's rewrites.
@@ -2177,7 +2178,7 @@ def _fold_rewrites(prev: list[MergeRewrite], fresh: list[MergeRewrite]) -> list[
         i = where.get(_rewrite_key(rw))
         if i is None:
             out.append(rw)
-        elif rw.dropped:
+        elif rw.dropped or rw.kind == "decision":
             pairs = [*_evidence_with_via(out[i]), *_evidence_with_via(rw)]
             kept = {_dumps(_dump(ev)): (ev, via) for ev, via in pairs}
             vias = [via for _, via in kept.values()]
@@ -2236,6 +2237,41 @@ def _without_hand(rec: MergeRecord) -> MergeRecord:
             rw = rw.model_copy(update={"evidence": [ev for ev, _ in kept], "evidence_via": vias})
         rewrites.append(rw)
     return rec.model_copy(update={"rewrites": rewrites})
+
+
+def note_decision_evidence(resolution: Resolution, stated: Collection[str], evidence: Sequence[Evidence]) -> None:
+    """Keep who stated each decision a merge moves onto another id, so unmerge gives the restored decision its evidence.
+
+    @param resolution (Resolution): the planned merges, whose rewrites receive the evidence.
+    @param stated (Collection[str]): the ids of the decisions the insert wrote.
+    @param evidence (Sequence[Evidence]): the evidence they were stated with.
+    @return (None): nothing.
+    """
+    for rw in (rw for merge in resolution.merges for rw in merge.rewrites if rw.kind == "decision"):
+        if rw.id in stated and _rewrite_key(rw)[2] != rw.id:
+            rw.evidence = list(evidence)
+
+
+async def _copy_decision_evidence(runner: GraphPrimitives, ns: str, rw: MergeRewrite, tid: str, at: datetime) -> None:
+    """Give a decision an unmerge restores beside the survivor's the evidence that stated it and is still stored.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param rw (MergeRewrite): the decision's rewrite.
+    @param tid (str): the id of the decision restored from it, not stored yet.
+    @param at (datetime): the unmerge's timestamp, for the record of a hand write that had none.
+    @return (None): nothing.
+    """
+    stored = {row["id"]: row for row in await _evidence_rows(runner, ns, rw.id)}
+    said = [encode_evidence_props(ns=ns, id="", target_id=rw.id, evidence=ev) for ev in rw.evidence]
+    found = [row for one in said if (row := stored.get(evidence_at(one, rw.id)[0])) is not None]
+    if all(_ops.is_hand(row) for row in found):
+        return
+    found += [{**one, "created_at": to_iso(at)} for one in said if one["source_version"] == _ops.HAND.source_version]
+    fresh: dict[str, dict[str, Any]] = {}
+    for row in found:
+        fresh.setdefault(*evidence_at(row, tid))
+    await runner.upsert_nodes(ns, L_EVIDENCE, await _ops.join_said(runner, ns, list(fresh.items())))
 
 
 async def save_merges(
@@ -2503,6 +2539,12 @@ async def merge_entities(
         rw.evidence_via = vias if any(v != [_ops.DIRECT] for v in vias) else []
     merge.rewrites.extend(rw for rw, _ in [*retired, *stances_retired])
     begun = _ops.begin_move(found[absorbed_id], "merge_to", survivor_id)
+    saved = await runner.get_node(ns, L_MERGE, _ids.entity_merge_id(survivor_id, absorbed_id)) or {}
+    bare = [] if saved.get("move_id") == begun["move_id"] else [_ops.HAND]
+    backing = await _ops._evidence_of(runner, ns, [d.id for d in traces])
+    for rw in (rw for rw in merge.rewrites if rw.kind == "decision"):
+        if (did := _rewrite_key(rw)[2]) != rw.id:
+            rw.evidence = [decode_evidence(row) for row in backing.get(did, [])] or bare
     await runner.upsert_nodes(ns, L_ENTITY, [(absorbed_id, begun)])
     records = await save_merges(
         runner,
@@ -3713,6 +3755,172 @@ async def _stated_since(runner: GraphPrimitives, ns: str, target_id: str, at: da
     return False
 
 
+@dataclass
+class _Spell:
+    """A source's statement of a relation, from when it was made until its source dropped it, if it did."""
+
+    row: dict[str, Any]
+    start: str | None
+    since: str
+    until: str | None = None
+    ended_at: str | None = None
+    ended_by: str | None = None
+
+
+def _spells(row: dict[str, Any], version: Mapping[str, Any]) -> list[_Spell]:
+    """List the statements one evidence row records of a relation, each with how its source dropped it.
+
+    @param row (dict[str, Any]): the stored evidence row.
+    @param version (Mapping[str, Any]): its source version.
+    @return (list[_Spell]): the statements, oldest first.
+    """
+    ends = [(d, d, row["source_version"]) for d in _ops.evidence_values(row).get("dropped", [])]
+    ends += [(h["known_at"], h["at"], h["by"]) for h in _loads(version.get("replacements_json"), [])]
+    return [
+        _Spell(row, start, at, *min((e for e in ends if e[0] > at), default=()))
+        for start, at in _ops.stated_starts(row)
+    ]
+
+
+def _ended_with(edge: Mapping[str, Any], versions: Mapping[str, Mapping[str, Any]], at: str) -> bool:
+    """Whether a relation was retired along with a source version that retired itself and did not count until a time.
+
+    @param edge (Mapping[str, Any]): the stored retired relation version.
+    @param versions (Mapping[str, Mapping[str, Any]]): the stored source versions by id; an erased one is not there.
+    @param at (str): the time.
+    @return (bool): True when the version was still retired right before it, or its source was erased.
+    """
+    by = edge.get("invalidated_by") or ""
+    if by not in versions:
+        return _ops._by_source(by)
+    return any(
+        h["by"] == by
+        and (h["at"], h["known_at"]) == (edge["invalidated_at"], edge["invalidated_known_at"])
+        and h["known_at"] < at <= (h.get("until") or at)
+        for h in _loads(versions[by].get("replacements_json"), [])
+    )
+
+
+async def _was_undone(runner: GraphPrimitives, ns: str, relation_id: str, since: datetime) -> bool:
+    """Whether a relation is as it was before a merge and retired, as when an unmerge that stopped had put it back.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param relation_id (str): the relation.
+    @param since (datetime): when the merge was made.
+    @return (bool): True when it was retired, and nothing wrote it, since before the merge.
+    """
+    edge = await _ops._newest_edge(runner, ns, relation_id, _ops._is_relation_type)
+    props = {} if edge is None else edge["props"]
+    times = [props.get("created_at"), props.get("invalidated_known_at")]
+    return all(t is not None and _parse_iso(t) < since for t in times)
+
+
+async def _note_write(runner: GraphPrimitives, ns: str, merge_id: str) -> datetime:
+    """Save the time of a write _state_again is about to make, so a retry of an unmerge cut off later takes it back.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param merge_id (str): the merge being reverted, whose record keeps the times until then.
+    @return (datetime): the time to write with.
+    """
+    at = now()
+    node = cast(dict, await runner.get_node(ns, L_MERGE, merge_id))
+    plan = _loads(node.get("undo_json"), None) or {"at": to_iso(at), "parts": {}}
+    undo = _dumps({**plan, "restated": [*plan.get("restated", []), to_iso(at)]})
+    await runner.upsert_nodes(ns, L_MERGE, [(merge_id, {**node, "undo_json": undo})])
+    return at
+
+
+async def _take_back_writes(runner: GraphPrimitives, ns: str, relation_id: str, times: Collection[str]) -> None:
+    """Delete the versions of a relation that an unmerge cut off later wrote with _state_again.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param relation_id (str): the relation.
+    @param times (Collection[str]): when it wrote them, as _note_write saved.
+    @return (None): nothing.
+    """
+    edges = await _ops._typed_edge_versions(runner, ns, relation_id, _ops._is_relation_type) if times else []
+    if wrote := [_ops._revision(e) for e in edges if e["props"]["created_at"] in times]:
+        await runner.delete_edges(ns, relation_id, wrote)
+
+
+async def _state_again(
+    runner: GraphPrimitives,
+    ns: str,
+    merge_id: str,
+    relation_id: str,
+    rows: list[dict[str, Any]],
+    since: datetime,
+    contradiction: str,
+    caps: Mapping[str, Any] | None,
+) -> None:
+    """Write what sources stated of a relation since a merge again, once the undo put it back as retired.
+
+    The merge had made the relation current, so those statements changed nothing. Written over the retired version, in
+    the order they were made and with the same dates, they bring it back only where they would have without the merge,
+    and settle its max_count endpoints as they would have. One its source dropped since is written too when a later one
+    stands, as it can decide whether that one brings the relation back. None is written when none stands.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param merge_id (str): the merge being reverted.
+    @param relation_id (str): the relation.
+    @param rows (list[dict[str, Any]]): its evidence rows, read before the undo.
+    @param since (datetime): when the merge was made.
+    @param contradiction (str): "off", "warn", or "supersede".
+    @param caps (Mapping[str, Any] | None): the schema's max_count limits, or None without a schema.
+    @return (None): nothing.
+    """
+    rows = [r for r in rows if not _ops.is_hand(r) and _ops.DIRECT in _ops.evidence_via(r)]
+    edge = await _ops._newest_edge(runner, ns, relation_id, _ops._is_relation_type)
+    if edge is None or edge["props"]["is_current"]:
+        return
+    ids = [r["source_version"] for r in rows]
+    versions = await _ops._nodes_by_id(runner, ns, L_SOURCE_VERSION, _ops._dedup_list(ids))
+    spells = [s for row in rows for s in _spells(row, versions.get(row["source_version"], {}))]
+    merged = to_iso(since) or ""
+    made = [s for s in spells if s.since > merged]
+    if all(s.until for s in made):
+        return
+    ids = [edge["props"].get("invalidated_by") or "", *(s.ended_by for s in made if s.ended_by)]
+    versions |= await _ops._nodes_by_id(runner, ns, L_SOURCE_VERSION, _ops._dedup_list(ids))
+    steps = [(s.since, 0, s) for s in made] + [(s.until, 1, s) for s in made if s.until]
+    for at, ends, spell in sorted(steps, key=lambda step: (*step[:2], step[2].row["id"])):
+        edge = cast(dict, await _ops._newest_edge(runner, ns, relation_id, _ops._is_relation_type))
+        ended = edge["props"]
+        if ends:
+            if ended["is_current"] and not any(s.since <= at and (s.until is None or s.until > at) for s in spells):
+                dropped = await _note_write(runner, ns, merge_id)
+                await _ops.retire_relations(
+                    runner, ns, [(edge, spell.ended_by, _parse_iso(cast(str, spell.ended_at)))], dropped
+                )
+                if contradiction == "supersede":
+                    await _ops.restore_stated(runner, ns, "", [relation_id], [], caps, dropped)
+            continue
+        values = _ops.evidence_values(spell.row)
+        stated = RelationInput(
+            id=relation_id,
+            from_entity=edge["from_id"],
+            type=edge["type"],
+            to_entity=edge["to_id"],
+            properties={} if values.get("moved") else values.get("properties", {}),
+            event_time=from_iso(spell.start),
+        )
+        await _ops.upsert_relations(
+            runner,
+            ns,
+            [(stated, [])],
+            default_event_time=None,
+            created_at=await _note_write(runner, ns, merge_id),
+            contradiction=contradiction,
+            caps=caps,
+            returned={relation_id} if at in values.get("returned", []) else (),
+            resaved={relation_id} if _ended_with(ended, versions, at) else (),
+        )
+
+
 async def _undo_preference(runner: GraphPrimitives, ns: str, rec: MergeRecord, rw: MergeRewrite) -> list[dict]:
     """Retire again a preference that was retired before entities.merge made it current, when nothing stated it since.
 
@@ -3973,7 +4181,11 @@ async def _undo_aliases(
 
 
 async def unmerge(
-    runner: GraphPrimitives, ns: str, merge_id: str, caps: Mapping[str, Any] | None = None
+    runner: GraphPrimitives,
+    ns: str,
+    merge_id: str,
+    caps: Mapping[str, Any] | None = None,
+    contradiction: str = "off",
 ) -> UnmergeResult:
     """Reverse one merge: recreate the absorbed entity, drop what it added to the survivor, and move references back.
 
@@ -3998,12 +4210,14 @@ async def unmerge(
     moved retired relation follows it back. An endpoint whose own merge is still live keeps pointing at that merge's
     survivor, and that merge is updated to undo from the new location, so unmerging every merge of an insert, in any
     order, restores the relations it would have written without them. Restored relations are written with contradiction
-    checks off, so an unmerge never supersedes or warns about another relation.
+    checks off, so an unmerge never warns about another relation, and supersedes one only when a source stated a
+    relation since that the merge had made current again (see _state_again).
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param merge_id (str): the merge record id.
     @param caps (Mapping[str, Any] | None): the schema's max_count limits, or None without a schema.
+    @param contradiction (str): the mode statements made since the merge are settled under.
     @return (UnmergeResult): the reverted record, the recreated entity, the survivor, and what was moved back.
     """
     _ids._require_str("merge id", merge_id, "merge_id")
@@ -4150,6 +4364,8 @@ async def unmerge(
     handed: set[tuple[str, str]] = set()
     gone: list[dict[str, Any]] = []
     undone: list[dict[str, Any]] = []
+    restate: dict[str, list[dict[str, Any]]] = {}
+    restated = (_loads(props.get("undo_json"), None) or {}).get("restated", [])
     superseded: list[str] = []
     stood: dict[str, datetime] = {}
     relations = []
@@ -4207,6 +4423,8 @@ async def unmerge(
             await runner.delete_edges(ns, rw.id)
             await _ops._delete_evidence(runner, ns, rw.id)
             deleted[rw.id] = rw.id
+        for rid in {rw.id, back_id}:
+            await _take_back_writes(runner, ns, rid, restated)
         existed = await _ops.relation_exists(runner, ns, back_id)
         [rel] = await _ops.upsert_relations(
             runner,
@@ -4223,9 +4441,12 @@ async def unmerge(
                 rw.existed
                 and not split.sources.intersection(rec.source_ids)
                 and not _backed_elsewhere(rw, rec, siblings)
-                and (edge := await _undo_revision(runner, ns, rec, rw, rows)) is not None
             ):
-                undone.append(edge)
+                edge = await _undo_revision(runner, ns, rec, rw, rows)
+                if edge is not None:
+                    undone.append(edge)
+                if edge["props"]["is_current"] if edge else await _was_undone(runner, ns, rw.id, rec.created_at):
+                    restate[rw.id] = rows
             await _leave_evidence(runner, ns, rw.id, split)
         elif versions and not reused:
             handed.discard((rw.kind, rw.id))
@@ -4396,6 +4617,8 @@ async def unmerge(
         tid = back.id or _ids.decision_id(back.actor_entity, back.title)
         replaced = not rw.existed and (rw.kind, rw.id) not in handed
         existed = not (replaced and current is not None and tid == rw.id) and await runner.node_exists(ns, L_TRACE, tid)
+        if not existed and not replaced:
+            await _copy_decision_evidence(runner, ns, rw, tid, at)
         trace = await _ops.upsert_trace(
             runner,
             ns,
@@ -4438,6 +4661,8 @@ async def unmerge(
     judged += await _ops.retired_since(runner, ns, touched, caps, rec.created_at)
     judged = list({e["props"]["id"]: e for e in judged}.values())
     await _ops.resettle_endpoints(runner, ns, gone, caps, at, in_place=True, back=judged)
+    for rid, rows in restate.items():
+        await _state_again(runner, ns, rec.id, rid, rows, rec.created_at, contradiction, caps)
     recounted = _ops._dedup_list([absorbed_id, rec.survivor_id, *restored.values(), *restored])
     entity.source_count = (await _ops.recount_sources(runner, ns, recounted))[absorbed_id]
     if moved:
@@ -4467,7 +4692,7 @@ async def unmerge(
     reverted = rec.model_copy(update={"reverted_at": at})
     await _write_merges(runner, ns, [reverted], {rec.id: entries})
     await _ops.forget_merge_marks(runner, ns, rec.survivor_id, rec.id)
-    if any(part.stay or part.carried for part in planned):
+    if restate or any(part.stay or part.carried for part in planned):
         await runner.upsert_nodes(ns, L_MERGE, [(rec.id, {**_encode_merge(ns, reverted), "undo_json": None})])
     if held is None:
         entity.outcome = "created"
