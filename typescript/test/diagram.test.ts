@@ -105,6 +105,41 @@ const relation = (id: string, from: string, type: string, to: string): Relation 
   corrections: [],
 });
 
+interface Drawn {
+  tag: string;
+  attrs: Record<string, unknown>;
+  textContent: string;
+  onclick?: () => void;
+}
+
+const draw = (html: string): Drawn[] => {
+  const drawn: Drawn[] = [];
+  const element = (tag: string) => {
+    const node = {
+      tag,
+      attrs: {} as Record<string, unknown>,
+      textContent: "",
+      setAttribute: (key: string, value: unknown) => {
+        node.attrs[key] = value;
+      },
+      append: () => {},
+      replaceChildren: () => {},
+      addEventListener: () => {},
+    };
+    drawn.push(node);
+    return node;
+  };
+  runInNewContext(html.split("<script>")[1]!.split("</script>")[0]!, {
+    document: {
+      querySelector: () => element("root"),
+      createElement: element,
+      createElementNS: (_: string, tag: string) => element(tag),
+    },
+    window: { addEventListener: () => {} },
+  });
+  return drawn;
+};
+
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "diagram");
   const graph = async (): Promise<SelfGraph> => {
@@ -178,26 +213,6 @@ describe("diagram labels", () => {
   });
 
   it("draws a self relation, a decision's alternatives, and a preference's about entity", () => {
-    interface Drawn {
-      tag: string;
-      attrs: Record<string, unknown>;
-      textContent: string;
-    }
-    const drawn: Drawn[] = [];
-    const element = (tag: string) => {
-      const node = {
-        tag,
-        attrs: {} as Record<string, unknown>,
-        textContent: "",
-        setAttribute: (key: string, value: unknown) => {
-          node.attrs[key] = value;
-        },
-        append: () => {},
-        addEventListener: () => {},
-      };
-      drawn.push(node);
-      return node;
-    };
     const html = graphHtml({
       entities: [entity("a", "Ann"), entity("r", "Rust"), entity("g", "Go"), entity("p", "Project")],
       relations: [relation("relation:m", "a", "MANAGES", "a")],
@@ -222,14 +237,40 @@ describe("diagram labels", () => {
         } as DecisionTrace,
       ],
     });
-    runInNewContext(html.split("<script>")[1]!.split("</script>")[0]!, {
-      document: { querySelector: () => element("root"), createElementNS: (_: string, tag: string) => element(tag) },
-      window: { addEventListener: () => {} },
-    });
+    const drawn = draw(html);
     const labels = drawn.filter((node) => node.attrs.class === "edge").map((node) => node.textContent);
     expect(labels).toEqual(["MANAGES", "preference", "language", "about", "actor", "outcome", "alternative"]);
     const edges = drawn.filter((node) => node.attrs["marker-end"]);
     expect(edges.map((node) => node.tag)).toEqual(["path", ...Array(6).fill("line")]);
+  });
+
+  it("gives each self relation of an entity its own loop, label, and record", () => {
+    const drawn = draw(
+      graphHtml({
+        entities: [entity("a", "Ann"), entity("b", "Bob")],
+        relations: [
+          relation("relation:1", "a", "MANAGES", "a"),
+          relation("relation:2", "b", "TRUSTS", "b"),
+          relation("relation:3", "a", "TRUSTS", "a"),
+          relation("relation:4", "a", "PAYS", "a"),
+        ],
+        preferences: [],
+        decisions: [],
+      }),
+    );
+    const loops = drawn.filter((node) => node.tag === "path" && node.attrs["marker-end"]);
+    const labels = drawn.filter((node) => node.attrs.class === "edge");
+    expect(new Set(loops.map((node) => node.attrs.d)).size).toBe(4);
+    const [first, , second, third] = labels.map((node) => node.attrs.y as number);
+    expect([first! - second!, second! - third!]).toEqual([18, 18]);
+    const view = drawn.find((node) => node.tag === "root" && node.attrs.viewBox)!.attrs.viewBox as string;
+    expect(Number(view.split(" ")[1])).toBeLessThan(third!);
+    const opened = loops.map((node) => {
+      const before = drawn.length;
+      node.onclick!();
+      return drawn.slice(before).find((made) => made.textContent.startsWith("relation:"))!.textContent;
+    });
+    expect(opened).toEqual(["relation:1", "relation:2", "relation:3", "relation:4"]);
   });
 
   it("escapes every less-than sign in the embedded JSON", () => {

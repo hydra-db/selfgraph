@@ -310,6 +310,12 @@ def test_html_view_draws_self_relations_alternatives_and_about_entities():
     assert "'alternative'" in html and "'about'" in html
 
 
+def test_html_view_gives_each_self_relation_of_an_entity_its_own_loop():
+    html = graph_html({})
+    assert "loops.set(r.from_entity,nth+1)" in html
+    assert "cy=80+24*nth" in html and "y1-69-18*nth" in html
+
+
 def test_historical_view_drops_evidence_its_context_records_do_not_cite(tmp_path):
     import time
 
