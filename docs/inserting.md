@@ -185,7 +185,9 @@ print(result.source_diff)  # kept, added, and retired relation ids
   version, also when a version from a later day stays current. Midnight UTC
   written out, such as `2026-06-17T00:00:00Z`, is read the same way. An earlier
   day, a time before the save, or a date when another version has a time that day
-  before the save still makes a backfill. A month or year means its first day.
+  before the save still makes a backfill. The source keeps one time for each text,
+  so a time sent with a text it already had can be missed here. A month or year
+  means its first day.
 - Every entity and relation the older versions supported is recounted, so a
   source whose new text no longer states a fact stops counting in its
   `source_count`. Its evidence records stay. Text extracted again unchanged
