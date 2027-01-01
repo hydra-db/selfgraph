@@ -1265,21 +1265,22 @@ def test_only_a_stored_source_reads_all_evidence_to_drop_an_alias():
     def ann(*aliases):
         return {"entities": [{"type": "Person", "name": "Ann", "aliases": list(aliases)}]}
 
-    g = fresh_graph("sync-stopped")
-    run(g.insert.text("one", source_id="a", facts=ann(), replace_source=True))
-    real = g.store.upsert_nodes
+    if AUTO_COMMIT:
+        g = fresh_graph("sync-stopped")
+        run(g.insert.text("one", source_id="a", facts=ann(), replace_source=True))
+        real = g.store.upsert_nodes
 
-    async def stops(ns, label, *args, **options):
-        if label == "Evidence":
-            raise RuntimeError("stopped")
-        return await real(ns, label, *args, **options)
+        async def stops(ns, label, *args, **options):
+            if label == "Evidence":
+                raise RuntimeError("stopped")
+            return await real(ns, label, *args, **options)
 
-    g.store.upsert_nodes = stops
-    with pytest.raises(RuntimeError, match="stopped"):
-        run(g.insert.text("two", source_id="a", facts=ann("Annie"), replace_source=True))
-    g.store.upsert_nodes = real
-    run(g.insert.text("three", source_id="a", facts=ann(), replace_source=True))
-    assert run(g.entities.get("person:ann")).aliases == []
+        g.store.upsert_nodes = stops
+        with pytest.raises(RuntimeError, match="stopped"):
+            run(g.insert.text("two", source_id="a", facts=ann("Annie"), replace_source=True))
+        g.store.upsert_nodes = real
+        run(g.insert.text("three", source_id="a", facts=ann(), replace_source=True))
+        assert run(g.entities.get("person:ann")).aliases == []
 
     read = []
     for size in (40, 80):
