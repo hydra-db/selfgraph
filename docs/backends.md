@@ -290,8 +290,8 @@ same ids and records as every other store.
   file has them from the start. A file from an earlier release gets each one when
   a call first needs it, unless another process is writing, the file is open
   read-only, or it is larger than 2 GB. The call then reads every row, as before.
-  A row with broken JSON stops no write, and a filter on such a field fails on it
-  as a read of every row does.
+  A row with broken JSON stops no write, and while a namespace holds one, a filter
+  on a field it may hide reads every row, as before.
 - A word index (`passage_chunks_v4`, `passage_words_v4`, `passage_orders_v4`,
   `passage_vocabulary_v4`, `passage_parts_v4`) holds the word stems of each chunk, so `search` and
   `retrieve` without `as_of` read only the words a question uses instead of

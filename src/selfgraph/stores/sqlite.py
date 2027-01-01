@@ -23,12 +23,10 @@ from .._serde import (
     L_CHUNK,
     L_ENTITY,
     L_EVIDENCE,
-    L_PROFILE,
     L_SOURCE,
     L_SOURCE_VERSION,
     L_STEP,
     L_TRACE,
-    PREFERENCE_EDGE_TYPES,
     R_HAS_CHUNK,
 )
 from ..errors import (
@@ -203,14 +201,13 @@ _INDEXED = ("source_id", "target_id")
 _PROPERTY_INDEXES = tuple(
     f"CREATE INDEX IF NOT EXISTS nodes_{key} ON nodes(label, json_extract(doc, '$.{key}'))" for key in _INDEXED
 )
-_PREFERENCE = f"({{0}}etype IN ({', '.join(map(repr, PREFERENCE_EDGE_TYPES))}) OR NOT json_valid({{0}}doc))"
 _RARE = {
-    **dict.fromkeys(("nodes_merge_to", "nodes_retype_to"), f"{{0}}label = '{L_ENTITY}'"),
-    "nodes_ref": f"{{0}}label = '{L_EVIDENCE}'",
-    "nodes_sync_folder": f"{{0}}label = '{L_SOURCE}'",
-    **dict.fromkeys(("nodes_actor_entity", "nodes_outcome_entity"), f"{{0}}label = '{L_TRACE}'"),
-    **dict.fromkeys(("nodes_from_entity", "nodes_to_entity"), f"{{0}}label = '{L_STEP}'"),
-    **dict.fromkeys(("edges_subject_entity", "edges_about_entity"), _PREFERENCE),
+    **dict.fromkeys(("nodes_merge_to", "nodes_retype_to"), L_ENTITY),
+    "nodes_ref": L_EVIDENCE,
+    "nodes_sync_folder": L_SOURCE,
+    **dict.fromkeys(("nodes_actor_entity", "nodes_outcome_entity"), L_TRACE),
+    **dict.fromkeys(("nodes_from_entity", "nodes_to_entity"), L_STEP),
+    **dict.fromkeys(("edges_subject_entity", "edges_about_entity")),
 }
 _MOST_BYTES = 2_000_000_000
 _SCHEMA_NAMES = frozenset(re.findall(r"EXISTS (\w+)", " ".join((*_SCHEMA, *_PROPERTY_INDEXES, *_KEY_SCHEMA))))
@@ -319,6 +316,10 @@ def _field(key: str, alias: str = "") -> str:
     return f"CASE WHEN json_valid({alias}doc) THEN json_extract({alias}doc, '$.{key}') ELSE {_BROKEN} END"
 
 
+def _labelled(name: str, alias: str = "") -> str:
+    return f"{alias}label = '{_RARE[name]}' AND " if _RARE[name] else ""
+
+
 def _rare_sql(name: str) -> str:
     """Write the index of the few rows that hold a field, with those whose broken JSON hides it under _BROKEN.
 
@@ -327,11 +328,11 @@ def _rare_sql(name: str) -> str:
     """
     table, _, key = name.partition("_")
     on = _field(key)
-    return f"CREATE INDEX IF NOT EXISTS {name} ON {table}(ns, {on}) WHERE {_RARE[name].format('')} AND {on} IS NOT NULL"
+    return f"CREATE INDEX IF NOT EXISTS {name} ON {table}(ns, {on}) WHERE {_labelled(name)}{on} IS NOT NULL"
 
 
-def _texts(equals: dict | None) -> dict[str, list[str]]:
-    return {key: [value] for key, value in sorted((equals or {}).items(), reverse=True) if isinstance(value, str)}
+def _texts(equals: dict | None) -> list[str]:
+    return [key for key, value in sorted((equals or {}).items(), reverse=True) if isinstance(value, str)]
 
 
 def _nodes_from(indexed: frozenset[str], equals: dict | None, any_of: dict | None) -> str:
@@ -786,25 +787,28 @@ class SQLiteStore(AutoCommitStore):
         finally:
             self._execute(f"PRAGMA busy_timeout = {_busy_ms(self.busy_timeout)}")
 
-    def _through_rare(self, alias: str, kept: str, filters: Mapping[str, list[Any]]) -> tuple[str, str, list[Any]]:
+    def _through_rare(self, alias: str, ns: str, where: str, names: Iterable[str]) -> tuple[str, str]:
         """Send a read through the index of a field only a few rows hold, when it filters on one.
 
-        The read also visits the rows with broken JSON, so it fails on one as a read of every row does.
+        A read of a namespace where broken JSON hides the field of a row goes without the index, so it meets that row
+        or not as it did before.
 
         @param alias (str): the alias of the table read.
-        @param kept (str): the rows read, as _RARE names them, with {0} for the alias.
-        @param filters (Mapping[str, list[Any]]): each index the read could use with the values its field may have.
-        @return (tuple[str, str, list[Any]]): what to add after the table, to the conditions, and to the parameters.
+        @param ns (str): the namespace.
+        @param where (str): the conditions, one of them on the field.
+        @param names (Iterable[str]): the indexes the read could use.
+        @return (tuple[str, str]): what to add after the table, and the conditions.
         """
-        for name, values in filters.items():
-            if values and _RARE.get(name) == kept and self._rare_index(name):
-                field = _field(name.partition("_")[2], f"{alias}.")
-                return (
-                    f" INDEXED BY {name}",
-                    f" AND {kept.format(f'{alias}.')} AND {field} IN ({_BROKEN}, {_marks(values)})",
-                    values,
+        for name in names:
+            if name in _RARE and self._rare_index(name):
+                table, _, key = name.partition("_")
+                broken = (
+                    f"SELECT 1 AS x FROM {table} INDEXED BY {name} WHERE {_labelled(name)}{_field(key)} = {_BROKEN}"
                 )
-        return "", "", []
+                if not self._fetch(f"{broken} AND ns = ? LIMIT 1", (ns,)):
+                    field = where.replace(_prop(alias, key), _field(key, f"{alias}."))
+                    return f" INDEXED BY {name}", f"{_labelled(name, f'{alias}.')}{field}"
+        return "", where
 
     def _insert(self, into: str, rows: list[tuple], conflict: str = "") -> None:
         """Insert rows a block per statement, since a statement per row costs more than the row.
@@ -1506,15 +1510,16 @@ class SQLiteStore(AutoCommitStore):
             where.append("n.id > ?")
             params.append(id_gt)
         source = _nodes_from(self._indexed, equals, any_of)
-        filters = {f"nodes_{k}": values for k, values in {**_texts(equals), **any_of}.items()}
+        filtered = [*_texts(equals), *(key for key, values in any_of.items() if values)]
+        names = [f"nodes_{key}" for key in filtered if _RARE.get(f"nodes_{key}") == label]
 
         def read() -> list[dict]:
-            index, more, held = "", "", []
+            index, kept = "", " AND ".join(where)
             if source.endswith("nodes_label"):
-                index, more, held = self._through_rare("n", f"{{0}}label = '{label}'", filters)
-            sql = f"{_NODES} FROM {f'nodes n{index}' if index else source} WHERE {' AND '.join(where)}{more}"
+                index, kept = self._through_rare("n", ns, kept, names)
+            sql = f"{_NODES} FROM {f'nodes n{index}' if index else source} WHERE {kept}"
             sql += f" ORDER BY {_order('n', 'id', order_by)}, n.id LIMIT ? OFFSET ?"
-            return self._fetch(sql, [*params, *held, int(limit), int(skip)])
+            return self._fetch(sql, [*params, int(limit), int(skip)])
 
         return docs(await self._off(read))
 
@@ -1882,14 +1887,13 @@ class SQLiteStore(AutoCommitStore):
         _where_equals("r", equals, where, params)
         sid = "+r.sid" if any(v is not None for v in (from_id, to_id, from_in, to_in)) else "r.sid"
         ob = {"id": f"{sid}, r.revision", "revision": "r.revision"}.get(order_by) or _order("r", "sid", order_by)
-        filters = {f"edges_{k}": v for k, v in _texts(equals).items()} if from_label == L_PROFILE else {}
+        names = [] if sid.startswith("+") else [f"edges_{key}" for key in _texts(equals)]
 
         def read() -> list[dict]:
-            index, more, held = self._through_rare("r", _PREFERENCE, filters)
-            joined = _JOIN.replace("edges r", f"edges r{index}", 1)
-            sql = f"{_EDGES} FROM {joined} WHERE {' AND '.join(where)}{more} "
+            index, kept = self._through_rare("r", ns, " AND ".join(where), names)
+            sql = f"{_EDGES} FROM {_JOIN.replace('edges r', f'edges r{index}', 1)} WHERE {kept} "
             sql += f"ORDER BY {ob}, r.from_id, r.to_id, r.etype, r.seq LIMIT ? OFFSET ?"
-            return self._fetch(sql, [*params, *held, int(limit), int(skip)])
+            return self._fetch(sql, [*params, int(limit), int(skip)])
 
         return [edge_row(r) for r in await self._off(read)]
 

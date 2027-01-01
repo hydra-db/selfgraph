@@ -14,18 +14,7 @@ import {
 } from "../errors.js";
 import { comparePy, pyFloatRepr, pyJsonDumps, pyRepr, pyStr, pyStrip } from "../internal/py.js";
 import { sleep } from "../internal/time.js";
-import {
-  L_CHUNK,
-  L_ENTITY,
-  L_EVIDENCE,
-  L_PROFILE,
-  L_SOURCE,
-  L_SOURCE_VERSION,
-  L_STEP,
-  L_TRACE,
-  PREFERENCE_EDGE_TYPES,
-  R_HAS_CHUNK,
-} from "../labels.js";
+import { L_CHUNK, L_ENTITY, L_EVIDENCE, L_SOURCE, L_SOURCE_VERSION, L_STEP, L_TRACE, R_HAS_CHUNK } from "../labels.js";
 import type { CypherResult, CypherRow } from "../models.js";
 import { batches } from "../ops.js";
 import {
@@ -180,18 +169,17 @@ const INDEXED = ["source_id", "target_id"];
 const PROPERTY_INDEXES = INDEXED.map(
   (key) => `CREATE INDEX IF NOT EXISTS nodes_${key} ON nodes(label, json_extract(doc, '$.${key}'))`,
 );
-const PREFERENCE = `(@etype IN (${PREFERENCE_EDGE_TYPES.map((type) => `'${type}'`).join(", ")}) OR NOT json_valid(@doc))`;
-const RARE = new Map([
-  ["nodes_merge_to", `@label = '${L_ENTITY}'`],
-  ["nodes_retype_to", `@label = '${L_ENTITY}'`],
-  ["nodes_ref", `@label = '${L_EVIDENCE}'`],
-  ["nodes_sync_folder", `@label = '${L_SOURCE}'`],
-  ["nodes_actor_entity", `@label = '${L_TRACE}'`],
-  ["nodes_outcome_entity", `@label = '${L_TRACE}'`],
-  ["nodes_from_entity", `@label = '${L_STEP}'`],
-  ["nodes_to_entity", `@label = '${L_STEP}'`],
-  ["edges_subject_entity", PREFERENCE],
-  ["edges_about_entity", PREFERENCE],
+const RARE = new Map<string, string | null>([
+  ["nodes_merge_to", L_ENTITY],
+  ["nodes_retype_to", L_ENTITY],
+  ["nodes_ref", L_EVIDENCE],
+  ["nodes_sync_folder", L_SOURCE],
+  ["nodes_actor_entity", L_TRACE],
+  ["nodes_outcome_entity", L_TRACE],
+  ["nodes_from_entity", L_STEP],
+  ["nodes_to_entity", L_STEP],
+  ["edges_subject_entity", null],
+  ["edges_about_entity", null],
 ]);
 const MOST_BYTES = 2_000_000_000;
 const SCHEMA_NAMES = Array.from(
@@ -331,6 +319,9 @@ const BROKEN = "x'00'";
 const field = (key: string, alias = ""): string =>
   `CASE WHEN json_valid(${alias}doc) THEN json_extract(${alias}doc, '$.${key}') ELSE ${BROKEN} END`;
 
+const labelled = (name: string, alias = ""): string =>
+  RARE.get(name) ? `${alias}label = '${RARE.get(name)}' AND ` : "";
+
 /**
  * Write the index of the few rows that hold a field, with those whose broken JSON hides it under BROKEN.
  *
@@ -339,13 +330,13 @@ const field = (key: string, alias = ""): string =>
  */
 function rareSql(name: string): string {
   const on = field(name.slice(6));
-  return `CREATE INDEX IF NOT EXISTS ${name} ON ${name.slice(0, 5)}(ns, ${on}) WHERE ${RARE.get(name)!.replaceAll("@", "")} AND ${on} IS NOT NULL`;
+  return `CREATE INDEX IF NOT EXISTS ${name} ON ${name.slice(0, 5)}(ns, ${on}) WHERE ${labelled(name)}${on} IS NOT NULL`;
 }
 
-const texts = (equals: Props | null | undefined): Array<[string, unknown[]]> =>
+const texts = (equals: Props | null | undefined): string[] =>
   sortedEntries(equals)
     .filter(([, value]) => typeof value === "string")
-    .map(([key, value]): [string, unknown[]] => [key, [value]])
+    .map(([key]) => key)
     .reverse();
 
 /**
@@ -682,24 +673,24 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Send a read through the index of a field only a few rows hold, when it filters on one. It also visits the rows with broken JSON, so it fails on one as a read of every row does.
+   * Send a read through the index of a field only a few rows hold, when it filters on one. A read of a namespace where broken JSON hides the field of a row goes without the index, so it meets that row or not as it did before.
    *
    * @param alias (string): the alias of the table read.
-   * @param kept (string): the rows read, as RARE names them, with @ for the alias.
-   * @param filters (Array<[string, unknown[]]>): each index the read could use with the values its field may have.
-   * @return ([string, string, unknown[]]): what to add after the table, to the conditions, and to the parameters.
+   * @param ns (string): the namespace.
+   * @param where (string): the conditions, one of them on the field.
+   * @param names (string[]): the indexes the read could use.
+   * @return ([string, string]): what to add after the table, and the conditions.
    */
-  private throughRare(alias: string, kept: string, filters: Array<[string, unknown[]]>): [string, string, unknown[]] {
-    for (const [name, values] of filters) {
-      if (!values.length || RARE.get(name) !== kept || !this.rareIndex(name)) continue;
-      const held = field(name.slice(6), `${alias}.`);
-      return [
-        ` INDEXED BY ${name}`,
-        ` AND ${kept.replaceAll("@", `${alias}.`)} AND ${held} IN (${BROKEN}, ${marks(values)})`,
-        values,
-      ];
+  private throughRare(alias: string, ns: string, where: string, names: string[]): [index: string, where: string] {
+    for (const name of names) {
+      if (!RARE.has(name) || !this.rareIndex(name)) continue;
+      const key = name.slice(6);
+      const broken = `SELECT 1 FROM ${name.slice(0, 5)} INDEXED BY ${name} WHERE ${labelled(name)}${field(key)} = ${BROKEN}`;
+      if (this.rows(`${broken} AND ns = ? LIMIT 1`, [ns]).length) continue;
+      const kept = where.replaceAll(prop(alias, key), () => field(key, `${alias}.`));
+      return [` INDEXED BY ${name}`, `${labelled(name, `${alias}.`)}${kept}`];
     }
-    return ["", "", []];
+    return ["", where];
   }
 
   /**
@@ -1514,14 +1505,18 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       params.push(options.id_gt);
     }
     const from = nodesFrom(this.indexed, options.equals, options.any_of);
-    const filters = [...texts(options.equals), ...(sortedEntries(options.any_of) as Array<[string, unknown[]]>)];
-    const named = filters.map(([key, values]): [string, unknown[]] => [`nodes_${key}`, values]);
+    const lists = sortedEntries(options.any_of) as Array<[string, unknown[]]>;
+    const filtered = [...texts(options.equals), ...lists.filter(([, values]) => values.length).map(([key]) => key)];
+    const names = from.endsWith("nodes_label") ? filtered.map((key) => `nodes_${key}`) : [];
     const rows = await this.retry(() => {
-      const [index, more, held] = from.endsWith("nodes_label")
-        ? this.throughRare("n", `@label = '${label}'`, named)
-        : ["", "", []];
-      const sql = `${NODES} FROM ${index ? `nodes n${index}` : from} WHERE ${where.join(" AND ")}${more} ORDER BY n.id LIMIT ? OFFSET ?`;
-      return this.rows(sql, [...params, ...held, options.limit ?? DEFAULT_MATCH_LIMIT, options.skip ?? 0]);
+      const [index, kept] = this.throughRare(
+        "n",
+        ns,
+        where.join(" AND "),
+        names.filter((name) => RARE.get(name) === label),
+      );
+      const sql = `${NODES} FROM ${index ? `nodes n${index}` : from} WHERE ${kept} ORDER BY n.id LIMIT ? OFFSET ?`;
+      return this.rows(sql, [...params, options.limit ?? DEFAULT_MATCH_LIMIT, options.skip ?? 0]);
     });
     return docs(rows);
   }
@@ -1834,14 +1829,13 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     if (options.current_only) where.push("r.is_current = 1");
     whereEquals("r", options.equals, where, params);
     const anchored = [options.from_id, options.to_id, options.from_in, options.to_in].some((v) => v != null);
-    const filters = options.from_label === L_PROFILE ? texts(options.equals) : [];
-    const named = filters.map(([key, values]): [string, unknown[]] => [`edges_${key}`, values]);
+    const names = anchored ? [] : texts(options.equals).map((key) => `edges_${key}`);
     const rows = await this.retry(() => {
-      const [index, more, held] = this.throughRare("r", PREFERENCE, named);
+      const [index, kept] = this.throughRare("r", ns, where.join(" AND "), names);
       const sql =
-        `${EDGES} FROM ${JOIN.replace("edges r", `edges r${index}`)} WHERE ${where.join(" AND ")}${more} ` +
+        `${EDGES} FROM ${JOIN.replace("edges r", `edges r${index}`)} WHERE ${kept} ` +
         `ORDER BY ${anchored ? "+r.sid" : "r.sid"}, r.revision, r.from_id, r.to_id, r.etype, r.seq LIMIT ? OFFSET ?`;
-      return this.rows(sql, [...params, ...held, options.limit ?? DEFAULT_MATCH_LIMIT, options.skip ?? 0]);
+      return this.rows(sql, [...params, options.limit ?? DEFAULT_MATCH_LIMIT, options.skip ?? 0]);
     });
     return rows.map(edgeRow);
   }

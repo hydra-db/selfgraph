@@ -1,5 +1,6 @@
 import hashlib
 import sqlite3
+import sys
 from contextlib import closing
 
 import pytest
@@ -33,10 +34,9 @@ def reads(g):
     """Filter on each field that has an index. @return (dict[str, list]): the rows found by index name."""
     wanted = ["person:ann", "person:bob", "person:dee", "q"]
     found = {}
-    for name, kept in sqlite._RARE.items():
+    for name, label in sqlite._RARE.items():
         key = name[6:]
         if name.startswith("nodes"):
-            label = kept.split("'")[1]
             any_of = run(g.store.match_nodes(g.namespace, label, any_of={key: wanted}))
             found[name] = [any_of, *(run(g.store.match_nodes(g.namespace, label, equals={key: v})) for v in wanted)]
         else:
@@ -151,9 +151,72 @@ def test_a_row_with_broken_json_stops_no_write_and_fails_a_filter_as_a_scan_does
     run(g.close())
 
 
+def both_ways(g, call):
+    """Run a read with and without the indexes. @return (list): the ids it finds, which must be the same."""
+    assert all(map(g.store._rare_index, sqlite._RARE))
+    found = []
+    for way in (None, lambda name: False):
+        if way is not None:
+            g.store._rare_index = way
+        found.append([row.get("id") or row["props"]["id"] for row in run(call())])
+    del g.store._rare_index
+    assert found[0] == found[1]
+    return found[0]
+
+
+def test_a_filter_finds_an_edge_of_any_type_that_holds_the_field(tmp_path):
+    g = open_graph(tmp_path / "g.sqlite")
+    load(g)
+    store, ns = g.store, g.namespace
+    props = {"id": "custom:1", "ns": ns, "revision": 1, "is_current": True, "subject_entity": "person:ann"}
+    profile = run(store.match_nodes(ns, "Profile"))[0]["id"]
+    run(store.create_edges(ns, "Profile", "Entity", [("CUSTOM", profile, "person:bob", props)]))
+    run(
+        store.create_edges(ns, "Entity", "Entity", [("CUSTOM", "person:bob", "person:cy", {**props, "id": "custom:2"})])
+    )
+    wanted = {"subject_entity": "person:ann"}
+    assert "custom:1" in both_ways(g, lambda: store.match_edges(ns, from_label="Profile", equals=wanted))
+    assert both_ways(g, lambda: store.match_edges(ns, from_label="Entity", equals=wanted)) == ["custom:2"]
+    run(g.close())
+
+
+def test_a_filter_binds_each_value_once(tmp_path):
+    g = open_graph(tmp_path / "g.sqlite")
+    load(g)
+    if sys.version_info < (3, 11):
+        pytest.skip("sqlite3 cannot lower the variable limit before Python 3.11")
+    g.store._conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 100)
+    wanted = {"merge_to": ["person:ann", *map(str, range(95))]}
+    assert both_ways(g, lambda: g.store.match_nodes(g.namespace, "Entity", any_of=wanted)) == ["person:eve"]
+    run(g.close())
+
+
+def test_a_page_before_a_broken_row_is_read_as_without_the_indexes(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    store, ns = g.store, g.namespace
+    run(store.initialize())
+    for name in ("a", "m", "z"):
+        run(store.upsert_node(ns, "Profile", f"profile:{name}", {"id": f"profile:{name}", "ns": ns}))
+        run(store.upsert_node(ns, "Entity", name, {"id": name, "ns": ns, "merge_to": "person:ann"}))
+        edge = {"id": f"edge:{name}", "ns": ns, "revision": 1, "is_current": True, "subject_entity": "person:ann"}
+        run(store.create_edges(ns, "Profile", "Entity", [("PREFERS", f"profile:{name}", name, edge)]))
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("DROP INDEX nodes_source_id")
+        conn.execute("DROP INDEX nodes_target_id")
+        conn.execute("UPDATE nodes SET doc = '{' WHERE id = 'z'")
+        conn.execute("UPDATE edges SET doc = '{' WHERE sid = 'edge:z'")
+        conn.commit()
+    page = {"from_label": "Profile", "equals": {"subject_entity": "person:ann"}, "limit": 1}
+    assert both_ways(g, lambda: store.match_edges(ns, **page)) == ["edge:a"]
+    first = {"equals": {"merge_to": "person:ann"}, "limit": 1}
+    assert both_ways(g, lambda: store.match_nodes(ns, "Entity", **first)) == ["a"]
+    run(g.close())
+
+
 def test_both_sdks_build_the_same_rare_indexes(tmp_path):
     g = open_graph(tmp_path / "g.sqlite")
     run(g.store.initialize())
     run(g.close())
     text = "\n".join(indexes(tmp_path / "g.sqlite")[name] for name in sqlite._RARE)
-    assert hashlib.sha256(text.encode()).hexdigest()[:16] == "fa2d889273cc8344"
+    assert hashlib.sha256(text.encode()).hexdigest()[:16] == "712beb6cb18c5f67"

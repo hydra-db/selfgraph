@@ -159,11 +159,64 @@ describe.skipIf(!sqlite)("the SQLite indexes of rare fields", () => {
     await g.close();
   });
 
+  const bothWays = async (store: SQLiteStore, call: () => Promise<unknown[]>): Promise<unknown[]> => {
+    expect([...indexes().keys()]).toEqual(NAMES);
+    const indexed = await call();
+    Object.defineProperty(store, "rareIndex", { value: () => false, configurable: true });
+    expect(await call()).toEqual(indexed);
+    Reflect.deleteProperty(store, "rareIndex");
+    return indexed;
+  };
+  const edge = (id: string) => ({ id, revision: 1, is_current: true, subject_entity: "person:ann" });
+
+  it("find an edge of any type that holds the field", async () => {
+    const [g, store] = open();
+    await load(g);
+    const [profile] = await store.matchNodes(g.namespace, "Profile");
+    await store.createEdges(g.namespace, "Profile", "Entity", [
+      ["CUSTOM", profile!.id as string, "person:bob", { ...edge("custom:1"), ns: g.namespace }],
+    ]);
+    const options = { from_label: "Profile", equals: { subject_entity: "person:ann" } };
+    const rows = await bothWays(store, () => store.matchEdges(g.namespace, options));
+    expect(rows.map((row) => (row as { type: string }).type)).toContain("CUSTOM");
+    await g.close();
+  });
+
+  it("bind each value of a filter once", async () => {
+    const [g, store] = open();
+    await load(g);
+    const wanted = ["person:ann", ...Array.from({ length: 20_000 }, (_, i) => String(i))];
+    const rows = await bothWays(store, () => store.matchNodes(g.namespace, "Entity", { any_of: { merge_to: wanted } }));
+    expect(rows).toHaveLength(1);
+    await g.close();
+  });
+
+  it("leave a page before a broken row as it was", async () => {
+    const [g, store] = open();
+    await store.initialize();
+    for (const id of ["a", "m", "z"]) {
+      await store.upsertNode(g.namespace, "Entity", id, { id, ns: g.namespace, merge_to: "person:ann" });
+      await store.upsertNode(g.namespace, "Profile", `p:${id}`, { id: `p:${id}`, ns: g.namespace });
+      await store.createEdges(g.namespace, "Profile", "Entity", [
+        ["PREFERS", `p:${id}`, id, { ...edge(`edge:${id}`), ns: g.namespace }],
+      ]);
+    }
+    inFile((db) => {
+      db.exec("DROP INDEX nodes_source_id; DROP INDEX nodes_target_id");
+      db.exec("UPDATE nodes SET doc = '{' WHERE id = 'z'; UPDATE edges SET doc = '{' WHERE sid = 'edge:z'");
+    });
+    const first = { equals: { merge_to: "person:ann" }, limit: 1 };
+    expect(await bothWays(store, () => store.matchNodes(g.namespace, "Entity", first))).toHaveLength(1);
+    const page = { from_label: "Profile", equals: { subject_entity: "person:ann" }, limit: 1 };
+    expect(await bothWays(store, () => store.matchEdges(g.namespace, page))).toHaveLength(1);
+    await g.close();
+  });
+
   it("are the same in both SDKs", async () => {
     const [g, store] = open();
     await store.initialize();
     await g.close();
     const text = [...indexes().values()].join("\n");
-    expect(createHash("sha256").update(text).digest("hex").slice(0, 16)).toBe("fa2d889273cc8344");
+    expect(createHash("sha256").update(text).digest("hex").slice(0, 16)).toBe("712beb6cb18c5f67");
   });
 });
