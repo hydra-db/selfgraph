@@ -30,6 +30,7 @@ import {
   type NodeRow,
   type PassageIndex,
   PassageRows,
+  type PassageSource,
   type PassageStems,
   type Props,
   type StorePlan,
@@ -124,6 +125,9 @@ const LIVE_VERSION = `label = '${L_SOURCE_VERSION}' AND json_extract(doc, '$.rep
 const CURRENT =
   "FROM passage_chunks_v4 WHERE ns = ? AND version IN " +
   `(SELECT id FROM nodes INDEXED BY passage_versions_v4 WHERE ns = ? AND ${LIVE_VERSION})`;
+
+/** The SQL that names some chunks of the word index, from its FROM on, and what it binds. */
+type ChosenChunks = [sql: string, params: string[]];
 const WORDS = [
   `CREATE INDEX passage_versions_v4 ON nodes(ns, id) WHERE ${LIVE_VERSION}`,
   "CREATE TABLE passage_chunks_v4(no INTEGER PRIMARY KEY AUTOINCREMENT, ns TEXT NOT NULL, id TEXT NOT NULL, " +
@@ -1049,9 +1053,28 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
     const state = this.state(ns);
     if (this.passages?.state === state) return this.passages.rows;
     this.passages = undefined;
+    const rows = this.passageRows(CURRENT, [ns, ns]);
+    if (settled && rows.size <= PASSAGE_CACHE) this.passages = { state, rows };
+    return rows;
+  }
+
+  /**
+   * Read some chunks of the word index.
+   *
+   * @param chosen (string): the SQL that names them, from its FROM on.
+   * @param params (readonly string[]): what the SQL binds.
+   * @param versions (ReadonlySet<string> | null): keep only the chunks of these source versions, or null for all.
+   * @return (PassageRows): the chunks by number.
+   */
+  private passageRows(
+    chosen: string,
+    params: readonly string[],
+    versions: ReadonlySet<string> | null = null,
+  ): PassageRows {
     const hex = (value: unknown): string => Buffer.from(value as Uint8Array).toString("hex");
     const rows = new PassageRows();
-    for (const r of this.rows(`SELECT no, id, version, identity, quoted, body, length ${CURRENT}`, [ns, ns])) {
+    for (const r of this.rows(`SELECT no, id, version, identity, quoted, body, length ${chosen}`, [...params])) {
+      if (versions !== null && !versions.has(r.version as string)) continue;
       const no = r.no as number;
       rows.set(no, {
         no,
@@ -1064,7 +1087,6 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       });
     }
     rows.others = this.rows("SELECT 1 FROM passage_chunks_v4 LIMIT 1 OFFSET ?", [2 * rows.size]).length > 0;
-    if (settled && rows.size <= PASSAGE_CACHE) this.passages = { state, rows };
     return rows;
   }
 
@@ -1076,8 +1098,46 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @return (Promise<PassageIndex | null>): the chunks and the counts, or null to read every chunk instead.
    */
   async passageIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null> {
+    return this.wordsOf(ns, words, (settled) => this.currentPassages(ns, settled), [CURRENT, [ns, ns]]);
+  }
+
+  /**
+   * Read the word index for the chunks of some source versions instead of the current ones.
+   *
+   * @param versions (ReadonlySet<string>): the source version ids, those that could be quoted at some time.
+   * @return (PassageSource): where to read them, for one search or retrieve.
+   */
+  passagesAt(versions: ReadonlySet<string>): PassageSource {
+    let rows = new PassageRows();
+    return {
+      passageIndex: async (ns, words) => {
+        const stored: ChosenChunks = ["FROM passage_chunks_v4 WHERE ns = ?", [ns]];
+        const index = await this.wordsOf(ns, words, () => this.passageRows(...stored, versions), stored);
+        if (index) rows = index[0];
+        return index;
+      },
+      passageOrders: (chunks) => this.passageOrders(chunks),
+      passageHolders: (ns, names, most) => this.holders(ns, names, most, rows),
+    };
+  }
+
+  /**
+   * Read the word index, or give null for good once a newer release removed it to build its own.
+   *
+   * @param ns (string): namespace.
+   * @param words (readonly string[]): the word stems.
+   * @param rows ((settled: boolean) => PassageRows): reads the wanted chunks, told whether what it reads may be kept.
+   * @param chosen (ChosenChunks): the SQL that names those chunks or more, and what it binds.
+   * @return (Promise<PassageIndex | null>): the chunks and the counts, or null to read every chunk instead.
+   */
+  private async wordsOf(
+    ns: string,
+    words: readonly string[],
+    rows: (settled: boolean) => PassageRows,
+    chosen: ChosenChunks,
+  ): Promise<PassageIndex | null> {
     try {
-      return this.worded ? await this.readIndex(ns, words) : null;
+      return this.worded ? await this.readIndex(ns, words, rows, chosen) : null;
     } catch (exc) {
       if (!errorMessage(exc).includes("no such table: passage_")) throw exc;
       this.worded = false;
@@ -1086,37 +1146,44 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Read the chunks of the source versions no newer one replaced, and where some word stems stand in them. The check for waiting chunks and the read run without a pause between them, so no write of this process falls in the middle.
+   * Read the wanted chunks, and where some word stems stand in them. The check for waiting chunks and the read run without a pause between them, so no write of this process falls in the middle.
    *
    * @param ns (string): namespace.
    * @param words (readonly string[]): the word stems.
+   * @param rows ((settled: boolean) => PassageRows): reads the wanted chunks, told whether what it reads may be kept.
+   * @param chosen (ChosenChunks): the SQL that names those chunks or more, and what it binds.
    * @return (Promise<PassageIndex | null>): the chunks and the counts, or null when the word index is missing or stale.
    */
-  private async readIndex(ns: string, words: readonly string[]): Promise<PassageIndex | null> {
+  private async readIndex(
+    ns: string,
+    words: readonly string[],
+    rows: (settled: boolean) => PassageRows,
+    chosen: ChosenChunks,
+  ): Promise<PassageIndex | null> {
     const read = (): PassageIndex | null =>
       this.snapshot((settled) => {
         if (this.wordsWaiting(ns)) return null;
-        const chunks = this.currentPassages(ns, settled);
-        return [chunks, this.heldWords(ns, words, chunks)];
+        const chunks = rows(settled);
+        return [chunks, this.heldWords(words, chunks, chosen)];
       });
     return (await this.retry(read)) ?? (await this.refreshWords(ns, read));
   }
 
   /**
-   * Read where some word stems stand in the current chunks.
+   * Read where some word stems stand in the wanted chunks.
    *
-   * @param ns (string): namespace.
    * @param words (readonly string[]): the word stems.
-   * @param chunks (PassageRows): the current chunks; SQLite filters by them too when most indexed chunks are others.
+   * @param chunks (PassageRows): the wanted chunks.
+   * @param chosen (ChosenChunks): the SQL that names them or more, which SQLite filters by too when most indexed chunks are others.
    * @return (PassageStems): each stem's chunks, places, and counts.
    */
-  private heldWords(ns: string, words: readonly string[], chunks: PassageRows): PassageStems {
-    const own = chunks.others ? ` AND +chunk IN (SELECT no ${CURRENT})` : "";
+  private heldWords(words: readonly string[], chunks: PassageRows, [sqlOf, params]: ChosenChunks): PassageStems {
+    const own = chunks.others ? ` AND +chunk IN (SELECT no ${sqlOf})` : "";
     const held: PassageStems = new Map();
     for (const [word, number] of this.wordNumbers(words)) {
       const found = new Map<number, [number, number]>();
       const sql = `SELECT chunk, first, n FROM passage_words_v4 WHERE part ${PARTS} AND word = ?${own}`;
-      for (const r of this.rows(sql, chunks.others ? [number, ns, ns] : [number])) {
+      for (const r of this.rows(sql, chunks.others ? [number, ...params] : [number])) {
         if (chunks.has(r.chunk as number)) found.set(r.chunk as number, [r.first as number, r.n as number]);
       }
       if (found.size) held.set(word, found);
@@ -1133,9 +1200,27 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
    * @return (Promise<Set<number>[]>): the chunk numbers per name.
    */
   async passageHolders(ns: string, names: readonly string[][], most: number): Promise<Array<Set<number>>> {
+    return this.holders(ns, names, most);
+  }
+
+  /**
+   * Find the chunks of the word index that hold every word of a name, from its rarest word's rows.
+   *
+   * @param ns (string): namespace.
+   * @param names (readonly string[][]): each name's word stems, at least one.
+   * @param most (number): stop reading a name's chunks after one more than this.
+   * @param rows (PassageRows | null): the chunks to look among, or null for the current ones.
+   * @return (Promise<Set<number>[]>): the chunk numbers per name.
+   */
+  private async holders(
+    ns: string,
+    names: readonly string[][],
+    most: number,
+    rows: PassageRows | null = null,
+  ): Promise<Array<Set<number>>> {
     const counted = `SELECT count(*) AS n FROM (SELECT 1 FROM passage_words_v4 WHERE part ${PARTS} AND word = ? LIMIT 1000)`;
     const read = (): Array<Set<number>> => {
-      const kept = this.passages?.state === this.state(ns) ? this.passages.rows : null;
+      const kept = rows ?? (this.passages?.state === this.state(ns) ? this.passages.rows : null);
       const numbers = this.wordNumbers(names.flat());
       const paired = new Set(names.filter((name) => name.length > 1).flat());
       const held = new Map(
@@ -1155,12 +1240,12 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Read the current chunks that hold every one of some words.
+   * Read the wanted chunks that hold every one of some words.
    *
    * @param ns (string): namespace.
    * @param words (readonly number[]): the words' numbers, the rarest first.
    * @param most (number): stop after one more chunk than this.
-   * @param kept (PassageRows | null): the namespace's current chunks, or null to look each one up.
+   * @param kept (PassageRows | null): the wanted chunks, or null to look up whether each one is current.
    * @return (Set<number>): the chunk numbers.
    */
   private holding(ns: string, words: readonly number[], most: number, kept: PassageRows | null): Set<number> {

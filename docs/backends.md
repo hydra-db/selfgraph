@@ -285,8 +285,9 @@ same ids and records as every other store.
   A read-only file with such notes pending reads every entity.
 - A word index (`passage_chunks_v4`, `passage_words_v4`, `passage_orders_v4`,
   `passage_vocabulary_v4`, `passage_parts_v4`) holds the word stems of each chunk, so `search` and
-  `retrieve` without `as_of` read only the words a question uses instead of
-  every chunk. The ranking is the same as a full read. Each stem is kept as a
+  `retrieve` read only the words a question uses instead of every chunk. With
+  `as_of` or `known_at` they also read the source versions, to leave out the
+  chunks of those not quotable then. The ranking is the same as a full read. Each stem is kept as a
   salted number, not as a readable word. Triggers note each chunk any writer
   adds, changes, or deletes. For every 125 chunks an open store has written, the
   insert that completes them indexes 125 after its own commit, so it takes

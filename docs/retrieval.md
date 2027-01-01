@@ -722,9 +722,9 @@ found.hits[0].id  # "function:src/billing.py:charge_card"
   unknown kind, or a `k` below 1 raises `ValidationError`.
 
 **Cost.** Entities cost what seeding costs. On `SQLiteStore`, passages come from
-a [word index](backends.md#sqlite) in the file. On other stores, and with
-`as_of`, they read every chunk of the quotable source versions once, a page of
-versions at a time, and keep only the chunks that share a word with the query.
+a [word index](backends.md#sqlite) in the file, also with `as_of` or `known_at`.
+On other stores they read every chunk of the quotable source versions once, a page
+of versions at a time, and keep only the chunks that share a word with the query.
 Each chunk's words are then counted once per process and kept in memory by its
 section and text, up to 40,000 chunks, so later `search` and `retrieve` calls
 reuse them instead of splitting every chunk again. An edited chunk has new text

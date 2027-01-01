@@ -1275,6 +1275,7 @@ selfgraph.SQLiteStore: class(AutoCommitStore)
   .passage_holders(self, ns: str, names: list[list[str]], most: int) -> list[set[int]]
   .passage_index(self, ns: str, words: list[str]) -> PassageIndex | None
   .passage_orders(self, chunks: list[int]) -> dict[int, bytes]
+  .passages_at(self, versions: Collection[str]) -> PassageSource
   .read_plan(self, ns: str, plan: StorePlan) -> tuple[str, dict[str, Any], list[dict]]
   .read_snapshot(self)
   .relation_counts(self, ns: str, ids: list[str], most: int) -> dict[str, int]
