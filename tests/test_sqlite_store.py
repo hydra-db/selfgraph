@@ -137,6 +137,34 @@ def test_sqlite_write_waits_for_another_writer_once_and_names_the_file(tmp_path)
     run(g.close())
 
 
+def test_a_change_to_an_entity_writes_only_the_name_rows_that_differ():
+    store, fresh = SQLiteStore(":memory:"), SQLiteStore(":memory:")
+    ann = {"id": "person:ann-lee", "ns": "sq", "type": "Person", "name": "Ann Lee", "aliases": ["Annie Lee", "Bo"]}
+    ann |= {"created_at": "2024-01-01T00:00:00+00:00", "updated_at": "2024-01-01T00:00:00+00:00"}
+    renamed = {**ann, "aliases": ["Annie Lee", "Nan"]}
+
+    def write(to, props):
+        run(to.upsert_nodes("sq", "Entity", [("person:ann-lee", props)]))
+
+    def changes(props):
+        with _recorded(store) as seen:
+            write(store, props)
+        return [sql.split("(")[0] for sql, _ in seen if sql.startswith(("INSERT INTO entity_", "DELETE FROM entity_"))]
+
+    def rows(of):
+        return [of._conn.execute(f"SELECT ns, key, id FROM {t}").fetchall() for t in ("entity_keys", "entity_terms_v5")]
+
+    for each in (store, fresh):
+        run(each.initialize())
+    write(store, ann)
+    assert [sql for sql in changes({**ann, "source_count": 2}) if "_dirty" not in sql] == []
+    assert len([sql for sql in changes(renamed) if "_dirty" not in sql]) == 4
+    write(fresh, renamed)
+    assert [list(map(tuple, part)) for part in rows(store)] == [list(map(tuple, part)) for part in rows(fresh)]
+    run(store.close())
+    run(fresh.close())
+
+
 def test_a_waiting_sqlite_writer_looks_for_a_free_file_often(tmp_path):
     store = SQLiteStore(str(tmp_path / "graph.sqlite"), busy_timeout=1.5)
     g = SelfGraph(store=store, namespace="sq")
@@ -347,13 +375,16 @@ def test_sqlite_store_cancelled_while_its_commit_is_queued_still_commits(tmp_pat
     gate = threading.Event()
 
     async def cancel_before_commit():
+        queued = asyncio.Event()
+
         async def write():
             async with store.transaction() as tx:
                 await tx.upsert_node("ns", "Entity", "x:y", {"id": "x:y", "ns": "ns"})
                 store._worker.submit(gate.wait)
+                queued.set()
 
         task = asyncio.create_task(write())
-        await asyncio.sleep(0.05)
+        await asyncio.wait_for(queued.wait(), 10)
         task.cancel()
         await asyncio.sleep(0.05)
         gate.set()
@@ -890,7 +921,13 @@ def test_sqlite_search_and_retrieve_read_each_new_evidence_record_of_a_named_ent
             seen.extend(row["id"] for row in found)
         return found
 
-    g.store.match_nodes = counted
+    asked, sources = [], g.store.evidence_sources
+
+    async def listed(ns, ids, unlisted):
+        asked.extend(ids)
+        return await sources(ns, ids, unlisted)
+
+    g.store.match_nodes, g.store.evidence_sources = counted, listed
     reads, written = {}, 0
     for mentions in (270, 400):
         while written < mentions:
@@ -903,11 +940,13 @@ def test_sqlite_search_and_retrieve_read_each_new_evidence_record_of_a_named_ent
             written += 1
         for name, call in (("search", lambda: g.search("Acme", kinds=["entity"])), ("retrieve", g.retrieve)):
             seen.clear()
+            asked.clear()
             run(call("Who works at Acme?") if name == "retrieve" else call())
-            reads[name, mentions] = (len(seen), len(set(seen)))
+            assert len(seen) == len(set(seen)) and len(asked) == len(set(asked))
+            reads[name, mentions] = len(seen)
+        assert "company:acme" in asked
     assert reads["search", 400] == reads["search", 270]
-    grown = [b - a for a, b in zip(reads["retrieve", 270], reads["retrieve", 400], strict=True)]
-    assert grown[0] == grown[1] > 0
+    assert reads["retrieve", 400] == reads["retrieve", 270]
     run(g.close())
 
 
@@ -985,6 +1024,12 @@ def test_many_entities_are_written_and_keyed_in_blocks(tmp_path):
     assert rows == {"entity_keys": 600, "entity_terms_v5": 600, "entity_terms_v5_dirty": 0}
     assert [m.entity.id for m in run(g.entities.find("Company 299", limit=1))] == ["company:company-299"]
     run(g.close())
+
+
+def test_a_new_file_has_small_pages_so_a_change_rewrites_little(tmp_path):
+    store = SQLiteStore(str(tmp_path / "new.sqlite"))
+    assert run(store._rows("PRAGMA page_size"))[0]["page_size"] == 4096
+    run(store.close())
 
 
 @pytest.mark.parametrize("page_size", [4096, 16384])
