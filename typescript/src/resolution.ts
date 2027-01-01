@@ -4952,6 +4952,11 @@ export async function unmerge(
   );
   const again = [...new Map(judged.map((edge) => [edge.props.id, edge])).values()];
   await ops.resettleEndpoints(runner, ns, gone, caps, at, true, null, new Set(), false, again);
+  const ends = [
+    ...touched.map((edge) => [edge.type, edge.from_id, edge.to_id] as const),
+    ...relations.map((rel) => [rel.type, rel.from_entity, rel.to_entity] as const),
+  ];
+  await ops.settleStretches(runner, ns, ends, caps, at, new Set(), true);
   const recounted = ops.dedupList([absorbedId, rec.survivor_id, ...restored.values(), ...restored.keys()]);
   entity!.source_count = (await ops.recountSources(runner, ns, recounted)).get(absorbedId)!;
   if (moved.length) await forwardSiblings(runner, ns, rec.id, moved, deleted, handed, liveMerges, liveEntries);
