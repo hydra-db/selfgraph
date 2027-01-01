@@ -201,17 +201,21 @@ export interface Entity {
 export interface Certification {
   /** Who certified the relation. */
   by: string;
-  /** When the certification took effect. */
+  /** When it took effect. */
   at: Date;
-  /** When the certification ended; null while it is in force. */
+  /** When it ended; null while in force. */
   until: Date | null;
-  /** Why the relation was certified, if a reason was given. */
+  /** Why, if a reason was given. */
   note: string | null;
 }
 
 export interface Correction {
   /** The event time the version had before. */
   event_time: Date | null;
+  /** The end it had before. */
+  invalidated_at: Date | null;
+  /** What had set it. */
+  invalidated_by: string | null;
   /** When the correction was written. */
   at: Date;
 }
@@ -256,7 +260,7 @@ export interface Relation {
   invalidated_by: string | null;
   /** When the retirement was written. */
   invalidated_known_at: Date | null;
-  /** Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no longer stated by its source; null while not retired. */
+  /** Ended by hand, superseded by a rival, judged by the LLM, or dropped by its source; else null. */
   invalidated_reason: EndReason | null;
   /** The last stored relevance score; null until maintenance decay runs. */
   relevance: number | null;
@@ -268,7 +272,7 @@ export interface Relation {
   certified_by: string | null;
   /** Every certification of this version, oldest first. */
   certifications: Certification[];
-  /** Earlier event times this version had, oldest first. */
+  /** Earlier starts and ends, oldest first. */
   corrections: Correction[];
 }
 
@@ -328,9 +332,9 @@ export interface Preference {
   invalidated_by: string | null;
   /** When the retirement was written. */
   invalidated_known_at: Date | null;
-  /** Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no longer stated by its source; null while not retired. */
+  /** Ended by hand, superseded by a rival, judged by the LLM, or dropped by its source; else null. */
   invalidated_reason: EndReason | null;
-  /** Earlier event times this version had, oldest first. */
+  /** Earlier starts and ends, oldest first. */
   corrections: Correction[];
 }
 

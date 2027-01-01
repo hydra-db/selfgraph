@@ -54,6 +54,7 @@ import {
 import {
   type CorrectedPreference,
   type CorrectedRelation,
+  type Correction,
   type DateTimeInput,
   DEFAULT_STANCE,
   type DecisionStep,
@@ -4224,6 +4225,9 @@ export async function deleteEntities(
   const rids = dedupList([...seen.values()]);
   counts.deleted_relation_versions = seen.size;
   const at = now();
+  const capped = endsOf(newest.values()).filter((end) => capSlots(caps ?? new Map(), ...end).length);
+  for (const eid of relationLockIds(caps, capped)) await runner.lockNode(ns, L_ENTITY, eid);
+  await settleStretches(runner, ns, capped, caps, at, new Set(rids), true);
   const history = [...outgoing, ...incoming].filter((edge) => isRelationType(edge.type));
   const backing = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", rids);
   await bury(runner, ns, cause, stored.values(), newest.values(), at, history, true, backing);
@@ -4655,6 +4659,9 @@ export async function deleteRelations(
   const found = [...versions.keys()];
   const newest = [...versions.values()].map((edges) => newestEdge(edges)!);
   const at = now();
+  const capped = endsOf(newest);
+  for (const eid of relationLockIds(caps, capped)) await runner.lockNode(ns, L_ENTITY, eid);
+  await settleStretches(runner, ns, capped, caps, at, new Set(found), true);
   const evidence = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", found);
   await bury(runner, ns, cause, [], newest, at, [...versions.values()].flat(), keepProperties, evidence);
   counts.deleted_decisions = await deleteTraces(runner, ns, await tracesTouchingRelations(runner, ns, found));
@@ -5287,7 +5294,209 @@ function relationLockIds(
   return [...targets].sort();
 }
 
+/** One unbroken stretch of a relation's validity; version holds its end when a late fact can move that end. */
+interface Stretch {
+  rid: string;
+  start: Date;
+  end: Date | null;
+  ranked: number;
+  version: Relation | null;
+}
+
+const endsOf = (edges: Iterable<EdgeRow>) => [...edges].map((e) => [e.type, e.from_id, e.to_id] as const);
+const returnedCaps = (tracker: Contradictions | null) => (tracker?.returned ? tracker.caps : null);
+const hasMoved = (c: Correction): boolean => c.invalidated_at !== null;
+const startsBy = (start: Date, us: number): boolean => epochMicros(start) <= us;
+const endsAfter = (end: Date | null, us: number): boolean => end === null || epochMicros(end) > us;
+
+/**
+ * Show a version with the end it got when it was retired, before late facts moved that end.
+ *
+ * @param version (Relation): the stored version.
+ * @return (Relation): the version with its first end.
+ */
+function firstEnd(version: Relation): Relation {
+  const moved = version.corrections.find(hasMoved);
+  if (moved === undefined) return version;
+  return { ...version, invalidated_at: moved.invalidated_at, invalidated_by: moved.invalidated_by };
+}
+
+/**
+ * Split the history of one relation into its unbroken stretches of validity, each with the end it first had.
+ *
+ * @param versions (readonly Relation[]): every version of the relation.
+ * @return (Stretch[]): the stretches in time order, each ranked by its newest statement. A stretch with a later
+ *   version, or with an end that moved before, which another relation ended, names the version that holds its end,
+ *   since a late fact can move it. An end set by hand, by a source, or on a certified version stays, so its stretch
+ *   names none.
+ */
+function stretches(versions: readonly Relation[]): Stretch[] {
+  const ordered = versions.map(firstEnd).sort((a, b) => a.revision - b.revision);
+  const times = ordered.flatMap((v) => [effectiveTime(v), ...(v.invalidated_at === null ? [] : [v.invalidated_at])]);
+  const points = [...new Map(times.map((t) => [epochMicros(t), t])).entries()]
+    .sort(([a], [b]) => a - b)
+    .map(([, t]) => t);
+  const found: Stretch[] = [];
+  for (const [i, t] of points.entries()) {
+    const picked = versionAsOf(ordered, { valid: t, known: null });
+    if (picked === null) continue;
+    const end = points[i + 1] ?? null;
+    const joins = found.length > 0 && toIso(found.at(-1)!.end) === toIso(t);
+    const start = joins ? found.pop()!.start : t;
+    const closing = knownRetirement(ordered, picked, null);
+    const movable =
+      closing !== null &&
+      toIso(closing.invalidated_at) === toIso(end) &&
+      closing.invalidated_by !== null &&
+      !bySource(closing.invalidated_by) &&
+      closing.certified_at === null &&
+      (closing.revision < ordered.at(-1)!.revision || closing.corrections.some(hasMoved));
+    const ranked = epochMicros(effectiveTime(picked));
+    found.push({ rid: picked.id, start, end, ranked, version: movable ? closing : null });
+  }
+  return found;
+}
+
+/**
+ * Find when newer facts first filled every place at an endpoint during an earlier stretch of a relation.
+ *
+ * @param stretch (Stretch): the earlier stretch.
+ * @param rivals (readonly Stretch[]): the stretches of the other relations at the endpoint.
+ * @param limit (number): the endpoint's max_count.
+ * @return ([Date, string] | null): the time and the relation that took the last place, or null.
+ */
+function firstFull(stretch: Stretch, rivals: readonly Stretch[], limit: number): [Date, string] | null {
+  const from = epochMicros(stretch.start);
+  const newer = rivals.filter((r) => r.ranked > stretch.ranked && endsAfter(r.end, from));
+  const starts = newer.map((r) => (startsBy(r.start, from) ? stretch.start : r.start));
+  for (const t of starts.sort((a, b) => epochMicros(a) - epochMicros(b))) {
+    const us = epochMicros(t);
+    if (!endsAfter(stretch.end, us)) break;
+    const held = newer
+      .filter((r) => startsBy(r.start, us) && endsAfter(r.end, us))
+      .sort((a, b) => a.ranked - b.ranked || comparePy(a.rid, b.rid));
+    if (held.length >= limit) return [t, held[limit - 1]!.rid];
+  }
+  return null;
+}
+
+/**
+ * The corrections of a version whose end moves, without the ends that deleted relations had set.
+ *
+ * @param version (Relation): the stored version.
+ * @param end ([Date | null, string | null]): its new end, and the relation that sets it.
+ * @param at (Date): when the end moves.
+ * @param deleted (ReadonlySet<string>): the ids of relations being deleted, which count as never stored.
+ * @return (Correction[]): the corrections, oldest first.
+ */
+function movedEnd(
+  version: Relation,
+  end: readonly [Date | null, string | null],
+  at: Date,
+  deleted: ReadonlySet<string>,
+): Correction[] {
+  const same = (a: readonly [Date | null, string | null], b: readonly [Date | null, string | null]) =>
+    toIso(a[0]) === toIso(b[0]) && a[1] === b[1];
+  const first = firstEnd(version);
+  let last: readonly [Date | null, string | null] = [first.invalidated_at, first.invalidated_by];
+  if (deleted.size && same(end, last)) return version.corrections.filter((c) => !hasMoved(c));
+  const moves = version.corrections.filter(hasMoved);
+  const kept: Correction[] = [];
+  for (const c of version.corrections) {
+    if (!hasMoved(c)) {
+      kept.push(c);
+      continue;
+    }
+    const next = moves[moves.indexOf(c) + 1] ?? version;
+    const after = [next.invalidated_at, next.invalidated_by] as const;
+    if ((after[1] !== null && deleted.has(after[1])) || same(after, last)) continue;
+    kept.push({ ...c, invalidated_at: last[0], invalidated_by: last[1] });
+    last = after;
+  }
+  if (!same(last, end)) {
+    kept.push({ event_time: version.event_time, at, invalidated_at: last[0], invalidated_by: last[1] });
+  }
+  return kept;
+}
+
+/**
+ * End each earlier stretch of a relation that came back when newer facts, stored late, filled its max_count.
+ *
+ * Every end is worked out again from the first one and the facts stored now, so it goes back when they go. It moves in
+ * place, and the version's corrections keep the end it had, so the history gets no longer and a read with known_at from
+ * before still sees it.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param ends (ReadonlyArray<readonly [string, string, string]>): the type and ends of each write.
+ * @param caps (ReadonlyMap<string, RelationCap> | null | undefined): the schema's max_count limits, if any.
+ * @param at (Date): the write's timestamp.
+ * @param deleted (ReadonlySet<string>): the ids of relations about to be deleted, which no longer count.
+ * @param onlyMoved (boolean): settle only the ends that a late fact moved before.
+ * @return (Promise<void>): nothing.
+ */
+export async function settleStretches(
+  runner: Runner,
+  ns: string,
+  ends: ReadonlyArray<readonly [string, string, string]>,
+  caps: ReadonlyMap<string, RelationCap> | null | undefined,
+  at: Date,
+  deleted: ReadonlySet<string> = new Set(),
+  onlyMoved = false,
+): Promise<void> {
+  if (!caps) return;
+  const every = new Map<string, EdgeRow[]>();
+  const seen = new Set<string>();
+  const newest = await endpointEdges(runner, ns, caps, ends, every, seen);
+  const read = (rid: string) => (deleted.has(rid) ? [] : stretches(every.get(rid)!.map(relationOf)));
+  const held = new Map([...every.keys()].map((rid) => [rid, read(rid)]));
+  const earlier = [...held.values()].flat().filter((s) => s.version !== null);
+  if (!earlier.length) return;
+  const placesOf = (edge: EdgeRow) =>
+    capSlots(caps, edge.type, edge.from_id, edge.to_id).map(([slot, limit]) => [JSON.stringify(slot), limit] as const);
+  const returned = dedupList(earlier.map((s) => s.rid)).map((rid) => newest.get(rid)!);
+  const shared = endsOf(returned.filter((edge) => placesOf(edge).length > 1));
+  for (const [rid, edge] of await endpointEdges(runner, ns, caps, shared, every, seen)) {
+    if (!newest.has(rid)) newest.set(rid, edge);
+    held.set(rid, read(rid));
+  }
+  const members = new Map<string, Stretch[]>();
+  for (const [rid, found] of held) {
+    const edge = newest.get(rid)!;
+    for (const [key] of placesOf(edge)) members.set(key, [...(members.get(key) ?? []), ...found]);
+  }
+  const rows: EdgeWrite[] = [];
+  for (const stretch of earlier) {
+    const first = stretch.version!;
+    const edge = every.get(stretch.rid)!.find((e) => revisionOf(e) === first.revision)!;
+    const version = relationOf(edge);
+    if (onlyMoved && !version.corrections.some(hasMoved)) continue;
+    let end: readonly [Date | null, string | null] = [first.invalidated_at, first.invalidated_by];
+    for (const [key, limit] of placesOf(edge)) {
+      const rivals = (members.get(key) ?? []).filter((r) => r.rid !== stretch.rid);
+      const full = firstFull(stretch, rivals, limit);
+      if (full !== null && epochMicros(full[0]) < epochMicros(end[0]!)) end = full;
+    }
+    const history = correctionsJson(movedEnd(version, end, at, deleted));
+    const moved = { invalidated_at: toIso(end[0]), invalidated_by: end[1], corrections_json: history };
+    if (
+      toIso(version.invalidated_at) !== moved.invalidated_at ||
+      version.invalidated_by !== end[1] ||
+      correctionsJson(version.corrections) !== history
+    ) {
+      rows.push([edge.type, edge.from_id, edge.to_id, { ...edge.props, ...moved }]);
+    }
+  }
+  if (!rows.length) return;
+  precheckEdges(runner, ns, L_ENTITY, L_ENTITY, rows);
+  const written = rows.map(([, , , props]) => props);
+  await schedule(runner, ns, written);
+  await runner.createEdges(ns, L_ENTITY, L_ENTITY, rows);
+}
+
 export class Contradictions {
+  /** Relations whose end also counts the facts a source retired since. */
+  readonly late = new Set<string>();
   private readonly groups = new Map<string, Map<string, Rank>>();
   private readonly past = new Map<string, Map<string, Rank>>();
   private readonly ended = new Map<string, [string, Date]>();
@@ -5298,6 +5507,7 @@ export class Contradictions {
   private readonly certified = new Set<string>();
   private readonly versions = new Map<string, Relation[]>();
   private readonly starts = new Map<string, Date>();
+  private readonly earlier = new Map<string, Map<number, number>>();
 
   /**
    * Track the current relations at every endpoint a schema max_count constrains.
@@ -5309,7 +5519,7 @@ export class Contradictions {
    * @param versions (ReadonlyMap<string, readonly Relation[]>): every stored version of those relations by id.
    */
   constructor(
-    private readonly caps: ReadonlyMap<string, RelationCap>,
+    readonly caps: ReadonlyMap<string, RelationCap>,
     private readonly mode: string,
     current: Iterable<Relation>,
     history: Iterable<Relation> = [],
@@ -5352,6 +5562,8 @@ export class Contradictions {
   rank(version: Relation, restored = false): Rank {
     const found = [...(this.versions.get(version.id) ?? []).filter((v) => v.revision < version.revision), version];
     this.versions.set(version.id, found);
+    const older = stretches(found).filter((s) => s.version !== null);
+    this.earlier.set(version.id, new Map(older.map((s) => [epochMicros(s.start), s.ranked])));
     const explicit = scheduledExplicitEnd(found);
     const stretch = explicit === null ? found : found.filter((v) => v.revision <= explicit.revision);
     this.starts.set(version.id, runStart(stretch));
@@ -5363,6 +5575,15 @@ export class Contradictions {
       : version.created_at;
     if (version.is_current) this.ended.delete(version.id);
     return rankOf(version, restored, written);
+  }
+
+  /**
+   * Tell whether a relation at the endpoints came back after another one ended it (see settleStretches).
+   *
+   * @return (boolean): true when one did, in supersede mode.
+   */
+  get returned(): boolean {
+    return this.mode === "supersede" && [...this.earlier.values()].some((older) => older.size > 0);
   }
 
   /**
@@ -5429,11 +5650,44 @@ export class Contradictions {
   ): [string, Date] {
     const by = newer[limit - 1]![1];
     const effective = this.times.get(by)!;
-    return this.overlapBefore(newer, limit, old, windows, effective) ?? [by, effective];
+    const found = this.overlapBefore(newer, limit, old, windows, effective) ?? [by, effective];
+    const withdrawn = this.late.has(old) && this.returned ? this.withdrawn(old) : [];
+    if (!withdrawn.length) return found;
+    const all = new Map(windows);
+    for (const [, rid] of withdrawn) all.set(rid, this.factWindows(rid));
+    return this.overlapBefore([...newer, ...withdrawn].sort(compareRanked), limit, old, all, found[1]) ?? found;
+  }
+
+  /**
+   * Find the newer relations at a relation's endpoints that held a place until a source retired them.
+   *
+   * @param old (string): the relation that may be displaced.
+   * @return (Array<[Rank, string]>): their ranks and ids.
+   */
+  private withdrawn(old: string): Array<[Rank, string]> {
+    const mine = this.versions.get(old)!;
+    const last = mine.at(-1)!;
+    const places = (rel: Relation) =>
+      capSlots(this.caps, rel.type, rel.from_entity, rel.to_entity).map(([slot]) => JSON.stringify(slot));
+    const held = new Set(places(last));
+    return [...this.versions]
+      .filter(([, versions]) => {
+        const rel = versions.at(-1)!;
+        return (
+          bySource(rel.invalidated_by) &&
+          epochMicros(runStart(versions)) > epochMicros(runStart(mine)) &&
+          epochMicros(effectiveTime(rel)) > epochMicros(effectiveTime(last)) &&
+          places(rel).some((key) => held.has(key))
+        );
+      })
+      .map(([rid, versions]) => [[epochMicros(effectiveTime(versions.at(-1)!)), Number.NEGATIVE_INFINITY, 0], rid]);
   }
 
   /**
    * Find the first time enough newer relations held the slot before an exclusive end.
+   *
+   * An earlier stretch of a relation that came back does not count when it is older than the displaced one, since that
+   * stretch is then the one to end (see settleStretches).
    *
    * @param newer (Array<[Rank, string]>): the newer relations' ranks and ids, oldest first.
    * @param limit (number): the endpoint's max_count.
@@ -5454,10 +5708,13 @@ export class Contradictions {
 
     const sinceUs = epochMicros(since);
     const effectiveUs = epochMicros(effective);
+    const rank = epochMicros(effectiveTime(this.versions.get(old)!.at(-1)!));
+    const counted = (rid: string) =>
+      (windows.get(rid) ?? []).filter(([s]) => (this.earlier.get(rid)?.get(epochMicros(s)) ?? rank) >= rank);
 
     const activeIds = new Set<string>();
     for (const [, rid] of newer) {
-      const rWindows = windows.get(rid) ?? [];
+      const rWindows = counted(rid);
       for (const [s, e] of rWindows) {
         if (epochMicros(s) <= sinceUs && (e === null || sinceUs < epochMicros(e))) {
           activeIds.add(rid);
@@ -5473,7 +5730,7 @@ export class Contradictions {
 
     const events = new Map<number, { time: Date; changes: Array<[number, string]> }>();
     for (const [, rid] of newer) {
-      const rWindows = windows.get(rid) ?? [];
+      const rWindows = counted(rid);
       for (const [s, e] of rWindows) {
         const sUs = epochMicros(s);
         if (sinceUs < sUs && sUs < effectiveUs) {
@@ -5699,6 +5956,7 @@ export class Contradictions {
       warnings.push(insertWarning("contradiction", message));
     }
     if (!this.order.has(rid)) this.order.set(rid, this.order.size + 1);
+    if (!restored) this.late.add(rid);
     for (const [slot] of slots) this.seat(slot, rid, [...rank, restored ? 0 : this.order.get(rid)!], effective);
     return warnings;
   }
@@ -6238,7 +6496,6 @@ export async function resettleEndpoints(
 ): Promise<number> {
   const limits = caps ?? new Map<string, RelationCap>();
   const slotsOf = (edge: EdgeRow) => capSlots(limits, edge.type, edge.from_id, edge.to_id);
-  const endsOf = (edges: readonly EdgeRow[]) => edges.map((e) => [e.type, e.from_id, e.to_id] as const);
   const all = [...given];
   const endsAt = new Map(
     (kept ? all : []).map((e) => [idOf(e.props), fromIso(e.props.invalidated_at as string | null)]),
@@ -6249,6 +6506,9 @@ export async function resettleEndpoints(
   await lockNodes(runner, ns, L_ENTITY, ends);
   const every = new Map<string, EdgeRow[]>();
   const found = await endpointEdges(runner, ns, limits, endsOf(moved), every);
+  const deleted = new Set(deleting === null ? [] : moved.map((edge) => idOf(edge.props)));
+  const settleEarlier = () =>
+    settleStretches(runner, ns, endsOf([...moved, ...back]), limits, at, deleted, kept || inPlace);
   const members = new Map<string, Set<string>>();
   for (const edge of [...moved, ...found.values()]) {
     for (const [slot] of slotsOf(edge)) {
@@ -6281,13 +6541,15 @@ export async function resettleEndpoints(
   const older = new Map<string, EdgeWrite>();
   for (const [rid, edges] of inPlace ? every : []) {
     for (const edge of edges) {
-      if (edge === found.get(rid) || !gone.has(edge.props.invalidated_by as string)) continue;
+      const by = edge.props.invalidated_by as string;
+      if (edge === found.get(rid) || !gone.has(by) || relationOf(edge).corrections.some(hasMoved)) continue;
       const props = { ...edge.props, invalidated_at: null, invalidated_by: null, invalidated_known_at: null };
       older.set(`${rid}:${revisionOf(edge)}`, [edge.type, edge.from_id, edge.to_id, props]);
     }
   }
   if (!stale.length) {
     if (older.size) await runner.createEdges(ns, L_ENTITY, L_ENTITY, [...older.values()]);
+    await settleEarlier();
     return 0;
   }
   const [tracker, read] = await contradictionCheck(
@@ -6310,6 +6572,7 @@ export async function resettleEndpoints(
       false,
       true,
     );
+    if (!kept) tracker!.late.add(rel.id);
   }
   const [ended] = tracker ? tracker.settle() : [new Map<string, [string, Date]>()];
   const candidates = deleting !== null ? stale.map((e) => idOf(e.props)) : [];
@@ -6401,6 +6664,7 @@ export async function resettleEndpoints(
     restored += await resettleRetired(runner, ns, withdrawn, caps, at, stated, undefined, undefined, deleting !== "");
   }
   if (deleting !== null && restored) await recountSources(runner, ns, candidates);
+  await settleEarlier();
   return restored;
 }
 
@@ -6680,7 +6944,7 @@ function correctedAway(named: Date, versions: ReadonlyArray<Relation | Preferenc
   const start = toIso(named);
   for (const version of [...versions].sort((a, b) => b.revision - a.revision)) {
     if (toIso(version.event_time) === start) return false;
-    if (version.corrections.some((c) => toIso(c.event_time) === start)) return true;
+    if (version.corrections.some((c) => !hasMoved(c) && toIso(c.event_time) === start)) return true;
   }
   return false;
 }
@@ -6946,6 +7210,7 @@ export async function upsertRelations(
     const records = await writeHand(runner, ns, planned, createdAt, options.evidence_first);
     if (rows.length) await runner.createEdges(ns, L_ENTITY, L_ENTITY, rows);
     await writeEvidence(runner, ns, records, createdAt);
+    await settleStretches(runner, ns, endsOf(current.values()), returnedCaps(tracker), createdAt);
   }
   if (!options.dry_run && options.contradiction === "supersede" && moved.size) {
     await resettleEndpoints(
@@ -7107,6 +7372,8 @@ export async function createRelation(
       ),
     );
   }
+  const end = [rtype, args.from_entity, args.to_entity] as const;
+  await settleStretches(runner, ns, [end], returnedCaps(tracker), createdAt);
   if (prior !== null && options.contradiction === "supersede") {
     const edge = { type: rtype, from_id: args.from_entity, to_id: args.to_entity, props: written };
     await resettleEndpoints(runner, ns, [edge], options.caps, createdAt);
@@ -7910,7 +8177,7 @@ export function traceAsOf(trace: DecisionTrace, asOf: AsOf): DecisionTrace {
 }
 
 /**
- * Show a version with the event time it had at a known time, undoing the corrections written after it.
+ * Show a version with the start and the end it had at a known time, undoing the corrections written after it.
  *
  * @param version (T): the version.
  * @param known (Date | null): the time read on the knowledge axis, or null for everything stored.
@@ -7921,7 +8188,9 @@ function asKnown<T extends Relation | Preference>(version: T, known: Date | null
   const later = corrections.filter((c) => !knownBy(c.at, known));
   if (!later.length) return version;
   const kept = corrections.filter((c) => knownBy(c.at, known));
-  return { ...version, event_time: later[0]!.event_time, corrections: kept };
+  const ended = later.find(hasMoved);
+  const end = ended && { invalidated_at: ended.invalidated_at, invalidated_by: ended.invalidated_by };
+  return { ...version, event_time: later[0]!.event_time, corrections: kept, ...end };
 }
 
 /**
@@ -8984,6 +9253,18 @@ async function revisionToCorrect(
 }
 
 /**
+ * Encode the corrections stored on a relation or preference version.
+ *
+ * @param corrections (readonly Correction[]): the corrections, oldest first.
+ * @return (string): the stored JSON.
+ */
+function correctionsJson(corrections: readonly Correction[]): string {
+  const moved = (c: Correction) =>
+    hasMoved(c) ? { invalidated_at: toIso(c.invalidated_at), invalidated_by: c.invalidated_by } : {};
+  return dumps(corrections.map((c) => ({ event_time: toIso(c.event_time), at: toIso(c.at), ...moved(c) })));
+}
+
+/**
  * Rewrite a version's event time in place, keeping the old one in its corrections.
  *
  * @param runner (Runner): the graph runner.
@@ -9003,9 +9284,9 @@ async function writeCorrection(
   fromLabel: string,
 ): Promise<Date> {
   const at = now();
-  const history = was.corrections.map((c) => ({ event_time: toIso(c.event_time), at: toIso(c.at) }));
-  history.push({ event_time: toIso(was.event_time), at: toIso(at) });
-  edge.props = { ...edge.props, event_time: toIso(when), corrections_json: dumps(history) };
+  const correction = { event_time: was.event_time, invalidated_at: null, invalidated_by: null, at };
+  const history = correctionsJson([...was.corrections, correction]);
+  edge.props = { ...edge.props, event_time: toIso(when), corrections_json: history };
   const row: EdgeWrite = [edge.type, edge.from_id, edge.to_id, edge.props];
   precheckEdges(runner, ns, fromLabel, L_ENTITY, [row]);
   await schedule(runner, ns, [edge.props]);

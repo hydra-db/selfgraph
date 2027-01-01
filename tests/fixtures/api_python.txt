@@ -123,6 +123,8 @@ selfgraph.CorrectedRelation: class(BaseModel)
 selfgraph.Correction: class(BaseModel)
   .at: datetime
   .event_time: datetime | None = None
+  .invalidated_at: datetime | None = None
+  .invalidated_by: str | None = None
 selfgraph.CypherResult: class(BaseModel)
   .columns: list[str] = factory
   .counters: dict[str, int] = factory

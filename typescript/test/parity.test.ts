@@ -432,7 +432,7 @@ describe("retrieval ranking matches Python (NFKC + casefold tokens, specificity,
 
 describe("contradiction and as-of rules match Python", () => {
   const dates = (o: Record<string, unknown>) => {
-    const out: Record<string, unknown> = { ...o };
+    const out: Record<string, unknown> = { corrections: [], ...o };
     for (const key of ["created_at", "event_time", "invalidated_at", "invalidated_known_at", "certified_at"]) {
       if (typeof out[key] === "string") out[key] = parseIso(out[key] as string);
     }

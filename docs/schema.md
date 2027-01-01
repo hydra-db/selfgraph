@@ -553,6 +553,11 @@ that copies its content and carries the corrected `invalidated_by` and `invalida
 [`known_at`](retrieval.md#as-the-graph-knew-it) read from before that write still sees the
 earlier retirement.
 
+A relation can also end and come back, such as a job from 2019 to 2021 and again from 2023. A
+late fact from 2020 then ends the earlier period, and the later one stays. That end moves in
+place: the version's `corrections` keep the end it had, and it goes back when the late fact is
+deleted, erased, or withdrawn.
+
 A relation constrained at both endpoints ends at the earliest time either endpoint displaces it,
 whichever order the facts arrive in.
 

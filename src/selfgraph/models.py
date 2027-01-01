@@ -713,13 +713,15 @@ class Entity(_ShortRepr):
 
 class Certification(BaseModel):
     by: str = Field(description="Who certified the relation.")
-    at: datetime = Field(description="When the certification took effect.")
-    until: datetime | None = Field(default=None, description="When the certification ended; null while it is in force.")
-    note: str | None = Field(default=None, description="Why the relation was certified, if a reason was given.")
+    at: datetime = Field(description="When it took effect.")
+    until: datetime | None = Field(default=None, description="When it ended; null while in force.")
+    note: str | None = Field(default=None, description="Why, if a reason was given.")
 
 
 class Correction(BaseModel):
     event_time: datetime | None = Field(default=None, description="The event time the version had before.")
+    invalidated_at: datetime | None = Field(default=None, description="The end it had before.")
+    invalidated_by: str | None = Field(default=None, description="What had set it.")
     at: datetime = Field(description="When the correction was written.")
 
 
@@ -755,10 +757,7 @@ class Relation(_ShortRepr):
     invalidated_known_at: datetime | None = Field(default=None, description="When the retirement was written.")
     invalidated_reason: EndReason | None = Field(
         default=None,
-        description=(
-            "Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no "
-            "longer stated by its source; null while not retired."
-        ),
+        description="Ended by hand, superseded by a rival, judged by the LLM, or dropped by its source; else null.",
     )
     relevance: float | None = Field(
         default=None, description="The last stored relevance score; null until maintenance decay runs."
@@ -769,9 +768,7 @@ class Relation(_ShortRepr):
     certifications: list[Certification] = Field(
         default_factory=list, description="Every certification of this version, oldest first."
     )
-    corrections: list[Correction] = Field(
-        default_factory=list, description="Earlier event times this version had, oldest first."
-    )
+    corrections: list[Correction] = Field(default_factory=list, description="Earlier starts and ends, oldest first.")
 
 
 class PropertyChange(BaseModel):
@@ -824,14 +821,9 @@ class Preference(_ShortRepr):
     invalidated_known_at: datetime | None = Field(default=None, description="When the retirement was written.")
     invalidated_reason: EndReason | None = Field(
         default=None,
-        description=(
-            "Why this version was retired: ended by hand, superseded by a rival, retired by the LLM judge, or no "
-            "longer stated by its source; null while not retired."
-        ),
+        description="Ended by hand, superseded by a rival, judged by the LLM, or dropped by its source; else null.",
     )
-    corrections: list[Correction] = Field(
-        default_factory=list, description="Earlier event times this version had, oldest first."
-    )
+    corrections: list[Correction] = Field(default_factory=list, description="Earlier starts and ends, oldest first.")
 
 
 class RevisedPreference(Preference):
