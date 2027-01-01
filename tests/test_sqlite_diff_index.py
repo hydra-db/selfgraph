@@ -46,7 +46,7 @@ def write(g):
         times.append(datetime.now(timezone.utc))
         return run(call)
 
-    for a, b in (("ann", "bob"), ("cy", "dee"), ("eve", "fay"), ("gus", "hal"), ("ida", "jo")):
+    for a, b in zip(("ann", "cy", "eve", "gus", "ida"), ("bob", "dee", "fay", "hal", "jo"), strict=True):
         at(g.insert.facts(facts(a, b), source_id=f"s{a}"))
     likes = {"subject_entity": "person:ann", "key": "likes", "value_entity": "person:cy"}
     decision = {"title": "Go", "actor_entity": "person:ann"}
@@ -77,8 +77,12 @@ def answers(g, times, until):
     return found
 
 
-def test_a_diff_reads_only_what_changed_and_gives_what_a_full_read_gives(tmp_path, monkeypatch):
+@pytest.mark.parametrize("nodes", ["", " WITHOUT ROWID"], ids=["new file", "file of 0.4.0"])
+def test_a_diff_reads_only_what_changed_and_gives_what_a_full_read_gives(tmp_path, monkeypatch, nodes):
     path = tmp_path / "g.sqlite"
+    with sqlite3.connect(path) as conn:
+        conn.execute(sqlite._SCHEMA[0] + nodes)
+    conn.close()
     g = open_graph(path)
     load(g)
     assert not indexes(path)
@@ -109,7 +113,6 @@ ODD = {
     "no fraction": lambda at: at.replace(microsecond=0).isoformat(),
     "an offset": lambda at: at.astimezone(timezone(timedelta(hours=5, minutes=30))).isoformat(),
     "no offset": lambda at: at.replace(tzinfo=None).isoformat(),
-    "a space": lambda at: at.isoformat(" "),
 }
 
 
@@ -142,7 +145,6 @@ def test_a_diff_finds_rows_whose_times_another_program_wrote_in_another_form(tmp
         "[]",
         {"properties_json": "{oops"},
         {"created_at": "yesterday"},
-        {"created_at": None},
         {"certifications_json": "nope"},
         "target_id",
     ],

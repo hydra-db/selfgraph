@@ -188,7 +188,7 @@ const READONLY = "attempt to write a readonly database";
 const BATCH = 500;
 const MOST_CHANGED = 20_000;
 const SPARSE = 2;
-const MOST_INDEXED = 2_000_000;
+const MOST_INDEXED = 2_000_000_000;
 
 const field = (name: string): string => `json_extract(doc, '$.${name}')`;
 
@@ -1328,7 +1328,7 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
-   * Build the indexes of each row's last known time unless the file has them, without waiting for a writer. A build holds the file for about a second per million rows, so a larger table is left without one.
+   * Build the indexes of each row's last known time unless the file has them, without waiting for a writer. A build holds the file for one to two seconds per GB, so a file of more than 2 GB is left without them.
    *
    * @return (boolean): false when one is missing and cannot be built now.
    */
@@ -1338,8 +1338,8 @@ export class SQLiteStore extends AutoCommitStore implements GraphStore {
       const names = this.schemaNames();
       for (const [name, [table, last, kept]] of Object.entries(CHANGED)) {
         if (names.has(name)) continue;
-        const [most] = this.rows(`SELECT max(rowid) AS n FROM ${table}`);
-        if (this.inTransaction || Number(most!.n) > MOST_INDEXED) return false;
+        const [size] = this.rows("SELECT page_count * page_size AS n FROM pragma_page_count, pragma_page_size");
+        if (this.inTransaction || Number(size!.n) > MOST_INDEXED) return false;
         this.write(`CREATE INDEX IF NOT EXISTS ${name} ON ${table}(ns, ${last}) WHERE ${kept}`);
       }
     } catch {

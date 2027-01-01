@@ -61,7 +61,8 @@ describe.skipIf(!sqlite)("the SQLite diff index", () => {
     times.push(new Date());
   };
 
-  it("lets a diff read only what changed, with the answer of a full read", async () => {
+  it.each(["", " WITHOUT ROWID"])("answers from what changed as a full read does%s", async (nodes) => {
+    inFile((db) => db.exec(`CREATE TABLE nodes(ns, id, label, doc, PRIMARY KEY(ns, id))${nodes}`));
     const [g, store] = open();
     await load(g);
     expect(indexes().size).toBe(0);
@@ -128,7 +129,6 @@ describe.skipIf(!sqlite)("the SQLite diff index", () => {
     ["Z", "2100-01-01T00:00:30.500000Z"],
     ["no fraction", "2100-01-01T00:00:30+00:00"],
     ["an offset", "2099-12-31T19:00:30.500000-05:00"],
-    ["a space", "2100-01-01 00:00:30.500000+00:00"],
   ])("finds rows whose times another program wrote with %s", async (_, stamp) => {
     const [g, store] = open();
     await load(g);

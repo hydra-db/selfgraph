@@ -499,7 +499,7 @@ _CHANGED = {
 }
 _MOST_CHANGED = 20_000
 _SPARSE = 2
-_MOST_INDEXED = 2_000_000
+_MOST_INDEXED = 2_000_000_000
 
 
 class SQLiteStore(AutoCommitStore):
@@ -1258,22 +1258,20 @@ class SQLiteStore(AutoCommitStore):
     def _index_changes(self) -> bool:
         """Build the indexes of each row's last known time unless the file has them, without waiting for a writer.
 
-        A build holds the file for about a second per million rows, so a larger table is left without one.
+        A build holds the file for one to two seconds per GB, so a file of more than 2 GB is left without them.
 
         @return (bool): False when one is missing and cannot be built now.
         """
         if self._changes:
             return True
         missing = [name for name in _CHANGED if name not in self._schema_names()]
-        if missing and (self._read_only or self._conn.in_transaction):
+        large = f"SELECT page_count * page_size > {_MOST_INDEXED} AS x FROM pragma_page_count, pragma_page_size"
+        if missing and (self._read_only or self._conn.in_transaction or self._fetch(large)[0]["x"]):
             return False
         wait = _busy_ms(self.busy_timeout)
         self._execute("PRAGMA busy_timeout = 0")
         try:
             for name in missing:
-                table = _CHANGED[name].partition("(")[0]
-                if (self._fetch(f"SELECT max(rowid) AS n FROM {table}")[0]["n"] or 0) > _MOST_INDEXED:
-                    return False
                 with self._atomic():
                     self._execute(f"CREATE INDEX IF NOT EXISTS {name} ON {_CHANGED[name]}")
         except StoreError:
