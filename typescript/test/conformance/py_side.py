@@ -38,10 +38,11 @@ from selfgraph import (
     check_citations,
     ids,
     neighbors_dot,
+    neighbors_graphml,
     neighbors_mermaid,
 )
 from selfgraph._cypher_guard import lexical_problem
-from selfgraph._diagram import graph_html, subgraph_dot, subgraph_mermaid
+from selfgraph._diagram import graph_html, subgraph_dot, subgraph_graphml, subgraph_mermaid
 from selfgraph._human import summary
 from selfgraph._install import (
     _merge_toml,
@@ -8482,7 +8483,7 @@ async def diagrams(graph):
     lost = await g.find_path(bmp, "thing:bob", direction="out")
     path = await g.find_path("thing:bob", astral)
     path.start.name += chr(10) + chr(13) + chr(0x2028)
-    return [[neighbors_mermaid(r), neighbors_dot(r)] for r in (near, path, lost)]
+    return [[neighbors_mermaid(r), neighbors_dot(r), neighbors_graphml(r)] for r in (near, path, lost)]
 
 
 async def citations(graph):
@@ -10102,6 +10103,7 @@ async def determinism():
             "context": context,
             "subgraph_mermaid": subgraph_mermaid(retrieved.subgraph),
             "subgraph_dot": subgraph_dot(retrieved.subgraph),
+            "subgraph_graphml": subgraph_graphml(retrieved.subgraph),
             "graph_html": graph_html({"entities": [], "relations": [], "preferences": [], "decisions": []}),
             "embedding_seeds": [[seed.id, seed.score] for seed in scores],
             "embedding_texts": embedder.texts,

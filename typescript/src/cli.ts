@@ -53,8 +53,10 @@ import {
   type GraphHtmlData,
   graphHtml,
   neighborsDot,
+  neighborsGraphml,
   neighborsMermaid,
   subgraphDot,
+  subgraphGraphml,
   subgraphMermaid,
 } from "./diagram.js";
 import { field as diffField, diffTimeline, diffTimelineView } from "./diff.js";
@@ -392,7 +394,7 @@ const validModeOption = () =>
     .argParser(choiceArg("--valid-mode", VALID_MODES))
     .default("overlaps" as const);
 const formatOption = () =>
-  new Option("--format <f>", "print JSON, or a mermaid or dot diagram")
+  new Option("--format <f>", "print JSON, or a mermaid, dot, or graphml diagram")
     .choices(DIAGRAM_FORMATS)
     .argParser(choiceArg("--format", DIAGRAM_FORMATS))
     .default("json" as const);
@@ -472,7 +474,7 @@ function mermaidNote(cmd: { optsWithGlobals(): GlobalOptions }, text: string, fl
  * Render a neighbors or path walk as --format asks: the result as JSON, or a diagram's text.
  *
  * @param result (NeighborsResult | PathResult): the walk.
- * @param format (DiagramFormat): json, mermaid, or dot.
+ * @param format (DiagramFormat): json, mermaid, dot, or graphml.
  * @param cmd (Command): the command being run.
  * @return (NeighborsResult | PathResult | Text): the result, or its diagram.
  */
@@ -483,6 +485,7 @@ function drawn(
 ): NeighborsResult | PathResult | Text {
   if (format === "json") return result;
   if (format === "mermaid") return new Text(mermaidNote(cmd, neighborsMermaid(result), "--limit"));
+  if (format === "graphml") return new Text(neighborsGraphml(result));
   return new Text(neighborsDot(result));
 }
 
@@ -3480,7 +3483,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       ),
     );
   const exporter = program.command("export").description("export the graph");
-  for (const format of ["mermaid", "dot"] as const) {
+  for (const format of ["mermaid", "dot", "graphml"] as const) {
     exporter
       .command(format)
       .description(`write a namespace or subgraph as ${format}`)
@@ -3505,7 +3508,11 @@ export function buildParser(): Command<[], GlobalOptions> {
                   })
                 ).subgraph;
           const text =
-            format === "mermaid" ? mermaidNote(cmd, subgraphMermaid(subgraph), "--max-nodes") : subgraphDot(subgraph);
+            format === "mermaid"
+              ? mermaidNote(cmd, subgraphMermaid(subgraph), "--max-nodes")
+              : format === "graphml"
+                ? subgraphGraphml(subgraph)
+                : subgraphDot(subgraph);
           if (file === undefined || file === "-") return new Text(text);
           writeCliFile(file, `${text}\n`, "diagram", "file");
           return { file, entities: subgraph.entities.length, relations: subgraph.relations.length };
