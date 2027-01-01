@@ -5,18 +5,22 @@ import asyncio
 import contextlib
 import dataclasses
 import errno
+import functools
 import hashlib
 import json
 import logging
 import math
 import os
 import re
+import secrets
 import shlex
 import stat
+import subprocess
 import sys
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Generator, Iterator, Mapping, Sequence
+from contextlib import nullcontext
 from contextvars import ContextVar
 from operator import attrgetter, itemgetter
 from pathlib import Path
@@ -85,7 +89,7 @@ from .errors import (
 from .extraction.chunking import CHUNKINGS
 from .ids import _has_surrogate
 from .llm.base import summarize_error
-from .mcp.server import bounded_code_index, bounded_impact, bounded_sync, require_read
+from .mcp.server import BriefResults, bounded_code_index, bounded_impact, bounded_sync, require_read
 from .models import (
     TIMELINE_CHANGES,
     CodeIndexResult,
@@ -1337,14 +1341,78 @@ async def _view_graph(graph, args):
     return {"file": args.out, "entities": len(payload["entities"]), "relations": len(payload["relations"])}
 
 
+def _has_access_list(path: str) -> bool:
+    """Whether a file has an access control list, which its mode does not show, read from ls as in both SDKs.
+
+    @param path (str): the file's absolute path.
+    @return (bool): True when it has one, or when ls cannot tell.
+    """
+    try:
+        done = subprocess.run(
+            ["ls", "-lde" if sys.platform == "darwin" else "-ld", path],
+            capture_output=True,
+            text=True,
+            errors="replace",
+        )
+    except OSError:
+        return True
+    return done.returncode != 0 or done.stdout[10:11] == "+" or done.stdout.count("\n") > 1
+
+
+def _replace_file(path: str, text: str) -> None:
+    """Write a file beside its target and move it over once complete, so a failed write leaves the old file whole.
+
+    A link is written through, and an old file keeps its owner, group, and permissions; when its group cannot be kept
+    or a file has an access control list, only the owner can read the new file. A device or pipe is written directly.
+
+    @param path (str): the file.
+    @param text (str): its new content.
+    @return (None): nothing.
+    """
+    kept = None
+    with (
+        contextlib.suppress(FileNotFoundError),
+        open(os.open(path, os.O_WRONLY), "w", encoding="utf-8", newline="\n") as old,
+    ):
+        kept = os.fstat(old.fileno())
+        if not stat.S_ISREG(kept.st_mode):
+            old.write(text)
+            return
+    target = os.path.realpath(path)
+    draft = os.path.join(os.path.dirname(target), f".selfgraph-{secrets.token_hex(8)}.partial")
+    private = None if kept is None else functools.partial(os.open, mode=0o600)
+    try:
+        with open(draft, "x", encoding="utf-8", newline="\n", opener=private) as out:
+            out.write(text)
+            out.flush()
+            os.fsync(out.fileno())
+        if kept is not None:
+            made, mode = os.stat(draft), stat.S_IMODE(kept.st_mode)
+            if (made.st_uid, made.st_gid) != (kept.st_uid, kept.st_gid):
+                for owner in (kept.st_uid, -1):
+                    with contextlib.suppress(OSError):
+                        os.chown(draft, owner, kept.st_gid)
+                        break
+                else:
+                    mode &= 0o700
+            if mode & 0o077 and any(map(_has_access_list, (target, draft))):
+                mode &= 0o700
+            os.chmod(draft, mode)
+        os.replace(draft, target)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(draft)
+        raise
+
+
 async def _export_snapshot(graph, args):
     """Export every stored row of the namespace as snapshot JSONL, printed for no file or '-', else written to the file.
 
     @param graph (SelfGraph): the open graph.
-    @param args (argparse.Namespace): the parsed command, with file or None and force.
+    @param args (argparse.Namespace): the parsed command, with file or None, force, and allow_inconsistent.
     @return (Any): the JSONL without a file, else the file and the node and edge counts.
     """
-    rows = await graph.export_snapshot()
+    rows = await graph.export_snapshot(allow_inconsistent=args.allow_inconsistent)
     text = "\n".join(json.dumps(row.model_dump(), sort_keys=True, ensure_ascii=False) for row in rows)
     if args.file in (None, "-"):
         return _Text(text)
@@ -1356,7 +1424,7 @@ async def _export_snapshot(graph, args):
             field="file",
         )
     try:
-        Path(args.file).write_text(f"{text}\n", encoding="utf-8", newline="\n")
+        _replace_file(args.file, f"{text}\n")
     except OSError as exc:
         kind = _WRITE_ERRORS.get(exc.errno) or exc.strerror or exc
         raise ValidationError(f"cannot write the snapshot to {args.file!r}: {kind}", field="file") from exc
@@ -1658,7 +1726,8 @@ async def _watch(graph, args) -> AsyncIterator[str]:
         gone = seen is not None and (args.remove_missing or args.links) and bool(seen.keys() - found.keys())
         if seen is None or changed or gone:
             try:
-                result = await _sync_files(graph, args, folder, scan, changed)
+                with BriefResults().taking():
+                    result = await _sync_files(graph, args, folder, scan, changed)
                 if seen is None:
                     await _still_current(graph, args, folder, scan)
             except Exception as exc:  # noqa: BLE001
@@ -1691,9 +1760,11 @@ async def _sync(graph, args):
     _check_watch(args)
     if not args.watch:
         scan = scan_folder(folder, [sync_glob(pattern) for pattern in args.glob or SYNC_GLOBS])
-        result = await _sync_files(graph, args, folder, scan, scan.found.keys())
+        brief = BriefResults()
+        with nullcontext() if args.full_result else brief.taking():
+            result = await _sync_files(graph, args, folder, scan, scan.found.keys())
         await _still_current(graph, args, folder, scan)
-        return bounded_sync(to_jsonable(result), args.full_result)
+        return brief.fill(bounded_sync(to_jsonable(result), args.full_result))
     async for line in _watch(graph, args):
         print(line, flush=True)
 
@@ -2458,6 +2529,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     es.add_argument("file", nargs="?", help="the file to write, or '-' or none for stdout")
     es.add_argument("--force", action="store_true", help="replace FILE even when the namespace holds nothing to export")
+    es.add_argument(
+        "--allow-inconsistent",
+        action="store_true",
+        help="export from any store without waiting for or holding writers, so stop them first",
+    )
     es.set_defaults(func=_export_snapshot)
     im = sub.add_parser("import", help="restore an export").add_subparsers(dest="target", required=True)
     ims = im.add_parser("snapshot", help="restore snapshot JSONL from FILE ('-' for stdin) into an empty namespace")
@@ -3642,7 +3718,8 @@ async def _build_first_graph(settings: GraphSettings, cwd: str | None) -> tuple[
         if docs.is_dir():
             scan = scan_folder(docs, [sync_glob(pattern) for pattern in SYNC_GLOBS])
             options = build_parser().parse_args(["sync", "docs"])
-            result = await _sync_files(graph, options, docs, scan, scan.found.keys())
+            with BriefResults().taking():
+                result = await _sync_files(graph, options, docs, scan, scan.found.keys())
             synced = all(source.status != "failed" for source in result.sources)
             lines.append(f"docs: {len(result.sources)} files")
         calls = await graph.relations.list(type="CALLS", limit=MAX_PAGE_LIMIT)

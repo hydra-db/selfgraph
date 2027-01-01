@@ -1,10 +1,14 @@
-import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import {
+  chmodSync,
+  chownSync,
   closeSync,
   constants,
   createReadStream,
   existsSync,
   fstatSync,
+  fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -14,6 +18,8 @@ import {
   readSync,
   realpathSync,
   renameSync,
+  rmSync,
+  type Stats,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -89,6 +95,7 @@ import {
   secretOf,
   serverCommand,
 } from "./install.js";
+import { BriefResults } from "./internal/briefResults.js";
 import { dumps as jsonText } from "./internal/json.js";
 import { type LogLevel, log, setLogger } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStrip, shellQuote } from "./internal/py.js";
@@ -600,6 +607,83 @@ function writeCliFile(path: string, content: string, label: string, field: strin
     writeFileSync(path, content, "utf8");
   } catch (exc) {
     throw new ValidationError(`cannot write the ${label} to ${pyRepr(path)}: ${writeError(exc)}`, { field });
+  }
+}
+
+/**
+ * Give a file the owner and group of an older one, or only its group when the owner cannot be changed.
+ *
+ * @param path (string): the file.
+ * @param old (Stats): the older file's stats.
+ * @return (boolean): whether it has the older file's group.
+ */
+function keepOwner(path: string, old: Stats): boolean {
+  const made = statSync(path);
+  if (made.uid === old.uid && made.gid === old.gid) return true;
+  for (const owner of [old.uid, made.uid]) {
+    try {
+      chownSync(path, owner, old.gid);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+/**
+ * Whether a file has an access control list, which its mode does not show, read from ls as in both SDKs.
+ *
+ * @param path (string): the file's absolute path.
+ * @return (boolean): true when it has one, or when ls cannot tell.
+ */
+function hasAccessList(path: string): boolean {
+  const { status, stdout } = spawnSync("ls", [process.platform === "darwin" ? "-lde" : "-ld", path], {
+    encoding: "utf8",
+  });
+  return status !== 0 || stdout[10] === "+" || stdout.split("\n").length > 2;
+}
+
+/**
+ * Write a file beside its target and move it over once complete, so a failed write leaves the old file whole. A link is written through, and an old file keeps its owner, group, and permissions; when its group cannot be kept or a file has an access control list, only the owner can read the new file. A device or pipe is written directly.
+ *
+ * @param path (string): the file.
+ * @param content (string): its new content.
+ */
+function replaceFile(path: string, content: string): void {
+  let kept: Stats | undefined;
+  try {
+    const old = openSync(path, constants.O_WRONLY);
+    try {
+      const found = fstatSync(old);
+      if (!found.isFile()) {
+        writeFileSync(old, content, "utf8");
+        return;
+      }
+      kept = found;
+    } finally {
+      closeSync(old);
+    }
+  } catch (exc) {
+    if ((exc as NodeJS.ErrnoException).code !== "ENOENT") throw exc;
+  }
+  const target = realTarget(resolve(path));
+  const draft = join(dirname(target), `.selfgraph-${randomBytes(8).toString("hex")}.partial`);
+  const fd = openSync(draft, "wx", kept && 0o600);
+  try {
+    try {
+      writeFileSync(fd, content, "utf8");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    if (kept) {
+      const owned = keepOwner(draft, kept);
+      const open = (kept.mode & 0o077) === 0 || (owned && ![target, draft].some(hasAccessList));
+      chmodSync(draft, kept.mode & (open ? 0o7777 : 0o700));
+    }
+    renameSync(draft, target);
+  } catch (exc) {
+    rmSync(draft, { force: true });
+    throw exc;
   }
 }
 
@@ -1686,7 +1770,7 @@ export async function* watchFolder(graph: SelfGraph, folder: string, o: SyncFlag
     if (seen === null || changed.size || gone) {
       let result: SyncResult;
       try {
-        result = await syncCliFiles(graph, folder, o, scan, changed);
+        result = await new BriefResults().taking(() => syncCliFiles(graph, folder, o, scan, changed));
         if (seen === null) await stillCurrent(graph, folder, o, scan);
       } catch (exc) {
         log(`sync failed: ${summarizeError(exc)}`);
@@ -1725,10 +1809,13 @@ async function syncCommand(cmd: { optsWithGlobals(): GlobalOptions }, directory:
     const globs = (o.glob.length ? o.glob : SYNC_GLOBS).map(globPattern);
     return emit(cmd, async (g) => {
       const scan = scanFolder(directory, globs);
-      const result = await syncCliFiles(g, directory, o, scan, new Set(scan.found.keys()));
+      const taken = o.fullResult === true ? null : new BriefResults();
+      const sync = () => syncCliFiles(g, directory, o, scan, new Set(scan.found.keys()));
+      const result = await (taken === null ? sync() : taken.taking(sync));
       await stillCurrent(g, directory, o, scan);
       const passed = result.sources.every((source) => source.status !== "failed");
-      return boundedSync(toJsonable(checked(result, passed)) as Record<string, unknown>, o.fullResult === true);
+      const shown = boundedSync(toJsonable(checked(result, passed)) as Record<string, unknown>, taken === null);
+      return taken?.fill(shown) ?? shown;
     });
   }
   const graph = SelfGraph.connect(connectSettings(cmd));
@@ -1860,7 +1947,9 @@ async function buildFirstGraph(settings: GraphSettings, cwd: string | null): Pro
     const lines = [`code: ${count} files, ${totals.entities} entities, ${totals.relations} relations`];
     if (statSync("docs", { throwIfNoEntry: false })?.isDirectory()) {
       const scan = scanFolder("docs", SYNC_GLOBS.map(globPattern));
-      const { sources } = await syncCliFiles(graph, "docs", { glob: [] }, scan, new Set(scan.found.keys()));
+      const { sources } = await new BriefResults().taking(() =>
+        syncCliFiles(graph, "docs", { glob: [] }, scan, new Set(scan.found.keys())),
+      );
       checkFailed ||= sources.some((source) => source.status === "failed");
       lines.push(`docs: ${sources.length} files`);
     }
@@ -3508,10 +3597,11 @@ export function buildParser(): Command<[], GlobalOptions> {
       "write every stored row of the namespace, history included, as JSONL to FILE, or '-' or none for stdout",
     )
     .option("--force", "replace FILE even when the namespace holds nothing to export")
+    .option("--allow-inconsistent", "export from any store without waiting for or holding writers, so stop them first")
     .argument("[file]", STDOUT_FILE)
     .action((file: string | undefined, o, cmd) =>
       emit(cmd, async (g) => {
-        const rows = await g.exportSnapshot();
+        const rows = await g.exportSnapshot({ allow_inconsistent: o.allowInconsistent === true });
         const text = rows.map((row) => pyJsonDumps(row, { sortKeys: true, ensureAscii: false })).join("\n");
         if (file === undefined || file === "-") return new Text(text);
         const empty = o.force !== true && !rows.some((row) => row.kind === "node");
@@ -3523,7 +3613,7 @@ export function buildParser(): Command<[], GlobalOptions> {
               { field: "file" },
             );
           }
-          writeFileSync(file, `${text}\n`, "utf8");
+          replaceFile(file, `${text}\n`);
         } catch (exc) {
           if (exc instanceof ValidationError) throw exc;
           throw new ValidationError(`cannot write the snapshot to ${pyRepr(file)}: ${writeError(exc)}`, {

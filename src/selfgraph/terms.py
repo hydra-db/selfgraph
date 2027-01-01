@@ -22,7 +22,9 @@ Tokenize = Callable[[str], set[str]]
 
 _SINGULARS = {
     "calories": "calorie",
+    "cartouches": "cartouche",
     "cookies": "cookie",
+    "douches": "douche",
     "hoodies": "hoodie",
     "movies": "movie",
     "rookies": "rookie",
@@ -69,7 +71,7 @@ _NOT_US = frozenset(
     }
 )
 _NOT_US_ENDINGS = ("menus", "fuses")
-_ES_AFTER = ("ss", "sh", "x", "zz", "tz")
+_ES_AFTER = ("ss", "sh", "x", "zz", "tz", "each", "eech", "oach", "ouch")
 _SIS_PLURALS = ("yses", "theses", "gnoses")
 _VOWELS = "aeiou"
 
@@ -78,7 +80,7 @@ def _takes_es(base: str) -> bool:
     """Report whether a singular forms its plural with "es", so the plural loses both letters.
 
     @param base (str): a plural without its final "es".
-    @return (bool): True after ss, sh, x, zz, or tz, and after a consonant followed by ch.
+    @return (bool): True after ss, sh, x, zz, or tz, and after a consonant, ea, ee, oa, or ou followed by ch.
     """
     if base.endswith(_ES_AFTER):
         return True

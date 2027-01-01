@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { statSync } from "node:fs";
 
 import type { GraphAccess } from "./access.js";
@@ -15,7 +16,7 @@ import { comparePy, deepEqual, isPlainObject, pyJsonDumps, pyRepr, pyStr, pyStri
 import { countMethods } from "./internal/telemetry.js";
 import { epochMicros, fromIso, now } from "./internal/time.js";
 import { insertAttributes, syncAttributes, traced } from "./internal/tracing.js";
-import { L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE } from "./labels.js";
+import { L_ENTITY, L_EVIDENCE, L_SOURCE, L_SOURCE_VERSION, L_TRACE } from "./labels.js";
 import { summarizeError } from "./llm/index.js";
 import { type ExtractionTasks, taskCap } from "./llm/tasks.js";
 import {
@@ -67,6 +68,7 @@ import {
   foldBridges,
   mergeBridges,
   mergeWarnings,
+  noteDecisionEvidence,
   planResolution,
   type Resolution,
   type ResolverMode,
@@ -160,6 +162,9 @@ export interface InsertExtractOptions {
   /** Mask private blocks and secrets in the text before extraction, as insert.text takes it. */
   redact?: Redact | null | undefined;
 }
+
+/** What a folder sync keeps of each insert result, so the records of all files are not held at once. */
+export const briefResult = new AsyncLocalStorage<(sourceId: string, result: InsertResult) => InsertResult>();
 
 const EXTRACT_KEYS = keysOf<InsertExtractOptions>({
   source_id: true,
@@ -438,6 +443,7 @@ type StoredBefore = Map<string, [DecisionTrace | null, boolean]>;
  * @param exportedAt (Date | null): when the facts were exported, or null.
  * @param addsOnly (boolean): the graph's inserts may not change a stored decision.
  * @param before (StoredBefore): each decision of this insert as stored before it, and whether only its sources reversed it; added to, so a repeated id is judged by what was stored.
+ * @param refused (Set<string>): receives the id of a decision written by hand, which keeps every value.
  * @return ([ParsedDecisionTraceInput & { status: Status }, InsertWarning[]]): the decision to write, and its warnings.
  */
 async function overStored(
@@ -452,11 +458,15 @@ async function overStored(
   exportedAt: Date | null,
   addsOnly: boolean,
   before: StoredBefore,
+  refused: Set<string>,
 ): Promise<[ParsedDecisionTraceInput & { status: Status }, InsertWarning[]]> {
   const stored = await ops.getTrace(tx, ns, tid);
   if (sourceId !== null && stored !== null && epochMicros(stored.created_at) !== epochMicros(createdAt)) {
     const kept = await ops.keepHandWritten(tx, ns, sourceId, dec, stored);
-    if (kept !== null) return kept;
+    if (kept !== null) {
+      refused.add(tid);
+      return kept;
+    }
   }
   const revived = stored !== null && (await ops.reversedBySource(tx, ns, stored));
   if (!before.has(tid)) before.set(tid, [stored, revived]);
@@ -523,6 +533,41 @@ function decisionKey(tid: string, dec: { outcome_entity?: unknown; alternative_e
 function beforeMerges(resolution: Resolution | null): Map<string, JsonObject> {
   const rewrites = (resolution?.merges ?? []).flatMap((rec) => rec.rewrites.filter((rw) => rw.kind === "decision"));
   return new Map(rewrites.map((rw) => [decisionKey(rw.id, rw.rewritten), rw.original]));
+}
+
+/**
+ * The id a decision is stored under.
+ *
+ * @param dec (JsonObject): the decision, with resolved ids.
+ * @return (string): its own id, or the one its actor and title give.
+ */
+const tidOf = (dec: JsonObject): string =>
+  (dec.id as string | null) || ids.decisionId((dec.actor_entity as string | null) ?? null, dec.title as string);
+
+/**
+ * The merges that gave the preferences and decisions of an insert the entity ids they name. A rewrite of a decision that took nothing from the insert is dropped when the decision had the same id before the merge, so an unmerge does not write what the insert did not.
+ *
+ * @param resolution (Resolution | null): the planned resolution, or null without a resolver.
+ * @param refused (ReadonlySet<string>): the ids of the decisions that kept every stored value.
+ * @return (Map<string, Record<string, string[]>>): by preference or decision id, the merge ids behind each field.
+ */
+function mergedRefs(
+  resolution: Resolution | null,
+  refused: ReadonlySet<string>,
+): Map<string, Record<string, string[]>> {
+  const through = new Map<string, Record<string, string[]>>();
+  for (const rec of resolution?.merges ?? []) {
+    rec.rewrites = rec.rewrites.filter((rw) => !refused.has(rw.id) || tidOf(rw.original) !== rw.id);
+    for (const rw of rec.rewrites) {
+      if (refused.has(rw.id)) continue;
+      for (const key of ops.REF_FIELDS) {
+        const [was, now] = [rw.original[key] ?? null, rw.rewritten[key] ?? null];
+        if (was === now) continue;
+        through.set(rw.id, { ...through.get(rw.id), [key]: [ids.entityMergeId(String(now), String(was))] });
+      }
+    }
+  }
+  return through;
 }
 
 /**
@@ -597,7 +642,7 @@ export interface Provenance {
   held_facts?: HeldFact[];
   sizes?: [number, number] | null;
   progress?: ((done: number, total: number) => unknown) | null;
-  /** Given by code.index: whether an earlier run stopped while writing this source. Its versions are marked unfinished while written, and their evidence goes out before the facts, so the next run finds what a stopped one left, retires what the file no longer states, and counts again. */
+  /** Given by code.index: whether an earlier run stopped while writing this source; without it, a replacing insert reads that from the stored versions. A replacing version is marked unfinished while written, and its evidence goes out before the facts, so the next write finds what a stopped one left, retires what the source no longer states, and counts again. */
   stopped?: boolean;
   /** The text is saved without its facts, which a later build writes. */
   waits?: boolean;
@@ -632,6 +677,7 @@ async function finishSourceReplacement(
     held_facts: readonly HeldFact[];
     restates: boolean;
     fresh: boolean;
+    stored: boolean;
     was_current: boolean;
     conflicts: string;
     completes: boolean;
@@ -652,9 +698,9 @@ async function finishSourceReplacement(
   const { source_id, source_version, base_evidence, created_at } = args;
   const spared = new Set(held);
   const kept = await ops.keepHeld(tx, ns, source_id, source_version, held, new Set(stale), base_evidence, created_at);
-  const [retired, notes, marks] =
+  const [retired, notes, marks, counted]: Awaited<ReturnType<typeof ops.replaceSource>> =
     args.fresh || withheld || (args.incomplete && args.held === null)
-      ? [[], [], []]
+      ? [[], [], [], { counts: new Map(), evidence: new Map() }]
       : await ops.replaceSource(
           tx,
           ns,
@@ -669,7 +715,16 @@ async function finishSourceReplacement(
   let written = args.entities;
   let relations =
     args.conflicts === "supersede" && retired.length
-      ? await ops.restoreStated(tx, ns, args.source_id, retired, args.relations, args.caps, args.created_at)
+      ? await ops.restoreStated(
+          tx,
+          ns,
+          args.source_id,
+          retired,
+          args.relations,
+          args.caps,
+          args.created_at,
+          new Map(marks),
+        )
       : args.relations;
   if (args.completes && !withheld && !(args.incomplete && args.held === null)) {
     const inserted = new Set(args.entities.map((e) => e.id));
@@ -677,7 +732,7 @@ async function finishSourceReplacement(
     await ops.dropStandIns(tx, ns, args.source_id, loose, FALLBACK_TYPE);
   }
   if (args.replace) {
-    const touched = args.fresh ? [] : [...args.prior, ...written.map((e) => e.id)];
+    const touched = args.stored ? [...args.prior, ...written.map((e) => e.id)] : [];
     const lost = await ops.dropWithdrawnAliases(tx, ns, touched, created_at, marks, spared);
     written = written.map((e) => lost.get(e.id) ?? e);
   }
@@ -687,6 +742,10 @@ async function finishSourceReplacement(
     relations = relations.map((r) => revised.get(r.id) ?? r);
     notes.push(...certified);
     await tx.upsertNodes(ns, L_SOURCE_VERSION, marks);
+  }
+  if (args.replace) {
+    await ops.keepWitnesses(tx, ns, counted, marks);
+    await ops.refreshRevivedCounts(tx, ns, new Map(marks).get(source_version), relations, written);
   }
   const sorted = (keep: (id: string) => boolean) => [...produced].filter(keep).sort(comparePy);
   return [
@@ -707,7 +766,7 @@ async function finishSourceReplacement(
  * @param facts (ParsedExtraction): the resolved facts.
  * @param resolution (Resolution | null): the resolution the insert planned.
  * @param check ({ judged: boolean; caps: ReadonlyMap<string, unknown>; given: ParsedExtraction }): the contradiction check, which reads what the insert writes, and the facts as given.
- * @return (Promise<[Set<string>, boolean, Set<string>, boolean]>): the ids the source's current versions support, true for a source first stated by this insert, what ops.returnedTargets lists, and whether to mark the version, which a store that holds a new source's writes to commit them whole does not need.
+ * @return (Promise<[Set<string>, boolean, Set<string>, boolean]>): the ids the source's current versions support, true for a source first stated by this insert, what ops.returnedTargets lists, and whether to mark the version.
  */
 async function sourceState(
   tx: GraphPrimitives,
@@ -719,14 +778,15 @@ async function sourceState(
 ): Promise<[Set<string>, boolean, Set<string>, boolean]> {
   const replaced = source.replace_source ? source.source_id : null;
   const prior = replaced === null ? new Set<string>() : await ops.sourceTargets(tx, ns, replaced);
-  if (source.stopped) await ops.recountSources(tx, ns, [...prior].sort(comparePy));
-  const tracked = source.stopped !== undefined;
+  const stopped =
+    source.stopped ?? (replaced === null ? undefined : (await ops.stoppedSources(tx, ns, [replaced])).size > 0);
+  if (stopped) await ops.recountSources(tx, ns, [...prior].sort(comparePy));
+  const tracked = stopped !== undefined && !source.waits;
   const plain = source.restated && source.fingerprint == null && !check.judged && !check.caps.size && !prior.size;
   if (plain && !(resolution && changedFacts(resolution))) {
-    if (await ops.firstStatement(tx, ns, replaced, facts, source.warnings))
-      return [prior, true, new Set(), tracked && !tx.holdWrites];
+    if (await ops.firstStatement(tx, ns, replaced, facts, source.warnings)) return [prior, true, new Set(), tracked];
   }
-  const returned = await ops.returnedTargets(tx, ns, replaced, source.stopped ? new Set() : prior, facts);
+  const returned = await ops.returnedTargets(tx, ns, replaced, stopped ? new Set() : prior, facts);
   const id = source.source_id;
   if (!source.replace_source && id !== null) {
     const version = await insertVersion(tx, ns, id, source.parsed_text, source.sizes ?? null, check.given, false);
@@ -942,17 +1002,20 @@ export class Insert {
       }
       let sourceVersion: string | null = null;
       let baseEvidence: Evidence[] = [];
+      let recorded: Props | null = null;
       const had = source.source_id === null ? [] : await ops.currentVersions(tx, ns, source.source_id);
 
       const { source_id: id, parsed_text: body, sizes = null, replace_source: replace } = source;
       const version = id === null ? null : await insertVersion(tx, ns, id, body, sizes, facts, replace);
       const before = version === null ? null : await tx.getNode(ns, L_SOURCE_VERSION, version);
+      const stored =
+        replace === true && id !== null && !fresh && (await tx.nodeExists(ns, L_SOURCE, ids.sourceNodeId(id)));
       const digests = [before?.extraction_fingerprint, source.fingerprint];
       const { restated: restate = digests.some((fp) => typeof fp === "string" && fp.startsWith("links:")) } = source;
       const restates = before !== null && restate;
       const incomplete = source.warnings.some((w) => w.code === "extraction_partial_failure" && w.chunk_id !== null);
       if (source.source_id !== null) {
-        [sourceVersion, baseEvidence] = await recordSource(tx, ns, {
+        [sourceVersion, baseEvidence, recorded] = await recordSource(tx, ns, {
           ...source,
           source_id: source.source_id,
           version,
@@ -960,6 +1023,7 @@ export class Insert {
           event_time: source.default_event_time,
           incomplete,
           unfinished: tracked,
+          code_index: source.stopped !== undefined,
         });
       }
 
@@ -1004,13 +1068,14 @@ export class Insert {
         caps,
         warnings: found,
         returned,
+        unfinished: prior,
         evidence_first: tracked,
         ...(via ? { via } : {}),
       });
       if (judgment !== null) found.push(...(await judgment(createdAt)));
       report(1);
 
-      const values = ops.statedFacts(resolved.preferences);
+      const values = ops.statedFacts(resolved.preferences, resolved.decisions);
       const byHand = await ops.handFacts(tx, ns, [...values.keys()], baseEvidence);
       const written = await ops.upsertPreferences(
         tx,
@@ -1029,6 +1094,8 @@ export class Insert {
       const decisions = [];
       const originals = beforeMerges(resolution);
       const earlier: StoredBefore = new Map();
+      const taken: typeof values = new Map();
+      const refused = new Set<string>();
       for (const given of resolved.decisions) {
         const tid = given.id || ids.decisionId(given.actor_entity, given.title);
         await tx.lockNode(ns, L_TRACE, tid);
@@ -1044,7 +1111,9 @@ export class Insert {
           facts.exported_at,
           this.graph.adds_only,
           earlier,
+          refused,
         );
+        taken.set(tid, { ...taken.get(tid), ...ops.takenValues(given, dec) });
         found.push(...notes);
         decisions.push(
           await ops.upsertTrace(tx, ns, {
@@ -1066,10 +1135,17 @@ export class Insert {
       report(3);
       const stated = new Set([...preferences.map((p) => p.id), ...decisions.map((d) => d.id)]);
       await ops.writeHandFacts(tx, ns, byHand, stated);
-      const since = new Map(preferences.map((p) => [p.id, p.created_at]));
-      const given = new Map([...values].map(([id, v]) => [id, ops.saying(v, createdAt, since.get(id))]));
+      const since = new Map([
+        ...preferences.map((p) => [p.id, p.created_at] as const),
+        ...decisions.map((d) => [d.id, d.updated_at] as const),
+      ]);
+      const through = mergedRefs(resolution, refused);
+      const given = new Map(
+        [...values, ...taken].map(([id, v]) => [id, ops.saying(v, createdAt, since.get(id), through.get(id))]),
+      );
       await ops.recordEvidence(tx, ns, stated, baseEvidence, createdAt, given);
 
+      if (resolution !== null) noteDecisionEvidence(resolution, stated, stating);
       const merges =
         resolution === null
           ? []
@@ -1101,6 +1177,7 @@ export class Insert {
           held_facts: source.held_facts ?? [],
           restates: restates || completes,
           fresh,
+          stored,
           was_current: had.includes(sourceVersion),
           conflicts,
           caps,
@@ -1110,13 +1187,15 @@ export class Insert {
         found.splice(0, found.length, ...(await ops.recheckValueChanges(tx, ns, preferences, found)), ...notes);
       }
       await reviveResaved(tx, ns, source, sourceVersion, createdAt);
+      await ops.refreshRevivedCounts(tx, ns, before, relations, entities);
       const left = conflicts === "off" ? "off" : "warn";
       const bridges = resolution?.bridges ?? [];
       const bridged = await mergeBridges(tx, ns, bridges, activeSchema, source.source_id, left, caps);
       if (source.source_id !== null && sourceVersion !== null) {
-        const { fingerprint: settings = null, waits } = source;
+        const { source_id: linked, fingerprint = null, waits } = source;
         const fields = versionFields(source.metadata, source.default_event_time);
-        await linkVersion(tx, ns, source.source_id, sourceVersion, settings, incomplete || withheld, fields, waits);
+        const partly = incomplete || withheld;
+        await linkVersion(tx, ns, linked, sourceVersion, fingerprint, partly, fields, waits, recorded);
       }
       log(
         `inserted ${entities.length} entities, ${relations.length} relations, ${preferences.length} preferences, ${decisions.length} decisions (source=${pyStr(source.source_id)})`,
@@ -1260,6 +1339,39 @@ export class Insert {
       () => this.extractText(text, options, restated, rules, note),
       insertAttributes,
     );
+  }
+
+  /**
+   * Pick the sources that hold what a stopped insert left, which only another write clears.
+   *
+   * @param sourceIds (string[]): the source ids.
+   * @return (Promise<Set<string>>): the ids of those sources.
+   */
+  private stopped(sourceIds: string[]): Promise<Set<string>> {
+    return this.graph.read((store, ns) => ops.stoppedSources(store, ns, sourceIds));
+  }
+
+  /**
+   * Read the only current version of each of many sources, without the sources a stopped insert left part way.
+   *
+   * @param sourceIds (string[]): the source ids.
+   * @return (Promise<Map<string, Props>>): the version node of each source that has exactly one, by source id.
+   */
+  private async wholeVersions(sourceIds: string[]): Promise<Map<string, Props>> {
+    const single = await this.graph.read((store, ns) => ops.onlyCurrentVersions(store, ns, sourceIds));
+    for (const id of await this.stopped([...single.keys()])) single.delete(id);
+    return single;
+  }
+
+  /**
+   * Tell whether a source holds nothing a stopped insert left.
+   *
+   * @param sourceId (string): the source id.
+   * @param known (boolean): wholeVersions listed it, and nothing was written since.
+   * @return (Promise<boolean>): true when it does not have to be written again.
+   */
+  private async isWhole(sourceId: string, known: boolean): Promise<boolean> {
+    return known || !(await this.stopped([sourceId])).size;
   }
 
   /**
@@ -1471,7 +1583,8 @@ export class Insert {
       const [current, stored] = await this.storedVersion(sourceId, version);
       const held = replaceSource ? current.length === 1 && current[0] === version : current.includes(version);
       const same = deepEqual(versionFields(options.metadata ?? null, eventTime), appliedFields(stored));
-      if (held && same && (later ? await this.saved(stored, sizes) : fresh(stored, settings)))
+      const whole = held && same && (later ? await this.saved(stored, sizes) : fresh(stored, settings));
+      if (whole && (await this.isWhole(sourceId, !replaceSource)))
         return unchanged(sourceId, version, replaceSource ? await this.kept(sourceId) : null);
     }
     if (later) {
@@ -1633,9 +1746,9 @@ export class Insert {
     }
     const active = asSchema(textOptions.schema);
     const indexNotes = async () => {
+      if (!links) return new Map<string, Note>();
       const markdown = new Map<string, string>();
-      for (const id of Object.keys(sources).sort(comparePy)) {
-        const text = sources[id];
+      for (const [id, text] of Object.entries(sources).sort(([a], [b]) => comparePy(a, b))) {
         if (text == null && id.toLowerCase().endsWith(".md"))
           throw new ValidationError(`incomplete wiki link index: no text for ${maskUri(id)}`, { field: "links" });
         if (text == null || id.toLowerCase().endsWith(".txt")) continue;
@@ -1645,7 +1758,7 @@ export class Insert {
       await this.graph.ensureReady();
       return notes(markdown, folder, active ?? this.graph.schema);
     };
-    const vault = links ? await indexNotes() : new Map<string, Note>();
+    const vault = await indexNotes();
     const extractor = this.extractorFor(
       asInput(ExtractionInstructions, textOptions.instructions, "instructions"),
       asInput(ExtractionPrompts, textOptions.prompts, "prompts"),
@@ -1658,8 +1771,7 @@ export class Insert {
     const tier = this.tierOf(extractor);
     const settings = fingerprint(extractor, tier, chunking, sizes);
     const synced: SyncedSource[] = [];
-    const warnings: InsertWarning[] = [];
-    for (const note of vault.values()) warnings.push(...note.warnings);
+    const warnings = [...vault.values()].flatMap((note) => note.warnings);
     const changed: string[] = [];
     let stop: SelfGraphError | null = null;
     const given = Object.keys(sources)
@@ -1667,11 +1779,10 @@ export class Insert {
       .sort(comparePy);
     const unchanged = (sourceId: string, stored: Props | null): boolean => {
       const note = vault.get(sourceId);
-      const expected = note ? fingerprint(extractor, this.tierOf(extractor, note), chunking, sizes, note) : settings;
       const fields = versionFields(extras.get(sourceId) ?? null, times.get(sourceId) ?? null);
       const applied = appliedFields(stored);
       return (
-        fresh(stored, expected) &&
+        fresh(stored, note ? fingerprint(extractor, this.tierOf(extractor, note), chunking, sizes, note) : settings) &&
         (!times.has(sourceId) || fields.event_time === applied.event_time) &&
         (!extras.has(sourceId) || fields.metadata_json === applied.metadata_json)
       );
@@ -1701,7 +1812,9 @@ export class Insert {
           if (pyStrip(page)) digests.set(id, ids.textDigest(rules === null ? page : rules.mask(page)[0], sizes));
         }
         const listed = [...digests.keys()];
-        if (!force) single = await this.graph.read((store, ns) => ops.onlyCurrentVersions(store, ns, listed));
+        if (!force) {
+          single = await this.wholeVersions(listed);
+        }
       }
       const text = ids.normalizeSourceText(sources[sourceId]!);
       if (!pyStrip(text)) {
@@ -1723,7 +1836,8 @@ export class Insert {
       const [current, stored]: [string[], Props | null] =
         only?.id === version ? [[version], only] : await this.storedVersion(sourceId, version);
       const same = current.length === 1 && current[0] === version;
-      if (old === null && same && !force && unchanged(sourceId, stored)) {
+      const kept = old === null && same && !force && unchanged(sourceId, stored);
+      if (kept && (await this.isWhole(sourceId, stored === only))) {
         entry(sourceId, "unchanged", version);
         continue;
       }
@@ -1771,7 +1885,7 @@ export class Insert {
         status: current.length ? "updated" : "added",
         source_version: result.source_version,
         source_diff: result.source_diff,
-        result,
+        result: briefResult.getStore()?.(sourceId, result) ?? result,
         moved_from: null,
       });
       warnings.push(

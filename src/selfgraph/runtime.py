@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iter
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from typing import Any, TypeVar, cast, overload
 
@@ -1306,7 +1307,8 @@ async def _read_store(source: GraphStore, options: dict[str, Any]) -> AsyncItera
         runner: Any = source
         names = sorted({*names, *await runner.count_nodes_by_ns(L_SCHEMA)})
         skipped = sorted(set(await runner.count_nodes_by_ns(L_TOMBSTONE)) - set(names))
-        yield names, skipped, lambda ns: _in_namespace(source, ns, options, SelfGraph.export_snapshot)
+        export = partial(SelfGraph.export_snapshot, allow_inconsistent=True)
+        yield names, skipped, lambda ns: _in_namespace(source, ns, options, export)
 
 
 def dump_graph(path: str, options: dict[str, Any], busy_timeout: float) -> None:

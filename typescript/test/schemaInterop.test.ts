@@ -357,6 +357,26 @@ describe("Ossie import", () => {
     expect(fromOssie(toOssie(schema))).toEqual({ schema, warnings: [] });
   });
 
+  it("keeps json next to an entity type called Json", () => {
+    const schema = Schema.parse(OSSIE.json_names);
+    expect(fromOssie(toOssie(schema))).toEqual({ schema, warnings: [] });
+  });
+
+  it("finds the exported json type by its contents, not its name", () => {
+    const { schema, warnings } = fromOssie(OSSIE.two_json_types);
+    expect(schema.entities[0]!.properties.map((prop) => prop.type)).toEqual(["integer", "json"]);
+    expect(warnings).toEqual(["value type Json: read as integer"]);
+  });
+
+  it("leaves later exports and imports alone when an exported json type is edited", () => {
+    const schema = Schema.parse(OSSIE.json_names);
+    const edited = toOssie(schema) as { concepts: Array<{ extends: string[] }> };
+    const saved = JSON.stringify(toOssie(schema));
+    edited.concepts.at(-1)!.extends[0] = "Integer";
+    expect(JSON.stringify(toOssie(schema))).toBe(saved);
+    expect(fromOssie(JSON.parse(saved))).toEqual({ schema, warnings: [] });
+  });
+
   it("drops a joined max_count stricter than the document", () => {
     const { schema, warnings } = fromOssie(OSSIE.joins);
     expect(schema.relations).toEqual(Schema.parse({ relations: OSSIE.joined.relations }).relations);
@@ -396,6 +416,34 @@ const ogs = (fields: Record<string, unknown> = {}) => ({
 });
 
 describe("OGS import", () => {
+  it("reads the example in the skill without a warning", () => {
+    const guide = readFileSync(new URL("../../skill/references/schema.md", import.meta.url), "utf8");
+    const { schema, warnings } = fromOgs(JSON.parse(guide.split("```json\n")[1]!.split("```")[0]!));
+    expect(warnings).toEqual([]);
+    expect(
+      schema.entities.map((e) => [
+        e.name,
+        e.aliases,
+        e.properties.map((p) => [p.name, p.type, p.enum ?? null, p.pattern ?? null]),
+      ]),
+    ).toEqual([
+      ["Vehicle", ["Truck"], [["fleet_number", "string", null, "FL-[0-9]{4}"]]],
+      [
+        "Repair",
+        [],
+        [
+          ["status", "string", ["booked", "done"], null],
+          ["booked_for", "datetime", null, null],
+        ],
+      ],
+      ["Garage", [], []],
+    ]);
+    expect(schema.relations.map((r) => [r.type, r.from.max_count, r.to.max_count])).toEqual([
+      ["CONCERNS", 1, null],
+      ["DONE_AT", null, null],
+    ]);
+  });
+
   it("is the inverse of the export", () => {
     const schema = Schema.parse(OGS.round_trip);
     expect(fromOgs(toOgs(schema))).toEqual({ schema, warnings: [] });

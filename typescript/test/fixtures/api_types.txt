@@ -373,6 +373,8 @@ type src/index.ts Evidence
   .alignment: "exact" | "normalized" | null
 type src/index.ts EvidenceRecord extends Evidence
   .is_current: boolean
+type src/index.ts ExportSnapshotOptions
+  .allow_inconsistent?: boolean | undefined
 type src/index.ts Extractor
   .extract: (document: ParsedDocument) => Promise<Extraction>
   .tier?: string | undefined
@@ -445,6 +447,7 @@ type src/index.ts GraphPrimitives
   .upsertNewNodes?: ((ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions | undefined) => Promise<void>) | undefined
   .upsertTypedNodes?: ((ns: string, label: string, byType: ReadonlyMap<string, readonly NodeRow[]>) => Promise<void>) | undefined
   .holdWrites?: (() => void) | undefined
+  .readSnapshot?: (<T>(fn: (reader: GraphPrimitives) => Promise<T>) => Promise<T>) | undefined
   .removeNodeLabel: (ns: string, label: string, id: string, dropLabel: string) => Promise<void>
   .matchNodes: (ns: string, label: string, options?: MatchNodesOptions | undefined) => Promise<Props[]>
   .countNodesInNs: (ns: string, label: string) => Promise<number>
@@ -474,6 +477,8 @@ type src/index.ts GraphPrimitives
   .seedCandidates?: ((ns: string, terms: readonly string[]) => Promise<Props[]>) | undefined
   .answerCandidates?: ((ns: string, keys: string[], every: boolean) => Promise<Props[]>) | undefined
   .passageIndex?: ((ns: string, words: readonly string[]) => Promise<PassageIndex | null>) | undefined
+  .evidenceSources?: ((ns: string, ids: readonly string[], unlisted: readonly string[]) => Promise<Map<string, Set<string>>>) | undefined
+  .relationCounts?: ((ns: string, ids: readonly string[], most: number) => Promise<Map<string, number>>) | undefined
   .passageOrders?: ((chunks: readonly number[]) => Promise<Map<number, Uint32Array<ArrayBufferLike>>>) | undefined
   .passageHolders?: ((ns: string, names: readonly string[][], most: number) => Promise<Set<number>[]>) | undefined
   .answerVocabulary?: ((ns: string) => Promise<AnswerVocabulary>) | undefined
@@ -1309,8 +1314,11 @@ type unexported AutoCommit
   .isolatesProcesses: boolean
   .lockNode: (ns: string, label: string, id: string) => Promise<void>
   .holdWriters: <T>(fn: () => Promise<T>) => Promise<T>
+  .requireLease: () => void
+  .readSnapshot: <T>(this: GraphPrimitives, fn: (reader: GraphPrimitives) => Promise<T>) => Promise<T>
   .transaction: <T>(this: GraphPrimitives, fn: (tx: GraphPrimitives) => Promise<T>) => Promise<T>
   .writeQueueKey: () => object
+  .writeScope: () => unknown
 type unexported BoltDriverConfig extends Omit<Config, "connectionTimeout" | "connectionAcquisitionTimeout">
   .connectionTimeout?: number | undefined
   .connectionAcquisitionTimeout?: number | undefined
@@ -1394,6 +1402,7 @@ type unexported PassageRow
 type unexported PropertyVersion
   .properties: JsonObject
   .until: string
+  .by_hand?: string[] | undefined
 type unexported Provenance
   .source_id: string | null
   .parsed_text: string | null

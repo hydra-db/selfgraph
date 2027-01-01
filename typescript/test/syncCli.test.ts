@@ -48,6 +48,30 @@ it("prints a warning many files gave once, with the file count, and so does each
   }
 });
 
+it("holds no records of the files a watch pass synced", async () => {
+  const folder = join(dir, "watch-brief");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "a.md"), "Ann Lee works at Acme.");
+  const g = open({ extraction: "regex" });
+  const sync = g.insert.sync.bind(g.insert);
+  const held: number[] = [];
+  g.insert.sync = async (...args) => {
+    const result = await sync(...args);
+    held.push(
+      ...result.sources.flatMap((s) => (s.result ? [s.result.entities.length + s.result.relations.length] : [])),
+    );
+    return result;
+  };
+  const lines = watchFolder(g, folder, { glob: [], watch: true, watchInterval: 0.01 });
+  try {
+    await lines.next();
+    expect((await lines.next()).value).toBe("added watch-brief/a.md (1 added, 0 kept, 0 retired)");
+    expect(held).toEqual([0]);
+  } finally {
+    await lines.return(undefined);
+  }
+});
+
 it("counts the files that gave a warning, not its copies", async () => {
   const folder = join(dir, "warn-files");
   mkdirSync(folder);

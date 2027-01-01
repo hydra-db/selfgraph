@@ -20,6 +20,7 @@ import {
   ValidationError,
 } from "./errors.js";
 import { toOssie } from "./export.js";
+import { BriefResults } from "./internal/briefResults.js";
 import {
   BLANK,
   blankLexicalTokens,
@@ -991,8 +992,11 @@ export const TOOLS: Tool[] = [
         force: a.force,
         dry_run: a.dry_run,
       };
-      const result = await syncFiles(g, folder, scan, new Set(scan.found.keys()), options, inside);
-      return boundedSync(toJsonable(surfaced(result)) as Record<string, unknown>, a.full_result);
+      const sync = () => syncFiles(g, folder, scan, new Set(scan.found.keys()), options, inside);
+      if (a.full_result) return toJsonable(surfaced(await sync()));
+      const brief = new BriefResults();
+      const result = toJsonable(surfaced(await brief.taking(sync))) as Record<string, unknown>;
+      return brief.fill(boundedSync(result));
     },
   }),
   tool({

@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 
 import type { FalkorDB, FalkorDBOptions, Graph, GraphReply, QueryParams } from "falkordb";
@@ -34,6 +33,7 @@ import {
   READ_TIMEOUT,
   WRITE_COUNTER_NAMES,
   within,
+  withLease,
 } from "./cypherPrimitives.js";
 
 const TRANSIENT_MARKERS = [
@@ -51,7 +51,6 @@ const WRITE_WAIT_MS = 5_000;
 const RELEASE = "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) end return 0";
 const RENEW =
   "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) end return 0";
-const held = new AsyncLocalStorage<{ store: FalkorDBStore; until: number }>();
 
 /**
  * The SelfGraph error for a failed FalkorDB command: TransientError when the server was busy or the connection dropped.
@@ -255,6 +254,20 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
   }
 
   /**
+   * What a running write must hold for this store's writes to join it: its server graph, which has one lease.
+   *
+   * @return (unknown): a value every store object on the same server graph shares.
+   */
+  override writeScope(): unknown {
+    return `falkordb ${JSON.stringify([this.host, this.port, this.graphName])}`;
+  }
+
+  /** Fail when the write lease this store holds has expired or passed to another writer. */
+  override requireLease(): void {
+    checkLease(this.writeScope(), `FalkorDB graph ${this.graphName}`);
+  }
+
+  /**
    * Hold a Redis lease on the graph for one write, so writers in other processes or store objects wait their turn.
    *
    * @param fn (() => Promise<T>): the write.
@@ -285,20 +298,32 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
       sent = performance.now();
     }
     const state = { store: this, until: sent + WRITE_LEASE_MS };
+    let renewing = false;
+    let stopped = false;
+    let pending: Promise<unknown> = Promise.resolve();
     const renew = setInterval(() => {
+      if (stopped || renewing || !state.until) return;
+      renewing = true;
       const asked = performance.now();
-      send(["EVAL", RENEW, "1", key, token, String(WRITE_LEASE_MS)]).then(
-        (renewed) => {
-          state.until = renewed ? asked + WRITE_LEASE_MS : 0;
-        },
-        () => undefined,
-      );
+      pending = send(["EVAL", RENEW, "1", key, token, String(WRITE_LEASE_MS)])
+        .then(
+          (renewed) => {
+            if (stopped || performance.now() >= state.until) state.until = 0;
+            else state.until = renewed ? asked + WRITE_LEASE_MS : 0;
+          },
+          () => undefined,
+        )
+        .finally(() => {
+          renewing = false;
+        });
     }, WRITE_LEASE_MS / 3);
     renew.unref();
     try {
-      return await held.run(state, fn);
+      return await withLease(this.writeScope(), state, fn);
     } finally {
+      stopped = true;
       clearInterval(renew);
+      await within(pending, WRITE_LEASE_MS / 1000, `${this.host}:${this.port}`).catch(() => undefined);
       await send(["EVAL", RELEASE, "1", key, token]).catch(() => undefined);
     }
   }
@@ -339,7 +364,7 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
     params?: Record<string, unknown> | null,
     timeout: number | null = null,
   ): Promise<CypherResult> {
-    checkLease(held.getStore(), this, `FalkorDB graph ${this.graphName}`);
+    this.requireLease();
     const { client, graph } = await this.connected();
     const run = this.readOnly ? graph.roQuery.bind(graph) : graph.query.bind(graph);
     let res: GraphReply<Record<string, unknown>>;

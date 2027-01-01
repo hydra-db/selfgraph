@@ -16,6 +16,7 @@ import signal
 import socket
 import sys
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -40,10 +41,12 @@ from ..client import SelfGraph, release_store
 from ..errors import SelfGraphError, ValidationError, install_command, internal_error, mcp_warning_hints, surface_hint
 from ..extraction.chunking import Chunking
 from ..ids import MAX_SAFE_INTEGER, _has_control, _has_surrogate, _require_namespace, type_name
+from ..insert import BRIEF
 from ..llm.base import summarize_error
 from ..models import (
     ContextEvidence,
     ContextKind,
+    InsertResult,
     Stance,
     Status,
     check_options,
@@ -731,6 +734,50 @@ def _cut_diff(diff: dict[str, Any]) -> dict[str, int]:
     return counts
 
 
+class BriefResults:
+    def __init__(self) -> None:
+        """Take the records out of each insert result of a sync when it comes, keeping what bounded_sync shows of them,
+        so a sync of many files does not hold the records of all."""
+        self._noted: dict[str, dict[str, tuple[int, list[str]]]] = {}
+
+    @contextmanager
+    def taking(self) -> Iterator[None]:
+        """Take the records out of the results of each sync inside.
+
+        @return (Iterator[None]): a context.
+        """
+        token = BRIEF.set(self._take)
+        try:
+            yield
+        finally:
+            BRIEF.reset(token)
+
+    def _take(self, source_id: str, result: InsertResult) -> InsertResult:
+        """Note the number of records of each kind in a result and the ids of the first ones.
+
+        @param source_id (str): the source.
+        @param result (InsertResult): its insert result.
+        @return (InsertResult): the result without its records.
+        """
+        lists = {key: getattr(result, key) for key in _INSERT_RECORDS}
+        noted = {k: (len(v), [record.id for record in v[:DEFAULT_PAGE_LIMIT]]) for k, v in lists.items()}
+        self._noted[source_id] = noted
+        return result.model_copy(update={key: [] for key in _INSERT_RECORDS})
+
+    def fill(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Put the ids and counts of the taken records into a sync result that bounded_sync cut.
+
+        @param data (dict[str, Any]): the bounded sync result, changed in place.
+        @return (dict[str, Any]): the same result, as bounded_sync gives it with the records.
+        """
+        for source in data["sources"]:
+            for key, (count, ids) in self._noted.get(source["source_id"], {}).items():
+                source["result"][key], source["result"]["counts"][key] = ids, count
+                if len(ids) < count:
+                    source["result"]["truncated"] = data["truncated"] = True
+        return data
+
+
 def bounded_insert(data: dict[str, Any], full_result: bool = False) -> dict[str, Any]:
     """Reduce each insert record to its id for an MCP reply, cut each list to one page, and count every list.
 
@@ -1084,8 +1131,10 @@ async def sync_folder(
         "force": force,
         "dry_run": dry_run,
     }
-    result = await sync_files(g, folder, scan, scan.found.keys(), inside=os.path.realpath(os.getcwd()), **options)
-    return bounded_sync(to_jsonable(surfaced(result)), full_result)
+    brief = BriefResults()
+    with nullcontext() if full_result else brief.taking():
+        result = await sync_files(g, folder, scan, scan.found.keys(), inside=os.path.realpath(os.getcwd()), **options)
+    return brief.fill(bounded_sync(to_jsonable(surfaced(result)), full_result))
 
 
 async def code_impact(

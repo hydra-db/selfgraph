@@ -1031,10 +1031,11 @@ model access edges use the same [code conventions](code.md#table-mappings).
 - File URLs and local repository URL forms are decoded, resolved and checked
   against the server's working directory before any clone or temporary checkout.
   Sources outside it, including symbolic links that escape it and a git
-  directory or `.git/commondir` that points outside it, fail with
-  `invalid_argument` and `field="roots"`. The check applies to the original source;
-  checking the temporary checkout cannot establish containment. HTTP, HTTPS, SSH
-  and git network URLs remain exempt from local containment.
+  directory, `.git/commondir`, `objects` folder or `objects/info/alternates`
+  that points outside it, fail with `invalid_argument` and `field="roots"`. The
+  check applies to the original source; checking the temporary checkout cannot
+  establish containment. HTTP, HTTPS, SSH and git network URLs remain exempt
+  from local containment.
 - `paths` are resolved against the working directory after following links. A
   path that leads outside it, such as `..` or an absolute path elsewhere, fails
   with `invalid_argument`.

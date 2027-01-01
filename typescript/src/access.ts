@@ -8,7 +8,14 @@ import {
 } from "./errors.js";
 import { namespaceProblem } from "./ids.js";
 import { EmbeddingCache } from "./internal/embeddingCache.js";
-import { activeGenTrack, activeStores, activeWrites, activeWriteWarnings, warnSchema } from "./internal/execution.js";
+import {
+  activeClosing,
+  activeGenTrack,
+  activeStores,
+  activeWrites,
+  activeWriteWarnings,
+  warnSchema,
+} from "./internal/execution.js";
 import { Lazy } from "./internal/lazy.js";
 import { log } from "./internal/log.js";
 import { deepEqual, pyRepr } from "./internal/py.js";
@@ -183,7 +190,9 @@ function sameWarning(a: InsertWarning, b: InsertWarning): boolean {
 export class GraphAccess {
   private readonly ready: Lazy<void>;
   private closed = false;
-  private readonly writes = new Set<Promise<unknown>>();
+  private closing: Promise<void> | null = null;
+  private closeDone = false;
+  private readonly writes = new Set<Promise<void>>();
   private abandoned = false;
   schemaUnsaved: boolean;
   readonly seedIndex = new Map<string, readonly [string | null, SeedDoc[] | null]>();
@@ -260,9 +269,15 @@ export class GraphAccess {
       if (checks) return fn();
       throw new StoreError(CLOSED_MESSAGE, { code: "graph_closed" });
     }
-    const running = nested ? fn() : activeWrites.run(new Set(outer).add(this), fn);
-    if (!nested) this.writes.add(running);
+    let finished!: () => void;
+    const done = nested
+      ? undefined
+      : new Promise<void>((resolve) => {
+          finished = resolve;
+        });
+    if (done !== undefined) this.writes.add(done);
     try {
+      const running = done === undefined ? fn() : activeWrites.run(new Map(outer).set(this, done), fn);
       return await running;
     } catch (exc) {
       if (this.abandoned && !(exc instanceof StoreError && exc.code === "graph_closed")) {
@@ -270,7 +285,10 @@ export class GraphAccess {
       }
       throw exc;
     } finally {
-      this.writes.delete(running);
+      if (done !== undefined) {
+        this.writes.delete(done);
+        finished();
+      }
     }
   }
 
@@ -327,24 +345,49 @@ export class GraphAccess {
 
   /**
    * Wait up to 30 seconds for running reads and writes, then close the store unless another open SelfGraph uses it; every later call fails with StoreError.
+   *
+   * A call that starts while a shutdown is already running waits for that shutdown and receives its error if the
+   * shutdown fails; a call from inside the shutdown, from a write that shutdown still waits for, or after the
+   * shutdown finished returns at once.
    */
   async close(): Promise<void> {
-    if (this.closed) return;
+    const existing = this.closing;
+    if (existing !== null) {
+      if (this.closeDone || activeClosing.getStore()?.has(existing)) return;
+      const write = activeWrites.getStore()?.get(this);
+      if (write !== undefined && this.writes.has(write)) return;
+      return existing;
+    }
     this.closed = true;
-    if (this.writes.size > 0) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const waited = new Promise((resolve) => {
-        timer = setTimeout(resolve, CLOSE_WAIT_MS);
-      });
-      await Promise.race([Promise.allSettled([...this.writes]), waited]);
-      clearTimeout(timer);
-      this.abandoned = this.writes.size > 0;
-    }
-    try {
-      await releaseStore(this.store);
-    } finally {
-      await this.telemetry?.close();
-    }
+    let finish!: () => void;
+    let fail!: (err: unknown) => void;
+    const closing = new Promise<void>((resolve, reject) => {
+      finish = resolve;
+      fail = reject;
+    });
+    this.closing = closing;
+    const run = async (): Promise<void> => {
+      try {
+        if (this.writes.size > 0) {
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const waited = new Promise((resolve) => {
+            timer = setTimeout(resolve, CLOSE_WAIT_MS);
+          });
+          await Promise.race([Promise.allSettled([...this.writes]), waited]);
+          clearTimeout(timer);
+          this.abandoned = this.writes.size > 0;
+        }
+        try {
+          await releaseStore(this.store);
+        } finally {
+          await this.telemetry?.close();
+        }
+      } finally {
+        this.closeDone = true;
+      }
+    };
+    void activeClosing.run(new Set(activeClosing.getStore()).add(closing), run).then(finish, fail);
+    return closing;
   }
 
   /**
