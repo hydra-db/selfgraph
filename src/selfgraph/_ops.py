@@ -5952,7 +5952,7 @@ async def resettle_endpoints(
         await runner.create_edges(ns, L_ENTITY, L_ENTITY, rows)
     if withdrawn and deleting is not None:
         stated = partial(_stated_elsewhere, runner, ns, deleting)
-        restored += await _resettle_retired(runner, ns, withdrawn, caps, at, stated)
+        restored += await _resettle_retired(runner, ns, withdrawn, caps, at, stated, ended=bool(deleting))
     if deleting is not None and restored:
         await recount_sources(runner, ns, candidates)
     return restored
@@ -5999,6 +5999,7 @@ async def _resettle_retired(
     only: Callable[[list[str]], Awaitable[Collection[str]]],
     keep: Collection[str] = (),
     overrides: Mapping[str, dict] | None = None,
+    ended: bool = False,
 ) -> int:
     """Settle again the max_count endpoints of some retired relations, read by id (see resettle_endpoints), and bring
     back what they had retired outside those endpoints, as the LLM judge does.
@@ -6012,6 +6013,7 @@ async def _resettle_retired(
         that may.
     @param keep (Collection[str]): the ids only turns away that a source still states.
     @param overrides (Mapping[str, dict] | None): pending source version rows keyed by id.
+    @param ended (bool): read only ended versions (see retired_by).
     @return (int): how many relations came back.
     """
     if caps is None:
@@ -6019,7 +6021,7 @@ async def _resettle_retired(
     edges = [max(found, key=_revision) for found in (await _relation_versions(runner, ns, list(retired))).values()]
     for eid in sorted({e["from_id"] for e in edges}):
         await runner.lock_node(ns, L_ENTITY, eid)
-    back = await _freed_by(runner, ns, edges, only)
+    back = await _freed_by(runner, ns, edges, only, ended)
     return await resettle_endpoints(
         runner, ns, edges, caps, at, only=only, keep=keep, kept=True, back=back, overrides=overrides
     )
@@ -6112,13 +6114,16 @@ async def retired_by(
     return [e for e in retired if _revision(e) == max(map(_revision, versions[e["props"]["id"]]))]
 
 
-async def repoint_retired(runner: GraphPrimitives, ns: str, deleted: Iterable[dict], moved: Mapping[str, str]) -> None:
+async def repoint_retired(
+    runner: GraphPrimitives, ns: str, deleted: Iterable[dict], moved: Mapping[str, str], ended: bool = False
+) -> None:
     """Re-point the relations some deleted relations had retired to the ids those relations moved to, in place.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param deleted (Iterable[dict]): the edge rows of the deleted relations, each with its id, type, and endpoints.
     @param moved (Mapping[str, str]): each deleted relation id to the id it moved to.
+    @param ended (bool): read only ended versions (see retired_by).
     @return (None): nothing.
     """
     rows = [
@@ -6128,7 +6133,7 @@ async def repoint_retired(runner: GraphPrimitives, ns: str, deleted: Iterable[di
             edge["to_id"],
             {**edge["props"], "invalidated_by": moved[edge["props"]["invalidated_by"]]},
         )
-        for edge in await retired_by(runner, ns, deleted, moved)
+        for edge in await retired_by(runner, ns, deleted, moved, ended)
     ]
     await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, rows)
     if rows:
@@ -9984,8 +9989,8 @@ async def erase_source(
     stated = partial(_stated_elsewhere, runner, ns, source_id)
     heirs = _successors(newest)
     moved = {rid: by for rid, by in heirs.items() if by is not None}
-    await repoint_retired(runner, ns, [e for e in newest if e["props"]["id"] in moved], moved)
-    counts["restored_relations"] += await _resettle_retired(runner, ns, kept, caps, known, stated)
+    await repoint_retired(runner, ns, [e for e in newest if e["props"]["id"] in moved], moved, True)
+    counts["restored_relations"] += await _resettle_retired(runner, ns, kept, caps, known, stated, ended=True)
     back = await _freed_by(runner, ns, [e for e in newest if heirs.get(e["props"]["id"], "") is None], stated, True)
     counts["restored_relations"] += await resettle_endpoints(runner, ns, [], caps, known, only=stated, back=back)
     for pid in kinds["preference"]:

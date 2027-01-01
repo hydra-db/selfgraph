@@ -6302,7 +6302,7 @@ export async function resettleEndpoints(
   }
   if (withdrawn.length && deleting !== null) {
     const stated = (ids: string[]) => statedElsewhere(runner, ns, deleting, ids);
-    restored += await resettleRetired(runner, ns, withdrawn, caps, at, stated);
+    restored += await resettleRetired(runner, ns, withdrawn, caps, at, stated, undefined, undefined, deleting !== "");
   }
   if (deleting !== null && restored) await recountSources(runner, ns, candidates);
   return restored;
@@ -6355,6 +6355,7 @@ export async function restoreStated(
  * @param only ((ids: string[]) => Promise<ReadonlySet<string>>): given the ids that would come back, reads those that may.
  * @param keep (ReadonlySet<string>): the ids only turns away that a source still states.
  * @param overrides (ReadonlyMap<string, Props> | undefined): pending source version rows keyed by id.
+ * @param ended (boolean): read only ended versions (see retiredBy).
  * @return (number): how many relations came back.
  */
 async function resettleRetired(
@@ -6366,13 +6367,14 @@ async function resettleRetired(
   only: (ids: string[]) => Promise<ReadonlySet<string>>,
   keep: ReadonlySet<string> = new Set(),
   overrides?: ReadonlyMap<string, Props>,
+  ended = false,
 ): Promise<number> {
   if (!caps) return 0;
   const edges = [...(await relationVersions(runner, ns, retired)).values()].map((found) => newestEdge(found)!);
   for (const eid of [...new Set(edges.map((e) => e.from_id))].sort(comparePy)) {
     await runner.lockNode(ns, L_ENTITY, eid);
   }
-  const back = await freedBy(runner, ns, edges, only);
+  const back = await freedBy(runner, ns, edges, only, ended);
   return resettleEndpoints(runner, ns, edges, caps, at, false, only, keep, true, back, null, overrides);
 }
 
@@ -6512,14 +6514,16 @@ export async function retiredBy(
  * @param ns (string): the namespace.
  * @param deleted (readonly EdgeRow[]): the edge rows of the deleted relations, each with its id, type, and endpoints.
  * @param moved (ReadonlyMap<string, string>): each deleted relation id to the id it moved to.
+ * @param ended (boolean): read only ended versions (see retiredBy).
  */
 export async function repointRetired(
   runner: Runner,
   ns: string,
   deleted: readonly EdgeRow[],
   moved: ReadonlyMap<string, string>,
+  ended = false,
 ): Promise<void> {
-  const rows: EdgeWrite[] = (await retiredBy(runner, ns, deleted, new Set(moved.keys()))).map((e) => [
+  const rows: EdgeWrite[] = (await retiredBy(runner, ns, deleted, new Set(moved.keys()), ended)).map((e) => [
     e.type,
     e.from_id,
     e.to_id,
@@ -10981,8 +10985,8 @@ export async function eraseSource(
   const heirs = successors(newest);
   const moved = new Map([...heirs].filter((heir): heir is [string, string] => heir[1] !== null));
   const repointed = newest.filter((e) => moved.has(idOf(e.props)));
-  await repointRetired(runner, ns, repointed, moved);
-  counts.restored_relations += await resettleRetired(runner, ns, kept, caps, known, stated);
+  await repointRetired(runner, ns, repointed, moved, true);
+  counts.restored_relations += await resettleRetired(runner, ns, kept, caps, known, stated, undefined, undefined, true);
   const withdrawn = newest.filter((e) => heirs.get(idOf(e.props)) === null);
   const back = await freedBy(runner, ns, withdrawn, stated, true);
   counts.restored_relations += await resettleEndpoints(

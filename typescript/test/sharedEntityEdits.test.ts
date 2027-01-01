@@ -68,10 +68,65 @@ async function dump(g: SelfGraph): Promise<string[]> {
 }
 
 /** Find the class that defines a method of the store, which its transactions share. */
-function ownerOf(g: SelfGraph, method: "matchNodes" | "upsertNodes"): GraphPrimitives {
+function ownerOf(g: SelfGraph, method: "matchEdges" | "matchNodes" | "upsertNodes"): GraphPrimitives {
   let owner = Object.getPrototypeOf(g.store) as GraphPrimitives;
   while (!Object.hasOwn(owner, method)) owner = Object.getPrototypeOf(owner);
   return owner;
+}
+
+/**
+ * Erase a source of two equal graphs, the second with every relation read, and count the edge rows each reads.
+ *
+ * @param quick (SelfGraph): the graph erased as usual.
+ * @param full (SelfGraph): the equal graph whose reads skip the ended filter.
+ * @param source (string): the source id.
+ * @return (Promise<[number, number]>): the edge rows read in each graph.
+ */
+async function eraseBoth(quick: SelfGraph, full: SelfGraph, source: string): Promise<[number, number]> {
+  const owner = ownerOf(quick, "matchEdges");
+  const original = owner.matchEdges;
+  const reads: [number, number] = [0, 0];
+  let at: 0 | 1 = 0;
+  const spy = vi.spyOn(owner, "matchEdges").mockImplementation(async function (this: GraphPrimitives, ns, options) {
+    const { equals, ...rest } = options;
+    const every = at === 1 && JSON.stringify(equals) === '{"is_current":false}';
+    const rows = await original.call(this, ns, every ? rest : options);
+    reads[at] += rows.length;
+    return rows;
+  });
+  const done = await quick.sources.erase(source);
+  at = 1;
+  const expected = await full.sources.erase(source);
+  spy.mockRestore();
+  expect(done).toEqual(expected);
+  expect(await dump(quick)).toEqual(await dump(full));
+  return reads;
+}
+
+/**
+ * Give the company many unrelated relations and three leaders, each from its own source and replaced by the next.
+ *
+ * @param g (SelfGraph): an empty graph.
+ * @param mentions (number): how many unrelated relations.
+ * @param by (string): "judge" to end the replaced ones by hand, as the LLM judge does, or "limit" when max_count does.
+ * @return (Promise<[string, string, string]>): the leader relation ids, oldest first.
+ */
+async function addLeaders(g: SelfGraph, mentions: number, by: string): Promise<[string, string, string]> {
+  for (let i = 0; i < mentions; i++) {
+    const has = [{ from_entity: HUB, type: "HAS", to_entity: `ticket:t${i}` }];
+    await save(g, i, undefined, { ...note(i), relations: has });
+  }
+  for (let i = 0; i < 3; i++) await save(g, `led${i}`, undefined, led(i, {}, { event_time: `201${i}-01-01` }));
+  const ends = { from_label: "Entity", to_label: "Entity", type: "LED_BY" };
+  const rows = new Map((await g.store.matchEdges(g.namespace, ends)).map((e) => [e.to_id, e.props]));
+  const leads = [0, 1, 2].map((i) => rows.get(`person:p${i}`)!);
+  const ids = leads.map((props) => props.id as string) as [string, string, string];
+  for (const i of by === "judge" ? [0, 1] : []) {
+    const { id, event_time, created_at } = leads[i + 1]!;
+    const at = { invalidated_at: event_time, invalidated_known_at: created_at };
+    await g.store.updateCurrentEdge(g.namespace, ids[i]!, { is_current: false, invalidated_by: id, ...at });
+  }
+  return ids;
 }
 
 await forEachStore("shared entity edits", (spec) => {
@@ -88,6 +143,14 @@ await forEachStore("shared entity edits", (spec) => {
     { aliases: ["ACME Corp"], properties: { tier: "gold" } },
   ];
   const others = ["none", "retired", "current"];
+  const ways = ["limit", "judge"];
+  const states = ["erased", "replaced"];
+  const leaderGraph = (by: string) => {
+    const cap = by === "limit" ? { from: { types: ["Company"], max_count: 1 } } : {};
+    const relations = [{ type: "LED_BY", ...cap }, { type: "HAS" }];
+    const entities = [{ name: "Company" }, { name: "Person" }, { name: "Ticket" }];
+    return fresh({ schema: { entities, relations } as never, contradiction: "supersede" });
+  };
 
   it(
     "reads the same evidence to edit a source however many sources state its entity",
@@ -360,5 +423,49 @@ await forEachStore("shared entity edits", (spec) => {
     await g.sources.erase("nbob");
     expect(await current()).toEqual([true, false]);
     expect((await state(g))[2]).toBe(true);
+  });
+
+  it.each(ways)("reads no more to erase a replaced relation when more touch its entity: %s", slow, async (by) => {
+    const reads: number[][] = [];
+    for (const mentions of [20, 60]) {
+      const [quick, full] = [leaderGraph(by), leaderGraph(by)];
+      await addLeaders(quick, mentions, by);
+      const ids = await addLeaders(full, mentions, by);
+      const [first, second, last] = ids;
+      const before = await quick.relations.versions(first);
+      expect(before.map((v) => [v.is_current, v.invalidated_by])).toEqual([[false, second]]);
+      const one = await eraseBoth(quick, full, "nled1");
+      const after = await quick.relations.versions(first);
+      expect([after[0]!.is_current, after[0]!.invalidated_by]).toEqual([false, last]);
+      if (by === "judge") expect(after).toEqual([{ ...before[0], invalidated_by: last }]);
+      else expect(after.slice(1)).toEqual(before);
+      const two = await eraseBoth(quick, full, "nled2");
+      const again = await quick.relations.versions(first);
+      expect(again.map((v) => v.is_current)).toEqual([true, ...after.map(() => false)]);
+      expect(again.slice(1)).toEqual(after);
+      expect(Math.min(one[1] - one[0], two[1] - two[0])).toBeGreaterThanOrEqual(mentions);
+      reads.push([one[0], two[0]]);
+    }
+    expect(reads[0]).toEqual(reads[1]);
+  });
+
+  it.each(states)("reads no more relations when a retired source states one of them: %s", slow, async (which) => {
+    const reads: number[] = [];
+    for (const mentions of [20, 60]) {
+      const [quick, full] = [leaderGraph("limit"), leaderGraph("limit")];
+      await addLeaders(quick, mentions, "limit");
+      const ids = await addLeaders(full, mentions, "limit");
+      for (const g of [quick, full]) {
+        if (which === "erased") await save(g, "too", undefined, led(2, {}, { event_time: "2012-01-01" }));
+        await g.sources.retire(which === "erased" ? "ntoo" : "nled1");
+      }
+      const [quickReads, fullReads] = await eraseBoth(quick, full, "nled2");
+      const ends = { from_label: "Entity", to_label: "Entity", type: "LED_BY", current_only: true };
+      const rows = await quick.store.matchEdges(quick.namespace, ends);
+      expect(rows.map((e) => e.props.id)).toEqual([ids[which === "erased" ? 1 : 0]]);
+      expect(fullReads - quickReads).toBeGreaterThanOrEqual(mentions);
+      reads.push(quickReads);
+    }
+    expect(reads[0]).toBe(reads[1]);
   });
 });

@@ -386,3 +386,87 @@ def test_an_erase_does_not_bring_back_a_relation_that_is_current_again():
     run(g.sources.erase("nbob"))
     assert [v.is_current for v in run(g.relations.versions(ann))] == [True, False]
     assert run(_state(g))[2]
+
+
+def _erase_both(monkeypatch, quick, full, source):
+    """Erase a source of two equal graphs, the second with every relation read, and count the edge rows each reads."""
+    owner = next(cls for cls in type(quick.store).__mro__ if "match_edges" in vars(cls))
+    real, results, reads = owner.match_edges, [], []
+
+    async def counted(self, *args, **kwargs):
+        if len(reads) == 2 and kwargs.get("equals") == {"is_current": False}:
+            del kwargs["equals"]
+        rows = await real(self, *args, **kwargs)
+        reads[-1] += len(rows)
+        return rows
+
+    with monkeypatch.context() as patch:
+        patch.setattr(owner, "match_edges", counted)
+        for g in (quick, full):
+            reads.append(0)
+            results.append(run(g.sources.erase(source)))
+    assert results[0] == results[1]
+    assert run(_dump(quick)) == run(_dump(full))
+    return reads
+
+
+def _leaders(mentions, by="limit"):
+    """Give a company many unrelated relations and three leaders, each from its own source and replaced by the next."""
+    schema = {"entities": [{"name": "Company"}, {"name": "Person"}, {"name": "Ticket"}]}
+    cap = {"from": {"types": ["Company"], "max_count": 1}} if by == "limit" else {}
+    schema["relations"] = [{"type": "LED_BY", **cap}, {"type": "HAS"}]
+    g = fresh_graph("hub", schema=schema, contradiction="supersede")
+    for i in range(mentions):
+        has = [{"from_entity": HUB, "type": "HAS", "to_entity": f"ticket:t{i}"}]
+        run(_save(g, i, facts={**_note(i), "relations": has}))
+    for i in range(3):
+        run(_save(g, f"led{i}", facts=_hub(i, event_time=f"201{i}-01-01")))
+    ends = {"from_label": "Entity", "to_label": "Entity", "type": "LED_BY"}
+    rows = {row["to_id"]: row["props"] for row in run(g.store.match_edges(g.namespace, **ends))}
+    led = [rows[f"person:p{i}"] for i in range(3)]
+    for old, new in zip(led, led[1:] if by == "judge" else (), strict=False):
+        at = {"invalidated_at": new["event_time"], "invalidated_known_at": new["created_at"]}
+        ended = {"is_current": False, "invalidated_by": new["id"], **at}
+        run(g.store.update_current_edge(g.namespace, old["id"], ended))
+    return g, [edge["id"] for edge in led]
+
+
+@pytest.mark.parametrize("by", ["limit", "judge"])
+def test_erasing_a_replaced_relation_reads_no_more_when_more_relations_touch_its_entity(monkeypatch, by):
+    reads = {}
+    for mentions in (20, 60):
+        (quick, [first, second, last]), (full, _) = (_leaders(mentions, by) for _ in range(2))
+        before = run(quick.relations.versions(first))
+        assert [(v.is_current, v.invalidated_by) for v in before] == [(False, second)]
+        one = _erase_both(monkeypatch, quick, full, "nled1")
+        after = run(quick.relations.versions(first))
+        assert (after[0].is_current, after[0].invalidated_by) == (False, last)
+        if by == "judge":
+            assert after == [before[0].model_copy(update={"invalidated_by": last})]
+        else:
+            assert after[1:] == before
+        two = _erase_both(monkeypatch, quick, full, "nled2")
+        again = run(quick.relations.versions(first))
+        assert [v.is_current for v in again] == [True, *(False for _ in after)]
+        assert again[1:] == after
+        assert min(one[1] - one[0], two[1] - two[0]) >= mentions
+        reads[mentions] = one[0], two[0]
+    assert reads[20] == reads[60]
+
+
+@pytest.mark.parametrize("states", ["erased", "replaced"])
+def test_erasing_reads_no_more_relations_when_a_retired_source_states_one_of_them(monkeypatch, states):
+    reads = {}
+    for mentions in (20, 60):
+        (quick, ids), (full, _) = (_leaders(mentions) for _ in range(2))
+        for g in (quick, full):
+            if states == "erased":
+                run(_save(g, "too", facts=_hub(2, event_time="2012-01-01")))
+            run(g.sources.retire("ntoo" if states == "erased" else "nled1"))
+        quick_reads, full_reads = _erase_both(monkeypatch, quick, full, "nled2")
+        ends = {"from_label": "Entity", "to_label": "Entity", "type": "LED_BY", "current_only": True}
+        rows = run(quick.store.match_edges(quick.namespace, **ends))
+        assert [row["props"]["id"] for row in rows] == [ids[1 if states == "erased" else 0]]
+        assert full_reads - quick_reads >= mentions
+        reads[mentions] = quick_reads
+    assert reads[20] == reads[60]
