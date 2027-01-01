@@ -481,7 +481,13 @@ def test_the_skill_example_of_an_ogs_file_imports_without_a_warning():
     example = guide.split("```json\n")[1].split("```")[0]
     schema, warnings = Schema.from_ogs(json.loads(example))
     assert warnings == []
-    assert [entity.name for entity in schema.entities] == ["Vehicle", "Repair", "Garage"]
+    assert [
+        (e.name, e.aliases, [(p.name, p.type, p.enum, p.pattern) for p in e.properties]) for e in schema.entities
+    ] == [
+        ("Vehicle", ["Truck"], [("fleet_number", "string", None, "FL-[0-9]{4}")]),
+        ("Repair", [], [("status", "string", ["booked", "done"], None), ("booked_for", "datetime", None, None)]),
+        ("Garage", [], []),
+    ]
     assert [(r.type, r.from_.max_count, r.to.max_count) for r in schema.relations] == [
         ("CONCERNS", 1, None),
         ("DONE_AT", None, None),

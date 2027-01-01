@@ -420,7 +420,24 @@ describe("OGS import", () => {
     const guide = readFileSync(new URL("../../skill/references/schema.md", import.meta.url), "utf8");
     const { schema, warnings } = fromOgs(JSON.parse(guide.split("```json\n")[1]!.split("```")[0]!));
     expect(warnings).toEqual([]);
-    expect(schema.entities.map((entity) => entity.name)).toEqual(["Vehicle", "Repair", "Garage"]);
+    expect(
+      schema.entities.map((e) => [
+        e.name,
+        e.aliases,
+        e.properties.map((p) => [p.name, p.type, p.enum ?? null, p.pattern ?? null]),
+      ]),
+    ).toEqual([
+      ["Vehicle", ["Truck"], [["fleet_number", "string", null, "FL-[0-9]{4}"]]],
+      [
+        "Repair",
+        [],
+        [
+          ["status", "string", ["booked", "done"], null],
+          ["booked_for", "datetime", null, null],
+        ],
+      ],
+      ["Garage", [], []],
+    ]);
     expect(schema.relations.map((r) => [r.type, r.from.max_count, r.to.max_count])).toEqual([
       ["CONCERNS", 1, null],
       ["DONE_AT", null, null],
