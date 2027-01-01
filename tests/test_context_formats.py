@@ -427,6 +427,57 @@ def test_reversed_decision_does_not_date_a_sole_current_decision():
     ]
 
 
+def test_reversed_decisions_sort_newest_effective_first_with_one_current_decision():
+    graph = fresh_graph("context-reversed-effective")
+    run(
+        graph.insert.facts(
+            {
+                "entities": [
+                    {"type": "Team", "name": "Platform"},
+                    {"type": "Database", "name": "Postgres"},
+                    {"type": "Database", "name": "CockroachDB"},
+                    {"type": "Database", "name": "MySQL"},
+                ]
+            }
+        )
+    )
+    run(
+        graph.decisions.create(
+            "Use Postgres",
+            id="decision:a",
+            actor_entity="team:platform",
+            outcome_entity="database:postgres",
+            status="reversed",
+            event_time="2026-11-01T00:00:00Z",
+        )
+    )
+    run(
+        graph.decisions.create(
+            "Move to CockroachDB",
+            id="decision:z",
+            actor_entity="team:platform",
+            outcome_entity="database:cockroachdb",
+            status="reversed",
+            event_time="2026-12-01T00:00:00Z",
+        )
+    )
+    run(
+        graph.decisions.create(
+            "Keep MySQL",
+            id="decision:current",
+            actor_entity="team:platform",
+            outcome_entity="database:mysql",
+            event_time="2026-12-15T00:00:00Z",
+        )
+    )
+    res = run(graph.retrieve("database decision Platform"))
+    assert [(r.id, r.labels, r.text) for r in res.context_records if r.kind == "decision"] == [
+        ("decision:current", ["unsourced"], "Decision: Keep MySQL; outcome MySQL"),
+        ("decision:z", ["reversed", "unsourced"], "Decision: Move to CockroachDB; outcome CockroachDB"),
+        ("decision:a", ["reversed", "unsourced"], "Decision: Use Postgres; outcome Postgres"),
+    ]
+
+
 def test_same_day_competing_decisions_sort_newest_first_by_timestamp():
     graph = fresh_graph("context-same-day-decisions")
     entities = [

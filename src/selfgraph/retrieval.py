@@ -2375,23 +2375,19 @@ def _dated_decisions(decisions: Iterable[DecisionTrace]) -> set[str]:
     return {d.id for d in active}
 
 
-def _decision_rank(
-    d: DecisionTrace, dist: dict[str, int], unsourced: Collection[str], dated: Collection[str]
-) -> tuple[int, bool, bool, int]:
+def _decision_rank(d: DecisionTrace, dist: dict[str, int], unsourced: Collection[str]) -> tuple[int, bool, bool, int]:
     """Rank a decision by entity distance, trust, and effective time.
 
     @param d (DecisionTrace): the decision.
     @param dist (dict[str, int]): each entity's closeness rank to the query.
     @param unsourced (Collection[str]): decision ids without evidence.
-    @param dated (Collection[str]): current decision ids that include their effective date.
     @return (tuple[int, bool, bool, int]): the decision's sort keys.
     """
-    marked = d.id in dated
     return (
         _nearest(d, dist),
         d.id in unsourced,
-        not marked,
-        -_ops._micros(_ops.effective_time(d)) if marked else 0,
+        d.status == "reversed",
+        -_ops._micros(_ops.effective_time(d)),
     )
 
 
@@ -4157,7 +4153,7 @@ async def _assemble(
         )
 
     dated_decisions = _dated_decisions(decisions)
-    for d in sorted(decisions, key=lambda d: _decision_rank(d, dist, unsourced, dated_decisions)):
+    for d in sorted(decisions, key=lambda d: _decision_rank(d, dist, unsourced)):
         labels = ["reversed"] if d.status == "reversed" else []
         if d.id in unsourced:
             labels.append("unsourced")

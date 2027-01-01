@@ -495,6 +495,44 @@ await forEachStore("context formats", (spec) => {
     ]);
   });
 
+  it("sorts reversed decisions newest effective first with one current decision", async () => {
+    const graph = open();
+    await graph.insert.facts({
+      entities: [
+        { type: "Team", name: "Platform" },
+        { type: "Database", name: "Postgres" },
+        { type: "Database", name: "CockroachDB" },
+        { type: "Database", name: "MySQL" },
+      ],
+    });
+    await graph.decisions.create("Use Postgres", {
+      id: "decision:a",
+      actor_entity: "team:platform",
+      outcome_entity: "database:postgres",
+      status: "reversed",
+      event_time: "2026-11-01T00:00:00Z",
+    });
+    await graph.decisions.create("Move to CockroachDB", {
+      id: "decision:z",
+      actor_entity: "team:platform",
+      outcome_entity: "database:cockroachdb",
+      status: "reversed",
+      event_time: "2026-12-01T00:00:00Z",
+    });
+    await graph.decisions.create("Keep MySQL", {
+      id: "decision:current",
+      actor_entity: "team:platform",
+      outcome_entity: "database:mysql",
+      event_time: "2026-12-15T00:00:00Z",
+    });
+    const res = await graph.retrieve("database decision Platform");
+    expect(res.context_records.filter((r) => r.kind === "decision").map((r) => [r.id, r.labels, r.text])).toEqual([
+      ["decision:current", ["unsourced"], "Decision: Keep MySQL; outcome MySQL"],
+      ["decision:z", ["reversed", "unsourced"], "Decision: Move to CockroachDB; outcome CockroachDB"],
+      ["decision:a", ["reversed", "unsourced"], "Decision: Use Postgres; outcome Postgres"],
+    ]);
+  });
+
   it("shows dates newest first on decisions linked only by rival relation steps", async () => {
     const graph = open();
     await graph.insert.facts({

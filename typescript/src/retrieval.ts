@@ -4672,13 +4672,12 @@ async function assemble(
   }
 
   const datedDecisions = datedDecisionIds(decisions);
-  const unmarkedDecision = (d: DecisionTrace): number => (datedDecisions.has(d.id) ? 0 : 1);
-  const newestDecision = (d: DecisionTrace): number =>
-    datedDecisions.has(d.id) ? -epochMicros(ops.effectiveTime(d)) : 0;
+  const reversedDecision = (d: DecisionTrace): number => (d.status === "reversed" ? 1 : 0);
+  const newestDecision = (d: DecisionTrace): number => -epochMicros(ops.effectiveTime(d));
   const byDecision = (a: DecisionTrace, b: DecisionTrace): number =>
     nearest(a, dist) - nearest(b, dist) ||
     lacking(a.id) - lacking(b.id) ||
-    unmarkedDecision(a) - unmarkedDecision(b) ||
+    reversedDecision(a) - reversedDecision(b) ||
     newestDecision(a) - newestDecision(b);
   for (const d of [...decisions].sort(byDecision)) {
     const labels: ContextLabel[] = d.status === "reversed" ? ["reversed"] : [];
