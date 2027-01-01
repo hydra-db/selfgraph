@@ -899,6 +899,13 @@ function suite(spec: StoreSpec): void {
       dishes: "dish",
       batches: "batch",
       branches: "branch",
+      coaches: "coach",
+      beaches: "beach",
+      speeches: "speech",
+      couches: "couch",
+      caches: "cache",
+      quiches: "quiche",
+      douches: "douche",
       statuses: "status",
       buses: "bus",
       movies: "movie",
@@ -931,6 +938,7 @@ function suite(spec: StoreSpec): void {
       "cookies",
       "quizzes",
       "businesses",
+      "coaches",
     ];
     expect(fromTables(tables.map((name) => ({ name }))).entities.map((e) => e.name)).toEqual([
       "Address",
@@ -942,6 +950,7 @@ function suite(spec: StoreSpec): void {
       "Cookie",
       "Quiz",
       "Business",
+      "Coach",
     ]);
     const g = open({ schema: { entities: [{ name: "Address" }, { name: "Status" }] } });
     await g.insert.facts({
@@ -977,11 +986,17 @@ function suite(spec: StoreSpec): void {
       "_int8",
       "ARRAY",
       "tstzrange",
+      "map<string,int>",
+      "MAP(VARCHAR, DOUBLE)",
+      "struct<id: bigint, ok: boolean>",
+      "ROW(created_at timestamp)",
+      "Tuple(String, Int64)",
+      "List (Int64)",
     ];
     const schema = fromTables([{ name: "t", columns: types.map((type, i) => ({ name: `c${i}`, type })) }]);
     expect(schema.entities[0]!.properties.map((p) => p.type)).toEqual([
       ...Array(3).fill("integer"),
-      ...Array(7).fill("string"),
+      ...Array(13).fill("string"),
     ]);
   });
 }
