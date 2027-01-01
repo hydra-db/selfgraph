@@ -283,6 +283,17 @@ same ids and records as every other store.
   node table note each entity any writer adds, changes, or deletes, older
   releases included, and the next `check_answerable` updates their rows first.
   A read-only file with such notes pending reads every entity.
+- Two indexes on times the rows already hold (`nodes_changed_v1`,
+  `edges_changed_v1`) let `diff` read only what was written or ended after
+  `since`. The first `diff` on a file builds them, so a file that is never
+  diffed has none. Once they are there, every insert keeps them up to date,
+  which costs a few percent more time and file size. The build does not wait for
+  another writer. `diff` reads every row, with the same answer, while another
+  process writes, on a read-only file without them, inside a transaction, on a
+  file of more than 2 GB, or when half of the rows or more than 20,000 of them
+  changed.
+  Rows with certifications, and rows whose times another program wrote in
+  another form than `2026-01-02T03:04:05.123456+00:00`, are read each time.
 - A word index (`passage_chunks_v4`, `passage_words_v4`, `passage_orders_v4`,
   `passage_vocabulary_v4`, `passage_parts_v4`) holds the word stems of each chunk, so `search` and
   `retrieve` without `as_of` read only the words a question uses instead of

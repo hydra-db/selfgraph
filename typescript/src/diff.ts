@@ -18,8 +18,8 @@ import {
   type TimelineChange,
   type TimelineEvent,
 } from "./models.js";
-import { decodeTraces, edgesAt, preferenceOf, relationOf, scanNodes } from "./ops.js";
-import type { GraphPrimitives, Props } from "./protocols.js";
+import { batches, decodeTraces, edgesAt, nodesById, preferenceOf, relationOf, scanNodes } from "./ops.js";
+import type { EdgeRow, GraphPrimitives, Props } from "./protocols.js";
 import { decodeMerges } from "./resolution.js";
 import { cursorText, encodeCursor } from "./resources/common.js";
 import { decodeEntity, decodeRelation, decodeSourceVersion, decodeTombstone } from "./serde.js";
@@ -36,16 +36,79 @@ const order = (a: { id: string; revision: number }, b: { id: string; revision: n
 const ownCertifications = (relation: Relation): Certification[] =>
   relation.certifications.filter((c) => epochMicros(relation.created_at) <= epochMicros(c.at));
 
+interface Changed {
+  nodes: Map<string, Props[]>;
+  edges: string[];
+}
+
 /**
- * Page through every node of one label in id order.
+ * Page through every node of one label in id order, or only through those that changed.
  *
  * @param runner (GraphPrimitives): the graph reader.
  * @param ns (string): the namespace.
  * @param label (string): the node label.
- * @return (AsyncGenerator<Props[]>): each non-empty page of node properties.
+ * @param changed (Changed | null): the changed rows, or null to read every row.
+ * @return (AsyncGenerator<Props[]>): each page of node properties.
  */
-function nodes(runner: GraphPrimitives, ns: string, label: string): AsyncGenerator<Props[]> {
-  return scanNodes(runner, ns, label);
+async function* nodes(
+  runner: GraphPrimitives,
+  ns: string,
+  label: string,
+  changed: Changed | null,
+): AsyncGenerator<Props[]> {
+  if (changed) yield changed.nodes.get(label) ?? [];
+  else yield* scanNodes(runner, ns, label);
+}
+
+/**
+ * Ask the store for the rows written or ended after a time, when it keeps an index of them. What a tombstone deleted is read too, as it may still be stored.
+ *
+ * @param runner (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace.
+ * @param since (Date): the time.
+ * @return (Promise<Changed | null>): those rows, or null to read every row.
+ */
+async function changedRows(runner: GraphPrimitives, ns: string, since: Date): Promise<Changed | null> {
+  const found = await runner.changedSince?.(ns, toIso(since)!.replace("+00:00", ""));
+  if (!found) return null;
+  const [stored, edges] = found;
+  const gone = (stored.get(L_TOMBSTONE) ?? []).map((row) => row.target_id as string);
+  const held = new Map((stored.get(L_ENTITY) ?? []).map((row) => [row.id as string, row]));
+  const absent = gone.filter((target) => !held.has(target));
+  for (const [id, row] of await nodesById(runner, ns, L_ENTITY, absent)) held.set(id, row);
+  const entities = [...held].sort(([a], [b]) => comparePy(a, b)).map(([, row]) => row);
+  return {
+    nodes: new Map(stored).set(L_ENTITY, entities),
+    edges: [...new Set([...edges, ...gone])].sort(comparePy),
+  };
+}
+
+/**
+ * Page through the nodes of one label with the edges from them to entities, or only through what changed.
+ *
+ * @param runner (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace.
+ * @param label (string): the node label.
+ * @param changed (Changed | null): the changed rows, or null to read every row.
+ * @return (AsyncGenerator<[Props[], EdgeRow[]]>): the node properties and the edge rows of each page.
+ */
+async function* pages(
+  runner: GraphPrimitives,
+  ns: string,
+  label: string,
+  changed: Changed | null,
+): AsyncGenerator<[Props[], EdgeRow[]]> {
+  if (changed) {
+    yield [changed.nodes.get(label) ?? [], []];
+    for (const ids of batches(changed.edges, 256)) {
+      yield [[], (await runner.edgeVersions!(ns, label, L_ENTITY, ids))!];
+    }
+    return;
+  }
+  for await (const page of scanNodes(runner, ns, label)) {
+    const from = page.map((row) => row.id as string);
+    yield [page, await edgesAt(runner, ns, { from_label: label, to_label: L_ENTITY }, "from_in", from)];
+  }
 }
 
 /**
@@ -177,6 +240,7 @@ function addRelation(
  * @param ns (string): the namespace.
  * @param within ((stamp: Date | null) => boolean): whether a known time falls in the window.
  * @param result (GraphDiff): the diff to fill.
+ * @param changed (Changed | null): the changed rows, or null to read every row.
  * @return (Promise<void>): nothing.
  */
 async function relations(
@@ -184,19 +248,19 @@ async function relations(
   ns: string,
   within: (stamp: Date | null) => boolean,
   result: GraphDiff,
+  changed: Changed | null,
 ): Promise<void> {
   const retired = new Map<string, Relation>();
   const written = new Map<string, number>();
   const stored = new Map<string, JsonObject>();
-  for await (const page of nodes(runner, ns, L_ENTITY)) {
+  for await (const [page, edges] of pages(runner, ns, L_ENTITY, changed)) {
     for (const row of page) {
       const entity = decodeEntity(row);
       written.set(entity.id, epochMicros(entity.created_at));
       if (within(entity.created_at)) result.entities_created.push(entity);
       result.entities_updated.push(...entityUpdates(entity, row, within));
     }
-    const from = page.map((row) => row.id as string);
-    for (const row of await edgesAt(runner, ns, { from_label: L_ENTITY, to_label: L_ENTITY }, "from_in", from)) {
+    for (const row of edges) {
       const relation = relationOf(row);
       stored.set(JSON.stringify([relation.id, relation.revision]), relation.properties);
       written.set(relation.id, Math.min(written.get(relation.id) ?? Infinity, epochMicros(relation.created_at)));
@@ -204,7 +268,7 @@ async function relations(
     }
   }
   setChanges(result.relations_revised, stored);
-  for await (const page of nodes(runner, ns, L_TOMBSTONE)) {
+  for await (const page of nodes(runner, ns, L_TOMBSTONE, changed)) {
     for (const row of page) {
       const tombstone = decodeTombstone(row);
       const last = written.get(tombstone.id);
@@ -240,6 +304,30 @@ async function relations(
  * @return (GraphDiff): changes in id and revision order.
  */
 export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date, until: Date): Promise<GraphDiff> {
+  try {
+    const changed = await changedRows(runner, ns, since);
+    if (changed) return await readDiff(runner, ns, since, until, changed);
+  } catch {}
+  return readDiff(runner, ns, since, until, null);
+}
+
+/**
+ * Read the diff of a window from every row, or from those that changed.
+ *
+ * @param runner (GraphPrimitives): the graph reader.
+ * @param ns (string): the namespace.
+ * @param since (Date): exclusive known-time lower bound.
+ * @param until (Date): inclusive known-time upper bound.
+ * @param changed (Changed | null): the rows that can show in the diff, or null to read every row.
+ * @return (Promise<GraphDiff>): the diff.
+ */
+async function readDiff(
+  runner: GraphPrimitives,
+  ns: string,
+  since: Date,
+  until: Date,
+  changed: Changed | null,
+): Promise<GraphDiff> {
   const result: GraphDiff = {
     since,
     until,
@@ -269,12 +357,11 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
   };
   const within = (stamp: Date | null): boolean =>
     stamp !== null && epochMicros(since) < epochMicros(stamp) && epochMicros(stamp) <= epochMicros(until);
-  await relations(runner, ns, within, result);
+  await relations(runner, ns, within, result, changed);
   const retired = new Map<string, Preference>();
   const properties = new Map<string, JsonObject>();
-  for await (const page of nodes(runner, ns, L_PROFILE)) {
-    const from = page.map((row) => row.id as string);
-    for (const row of await edgesAt(runner, ns, { from_label: L_PROFILE, to_label: L_ENTITY }, "from_in", from)) {
+  for await (const [, edges] of pages(runner, ns, L_PROFILE, changed)) {
+    for (const row of edges) {
       const preference = preferenceOf(row);
       properties.set(JSON.stringify([preference.id, preference.revision]), preference.properties);
       if (within(preference.created_at)) {
@@ -286,7 +373,7 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
   }
   result.preferences_retired = byRetirement(retired);
   setChanges(result.preferences_revised, properties);
-  for await (const page of nodes(runner, ns, L_TRACE)) {
+  for await (const page of nodes(runner, ns, L_TRACE, changed)) {
     const rows = page.filter((row) => within(fromIso(row.created_at)) || within(fromIso(row.updated_at)));
     for (const trace of await decodeTraces(runner, ns, rows)) {
       if (within(trace.created_at)) result.decisions_created.push(trace);
@@ -295,14 +382,14 @@ export async function graphDiff(runner: GraphPrimitives, ns: string, since: Date
       }
     }
   }
-  for await (const page of nodes(runner, ns, L_MERGE)) {
+  for await (const page of nodes(runner, ns, L_MERGE, changed)) {
     const rows = page.filter((row) => within(fromIso(row.created_at)) || within(fromIso(row.reverted_at)));
     for (const record of await decodeMerges(runner, ns, rows)) {
       if (within(record.created_at)) result.entities_merged.push(record);
       if (within(record.reverted_at)) result.entities_unmerged.push(record);
     }
   }
-  for await (const page of nodes(runner, ns, L_SOURCE_VERSION)) {
+  for await (const page of nodes(runner, ns, L_SOURCE_VERSION, changed)) {
     result.source_versions_added.push(...page.map(decodeSourceVersion).filter((v) => within(v.created_at)));
   }
   for (const versions of [

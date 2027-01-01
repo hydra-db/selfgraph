@@ -3,8 +3,9 @@ from __future__ import annotations
 import json
 from bisect import bisect_right
 from collections.abc import AsyncIterator, Callable, Iterable
+from contextlib import suppress
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple, cast
 
 from . import _ops
 from ._serde import (
@@ -24,6 +25,7 @@ from ._serde import (
     from_iso,
     to_iso,
 )
+from .errors import StoreError
 from .models import (
     TIMELINE_CHANGES,
     Certification,
@@ -45,15 +47,27 @@ from .resources._common import cursor_json, cursor_text, encode_cursor
 _RANK = {change: i for i, change in enumerate(TIMELINE_CHANGES)}
 
 
-def _nodes(runner: GraphPrimitives, ns: str, label: str) -> AsyncIterator[list[dict[str, Any]]]:
-    """Page through every node of one label in id order.
+class _Changed(NamedTuple):
+    nodes: dict[str, list[dict[str, Any]]]
+    edges: list[str]
+
+
+async def _nodes(
+    runner: GraphPrimitives, ns: str, label: str, changed: _Changed | None = None
+) -> AsyncIterator[list[dict[str, Any]]]:
+    """Page through every node of one label in id order, or only through those that changed.
 
     @param runner (GraphPrimitives): the graph runner.
     @param ns (str): the namespace.
     @param label (str): the node label.
-    @return (AsyncIterator[list[dict[str, Any]]]): each non-empty page of node properties.
+    @param changed (_Changed | None): the changed rows, or None to read every row.
+    @return (AsyncIterator[list[dict[str, Any]]]): each page of node properties.
     """
-    return _ops.scan_nodes(runner, ns, label)
+    if changed is not None:
+        yield changed.nodes.get(label, [])
+        return
+    async for page in _ops.scan_nodes(runner, ns, label):
+        yield page
 
 
 def _own(relation: Relation) -> list[Certification]:
@@ -168,8 +182,53 @@ def _relation(
         result.relations_uncertified.append(relation)
 
 
+async def _changed(runner: GraphPrimitives, ns: str, since: datetime) -> _Changed | None:
+    """Ask the store for the rows written or ended after a time, when it keeps an index of them.
+
+    What a tombstone deleted is read too, as it may still be stored.
+
+    @param runner (GraphPrimitives): the graph runner.
+    @param ns (str): the namespace.
+    @param since (datetime): the time.
+    @return (_Changed | None): those rows, or None to read every row.
+    """
+    read = getattr(runner, "changed_since", None)
+    found = None if read is None else await read(ns, cast(str, to_iso(since)).removesuffix("+00:00"))
+    if found is None:
+        return None
+    nodes, edges = found
+    gone = [decode_tombstone(row).id for row in nodes.get(L_TOMBSTONE, ())]
+    held = {row["id"]: row for row in nodes.get(L_ENTITY, ())}
+    held.update(await _ops._nodes_by_id(runner, ns, L_ENTITY, [target for target in gone if target not in held]))
+    return _Changed({**nodes, L_ENTITY: [held[id] for id in sorted(held)]}, sorted({*edges, *gone}))
+
+
+async def _pages(
+    runner: GraphPrimitives, ns: str, label: str, changed: _Changed | None
+) -> AsyncIterator[tuple[list[dict[str, Any]], list[dict[str, Any]]]]:
+    """Page through the nodes of one label with the edges from them to entities, or only through what changed.
+
+    @param runner (GraphPrimitives): the graph runner.
+    @param ns (str): the namespace.
+    @param label (str): the node label.
+    @param changed (_Changed | None): the changed rows, or None to read every row.
+    @return (AsyncIterator[tuple[list[dict], list[dict]]]): the node properties and the edge rows of each page.
+    """
+    if changed is None:
+        async for page in _nodes(runner, ns, label):
+            yield page, await _ops._edges_into(runner, ns, label, L_ENTITY, "from_in", [row["id"] for row in page])
+        return
+    yield changed.nodes.get(label, []), []
+    for ids in _ops._batches(changed.edges, 256):
+        yield [], await cast(Any, runner).edge_versions(ns, label, L_ENTITY, ids)
+
+
 async def _relations(
-    runner: GraphPrimitives, ns: str, within: Callable[[datetime | None], bool], result: GraphDiff
+    runner: GraphPrimitives,
+    ns: str,
+    within: Callable[[datetime | None], bool],
+    result: GraphDiff,
+    changed: _Changed | None,
 ) -> None:
     """Add the entity and relation changes in the window, the versions a relation tombstone keeps included.
 
@@ -180,25 +239,26 @@ async def _relations(
     @param ns (str): the namespace.
     @param within (Callable[[datetime | None], bool]): whether a known time falls in the window.
     @param result (GraphDiff): the diff to fill.
+    @param changed (_Changed | None): the changed rows, or None to read every row.
     @return (None): nothing.
     """
     retired: dict[tuple[str, datetime], Relation] = {}
     written: dict[str, datetime] = {}
     stored: dict[tuple[str, int], dict[str, Any]] = {}
-    async for page in _nodes(runner, ns, L_ENTITY):
+    async for page, edges in _pages(runner, ns, L_ENTITY, changed):
         for row in page:
             entity = decode_entity(row)
             written[entity.id] = aware(entity.created_at)
             if within(entity.created_at):
                 result.entities_created.append(entity)
             result.entities_updated += _entity_updates(entity, row, within)
-        for row in await _ops._edges_into(runner, ns, L_ENTITY, L_ENTITY, "from_in", [row["id"] for row in page]):
+        for row in edges:
             relation = _ops._relation_of(row)
             stored[(relation.id, relation.revision)] = relation.properties
             written[relation.id] = min(written.get(relation.id, aware(relation.created_at)), aware(relation.created_at))
             _relation(relation, within, result, retired)
     _revised(result.relations_revised, stored)
-    async for page in _nodes(runner, ns, L_TOMBSTONE):
+    async for page in _nodes(runner, ns, L_TOMBSTONE, changed):
         for row in page:
             tombstone = decode_tombstone(row)
             if tombstone.id in written and aware(tombstone.deleted_at) >= written[tombstone.id]:
@@ -225,16 +285,35 @@ async def graph_diff(runner: GraphPrimitives, ns: str, since: datetime, until: d
     @param until (datetime): inclusive upper bound.
     @return (GraphDiff): changes in deterministic id and revision order.
     """
+    with suppress(StoreError):
+        changed = await _changed(runner, ns, since)
+        if changed is not None:
+            return await _read_diff(runner, ns, since, until, changed)
+    return await _read_diff(runner, ns, since, until, None)
+
+
+async def _read_diff(
+    runner: GraphPrimitives, ns: str, since: datetime, until: datetime, changed: _Changed | None
+) -> GraphDiff:
+    """Read the diff of a window from every row, or from those that changed.
+
+    @param runner (GraphPrimitives): the graph runner.
+    @param ns (str): the namespace.
+    @param since (datetime): exclusive lower bound.
+    @param until (datetime): inclusive upper bound.
+    @param changed (_Changed | None): the rows that can show in the diff, or None to read every row.
+    @return (GraphDiff): the diff.
+    """
     result = GraphDiff(since=since, until=until)
 
     def within(stamp: datetime | None) -> bool:
         return stamp is not None and since < aware(stamp) <= until
 
-    await _relations(runner, ns, within, result)
+    await _relations(runner, ns, within, result, changed)
     retired: dict[tuple[str, datetime], Any] = {}
     properties: dict[tuple[str, int], dict[str, Any]] = {}
-    async for page in _nodes(runner, ns, L_PROFILE):
-        for row in await _ops._edges_into(runner, ns, L_PROFILE, L_ENTITY, "from_in", [row["id"] for row in page]):
+    async for _, edges in _pages(runner, ns, L_PROFILE, changed):
+        for row in edges:
             preference = _ops._preference_of(row)
             properties[(preference.id, preference.revision)] = preference.properties
             if within(preference.created_at):
@@ -245,21 +324,21 @@ async def graph_diff(runner: GraphPrimitives, ns: str, since: datetime, until: d
             _retire(retired, preference, within)
     result.preferences_retired = _by_retirement(retired)
     _revised(result.preferences_revised, properties)
-    async for page in _nodes(runner, ns, L_TRACE):
+    async for page in _nodes(runner, ns, L_TRACE, changed):
         rows = [row for row in page if within(from_iso(row["created_at"])) or within(from_iso(row["updated_at"]))]
         for trace in await _ops.decode_traces(runner, ns, rows):
             if within(trace.created_at):
                 result.decisions_created.append(trace)
             if trace.updated_at > trace.created_at and within(trace.updated_at):
                 result.decisions_updated.append(trace)
-    async for page in _nodes(runner, ns, L_MERGE):
+    async for page in _nodes(runner, ns, L_MERGE, changed):
         rows = [row for row in page if within(from_iso(row["created_at"])) or within(from_iso(row.get("reverted_at")))]
         for record in await decode_merges(runner, ns, rows):
             if within(record.created_at):
                 result.entities_merged.append(record)
             if within(record.reverted_at):
                 result.entities_unmerged.append(record)
-    async for page in _nodes(runner, ns, L_SOURCE_VERSION):
+    async for page in _nodes(runner, ns, L_SOURCE_VERSION, changed):
         result.source_versions_added += [v for v in map(decode_source_version, page) if within(v.created_at)]
     for versions in (
         result.relations_added,
