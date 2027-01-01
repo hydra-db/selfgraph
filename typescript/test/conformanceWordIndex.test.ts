@@ -41,7 +41,7 @@ const salted = async (name: string): Promise<string> => {
   await g.initialize();
   await g.close();
   const db = database(path);
-  db.prepare("UPDATE passage_salt_v3 SET salt = ?").run(new Uint8Array(16).fill(7));
+  db.prepare("UPDATE passage_salt_v4 SET salt = ?").run(new Uint8Array(16).fill(7));
   db.close();
   return path;
 };

@@ -297,21 +297,33 @@ export class FalkorDBStore extends autoCommit(CypherPrimitives) implements Graph
       await sleep(20);
       sent = performance.now();
     }
-    const state = { until: sent + WRITE_LEASE_MS };
+    const state = { store: this, until: sent + WRITE_LEASE_MS };
+    let renewing = false;
+    let stopped = false;
+    let pending: Promise<unknown> = Promise.resolve();
     const renew = setInterval(() => {
+      if (stopped || renewing || !state.until) return;
+      renewing = true;
       const asked = performance.now();
-      send(["EVAL", RENEW, "1", key, token, String(WRITE_LEASE_MS)]).then(
-        (renewed) => {
-          state.until = renewed ? asked + WRITE_LEASE_MS : 0;
-        },
-        () => undefined,
-      );
+      pending = send(["EVAL", RENEW, "1", key, token, String(WRITE_LEASE_MS)])
+        .then(
+          (renewed) => {
+            if (stopped || performance.now() >= state.until) state.until = 0;
+            else state.until = renewed ? asked + WRITE_LEASE_MS : 0;
+          },
+          () => undefined,
+        )
+        .finally(() => {
+          renewing = false;
+        });
     }, WRITE_LEASE_MS / 3);
     renew.unref();
     try {
       return await withLease(this.writeScope(), state, fn);
     } finally {
+      stopped = true;
       clearInterval(renew);
+      await within(pending, WRITE_LEASE_MS / 1000, `${this.host}:${this.port}`).catch(() => undefined);
       await send(["EVAL", RELEASE, "1", key, token]).catch(() => undefined);
     }
   }

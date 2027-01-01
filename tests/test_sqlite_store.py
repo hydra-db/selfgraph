@@ -152,7 +152,7 @@ def test_a_change_to_an_entity_writes_only_the_name_rows_that_differ():
         return [sql.split("(")[0] for sql, _ in seen if sql.startswith(("INSERT INTO entity_", "DELETE FROM entity_"))]
 
     def rows(of):
-        return [of._conn.execute(f"SELECT ns, key, id FROM {t}").fetchall() for t in ("entity_keys", "entity_terms_v5")]
+        return [of._conn.execute(f"SELECT ns, key, id FROM {t}").fetchall() for t in ("entity_keys", "entity_terms_v6")]
 
     for each in (store, fresh):
         run(each.initialize())
@@ -1037,9 +1037,9 @@ def test_many_entities_are_written_and_keyed_in_blocks(tmp_path):
     assert len([sql for sql in statements if sql.startswith(("INSERT", "DELETE"))]) < 60
     rows = {
         table: run(store._rows(f"SELECT count(DISTINCT id) AS n FROM {table}"))[0]["n"]
-        for table in ("entity_keys", "entity_terms_v5", "entity_terms_v5_dirty")
+        for table in ("entity_keys", "entity_terms_v6", "entity_terms_v6_dirty")
     }
-    assert rows == {"entity_keys": 600, "entity_terms_v5": 600, "entity_terms_v5_dirty": 0}
+    assert rows == {"entity_keys": 600, "entity_terms_v6": 600, "entity_terms_v6_dirty": 0}
     assert [m.entity.id for m in run(g.entities.find("Company 299", limit=1))] == ["company:company-299"]
     run(g.close())
 

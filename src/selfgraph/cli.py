@@ -20,6 +20,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Generator, Iterator, Mapping, Sequence
+from contextlib import nullcontext
 from contextvars import ContextVar
 from operator import attrgetter, itemgetter
 from pathlib import Path
@@ -88,7 +89,7 @@ from .errors import (
 from .extraction.chunking import CHUNKINGS
 from .ids import _has_surrogate
 from .llm.base import summarize_error
-from .mcp.server import bounded_code_index, bounded_impact, bounded_sync, require_read
+from .mcp.server import BriefResults, bounded_code_index, bounded_impact, bounded_sync, require_read
 from .models import (
     TIMELINE_CHANGES,
     CodeIndexResult,
@@ -1724,7 +1725,8 @@ async def _watch(graph, args) -> AsyncIterator[str]:
         gone = seen is not None and args.remove_missing and bool(seen.keys() - found.keys())
         if seen is None or changed or gone:
             try:
-                result = await _sync_files(graph, args, folder, scan, changed)
+                with BriefResults().taking():
+                    result = await _sync_files(graph, args, folder, scan, changed)
                 if seen is None:
                     await _still_current(graph, args, folder, scan)
             except Exception as exc:  # noqa: BLE001
@@ -1757,9 +1759,11 @@ async def _sync(graph, args):
     _check_watch(args)
     if not args.watch:
         scan = scan_folder(folder, [sync_glob(pattern) for pattern in args.glob or SYNC_GLOBS])
-        result = await _sync_files(graph, args, folder, scan, scan.found.keys())
+        brief = BriefResults()
+        with nullcontext() if args.full_result else brief.taking():
+            result = await _sync_files(graph, args, folder, scan, scan.found.keys())
         await _still_current(graph, args, folder, scan)
-        return bounded_sync(to_jsonable(result), args.full_result)
+        return brief.fill(bounded_sync(to_jsonable(result), args.full_result))
     async for line in _watch(graph, args):
         print(line, flush=True)
 
@@ -3710,7 +3714,8 @@ async def _build_first_graph(settings: GraphSettings, cwd: str | None) -> tuple[
         if docs.is_dir():
             scan = scan_folder(docs, [sync_glob(pattern) for pattern in SYNC_GLOBS])
             options = build_parser().parse_args(["sync", "docs"])
-            result = await _sync_files(graph, options, docs, scan, scan.found.keys())
+            with BriefResults().taking():
+                result = await _sync_files(graph, options, docs, scan, scan.found.keys())
             synced = all(source.status != "failed" for source in result.sources)
             lines.append(f"docs: {len(result.sources)} files")
         calls = await graph.relations.list(type="CALLS", limit=MAX_PAGE_LIMIT)

@@ -3021,7 +3021,11 @@ export async function upsertEntities(
     byType.set(props.type as string, rows);
   }
   if (runner.upsertTypedNodes) {
-    await runner.upsertTypedNodes(ns, L_ENTITY, byType);
+    if (runner.upsertNewNodes && [...writes.keys()].every((eid) => !stored.has(eid))) {
+      for (const [etype, rows] of byType) await runner.upsertNewNodes(ns, L_ENTITY, rows, { extra_label: etype });
+    } else {
+      await runner.upsertTypedNodes(ns, L_ENTITY, byType);
+    }
     byType.clear();
   }
   for (const [etype, rows] of byType) {
@@ -10144,6 +10148,45 @@ function valuesLeft(
 }
 
 /**
+ * Record when an active evidence row restores a property value after a later one is withdrawn.
+ *
+ * @param rows (readonly Props[]): the target's evidence rows.
+ * @param active ((row: Props) => boolean): true when a row's source version stays active.
+ * @param old (JsonObject): the target's previous properties.
+ * @param fresh (JsonObject): the target's properties after withdrawal.
+ * @param taken (string): ISO timestamp of the withdrawal.
+ * @param restated (Map<string, Props>): updated evidence rows by id, modified in place.
+ */
+function restoredAgain(
+  rows: readonly Props[],
+  active: (row: Props) => boolean,
+  old: JsonObject,
+  fresh: JsonObject,
+  taken: string,
+  restated: Map<string, Props>,
+): void {
+  const changed = Object.entries(fresh).filter(([k, v]) => Object.hasOwn(old, k) && !deepEqual(old[k], v));
+  if (!changed.length) return;
+  for (const row of rows) {
+    if (!active(row) || isHand(row)) continue;
+    const id = row.id as string;
+    const cur = restated.get(id) ?? row;
+    const vals = evidenceValues(cur);
+    const props = vals.properties ?? {};
+    const again = { ...(vals.again ?? {}) };
+    let updated = false;
+    for (const [key, value] of changed) {
+      if (!Object.hasOwn(props, key) || !deepEqual(props[key], value)) continue;
+      if (((cur.created_at as string | null) ?? "") < taken && (again[key] ?? "") < taken) {
+        again[key] = taken;
+        updated = true;
+      }
+    }
+    if (updated) restated.set(id, { ...cur, ...valuesProps({ ...vals, again }) });
+  }
+}
+
+/**
  * Take the property values only the source versions being replaced stated off the entities and current relations they
  * back (see valuesLeft). An entity keeps its earlier properties in its history, and a relation gets a new revision that
  * starts when the version was replaced. When its current version takes effect later, the version valid now loses the values
@@ -10200,6 +10243,8 @@ export async function withdrawValues(
   const stands = (row: Props): boolean => (isHand(row) ? handStands(row) : active(row));
 
   const byType = new Map<string, NodeRow[]>();
+  const restated = new Map<string, Props>();
+  const taken = toIso(known) ?? "";
   for (const [eid, node] of await nodesById(runner, ns, L_ENTITY, eids)) {
     const old = loadsStored<JsonObject>(node, "properties_json", {}, "object");
     const history = loadsStored<PropertyVersion[]>(node, "history_json", [], "array");
@@ -10207,19 +10252,17 @@ export async function withdrawValues(
     const sets = [...history.map((h) => h.properties), old].map((p, i) => [fromIso(starts[i]!)!, p] as const);
     const fresh = valuesLeft(sets, ended, backing.get(eid) ?? [], versions, active, handSets(history));
     if (deepEqual(fresh, old)) continue;
+    restoredAgain(backing.get(eid) ?? [], active, old, fresh, taken, restated);
     const props = {
       ...node,
       ...propertyHistory(node, fresh, known),
       properties_json: dumps(fresh),
-      updated_at: toIso(known),
+      updated_at: taken,
     };
     const type = node.type as string;
     if (!byType.has(type)) byType.set(type, []);
     byType.get(type)!.push([eid, props]);
     entities.set(eid, decodeEntity(props));
-  }
-  for (const [etype, group] of byType) {
-    for (const batch of batches(group)) await runner.upsertNodes(ns, L_ENTITY, batch, { extra_label: etype });
   }
 
   const updates: Array<[string, UpdateRelationArgs]> = [];
@@ -10251,6 +10294,8 @@ export async function withdrawValues(
     const moves = (r: Relation): boolean =>
       epochMicros(effectiveTime(r)) < epochMicros(at) &&
       (r.event_time !== null || epochMicros(at) < epochMicros(known));
+    restoredAgain(rows, active, current.properties, fresh, taken, restated);
+    if (was.revision !== current.revision) restoredAgain(rows, active, was.properties, nowFresh, taken, restated);
     updates.push([
       rid,
       {
@@ -10264,6 +10309,10 @@ export async function withdrawValues(
         values: [],
       },
     ]);
+  }
+  for (const batch of batches([...restated.entries()])) await runner.upsertNodes(ns, L_EVIDENCE, batch);
+  for (const [etype, group] of byType) {
+    for (const batch of batches(group)) await runner.upsertNodes(ns, L_ENTITY, batch, { extra_label: etype });
   }
   if (updates.length)
     for (const rel of await updateRelations(runner, ns, updates, undefined, {}, known)) relations.set(rel.id, rel);

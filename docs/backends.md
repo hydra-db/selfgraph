@@ -268,8 +268,8 @@ same ids and records as every other store.
   could match instead of every entity. Opening a file made before the table
   existed fills it once; a read-only file without it reads every entity. An
   entity another writer changed is re-keyed by the same notes as
-  `entity_terms_v5` below before the next lookup.
-- An `entity_terms_v5` table holds the folded names, word stems, and multi-word
+  `entity_terms_v6` below before the next lookup.
+- An `entity_terms_v6` table holds the folded names, word stems, and multi-word
   phrases of each entity's name and aliases, and the first two characters of a
   name in Chinese, Japanese, Thai, Lao, Khmer, or Burmese, so a question word
   that runs a name into other words still finds it. `check_answerable` without
@@ -283,15 +283,17 @@ same ids and records as every other store.
   node table note each entity any writer adds, changes, or deletes, older
   releases included, and the next `check_answerable` updates their rows first.
   A read-only file with such notes pending reads every entity.
-- A word index (`passage_chunks_v3`, `passage_words_v3`, `passage_orders_v3`,
-  `passage_vocabulary_v3`, `passage_parts_v3`) holds the word stems of each chunk, so `search` and
+- A word index (`passage_chunks_v4`, `passage_words_v4`, `passage_orders_v4`,
+  `passage_vocabulary_v4`, `passage_parts_v4`) holds the word stems of each chunk, so `search` and
   `retrieve` without `as_of` read only the words a question uses instead of
   every chunk. The ranking is the same as a full read. Each stem is kept as a
   salted number, not as a readable word. Triggers note each chunk any writer
   adds, changes, or deletes. For every 125 chunks an open store has written, the
   insert that completes them indexes 125 after its own commit, so it takes
   longer than the others. A document of 1,000 chunks indexes its own, 125 per
-  transaction. If that fails, the insert is still saved; a cancel or a timeout
+  transaction. If another process holds the file, each of these waits at most
+  250 ms, or the busy timeout if that is shorter. If one fails, the insert is
+  still saved and leaves the rest to the next read; a cancel or a timeout
   during it reaches the caller although the insert is saved. The index keeps
   the words in parts of 1,024 consecutive chunks, so a load writes at the end
   of it and not all over it. The next `search` or `retrieve` indexes

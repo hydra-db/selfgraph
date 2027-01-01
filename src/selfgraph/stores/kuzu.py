@@ -303,6 +303,29 @@ class _Writes(list[tuple[str, dict]]):
         return taken
 
 
+def _drop_readded_deletes(writes: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
+    """Omit key deletions whose primary key is merged again later in the same write group.
+
+    @param writes (list[tuple[str, dict]]): queued statements in execution order.
+    @return (list[tuple[str, dict]]): statements with superseded key deletions removed.
+    """
+    seen: set[str] = set()
+    out: list[tuple[str, dict]] = []
+    for query, params in reversed(writes):
+        if query == _DELETE_KEYS:
+            rows = [row for row in params["rows"] if row["pk"] not in seen]
+            if rows:
+                out.append((query, {**params, "rows": rows}))
+            continue
+        if query == _MERGE_KEYS:
+            seen.update(row["pk"] for row in params["rows"])
+        elif query == _UPSERT_NEW_NODES:
+            seen.update(row["pk"] for row in params["keys"])
+        out.append((query, params))
+    out.reverse()
+    return out
+
+
 def _grouped(writes: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
     """Join the held statements between two that must keep their place: a deletion, an update, or one written alone,
     and a merge of an edge that an earlier merge wrote with is_current null where this one has a value, or the reverse.
@@ -336,6 +359,8 @@ def _joined(writes: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
     @param writes (list[tuple[str, dict]]): the statements and their parameters, in order.
     @return (list[tuple[str, dict]]): fewer statements that leave the same graph, except for an edge _joined keeps.
     """
+    if any(query == _DELETE_KEYS for query, _ in writes):
+        writes = _drop_readded_deletes(writes)
     groups: dict[tuple, tuple[str, dict, list[dict]]] = {}
     for query, params in writes:
         shared = {name: value for name, value in params.items() if name != "rows"}
@@ -352,8 +377,8 @@ def _joined(writes: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
         groups.setdefault(key, (query, shared, []))[2].extend(rows)
     joined = []
     for query, shared, rows in groups.values():
-        rank = 0 if "pk" in rows[0] else 2 if _MERGE_EDGES in query else 1
-        if not rank:
+        rank = 3 if query == _DELETE_KEYS else 0 if "pk" in rows[0] else 2 if _MERGE_EDGES in query else 1
+        if rank in (0, 3):
             rows = list({row["pk"]: row for row in rows}.values())
         joined += [(rank, query, {**shared, "rows": batch}) for batch in _batches(rows, _HELD_ROWS)]
     return [(query, params) for _, query, params in sorted(joined, key=lambda group: group[0])]
@@ -604,6 +629,7 @@ _UPSERT_NEW_NODES = (
     "SET k.ns = $ns, k.key = key.key, k.eid = key.eid "
     "WITH count(*) AS key_count " + _UPSERT_NODES
 )
+_DELETE_KEYS = "UNWIND $rows AS row MATCH (k:K {pk: row.pk}) DELETE k"
 _EDGE_ROWS = (
     "UNWIND $rows AS row WITH row, row.f AS f MATCH (a:N {pk: f}) WITH a, row, row.t AS t MATCH (b:N {pk: t}) "
     "WHERE a.label = $fl AND b.label = $tl "
@@ -672,6 +698,7 @@ _WRITES = (
     _UPSERT_NEW_NODES,
     _MERGE_KEYS,
     _MERGE_TOKENS,
+    _DELETE_KEYS,
     _EDGE_ROWS + _MERGE_EDGES + _MERGE_EDGE_KEY,
     _EDGE_ROWS + _CREATE_EDGES + _MERGE_EDGE_KEY,
     _EDGE_ROWS + _CREATE_EDGES,
@@ -1373,6 +1400,66 @@ class KuzuStore(AutoCommitStore):
         await self._run(_BACKFILL_EDGE_KEYS, {"sep": "\x00"})
         await self._run("MERGE (e:E {pk:$pk}) SET e.src = $pk", {"pk": _EDGE_KEYS_DONE})
 
+    def _pending_entity_keys(self, ns: str, wanted: Mapping[str, frozenset[str]]) -> dict[str, frozenset[str]]:
+        """Read the latest entity keys already queued in a held write group.
+
+        @param ns (str): namespace.
+        @param wanted (Mapping[str, frozenset[str]]): entity ids being updated.
+        @return (dict[str, frozenset[str]]): queued match keys by entity id.
+        """
+        latest_docs: dict[str, str] = {}
+        pending = self._writes()
+        if pending is None:
+            return {}
+        for query, params in pending:
+            if (
+                query not in (_UPSERT_NODES, _UPSERT_NEW_NODES)
+                or params.get("label") != L_ENTITY
+                or params.get("ns") != ns
+            ):
+                continue
+            for row in params.get("rows", ()):
+                eid = row["id"]
+                if eid in wanted:
+                    latest_docs[eid] = row["doc"]
+        return {eid: entity_keys(json.loads(doc)) for eid, doc in latest_docs.items()}
+
+    async def _stale_key_pks(self, ns: str, rows: list[tuple[str, dict]]) -> list[str]:
+        """Return primary keys of K rows dropped by updating these entities.
+
+        @param ns (str): namespace.
+        @param rows (list[tuple[str, dict]]): (entity id, encoded entity properties) pairs.
+        @return (list[str]): the removed K primary keys.
+        """
+        if not rows:
+            return []
+        new_keys = {id: entity_keys(props) for id, props in rows}
+        old_keys = self._pending_entity_keys(ns, new_keys)
+        missing = [id for id in new_keys if id not in old_keys]
+        for batch in _batches(missing, _SEEK_BATCH):
+            res = await self._execute(
+                "UNWIND $pks AS seek MATCH (n:N {pk:seek}) WHERE n.label = $label "
+                "RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
+                {"pks": [_pk(ns, id) for id in batch], "label": L_ENTITY},
+            )
+            for old in docs(res.rows):
+                old_keys[old["id"]] = entity_keys(old)
+        return [
+            f"{ns}\x00{key}\x00{eid}"
+            for eid, fresh in new_keys.items()
+            if eid in old_keys
+            for key in sorted(old_keys[eid] - fresh)
+        ]
+
+    async def _delete_keys(self, stale: list[str]) -> None:
+        """Delete removed K rows by primary key.
+
+        @param stale (list[str]): primary keys of K rows to delete.
+        @return (None): nothing.
+        """
+        for batch in _batches(stale, _SEEK_BATCH):
+            await self._run(_DELETE_KEYS, {"rows": [{"pk": pk} for pk in batch]}, writes=True)
+
     async def _merge_keys(self, ns: str, rows: list[tuple[str, dict]]) -> None:
         """Write the key rows of some entities, one per entity and match key, so a rewrite merges in place.
 
@@ -1521,6 +1608,19 @@ class KuzuStore(AutoCommitStore):
         for rows in groups:
             await self.upsert_nodes(ns, label, rows)
 
+    async def upsert_new_nodes(
+        self, ns: str, label: str, rows: list[tuple[str, dict]], *, extra_label: str | None = None
+    ) -> None:
+        """Merge nodes known not to exist yet, skipping stale-key lookups.
+
+        @param ns (str): namespace.
+        @param label (str): the node label.
+        @param rows (list[tuple[str, dict]]): (node id, properties) pairs.
+        @param extra_label (str | None): validated only; the generic node table has no second label.
+        @return (None): nothing.
+        """
+        await self._upsert_nodes(ns, label, rows, extra_label=extra_label, check_stale=False)
+
     async def upsert_nodes(
         self, ns: str, label: str, rows: list[tuple[str, dict]], *, extra_label: str | None = None
     ) -> None:
@@ -1532,6 +1632,26 @@ class KuzuStore(AutoCommitStore):
         @param extra_label (str | None): validated only; the generic node table has no second label.
         @return (None): nothing.
         """
+        await self._upsert_nodes(ns, label, rows, extra_label=extra_label, check_stale=True)
+
+    async def _upsert_nodes(
+        self,
+        ns: str,
+        label: str,
+        rows: list[tuple[str, dict]],
+        *,
+        extra_label: str | None = None,
+        check_stale: bool = True,
+    ) -> None:
+        """Merge many nodes by id, optionally pruning removed entity key rows.
+
+        @param ns (str): namespace.
+        @param label (str): the node label.
+        @param rows (list[tuple[str, dict]]): (node id, properties) pairs.
+        @param extra_label (str | None): validated only; the generic node table has no second label.
+        @param check_stale (bool): whether to look up and delete removed entity key rows.
+        @return (None): nothing.
+        """
         if extra_label is not None:
             quote_label(extra_label)
         for _, props in rows:
@@ -1540,14 +1660,17 @@ class KuzuStore(AutoCommitStore):
             tokens = [{"pk": _pk(ns, id), "id": id, "token": props["token"]} for id, props in rows]
             await self._run(_MERGE_TOKENS, {"rows": tokens, "ns": ns, "label": label})
             return
+        stale = await self._stale_key_pks(ns, rows) if check_stale and label == L_ENTITY else []
         writes = self._writes()
         held = writes is not None and writes.held
         if not held and await self._upsert_bounded_entities(ns, label, rows):
+            await self._delete_keys(stale)
             return
         if label == L_ENTITY:
             await self._merge_keys(ns, rows)
         for _, batch in write_batches((None, {"pk": _pk(ns, id), "id": id, "doc": _jv(props)}) for id, props in rows):
             await self._run(_UPSERT_NODES, {"rows": batch, "ns": ns, "label": label})
+        await self._delete_keys(stale)
 
     async def _upsert_bounded_entities(self, ns: str, label: str, rows: list[tuple[str, dict]]) -> bool:
         """Merge eligible entities and their keys atomically.

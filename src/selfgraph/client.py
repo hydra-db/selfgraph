@@ -31,7 +31,7 @@ from ._export import facts_document, obsidian_vault
 from ._maintenance import index_lint, inspect, namespace_lint, scan_entities, scan_relations
 from ._plan import resolve_plan
 from ._redact import Redact, redactor
-from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, json_iso, now
+from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, json_iso, now
 from ._snapshot import (
     check_snapshot,
     drop_rows,
@@ -2386,6 +2386,7 @@ class SelfGraph:
             returned = (
                 set() if fresh else await _ops.returned_targets(tx, ns, replaced, () if left else prior, resolved)
             )
+            stored = replaced is not None and not fresh and await tx.node_exists(ns, L_SOURCE, source_node_id(replaced))
             added_to = None if replace_source else source_id
             returned |= await _resaved_targets(tx, ns, added_to, parsed_text, sizes, facts, resolved)
             tracked = left is not None and not waits
@@ -2631,7 +2632,7 @@ class SelfGraph:
                 loose = stale - kept - {e.id for e in entities} if retried else set()
                 await _ops.drop_stand_ins(tx, ns, source_id, loose, _FALLBACK_TYPE)
                 if replace_source:
-                    touched = [] if fresh else [*prior, *(e.id for e in entities)]
+                    touched = [*prior, *(e.id for e in entities)] if stored else []
                     trimmed = await _ops.drop_withdrawn_aliases(tx, ns, touched, created_at, marks, spared)
                     entities = [trimmed.get(e.id, e) for e in entities]
                     if marks:

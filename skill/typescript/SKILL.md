@@ -4,6 +4,7 @@ description: >-
   Build and read a versioned knowledge graph from text with SelfGraph.
   Use for context graphs, typed facts, source passages, traversal, and code indexing,
   and as long-term memory for a coding agent through the MCP server.
+  Also use to design a schema or ontology, such as "make a schema from my docs", or to write an OGS file.
 ---
 
 # SelfGraph
@@ -76,6 +77,7 @@ The references show Python calls. TypeScript takes the same wire fields and opti
 with camelCase methods and `null` for `None`; see `references/runtime.md`.
 
 - Writes, schema, CRUD, resolution: `references/writing.md`.
+- Design a schema or an OGS file from the user's docs: `references/schema.md`.
 - Search, citations, walks, and read controls: `references/retrieval.md`.
 - Revisions and time filters: `references/time.md`.
 - Maintenance and dry runs: `references/maintenance.md`.

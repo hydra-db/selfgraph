@@ -165,6 +165,7 @@ src/index.ts KuzuStore: class extends AutoCommitStore
   .nodesExist: (ns: string, label: string, ids: readonly string[]) => Promise<Set<string>>
   .upsertNode: (ns: string, label: string, id: string, props: Props, options?: UpsertNodeOptions) => Promise<void>
   .upsertTypedNodes: (ns: string, label: string, byType: ReadonlyMap<string, readonly NodeRow[]>) => Promise<void>
+  .upsertNewNodes: (ns: string, label: string, rows: readonly NodeRow[], options?: UpsertNodeOptions) => Promise<void>
   .removeNodeLabel: () => Promise<void>
   .matchNodes: (ns: string, label: string, options?: MatchNodesOptions) => Promise<Props[]>
   .iterNodes: (ns: string, label: string, page?: number) => AsyncGenerator<Props[], any, any>
