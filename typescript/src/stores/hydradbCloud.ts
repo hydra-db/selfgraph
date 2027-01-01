@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 
 import {
@@ -25,6 +24,8 @@ import {
   ENTITY_KEYS_DONE,
   graphProperties,
   LOOKUP_INDEXES,
+  within,
+  withLease,
 } from "./cypherPrimitives.js";
 
 export const CLOUD_URI = "https://api.hydradb.com";
@@ -47,7 +48,6 @@ const ERROR_CODES: Record<number, ErrorCode> = {
   404: "database_not_found",
   413: "write_too_large",
 };
-const held = new AsyncLocalStorage<{ store: HydraDBCloudStore; until: number }>();
 
 export interface HydraDBCloudStoreOptions {
   api_key: string;
@@ -250,7 +250,7 @@ export class HydraDBCloudStore extends autoCommit(CypherPrimitives) implements G
 
   /** Fail when the write lease this store holds has expired or passed to another writer. */
   override requireLease(): void {
-    checkLease(held.getStore(), this, `HydraDB database ${this.target.database}`);
+    checkLease(this.writeScope(), `HydraDB database ${this.target.database}`);
   }
 
   /**
@@ -272,16 +272,18 @@ export class HydraDBCloudStore extends autoCommit(CypherPrimitives) implements G
       await sleep(pause);
       sent = performance.now();
     }
-    const state = { store: this, until: sent + WRITE_LEASE_MS };
+    const state = { until: sent + WRITE_LEASE_MS };
     let renewing = false;
+    let stopped = false;
+    let pending: Promise<unknown> = Promise.resolve();
     const renew = setInterval(() => {
-      if (renewing || !state.until) return;
+      if (stopped || renewing || !state.until) return;
       renewing = true;
       const asked = performance.now();
-      this.send(this.encode(LEASE_RENEW, lease))
+      pending = this.send(this.encode(LEASE_RENEW, lease))
         .then(
           (res) => {
-            if (!res.rows.length || performance.now() >= state.until) state.until = 0;
+            if (stopped || !res.rows.length || performance.now() >= state.until) state.until = 0;
             else state.until = asked + WRITE_LEASE_MS;
           },
           () => undefined,
@@ -292,9 +294,11 @@ export class HydraDBCloudStore extends autoCommit(CypherPrimitives) implements G
     }, WRITE_LEASE_MS / 3);
     renew.unref();
     try {
-      return await held.run(state, fn);
+      return await withLease(this.writeScope(), state, fn);
     } finally {
+      stopped = true;
       clearInterval(renew);
+      await within(pending, WRITE_LEASE_MS / 1000, maskUri(this.uri)).catch(() => undefined);
       await this.send(this.encode(LEASE_FREE, lease)).catch(() => undefined);
     }
   }

@@ -95,6 +95,7 @@ import {
   secretOf,
   serverCommand,
 } from "./install.js";
+import { BriefResults } from "./internal/briefResults.js";
 import { dumps as jsonText } from "./internal/json.js";
 import { type LogLevel, log, setLogger } from "./internal/log.js";
 import { comparePy, isPlainObject, pyJsonDumps, pyRepr, pyStrip, shellQuote } from "./internal/py.js";
@@ -1766,7 +1767,7 @@ export async function* watchFolder(graph: SelfGraph, folder: string, o: SyncFlag
     if (seen === null || changed.size || gone) {
       let result: SyncResult;
       try {
-        result = await syncCliFiles(graph, folder, o, scan, changed);
+        result = await new BriefResults().taking(() => syncCliFiles(graph, folder, o, scan, changed));
         if (seen === null) await stillCurrent(graph, folder, o, scan);
       } catch (exc) {
         log(`sync failed: ${summarizeError(exc)}`);
@@ -1805,10 +1806,13 @@ async function syncCommand(cmd: { optsWithGlobals(): GlobalOptions }, directory:
     const globs = (o.glob.length ? o.glob : SYNC_GLOBS).map(globPattern);
     return emit(cmd, async (g) => {
       const scan = scanFolder(directory, globs);
-      const result = await syncCliFiles(g, directory, o, scan, new Set(scan.found.keys()));
+      const taken = o.fullResult === true ? null : new BriefResults();
+      const sync = () => syncCliFiles(g, directory, o, scan, new Set(scan.found.keys()));
+      const result = await (taken === null ? sync() : taken.taking(sync));
       await stillCurrent(g, directory, o, scan);
       const passed = result.sources.every((source) => source.status !== "failed");
-      return boundedSync(toJsonable(checked(result, passed)) as Record<string, unknown>, o.fullResult === true);
+      const shown = boundedSync(toJsonable(checked(result, passed)) as Record<string, unknown>, taken === null);
+      return taken?.fill(shown) ?? shown;
     });
   }
   const graph = SelfGraph.connect(connectSettings(cmd));
@@ -1940,7 +1944,9 @@ async function buildFirstGraph(settings: GraphSettings, cwd: string | null): Pro
     const lines = [`code: ${count} files, ${totals.entities} entities, ${totals.relations} relations`];
     if (statSync("docs", { throwIfNoEntry: false })?.isDirectory()) {
       const scan = scanFolder("docs", SYNC_GLOBS.map(globPattern));
-      const { sources } = await syncCliFiles(graph, "docs", { glob: [] }, scan, new Set(scan.found.keys()));
+      const { sources } = await new BriefResults().taking(() =>
+        syncCliFiles(graph, "docs", { glob: [] }, scan, new Set(scan.found.keys())),
+      );
       checkFailed ||= sources.some((source) => source.status === "failed");
       lines.push(`docs: ${sources.length} files`);
     }

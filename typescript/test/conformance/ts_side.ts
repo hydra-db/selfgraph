@@ -28,7 +28,7 @@ import { LANGUAGES, languageFor, tables } from "../../src/code/languages.js";
 import { available, parseFile } from "../../src/code/parse.js";
 import { checkedSource, remoteName } from "../../src/code/remote.js";
 import { resolve } from "../../src/code/resolve.js";
-import { subgraphDot, subgraphMermaid } from "../../src/diagram.js";
+import { graphHtml, subgraphDot, subgraphMermaid } from "../../src/diagram.js";
 import { diffTimeline } from "../../src/diff.js";
 import {
   connectionReason,
@@ -3551,7 +3551,7 @@ export async function sqliteTurn(g: SelfGraph, [op, source, text, queries]: Turn
 function sqliteWaiting(path: string): unknown[] {
   const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
   const db = new sqlite.DatabaseSync(path);
-  const rows = db.prepare("SELECT ns, id FROM passage_chunks_v3_dirty ORDER BY ns, id").all();
+  const rows = db.prepare("SELECT ns, id FROM passage_chunks_v4_dirty ORDER BY ns, id").all();
   db.close();
   return rows.map((r) => [r.ns, r.id]);
 }
@@ -3566,9 +3566,9 @@ export function sqliteIndex(path: string): unknown[] {
   const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
   const db = new sqlite.DatabaseSync(path);
   const out = [
-    "SELECT c.*, o.words, o.stems FROM passage_chunks_v3 c JOIN passage_orders_v3 o ON o.chunk = c.no ORDER BY c.no",
-    "SELECT * FROM passage_words_v3 ORDER BY part, word, chunk",
-    "SELECT * FROM passage_vocabulary_v3 ORDER BY no",
+    "SELECT c.*, o.words, o.stems FROM passage_chunks_v4 c JOIN passage_orders_v4 o ON o.chunk = c.no ORDER BY c.no",
+    "SELECT * FROM passage_words_v4 ORDER BY part, word, chunk",
+    "SELECT * FROM passage_vocabulary_v4 ORDER BY no",
   ].map((sql) => db.prepare(sql).all());
   db.close();
   return out;
@@ -10124,9 +10124,10 @@ export async function sourceEdits(graph: SelfGraph): Promise<unknown[]> {
     const facts = { entities: [{ type: "Company", name }] };
     return graph.insert.text(`T${i} ${text}`, { source_id: `n${i}`, facts, replace_source: true, ...options });
   };
-  for (let i = 0; i < 18; i++) await save(i);
+  for (let i = 0; i < 19; i++) await save(i);
   const out: unknown[] = [];
   for (const work of [
+    () => graph.sources.erase("n18"),
     () => save(1, "edited."),
     () => save(1),
     () => save(2, "alone.", "Globex"),
@@ -11086,6 +11087,7 @@ export async function determinism(): Promise<object> {
     context,
     subgraph_mermaid: subgraphMermaid(retrieved.subgraph),
     subgraph_dot: subgraphDot(retrieved.subgraph),
+    graph_html: graphHtml({ entities: [], relations: [], preferences: [], decisions: [] }),
     embedding_seeds: scores.map((seed) => [seed.id, seed.score]),
     embedding_texts,
     provider: await providerCapabilities(graph.store),

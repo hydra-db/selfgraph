@@ -12,14 +12,14 @@ import sqlite3
 import time
 import weakref
 from array import array
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing, contextmanager, suppress
 from functools import lru_cache, partial
 from itertools import chain
 from typing import Any, TypeVar, cast
 
-from .._serde import L_CHUNK, L_ENTITY, L_SOURCE_VERSION, R_HAS_CHUNK
+from .._serde import L_CHUNK, L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, R_HAS_CHUNK
 from ..errors import (
     StoreError,
     TransientError,
@@ -70,94 +70,108 @@ _KEY_SCHEMA = (
     "BEGIN DELETE FROM entity_keys WHERE ns = old.ns AND id = old.id; END",
 )
 _DIRTY = (
-    "INSERT INTO entity_terms_v5_dirty(ns, id) SELECT {0}.ns, {0}.id WHERE NOT EXISTS "
-    "(SELECT 1 FROM entity_terms_v5_dirty WHERE ns = {0}.ns AND id = {0}.id);"
+    "INSERT INTO entity_terms_v6_dirty(ns, id) SELECT {0}.ns, {0}.id WHERE NOT EXISTS "
+    "(SELECT 1 FROM entity_terms_v6_dirty WHERE ns = {0}.ns AND id = {0}.id);"
 )
 _TERMS = (
     *(
         f"DROP TABLE IF EXISTS {name}{part}"
-        for name in ("entity_terms", "entity_terms_v2", "entity_terms_v3", "entity_terms_v4", "entity_terms_v5")
+        for name in (
+            "entity_terms",
+            "entity_terms_v2",
+            "entity_terms_v3",
+            "entity_terms_v4",
+            "entity_terms_v5",
+            "entity_terms_v6",
+        )
         for part in ("", "_dirty")
     ),
     *(
         f"DROP TRIGGER IF EXISTS {name}_{event}"
-        for name in ("entity_terms", "entity_terms_v2", "entity_terms_v3", "entity_terms_v4", "entity_terms_v5")
+        for name in (
+            "entity_terms",
+            "entity_terms_v2",
+            "entity_terms_v3",
+            "entity_terms_v4",
+            "entity_terms_v5",
+            "entity_terms_v6",
+        )
         for event in ("insert", "update", "delete")
     ),
-    "CREATE TABLE entity_terms_v5(ns TEXT NOT NULL, key TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, key, id)) "
+    "CREATE TABLE entity_terms_v6(ns TEXT NOT NULL, key TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, key, id)) "
     "WITHOUT ROWID",
-    "CREATE INDEX entity_terms_v5_id ON entity_terms_v5(ns, id)",
-    "CREATE TABLE entity_terms_v5_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
-    f"CREATE TRIGGER entity_terms_v5_insert AFTER INSERT ON nodes WHEN NEW.label = '{L_ENTITY}' "
+    "CREATE INDEX entity_terms_v6_id ON entity_terms_v6(ns, id)",
+    "CREATE TABLE entity_terms_v6_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
+    f"CREATE TRIGGER entity_terms_v6_insert AFTER INSERT ON nodes WHEN NEW.label = '{L_ENTITY}' "
     f"BEGIN {_DIRTY.format('NEW')} END",
-    f"CREATE TRIGGER entity_terms_v5_update AFTER UPDATE ON nodes WHEN OLD.label = '{L_ENTITY}' OR NEW.label = "
+    f"CREATE TRIGGER entity_terms_v6_update AFTER UPDATE ON nodes WHEN OLD.label = '{L_ENTITY}' OR NEW.label = "
     f"'{L_ENTITY}' BEGIN {_DIRTY.format('OLD')} {_DIRTY.format('NEW')} END",
-    f"CREATE TRIGGER entity_terms_v5_delete AFTER DELETE ON nodes WHEN OLD.label = '{L_ENTITY}' "
+    f"CREATE TRIGGER entity_terms_v6_delete AFTER DELETE ON nodes WHEN OLD.label = '{L_ENTITY}' "
     f"BEGIN {_DIRTY.format('OLD')} END",
 )
 _TERM_NAMES = frozenset(
     {
-        "entity_terms_v5",
-        "entity_terms_v5_dirty",
-        "entity_terms_v5_insert",
-        "entity_terms_v5_update",
-        "entity_terms_v5_delete",
+        "entity_terms_v6",
+        "entity_terms_v6_dirty",
+        "entity_terms_v6_insert",
+        "entity_terms_v6_update",
+        "entity_terms_v6_delete",
     }
 )
 _WORD_DIRTY = (
-    "INSERT INTO passage_chunks_v3_dirty(ns, id) SELECT {0}.ns, {0}.{1} WHERE NOT EXISTS "
-    "(SELECT 1 FROM passage_chunks_v3_dirty WHERE ns = {0}.ns AND id = {0}.{1});"
+    "INSERT INTO passage_chunks_v4_dirty(ns, id) SELECT {0}.ns, {0}.{1} WHERE NOT EXISTS "
+    "(SELECT 1 FROM passage_chunks_v4_dirty WHERE ns = {0}.ns AND id = {0}.{1});"
 )
-_WORDS_WAIT = "SELECT count(*) AS n FROM passage_chunks_v3_dirty WHERE ns = ?"
+_WORDS_WAIT = "SELECT count(*) AS n FROM passage_chunks_v4_dirty WHERE ns = ?"
 _WORDS_OF = (
-    "(SELECT sum(w.value) OVER (PARTITION BY o.chunk ORDER BY w.key) AS no, o.chunk AS chunk FROM passage_orders_v3 o, "
-    "json_each('[' || o.words || ']') w WHERE o.chunk IN (SELECT no FROM passage_chunks_v3 WHERE {0}))"
+    "(SELECT sum(w.value) OVER (PARTITION BY o.chunk ORDER BY w.key) AS no, o.chunk AS chunk FROM passage_orders_v4 o, "
+    "json_each('[' || o.words || ']') w WHERE o.chunk IN (SELECT no FROM passage_chunks_v4 WHERE {0}))"
 )
 _PART = 1024
-_PARTS = "IN (SELECT no FROM passage_parts_v3)"
+_PARTS = "IN (SELECT no FROM passage_parts_v4)"
 _WORD_DROP = (
-    f"DELETE FROM passage_words_v3 WHERE (part, word, chunk) IN (SELECT chunk / {_PART}, no, chunk FROM {_WORDS_OF})",
-    f"DELETE FROM passage_parts_v3 WHERE no IN (SELECT no / {_PART} FROM passage_chunks_v3 WHERE {{0}}) "
-    "AND NOT EXISTS (SELECT 1 FROM passage_words_v3 w WHERE w.part = passage_parts_v3.no)",
-    f"DELETE FROM passage_vocabulary_v3 WHERE no IN (SELECT no FROM {_WORDS_OF}) "
-    f"AND NOT EXISTS (SELECT 1 FROM passage_words_v3 w WHERE w.part {_PARTS} AND w.word = passage_vocabulary_v3.no)",
-    "DELETE FROM passage_orders_v3 WHERE chunk IN (SELECT no FROM passage_chunks_v3 WHERE {0})",
-    "DELETE FROM passage_chunks_v3 WHERE {0}",
-    "DELETE FROM passage_chunks_v3_dirty WHERE {0}",
+    f"DELETE FROM passage_words_v4 WHERE (part, word, chunk) IN (SELECT chunk / {_PART}, no, chunk FROM {_WORDS_OF})",
+    f"DELETE FROM passage_parts_v4 WHERE no IN (SELECT no / {_PART} FROM passage_chunks_v4 WHERE {{0}}) "
+    "AND NOT EXISTS (SELECT 1 FROM passage_words_v4 w WHERE w.part = passage_parts_v4.no)",
+    f"DELETE FROM passage_vocabulary_v4 WHERE no IN (SELECT no FROM {_WORDS_OF}) "
+    f"AND NOT EXISTS (SELECT 1 FROM passage_words_v4 w WHERE w.part {_PARTS} AND w.word = passage_vocabulary_v4.no)",
+    "DELETE FROM passage_orders_v4 WHERE chunk IN (SELECT no FROM passage_chunks_v4 WHERE {0})",
+    "DELETE FROM passage_chunks_v4 WHERE {0}",
+    "DELETE FROM passage_chunks_v4_dirty WHERE {0}",
 )
 _LIVE_VERSION = f"label = '{L_SOURCE_VERSION}' AND json_extract(doc, '$.replaced_at') IS NULL"
 _CURRENT = (
-    "FROM passage_chunks_v3 WHERE ns = ? AND version IN "
-    f"(SELECT id FROM nodes INDEXED BY passage_versions_v3 WHERE ns = ? AND {_LIVE_VERSION})"
+    "FROM passage_chunks_v4 WHERE ns = ? AND version IN "
+    f"(SELECT id FROM nodes INDEXED BY passage_versions_v4 WHERE ns = ? AND {_LIVE_VERSION})"
 )
 _WORDS = (
-    f"CREATE INDEX passage_versions_v3 ON nodes(ns, id) WHERE {_LIVE_VERSION}",
-    "CREATE TABLE passage_chunks_v3(no INTEGER PRIMARY KEY AUTOINCREMENT, ns TEXT NOT NULL, id TEXT NOT NULL, "
+    f"CREATE INDEX passage_versions_v4 ON nodes(ns, id) WHERE {_LIVE_VERSION}",
+    "CREATE TABLE passage_chunks_v4(no INTEGER PRIMARY KEY AUTOINCREMENT, ns TEXT NOT NULL, id TEXT NOT NULL, "
     "version TEXT, identity BLOB NOT NULL, quoted BLOB NOT NULL, body BLOB NOT NULL, "
     "length INTEGER NOT NULL, UNIQUE(ns, id))",
-    "CREATE TABLE passage_salt_v3(salt BLOB NOT NULL)",
-    "INSERT INTO passage_salt_v3 VALUES (randomblob(16))",
-    "CREATE TABLE passage_parts_v3(no INTEGER PRIMARY KEY)",
-    "CREATE TABLE passage_words_v3(part INTEGER NOT NULL, word INTEGER NOT NULL, chunk INTEGER NOT NULL, "
+    "CREATE TABLE passage_salt_v4(salt BLOB NOT NULL)",
+    "INSERT INTO passage_salt_v4 VALUES (randomblob(16))",
+    "CREATE TABLE passage_parts_v4(no INTEGER PRIMARY KEY)",
+    "CREATE TABLE passage_words_v4(part INTEGER NOT NULL, word INTEGER NOT NULL, chunk INTEGER NOT NULL, "
     "n INTEGER NOT NULL, first INTEGER NOT NULL, PRIMARY KEY(part, word, chunk)) WITHOUT ROWID",
-    "CREATE TABLE passage_vocabulary_v3(no INTEGER PRIMARY KEY AUTOINCREMENT, word INTEGER NOT NULL UNIQUE)",
-    "CREATE TABLE passage_orders_v3(chunk INTEGER PRIMARY KEY, words TEXT NOT NULL, stems BLOB NOT NULL)",
-    "CREATE TABLE passage_chunks_v3_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
-    f"CREATE TRIGGER passage_chunks_v3_insert AFTER INSERT ON nodes WHEN NEW.label = '{L_CHUNK}' "
+    "CREATE TABLE passage_vocabulary_v4(no INTEGER PRIMARY KEY AUTOINCREMENT, word INTEGER NOT NULL UNIQUE)",
+    "CREATE TABLE passage_orders_v4(chunk INTEGER PRIMARY KEY, words TEXT NOT NULL, stems BLOB NOT NULL)",
+    "CREATE TABLE passage_chunks_v4_dirty(ns TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(ns, id)) WITHOUT ROWID",
+    f"CREATE TRIGGER passage_chunks_v4_insert AFTER INSERT ON nodes WHEN NEW.label = '{L_CHUNK}' "
     f"BEGIN {_WORD_DIRTY.format('NEW', 'id')} END",
-    f"CREATE TRIGGER passage_chunks_v3_update AFTER UPDATE ON nodes WHEN '{L_CHUNK}' IN (OLD.label, NEW.label) AND "
+    f"CREATE TRIGGER passage_chunks_v4_update AFTER UPDATE ON nodes WHEN '{L_CHUNK}' IN (OLD.label, NEW.label) AND "
     "(OLD.ns, OLD.id, OLD.label, OLD.doc) <> (NEW.ns, NEW.id, NEW.label, NEW.doc) "
     f"BEGIN {_WORD_DIRTY.format('OLD', 'id')} {_WORD_DIRTY.format('NEW', 'id')} END",
-    f"CREATE TRIGGER passage_chunks_v3_delete AFTER DELETE ON nodes WHEN OLD.label = '{L_CHUNK}' "
+    f"CREATE TRIGGER passage_chunks_v4_delete AFTER DELETE ON nodes WHEN OLD.label = '{L_CHUNK}' "
     f"BEGIN {'; '.join(_WORD_DROP).format('ns = OLD.ns AND id = OLD.id')}; END",
-    f"CREATE TRIGGER passage_chunks_v3_link AFTER INSERT ON edges WHEN NEW.etype = '{R_HAS_CHUNK}' "
+    f"CREATE TRIGGER passage_chunks_v4_link AFTER INSERT ON edges WHEN NEW.etype = '{R_HAS_CHUNK}' "
     f"BEGIN {_WORD_DIRTY.format('NEW', 'to_id')} END",
-    f"CREATE TRIGGER passage_chunks_v3_unlink AFTER DELETE ON edges WHEN OLD.etype = '{R_HAS_CHUNK}' "
+    f"CREATE TRIGGER passage_chunks_v4_unlink AFTER DELETE ON edges WHEN OLD.etype = '{R_HAS_CHUNK}' "
     f"BEGIN {_WORD_DIRTY.format('OLD', 'to_id')} END",
-    "CREATE TRIGGER passage_chunks_v3_relink AFTER UPDATE OF ns, etype, from_id, to_id ON edges "
+    "CREATE TRIGGER passage_chunks_v4_relink AFTER UPDATE OF ns, etype, from_id, to_id ON edges "
     f"WHEN '{R_HAS_CHUNK}' IN (OLD.etype, NEW.etype) "
     f"BEGIN {_WORD_DIRTY.format('OLD', 'to_id')} {_WORD_DIRTY.format('NEW', 'to_id')} END",
-    f"INSERT INTO passage_chunks_v3_dirty(ns, id) SELECT ns, id FROM nodes WHERE label = '{L_CHUNK}'",
+    f"INSERT INTO passage_chunks_v4_dirty(ns, id) SELECT ns, id FROM nodes WHERE label = '{L_CHUNK}'",
 )
 _WORD_INDEX = int(re.findall(r"passage_words_v(\d+)", " ".join(_WORDS))[0])
 _WORD_DROPS = tuple(
@@ -182,6 +196,7 @@ _SCHEMA_NAMES = frozenset(re.findall(r"EXISTS (\w+)", " ".join((*_SCHEMA, *_PROP
 _READONLY = "attempt to write a readonly database"
 _BATCH = 500
 _LOAD_BATCH = 125
+_LOAD_WAIT_MS = 250
 _ROWS = 200
 _BUSY_MS = 5000
 _NO_CYPHER = "the sqlite store cannot run Cypher; it has no Cypher engine, so read through the typed calls"
@@ -355,7 +370,7 @@ def _connect(path: str, read_only: bool = False, busy_ms: int = 5000) -> sqlite3
     conn = sqlite3.connect(target, isolation_level=None, check_same_thread=False, uri=read_only)
     conn.execute(f"PRAGMA busy_timeout = {busy_ms}")
     if path != ":memory:" and not read_only:
-        conn.execute("PRAGMA page_size = 16384")
+        conn.execute("PRAGMA page_size = 4096")
         _while_locked(lambda: conn.execute("PRAGMA journal_mode = WAL"), busy_ms)
         conn.execute("PRAGMA synchronous = NORMAL")
         _checkpoint_every(conn.execute, 32)
@@ -396,6 +411,7 @@ class SQLiteStore(AutoCommitStore):
     query_labels = ()
     isolates_processes = True
     waits_for_writers = True
+    page_rows = 8000
     _worker: ThreadPoolExecutor | None = None
     _conn: Any = None
 
@@ -542,12 +558,20 @@ class SQLiteStore(AutoCommitStore):
     def _begin(self) -> bool:
         """Open a SQLite transaction unless one is already open, which the caller then joins.
 
+        A writer that saves many texts frees the file only for a few milliseconds between two, which SQLite's own wait
+        misses, since it looks every 100 ms. So this looks more often.
+
         @return (bool): True when this call opened it.
         """
         self._require_open()
         if self._conn.in_transaction:
             return False
-        self._sqlite(self._conn.execute, "BEGIN IMMEDIATE")
+        wait = self._conn.execute("PRAGMA busy_timeout").fetchone()[0]
+        self._conn.execute("PRAGMA busy_timeout = 0")
+        try:
+            _while_locked(partial(self._sqlite, self._conn.execute, "BEGIN IMMEDIATE"), wait)
+        finally:
+            self._conn.execute(f"PRAGMA busy_timeout = {wait}")
         return True
 
     def _end(self, commit: bool) -> None:
@@ -727,10 +751,28 @@ class SQLiteStore(AutoCommitStore):
         @param entities (Mapping[str, dict]): the encoded entity properties by id, at most one batch.
         @return (None): nothing.
         """
-        ids = list(entities)
-        self._execute(f"DELETE FROM entity_keys WHERE ns = ? AND id IN ({_marks(ids)})", [ns, *ids])
-        rows = sorted((ns, key, id) for id, props in entities.items() for key in entity_keys(props))
-        self._insert("entity_keys(ns, key, id)", rows)
+        self._replace_rows("entity_keys", ns, {id: set(entity_keys(props)) for id, props in entities.items()})
+
+    def _replace_rows(self, table: str, ns: str, keys: Mapping[str, Collection[str]]) -> None:
+        """Give some entities new rows in a key table, touching only the rows that differ.
+
+        @param table (str): the key table, with the columns ns, key, and id.
+        @param ns (str): namespace.
+        @param keys (Mapping[str, Collection[str]]): the keys each entity has now, by entity id.
+        @return (None): nothing.
+        """
+        ids = list(keys)
+        held = self._fetch(f"SELECT key, id FROM {table} WHERE ns = ? AND id IN ({_marks(ids)})", [ns, *ids])
+        stored = {(row["key"], row["id"]) for row in held}
+        wanted = {(key, id) for id, own in keys.items() for key in own}
+        gone = sorted(stored - wanted)
+        for at in range(0, len(gone), _ROWS):
+            block = gone[at : at + _ROWS]
+            self._execute(
+                f"DELETE FROM {table} WHERE (ns, key, id) IN (VALUES {_values(len(block), 3)})",
+                [value for key, id in block for value in (ns, key, id)],
+            )
+        self._insert(f"{table}(ns, key, id)", [(ns, key, id) for key, id in sorted(wanted - stored)])
 
     def _create_schema(self) -> None:
         """Set up the schema, rechecking it between lock attempts so processes opening a new file at once pass."""
@@ -758,12 +800,13 @@ class SQLiteStore(AutoCommitStore):
         @param entities (Mapping[str, dict]): the encoded entity properties by id, at most one batch.
         @return (None): nothing.
         """
-        self._drop_terms(ns, list(entities))
-        rows = []
+        keys = {}
         for id, props in entities.items():
             names = [props.get("name"), *(props.get("aliases") or [])]
-            rows += [(ns, key, id) for key in answer_keys(n for n in names if isinstance(n, str))]
-        self._insert("entity_terms_v5(ns, key, id)", sorted(rows))
+            keys[id] = set(answer_keys(n for n in names if isinstance(n, str)))
+        self._replace_rows("entity_terms_v6", ns, keys)
+        ids = list(entities)
+        self._execute(f"DELETE FROM entity_terms_v6_dirty WHERE ns = ? AND id IN ({_marks(ids)})", [ns, *ids])
 
     def _drop_terms(self, ns: str, ids: list[str]) -> None:
         """Delete some entities' rows from the answer-key table and its table of changed entities.
@@ -772,7 +815,7 @@ class SQLiteStore(AutoCommitStore):
         @param ids (list[str]): entity ids, at most one batch.
         @return (None): nothing.
         """
-        for table in ("entity_terms_v5", "entity_terms_v5_dirty"):
+        for table in ("entity_terms_v6", "entity_terms_v6_dirty"):
             self._execute(f"DELETE FROM {table} WHERE ns = ? AND id IN ({_marks(ids)})", [ns, *ids])
 
     def _refresh_terms(self, ns: str) -> bool:
@@ -781,12 +824,12 @@ class SQLiteStore(AutoCommitStore):
         @param ns (str): namespace.
         @return (bool): False when changed entities remain because the file is read-only or locked.
         """
-        if not self._fetch("SELECT 1 AS x FROM entity_terms_v5_dirty WHERE ns = ? LIMIT 1", (ns,)):
+        if not self._fetch("SELECT 1 AS x FROM entity_terms_v6_dirty WHERE ns = ? LIMIT 1", (ns,)):
             return True
         try:
             with self._atomic():
                 for row in self._fetch(
-                    "SELECT d.id AS id, n.doc AS doc FROM entity_terms_v5_dirty d LEFT JOIN nodes n "
+                    "SELECT d.id AS id, n.doc AS doc FROM entity_terms_v6_dirty d LEFT JOIN nodes n "
                     "ON n.ns = d.ns AND n.id = d.id AND n.label = ? WHERE d.ns = ?",
                     (L_ENTITY, ns),
                 ):
@@ -827,7 +870,7 @@ class SQLiteStore(AutoCommitStore):
         @param words (Iterable[str]): the word stems.
         @return (dict[str, int]): each stem's 48-bit digest, salted per file; the same in both SDKs.
         """
-        salted = hashlib.sha256(self._fetch("SELECT salt FROM passage_salt_v3")[0]["salt"])
+        salted = hashlib.sha256(self._fetch("SELECT salt FROM passage_salt_v4")[0]["salt"])
         keys = {}
         for word in words:
             digest = salted.copy()
@@ -838,10 +881,20 @@ class SQLiteStore(AutoCommitStore):
     def _index_load_batch(self, ns: str) -> bool:
         """Index one batch of a namespace's new and changed chunks during a load, without counting those that wait.
 
+        The insert before it is saved, so it waits only a moment for a file another process holds.
+
         @param ns (str): namespace.
         @return (bool): False when the word index is missing, or the file is read-only or locked.
         """
-        return self._worded and self._index_batch(ns, _LOAD_BATCH)
+        if not self._worded:
+            return False
+        wait = _busy_ms(self.busy_timeout)
+        self._execute(f"PRAGMA busy_timeout = {min(wait, _LOAD_WAIT_MS)}")
+        try:
+            return self._index_batch(ns, _LOAD_BATCH)
+        finally:
+            if not self._closed:
+                self._execute(f"PRAGMA busy_timeout = {wait}")
 
     def _index_batch(self, ns: str, size: int) -> bool:
         """Index the words of one batch of a namespace's new and changed chunks, in one transaction.
@@ -855,7 +908,7 @@ class SQLiteStore(AutoCommitStore):
         """
         sql = (
             "SELECT d.id AS id, n.doc AS doc, (SELECT e.from_id FROM edges e WHERE e.ns = d.ns AND e.to_id = d.id AND "
-            "e.etype = ? LIMIT 1) AS version FROM (SELECT ns, id FROM passage_chunks_v3_dirty WHERE ns = ? LIMIT ?) d "
+            "e.etype = ? LIMIT 1) AS version FROM (SELECT ns, id FROM passage_chunks_v4_dirty WHERE ns = ? LIMIT ?) d "
             "LEFT JOIN nodes n ON n.ns = d.ns AND n.id = d.id AND n.label = ?"
         )
         _checkpoint_every(self._execute, 64)
@@ -888,7 +941,7 @@ class SQLiteStore(AutoCommitStore):
                 continue
             length, counts, order, digests = passage_words(props.get("section") or "", text)
             row = self._execute(
-                "INSERT INTO passage_chunks_v3(ns, id, version, identity, quoted, body, length) "
+                "INSERT INTO passage_chunks_v4(ns, id, version, identity, quoted, body, length) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (ns, id, version, *digests, length),
             )
@@ -903,9 +956,9 @@ class SQLiteStore(AutoCommitStore):
             (no, _gaps(numbers[word] for word in counts), _narrow(order, len(counts))) for no, counts, order in counted
         )
         parts = [(part,) for part in sorted({no // _PART for no, counts, _ in counted if counts})]
-        self._sqlite(self._conn.executemany, "INSERT OR IGNORE INTO passage_parts_v3 VALUES (?)", parts)
-        self._sqlite(self._conn.executemany, "INSERT INTO passage_words_v3 VALUES (?, ?, ?, ?, ?)", sorted(words))
-        self._sqlite(self._conn.executemany, "INSERT INTO passage_orders_v3 VALUES (?, ?, ?)", orders)
+        self._sqlite(self._conn.executemany, "INSERT OR IGNORE INTO passage_parts_v4 VALUES (?)", parts)
+        self._sqlite(self._conn.executemany, "INSERT INTO passage_words_v4 VALUES (?, ?, ?, ?, ?)", sorted(words))
+        self._sqlite(self._conn.executemany, "INSERT INTO passage_orders_v4 VALUES (?, ?, ?)", orders)
 
     def _word_numbers(self, words: Iterable[str]) -> dict[str, int]:
         """Look up the short numbers of some word stems in the word index.
@@ -918,7 +971,7 @@ class SQLiteStore(AutoCommitStore):
         found: dict[int, int] = {}
         for i in range(0, len(wanted), _BATCH):
             batch = wanted[i : i + _BATCH]
-            sql = f"SELECT word, no FROM passage_vocabulary_v3 WHERE word IN ({_marks(batch)})"
+            sql = f"SELECT word, no FROM passage_vocabulary_v4 WHERE word IN ({_marks(batch)})"
             found.update((r["word"], r["no"]) for r in self._fetch(sql, batch))
         return {word: found[key] for word, key in keys.items() if key in found}
 
@@ -931,7 +984,7 @@ class SQLiteStore(AutoCommitStore):
         found = self._word_numbers(words)
         new = words - found.keys()
         rows = [(key,) for key in sorted(set(self._word_keys(new).values()))]
-        self._sqlite(self._conn.executemany, "INSERT INTO passage_vocabulary_v3(word) VALUES (?)", rows)
+        self._sqlite(self._conn.executemany, "INSERT INTO passage_vocabulary_v4(word) VALUES (?)", rows)
         return found | self._word_numbers(new)
 
     def _state(self, ns: str) -> tuple[str, int, int]:
@@ -957,7 +1010,7 @@ class SQLiteStore(AutoCommitStore):
         self._passages = None
         sql = f"SELECT no, id, version, identity, quoted, body, length {_CURRENT}"
         rows = PassageRows((r[0], PassageRow(*r)) for r in self._execute(sql, (ns, ns)))
-        more = self._execute("SELECT 1 FROM passage_chunks_v3 LIMIT 1 OFFSET ?", (2 * len(rows),))
+        more = self._execute("SELECT 1 FROM passage_chunks_v4 LIMIT 1 OFFSET ?", (2 * len(rows),))
         rows.others = more.fetchone() is not None
         if settled and len(rows) <= _PASSAGE_CACHE:
             self._passages = state, rows
@@ -1002,7 +1055,7 @@ class SQLiteStore(AutoCommitStore):
                 own, params = (f" AND +chunk IN (SELECT no {_CURRENT})", (ns, ns)) if chunks.others else ("", ())
                 held: dict[str, dict[int, tuple[int, int]]] = {}
                 for word, number in self._word_numbers(words).items():
-                    sql = f"SELECT chunk, first, n FROM passage_words_v3 WHERE part {_PARTS} AND word = ?{own}"
+                    sql = f"SELECT chunk, first, n FROM passage_words_v4 WHERE part {_PARTS} AND word = ?{own}"
                     found = {no: (first, n) for no, first, n in self._execute(sql, (number, *params)) if no in chunks}
                     if found:
                         held[word] = found
@@ -1029,13 +1082,13 @@ class SQLiteStore(AutoCommitStore):
         @param most (int): stop reading a name's chunks after one more than this.
         @return (list[set[int]]): the chunk numbers per name.
         """
-        counted = f"SELECT count(*) FROM (SELECT 1 FROM passage_words_v3 WHERE part {_PARTS} AND word = ? LIMIT 1000)"
-        holding = f"SELECT w.chunk FROM passage_words_v3 w WHERE w.part {_PARTS} AND w.word = ?"
+        counted = f"SELECT count(*) FROM (SELECT 1 FROM passage_words_v4 WHERE part {_PARTS} AND word = ? LIMIT 1000)"
+        holding = f"SELECT w.chunk FROM passage_words_v4 w WHERE w.part {_PARTS} AND w.word = ?"
         also = (
-            " AND EXISTS (SELECT 1 FROM passage_words_v3 o WHERE o.part = w.part AND o.word = ? AND o.chunk = w.chunk)"
+            " AND EXISTS (SELECT 1 FROM passage_words_v4 o WHERE o.part = w.part AND o.word = ? AND o.chunk = w.chunk)"
         )
         current = (
-            " AND EXISTS (SELECT 1 FROM passage_chunks_v3 c JOIN nodes n INDEXED BY passage_versions_v3 "
+            " AND EXISTS (SELECT 1 FROM passage_chunks_v4 c JOIN nodes n INDEXED BY passage_versions_v4 "
             f"ON n.ns = c.ns AND n.id = c.version AND {_LIVE_VERSION} WHERE c.no = w.chunk AND c.ns = ?)"
         )
 
@@ -1064,6 +1117,59 @@ class SQLiteStore(AutoCommitStore):
 
         return await self._off(read)
 
+    async def evidence_sources(self, ns: str, ids: list[str], unlisted: list[str]) -> dict[str, set[str]]:
+        """List the sources of some facts and entities whose evidence is current or outlived its source version.
+
+        @param ns (str): namespace.
+        @param ids (list[str]): the entity, relation, preference, and decision ids.
+        @param unlisted (list[str]): the source versions that mark evidence without a source.
+        @return (dict[str, set[str]]): the source ids of each id that has such evidence.
+        """
+        index = "INDEXED BY nodes_target_id " if "target_id" in self._indexed else ""
+        found: dict[str, set[str]] = {}
+
+        def read() -> None:
+            for at in range(0, len(ids), _BATCH):
+                batch = ids[at : at + _BATCH]
+                for row in self._fetch(
+                    "SELECT DISTINCT e.target AS target, e.source AS source FROM (SELECT DISTINCT "
+                    "json_extract(doc, '$.target_id') AS target, json_extract(doc, '$.source_id') AS source, "
+                    f"json_extract(doc, '$.source_version') AS version FROM nodes {index}"
+                    f"WHERE label = ? AND json_extract(doc, '$.target_id') IN ({_marks(batch)}) AND ns = ?) e "
+                    f"WHERE coalesce(e.version, '') NOT IN ({_marks(unlisted)}) AND NOT EXISTS (SELECT 1 FROM nodes v "
+                    "WHERE v.ns = ? AND v.id = e.version AND v.label = ? "
+                    "AND json_extract(v.doc, '$.replaced_at') IS NOT NULL)",
+                    [L_EVIDENCE, *batch, ns, *unlisted, ns, L_SOURCE_VERSION],
+                ):
+                    found.setdefault(row["target"], set()).add(row["source"])
+
+        await self._off(read)
+        return found
+
+    async def relation_counts(self, ns: str, ids: list[str], most: int) -> dict[str, int]:
+        """Count the current relations of some entities, one between an entity and itself once.
+
+        @param ns (str): namespace.
+        @param ids (list[str]): the entity ids.
+        @param most (int): stop counting an entity's outgoing or incoming relations here.
+        @return (dict[str, int]): the count of each entity, exact when it is below most.
+        """
+        side = (
+            f"(SELECT count(*) FROM (SELECT 1 FROM {_JOIN} WHERE r.ns = ? AND {{0}} = wanted.id AND r.is_current = 1 "
+            f"AND a.label = '{L_ENTITY}' AND b.label = '{L_ENTITY}' {{1}} LIMIT ?))"
+        )
+        both = side.format("r.from_id", "") + " + " + side.format("r.to_id", "AND r.from_id != r.to_id")
+
+        def read() -> dict[str, int]:
+            counts = {}
+            for at in range(0, len(ids), _BATCH):
+                batch = ids[at : at + _BATCH]
+                sql = f"WITH wanted(id) AS (VALUES {_values(len(batch), 1)}) SELECT id, {both} AS n FROM wanted"
+                counts.update((row["id"], row["n"]) for row in self._fetch(sql, [*batch, ns, most, ns, most]))
+            return counts
+
+        return await self._off(read)
+
     async def passage_orders(self, chunks: list[int]) -> dict[int, bytes]:
         """Read the stem order of some chunks of the word index.
 
@@ -1074,7 +1180,7 @@ class SQLiteStore(AutoCommitStore):
         for i in range(0, len(chunks), _BATCH):
             batch = chunks[i : i + _BATCH]
             rows = await self._rows(
-                f"SELECT chunk, stems FROM passage_orders_v3 WHERE chunk IN ({_marks(batch)})", batch
+                f"SELECT chunk, stems FROM passage_orders_v4 WHERE chunk IN ({_marks(batch)})", batch
             )
             found.update((r["chunk"], _widen(r["stems"])) for r in rows)
         return found
@@ -1226,16 +1332,17 @@ class SQLiteStore(AutoCommitStore):
                 and to_id in to_ok
             }
             held: set[tuple[Any, Any, str, str]] = set()
-            pairs = list(versioned)
-            for i in range(0, len(pairs), 200):
-                batch = pairs[i : i + 200]
-                marks = ", ".join("(?, ?, ?, ?)" for _ in batch)
+            pairs = list(dict.fromkeys(key[:2] for key in versioned))
+            for i in range(0, len(pairs), _BATCH):
+                batch = pairs[i : i + _BATCH]
+                wanted = ", ".join("(?, ?)" for _ in batch)
                 held.update(
                     (r["sid"], r["revision"], r["from_id"], r["to_id"])
                     for r in self._fetch(
-                        "SELECT sid, revision, from_id, to_id FROM edges "
-                        f"WHERE ns = ? AND (sid, revision, from_id, to_id) IN (VALUES {marks})",
-                        [ns, *(value for pair in batch for value in pair)],
+                        f"WITH wanted(sid, revision) AS (VALUES {wanted}) "
+                        "SELECT e.sid, e.revision, e.from_id, e.to_id FROM wanted CROSS JOIN edges AS e "
+                        "WHERE e.ns = ? AND e.sid = wanted.sid AND e.revision = wanted.revision",
+                        [*chain.from_iterable(batch), ns],
                     )
                 )
             updates: list[tuple] = []
@@ -1351,7 +1458,7 @@ class SQLiteStore(AutoCommitStore):
             held = f" GROUP BY t.id HAVING count(DISTINCT t.key) = {len(set(batch))}" if every else ""
             sql = (
                 f"{_NODES} FROM nodes n WHERE n.ns = ? AND n.label = ? AND n.id IN "
-                f"(SELECT t.id FROM entity_terms_v5 t WHERE t.ns = ? AND t.key IN ({_marks(batch)}){held})"
+                f"(SELECT t.id FROM entity_terms_v6 t WHERE t.ns = ? AND t.key IN ({_marks(batch)}){held})"
             )
             found += docs(await self._rows(sql, [ns, L_ENTITY, ns, *batch]))
         return found

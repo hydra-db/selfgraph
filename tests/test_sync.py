@@ -1259,3 +1259,44 @@ def test_2238_a_stopped_save_without_facts_is_cleared_and_a_finished_one_is_kept
 
 async def _lost(*args, **kwargs):
     raise ConnectionError("connection lost")
+
+
+def test_only_a_stored_source_reads_all_evidence_to_drop_an_alias():
+    def ann(*aliases):
+        return {"entities": [{"type": "Person", "name": "Ann", "aliases": list(aliases)}]}
+
+    if AUTO_COMMIT:
+        g = fresh_graph("sync-stopped")
+        run(g.insert.text("one", source_id="a", facts=ann(), replace_source=True))
+        real = g.store.upsert_nodes
+
+        async def stops(ns, label, *args, **options):
+            if label == "Evidence":
+                raise RuntimeError("stopped")
+            return await real(ns, label, *args, **options)
+
+        g.store.upsert_nodes = stops
+        with pytest.raises(RuntimeError, match="stopped"):
+            run(g.insert.text("two", source_id="a", facts=ann("Annie"), replace_source=True))
+        g.store.upsert_nodes = real
+        run(g.insert.text("three", source_id="a", facts=ann(), replace_source=True))
+        assert run(g.entities.get("person:ann")).aliases == []
+
+    read = []
+    for size in (40, 80):
+        g = fresh_graph("sync-many", extraction="regex")
+        texts = {f"{i}.md": f"Yesterday Alice Smith met {('Acme Corp', 'Acme-Corp')[i % 2]}." for i in range(size)}
+        run(g.insert.sync(texts))
+        assert run(g.entities.get("thing:acme-corp")).aliases == ["Acme-Corp"]
+        real, rows = g.store.match_nodes, []
+
+        async def seen(ns, label, real=real, rows=rows, **options):
+            found = await real(ns, label, **options)
+            rows.extend(found if label == "Evidence" else [])
+            return found
+
+        g.store.match_nodes = seen
+        added = run(g.insert.sync({"new.md": "Today Alice Smith met Acme Corp and Bob Jones."}))
+        assert statuses(added) == {"new.md": "added"}
+        read.append(len(rows))
+    assert read[0] == read[1]

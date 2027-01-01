@@ -26,12 +26,12 @@ from ._cypher_guard import (
 )
 from ._diff import about_entity, decode_diff_cursor, graph_diff, page
 from ._embedding_cache import EmbeddingCache
-from ._execution import _WRITE_WARNINGS, _WRITING, _store_call
+from ._execution import _CLOSING, _WRITE_WARNINGS, _WRITING, _store_call
 from ._export import facts_document, obsidian_vault
 from ._maintenance import index_lint, inspect, namespace_lint, scan_entities, scan_relations
 from ._plan import resolve_plan
 from ._redact import Redact, redactor
-from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, json_iso, now
+from ._serde import L_ENTITY, L_EVIDENCE, L_SOURCE, L_SOURCE_VERSION, L_TRACE, aware, decode_evidence, json_iso, now
 from ._snapshot import (
     check_snapshot,
     drop_rows,
@@ -770,6 +770,8 @@ class SelfGraph:
         self._adds_only = False
         self._ready = False
         self._closed = False
+        self._closing: Future[None] | None = None
+        self._closing_task: asyncio.Task[None] | None = None
         self._writes: set[Future[None]] = set()
         self._abandoned = False
 
@@ -971,7 +973,7 @@ class SelfGraph:
             it runs uncounted, so a bad argument is reported as such and its first use of the store as graph_closed.
         @return (AsyncIterator[None]): the scope.
         """
-        outer = _WRITING.get()
+        outer = _WRITING.get() or {}
         nested = id(self) in outer
         if nested and read:
             yield
@@ -984,7 +986,7 @@ class SelfGraph:
         done: Future[None] | None = None if nested else Future()
         if done is not None:
             self._writes.add(done)
-        token = _WRITING.set(outer | {id(self)})
+        token = _WRITING.set(outer if done is None else {**outer, id(self): done})
         try:
             yield
         except Exception as exc:
@@ -1080,21 +1082,62 @@ class SelfGraph:
                 source=self,
             )
 
-    async def close(self) -> None:
-        """Wait for running reads and writes, close the store if no other open SelfGraph holds it; later calls fail."""
-        if self._closed:
-            return
-        self._closed = True
+    async def _close_store(self, closing: Future[None]) -> None:
+        """Close the store and telemetry once inside the closing context.
+
+        @param closing (Future[None]): the shared future representing this shutdown.
+        @return (None): nothing.
+        """
+        token = _CLOSING.set(_CLOSING.get() | {closing})
         try:
-            if self._writes:
-                await asyncio.wait({asyncio.wrap_future(done) for done in self._writes.copy()}, timeout=_CLOSE_WAIT)
-        finally:
-            self._abandoned = bool(self._writes)
             try:
                 await release_store(self.store)
             finally:
                 if self._telemetry is not None:
                     await self._telemetry.close()
+        finally:
+            _CLOSING.reset(token)
+            self._closing_task = None
+
+    async def close(self) -> None:
+        """Wait for running reads and writes, close the store if no other open SelfGraph holds it; later calls fail.
+
+        A call that starts while a shutdown is already running waits for that shutdown and receives its error if the
+        shutdown fails; a call from inside the shutdown, from a write that shutdown still waits for, or after the
+        shutdown finished returns at once.
+
+        @return (None): nothing.
+        """
+        closing = self._closing
+        if closing is not None:
+            if closing.done() or closing in _CLOSING.get():
+                return
+            write = (_WRITING.get() or {}).get(id(self))
+            if write is not None and write in self._writes:
+                return
+            await asyncio.shield(asyncio.wrap_future(closing))
+            return
+        self._closed = True
+        closing = Future()
+        self._closing = closing
+        try:
+            if self._writes:
+                await asyncio.wait({asyncio.wrap_future(done) for done in self._writes.copy()}, timeout=_CLOSE_WAIT)
+        finally:
+            self._abandoned = bool(self._writes)
+
+            def _finish(task: asyncio.Task[None]) -> None:
+                if task.cancelled():
+                    closing.set_exception(asyncio.CancelledError())
+                elif (exc := task.exception()) is not None:
+                    closing.set_exception(exc)
+                else:
+                    closing.set_result(None)
+
+            task = asyncio.create_task(self._close_store(closing))
+            self._closing_task = task
+            task.add_done_callback(_finish)
+            await asyncio.shield(asyncio.wrap_future(closing))
 
     async def __aenter__(self) -> SelfGraph:
         """Initialize the store and return the graph for use in an async with block, closing it when that fails."""
@@ -2343,6 +2386,7 @@ class SelfGraph:
             returned = (
                 set() if fresh else await _ops.returned_targets(tx, ns, replaced, () if left else prior, resolved)
             )
+            stored = replaced is not None and not fresh and await tx.node_exists(ns, L_SOURCE, source_node_id(replaced))
             added_to = None if replace_source else source_id
             returned |= await _resaved_targets(tx, ns, added_to, parsed_text, sizes, facts, resolved)
             tracked = left is not None and not waits
@@ -2588,7 +2632,7 @@ class SelfGraph:
                 loose = stale - kept - {e.id for e in entities} if retried else set()
                 await _ops.drop_stand_ins(tx, ns, source_id, loose, _FALLBACK_TYPE)
                 if replace_source:
-                    touched = [] if fresh else [*prior, *(e.id for e in entities)]
+                    touched = [*prior, *(e.id for e in entities)] if stored else []
                     trimmed = await _ops.drop_withdrawn_aliases(tx, ns, touched, created_at, marks, spared)
                     entities = [trimmed.get(e.id, e) for e in entities]
                     if marks:

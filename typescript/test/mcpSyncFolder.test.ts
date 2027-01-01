@@ -3,7 +3,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { afterAll, expect, it, vi } from "vitest";
-
+import type { SyncResult } from "../src/index.js";
+import { BriefResults } from "../src/internal/briefResults.js";
 import { boundedSync, callTool, close, configure } from "../src/mcp.js";
 import { toJsonable } from "../src/output.js";
 import { DEFAULT_SETTINGS, globPattern, scanFolder, surfaced, syncFiles } from "../src/runtime.js";
@@ -106,6 +107,34 @@ it("moves a renamed file, and only lists it with dry_run", async () => {
   } finally {
     cwd.mockRestore();
   }
+});
+
+it("lets the records of each file go once it knows what to return", async () => {
+  const folder = join(dir, "brief");
+  mkdirSync(folder);
+  const names = [..."ABCDEFGHIJKL"].flatMap((a) => [..."aeiou"].map((b) => `${a}${b}n Lee works at Acme Corp.`));
+  writeFileSync(join(folder, "many.md"), names.join("\n"));
+  writeFileSync(join(folder, "one.md"), "Bob knows Carol.");
+  const scan = scanFolder(folder, [globPattern("**/*.md")]);
+  const taken = new BriefResults();
+  const [whole, brief] = await Promise.all(
+    [null, taken].map((each) => {
+      const g = open({ extraction: "regex" });
+      const sync = () => syncFiles(g, folder, scan, new Set(scan.found.keys()), {});
+      return each === null ? sync() : each.taking(sync);
+    }),
+  );
+  const records = (r: SyncResult) => r.sources.map((s) => s.result!.entities.length + s.result!.relations.length);
+  expect([records(whole!), records(brief!)]).toEqual([
+    [121, 3],
+    [0, 0],
+  ]);
+  const shown = (r: SyncResult) => {
+    const out = boundedSync(toJsonable(surfaced(r)) as Record<string, unknown>);
+    for (const source of out.sources as { result: { created_at: unknown } }[]) source.result.created_at = null;
+    return out;
+  };
+  expect(taken.fill(shown(brief!))).toEqual(shown(whole!));
 });
 
 it("keeps every failed source's warning", async () => {
