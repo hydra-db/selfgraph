@@ -1,0 +1,159 @@
+import hashlib
+import sqlite3
+from contextlib import closing
+
+import pytest
+from helpers import run
+
+from selfgraph import SelfGraph, SQLiteStore, StoreError
+from selfgraph.stores import sqlite
+
+
+def open_graph(path, **kwargs):
+    return SelfGraph(store=SQLiteStore(str(path), **kwargs), extraction="off")
+
+
+def load(g):
+    people = [{"type": "Person", "name": name} for name in ("ann", "bob", "cy", "dee", "eve", "fay")]
+    knows = {"id": "relation:k", "from_entity": "person:ann", "type": "KNOWS", "to_entity": "person:bob"}
+    likes = [
+        {"subject_entity": a, "key": "likes", "value_entity": "person:cy", "about_entity": b}
+        for a, b in (("person:ann", "person:dee"), ("person:bob", "person:eve"), ("person:dee", "person:ann"))
+    ]
+    decision = {"title": "Go", "actor_entity": "person:ann", "outcome_entity": "person:bob", "steps": ["relation:k"]}
+    facts = {"entities": people, "relations": [knows], "preferences": likes, "decisions": [decision]}
+    run(g.insert.facts(facts, source_id="a"))
+    run(g.insert.sync({"z.md": "hello"}, folder="q"))
+    for eid, mark in (("person:eve", "merge_to"), ("person:fay", "retype_to")):
+        row = run(g.store.get_node(g.namespace, "Entity", eid))
+        run(g.store.upsert_node(g.namespace, "Entity", eid, {**row, mark: "person:ann"}))
+
+
+def reads(g):
+    """Filter on each field that has an index. @return (dict[str, list]): the rows found by index name."""
+    wanted = ["person:ann", "person:bob", "person:dee", "q"]
+    found = {}
+    for name, kept in sqlite._RARE.items():
+        key = name[6:]
+        if name.startswith("nodes"):
+            label = kept.split("'")[1]
+            any_of = run(g.store.match_nodes(g.namespace, label, any_of={key: wanted}))
+            found[name] = [any_of, *(run(g.store.match_nodes(g.namespace, label, equals={key: v})) for v in wanted)]
+        else:
+            found[name] = [
+                run(g.store.match_edges(g.namespace, from_label="Profile", equals={key: v, "key": "likes"}))
+                for v in wanted
+            ]
+    return found
+
+
+def indexes(path):
+    with closing(sqlite3.connect(path)) as conn:
+        rows = conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'index'").fetchall()
+    return {name: sql for name, sql in rows if name in sqlite._RARE}
+
+
+def drop_indexes(path):
+    with closing(sqlite3.connect(path)) as conn:
+        for name in sqlite._RARE:
+            conn.execute(f"DROP INDEX {name}")
+
+
+@pytest.mark.parametrize("earlier", [False, True], ids=["new file", "file of 0.4.0"])
+def test_a_filter_on_a_rare_field_reads_its_index_and_finds_what_a_scan_finds(tmp_path, earlier):
+    path = tmp_path / "g.sqlite"
+    if earlier:
+        with closing(sqlite3.connect(path)) as conn:
+            conn.execute(f"{sqlite._SCHEMA[0]} WITHOUT ROWID")
+    g = open_graph(path)
+    load(g)
+    assert indexes(path).keys() == (set() if earlier else sqlite._RARE.keys())
+    fetch, used = g.store._fetch, set()
+
+    def recorded(sql, params=()):
+        used.update(name for name in sqlite._RARE if f"INDEXED BY {name} " in sql)
+        return fetch(sql, params)
+
+    g.store._fetch = recorded
+    indexed = reads(g)
+    assert used == indexes(path).keys() == sqlite._RARE.keys()
+    assert all(any(rows) for name, rows in indexed.items() if name != "nodes_ref")
+    g.store._rare_index = lambda name: False
+    assert reads(g) == indexed
+    run(g.close())
+
+
+def test_an_earlier_file_gets_an_index_when_a_read_needs_it_and_never_waits_for_it(tmp_path, monkeypatch):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    found = reads(g)
+    run(g.close())
+    drop_indexes(path)
+    reader = open_graph(path, read_only=True)
+    assert reads(reader) == found
+    run(reader.close())
+    g = open_graph(path)
+    run(g.store.initialize())
+    assert not indexes(path)
+    with closing(sqlite3.connect(path, isolation_level=None)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        assert reads(g) == found
+        writer.execute("ROLLBACK")
+    monkeypatch.setattr(sqlite, "_MOST_BYTES", 1)
+    assert reads(g) == found
+    assert not indexes(path)
+    monkeypatch.undo()
+    assert len(run(g.preferences.list(subject_entity="person:ann")).items) == 1
+    assert indexes(path).keys() == {"edges_subject_entity"}
+
+    async def undone():
+        async with g.store.transaction():
+            assert await g.store.match_nodes(g.namespace, "Entity", equals={"merge_to": "person:ann"})
+            raise KeyError
+
+    with pytest.raises(KeyError):
+        run(undone())
+    assert indexes(path).keys() == {"edges_subject_entity"}
+    assert reads(g) == found
+    assert indexes(path).keys() == sqlite._RARE.keys()
+    run(g.close())
+
+
+def test_a_row_with_broken_json_stops_no_write_and_fails_a_filter_as_a_scan_does(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("DROP INDEX nodes_source_id")
+        conn.execute("DROP INDEX nodes_target_id")
+        conn.execute("UPDATE nodes SET doc = '{' WHERE id = 'person:cy'")
+        conn.execute("UPDATE edges SET doc = '{' WHERE json_extract(doc, '$.subject_entity') = 'person:bob'")
+        conn.commit()
+
+    def errors():
+        found = []
+        for call in (
+            g.preferences.list(subject_entity="person:ann"),
+            g.store.match_nodes(g.namespace, "Entity", equals={"merge_to": "person:nobody"}),
+            g.store.match_nodes(g.namespace, "Entity", any_of={"retype_to": ["person:ann"]}),
+        ):
+            with pytest.raises(StoreError) as raised:
+                run(call)
+            found.append((raised.value.code, str(raised.value)))
+        return found
+
+    indexed = errors()
+    assert indexes(path).keys() == sqlite._RARE.keys()
+    assert len(run(g.store.match_nodes(g.namespace, "Source", equals={"sync_folder": "q"}))) == 1
+    g.store._rare_index = lambda name: False
+    assert errors() == indexed
+    run(g.close())
+
+
+def test_both_sdks_build_the_same_rare_indexes(tmp_path):
+    g = open_graph(tmp_path / "g.sqlite")
+    run(g.store.initialize())
+    run(g.close())
+    text = "\n".join(indexes(tmp_path / "g.sqlite")[name] for name in sqlite._RARE)
+    assert hashlib.sha256(text.encode()).hexdigest()[:16] == "fa2d889273cc8344"

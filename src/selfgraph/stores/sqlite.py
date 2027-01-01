@@ -19,7 +19,18 @@ from functools import lru_cache, partial
 from itertools import chain
 from typing import Any, TypeVar, cast
 
-from .._serde import L_CHUNK, L_ENTITY, L_EVIDENCE, L_SOURCE_VERSION, R_HAS_CHUNK
+from .._serde import (
+    L_CHUNK,
+    L_ENTITY,
+    L_EVIDENCE,
+    L_PROFILE,
+    L_SOURCE,
+    L_SOURCE_VERSION,
+    L_STEP,
+    L_TRACE,
+    PREFERENCE_EDGE_TYPES,
+    R_HAS_CHUNK,
+)
 from ..errors import (
     StoreError,
     TransientError,
@@ -192,6 +203,16 @@ _INDEXED = ("source_id", "target_id")
 _PROPERTY_INDEXES = tuple(
     f"CREATE INDEX IF NOT EXISTS nodes_{key} ON nodes(label, json_extract(doc, '$.{key}'))" for key in _INDEXED
 )
+_PREFERENCE = f"({{0}}etype IN ({', '.join(map(repr, PREFERENCE_EDGE_TYPES))}) OR NOT json_valid({{0}}doc))"
+_RARE = {
+    **dict.fromkeys(("nodes_merge_to", "nodes_retype_to"), f"{{0}}label = '{L_ENTITY}'"),
+    "nodes_ref": f"{{0}}label = '{L_EVIDENCE}'",
+    "nodes_sync_folder": f"{{0}}label = '{L_SOURCE}'",
+    **dict.fromkeys(("nodes_actor_entity", "nodes_outcome_entity"), f"{{0}}label = '{L_TRACE}'"),
+    **dict.fromkeys(("nodes_from_entity", "nodes_to_entity"), f"{{0}}label = '{L_STEP}'"),
+    **dict.fromkeys(("edges_subject_entity", "edges_about_entity"), _PREFERENCE),
+}
+_MOST_BYTES = 2_000_000_000
 _SCHEMA_NAMES = frozenset(re.findall(r"EXISTS (\w+)", " ".join((*_SCHEMA, *_PROPERTY_INDEXES, *_KEY_SCHEMA))))
 _READONLY = "attempt to write a readonly database"
 _BATCH = 500
@@ -289,6 +310,28 @@ def _where_equals(alias: str, equals: dict | None, where: list[str], params: lis
         else:
             where.append(f"{_prop(alias, key)} = ?")
             params.append(value)
+
+
+_BROKEN = "x'00'"
+
+
+def _field(key: str, alias: str = "") -> str:
+    return f"CASE WHEN json_valid({alias}doc) THEN json_extract({alias}doc, '$.{key}') ELSE {_BROKEN} END"
+
+
+def _rare_sql(name: str) -> str:
+    """Write the index of the few rows that hold a field, with those whose broken JSON hides it under _BROKEN.
+
+    @param name (str): the index, a key of _RARE.
+    @return (str): the statement that creates it.
+    """
+    table, _, key = name.partition("_")
+    on = _field(key)
+    return f"CREATE INDEX IF NOT EXISTS {name} ON {table}(ns, {on}) WHERE {_RARE[name].format('')} AND {on} IS NOT NULL"
+
+
+def _texts(equals: dict | None) -> dict[str, list[str]]:
+    return {key: [value] for key, value in sorted((equals or {}).items(), reverse=True) if isinstance(value, str)}
 
 
 def _nodes_from(indexed: frozenset[str], equals: dict | None, any_of: dict | None) -> str:
@@ -690,7 +733,7 @@ class SQLiteStore(AutoCommitStore):
         if names >= _SCHEMA_NAMES | _TERM_NAMES | _WORD_NAMES:
             return names
         with self._atomic():
-            for stmt in _SCHEMA:
+            for stmt in (*_SCHEMA, *(map(_rare_sql, _RARE) if "nodes" not in names else ())):
                 self._execute(stmt)
             for stmt in (*_PROPERTY_INDEXES, *_KEY_SCHEMA):
                 try:
@@ -718,6 +761,50 @@ class SQLiteStore(AutoCommitStore):
                     if exc.code != "read_only_store":
                         raise
         return self._schema_names()
+
+    def _rare_index(self, name: str) -> bool:
+        """Tell whether the file has an index of _RARE, and build it in a file an earlier release made.
+
+        A build never waits for another writer, and joins a transaction that is already open. A file of more than 2 GB
+        is left without one, since a build reads the whole table while it holds the file.
+
+        @param name (str): the index.
+        @return (bool): True when it is there now.
+        """
+        if self._fetch("SELECT 1 AS x FROM sqlite_master WHERE name = ?", (name,)):
+            return True
+        size = f"SELECT page_count * page_size > {_MOST_BYTES} AS x FROM pragma_page_count, pragma_page_size"
+        if self._read_only or self._fetch(size)[0]["x"]:
+            return False
+        self._execute("PRAGMA busy_timeout = 0")
+        try:
+            with self._atomic():
+                self._execute(_rare_sql(name))
+            return True
+        except StoreError:
+            return False
+        finally:
+            self._execute(f"PRAGMA busy_timeout = {_busy_ms(self.busy_timeout)}")
+
+    def _through_rare(self, alias: str, kept: str, filters: Mapping[str, list[Any]]) -> tuple[str, str, list[Any]]:
+        """Send a read through the index of a field only a few rows hold, when it filters on one.
+
+        The read also visits the rows with broken JSON, so it fails on one as a read of every row does.
+
+        @param alias (str): the alias of the table read.
+        @param kept (str): the rows read, as _RARE names them, with {0} for the alias.
+        @param filters (Mapping[str, list[Any]]): each index the read could use with the values its field may have.
+        @return (tuple[str, str, list[Any]]): what to add after the table, to the conditions, and to the parameters.
+        """
+        for name, values in filters.items():
+            if values and _RARE.get(name) == kept and self._rare_index(name):
+                field = _field(name.partition("_")[2], f"{alias}.")
+                return (
+                    f" INDEXED BY {name}",
+                    f" AND {kept.format(f'{alias}.')} AND {field} IN ({_BROKEN}, {_marks(values)})",
+                    values,
+                )
+        return "", "", []
 
     def _insert(self, into: str, rows: list[tuple], conflict: str = "") -> None:
         """Insert rows a block per statement, since a statement per row costs more than the row.
@@ -1418,9 +1505,18 @@ class SQLiteStore(AutoCommitStore):
         if id_gt is not None:
             where.append("n.id > ?")
             params.append(id_gt)
-        sql = f"{_NODES} FROM {_nodes_from(self._indexed, equals, any_of)} WHERE {' AND '.join(where)}"
-        sql += f" ORDER BY {_order('n', 'id', order_by)}, n.id LIMIT ? OFFSET ?"
-        return docs(await self._rows(sql, [*params, int(limit), int(skip)]))
+        source = _nodes_from(self._indexed, equals, any_of)
+        filters = {f"nodes_{k}": values for k, values in {**_texts(equals), **any_of}.items()}
+
+        def read() -> list[dict]:
+            index, more, held = "", "", []
+            if source.endswith("nodes_label"):
+                index, more, held = self._through_rare("n", f"{{0}}label = '{label}'", filters)
+            sql = f"{_NODES} FROM {f'nodes n{index}' if index else source} WHERE {' AND '.join(where)}{more}"
+            sql += f" ORDER BY {_order('n', 'id', order_by)}, n.id LIMIT ? OFFSET ?"
+            return self._fetch(sql, [*params, *held, int(limit), int(skip)])
+
+        return docs(await self._off(read))
 
     async def entities_matching(self, ns: str, keys: Iterable[str]) -> list[dict]:
         """Read the entities sharing a lookup key with some keys, through the key table instead of a scan.
@@ -1786,9 +1882,16 @@ class SQLiteStore(AutoCommitStore):
         _where_equals("r", equals, where, params)
         sid = "+r.sid" if any(v is not None for v in (from_id, to_id, from_in, to_in)) else "r.sid"
         ob = {"id": f"{sid}, r.revision", "revision": "r.revision"}.get(order_by) or _order("r", "sid", order_by)
-        sql = f"{_EDGES} FROM {_JOIN} WHERE {' AND '.join(where)} ORDER BY {ob}, r.from_id, r.to_id, r.etype, r.seq"
-        rows = await self._rows(f"{sql} LIMIT ? OFFSET ?", [*params, int(limit), int(skip)])
-        return [edge_row(r) for r in rows]
+        filters = {f"edges_{k}": v for k, v in _texts(equals).items()} if from_label == L_PROFILE else {}
+
+        def read() -> list[dict]:
+            index, more, held = self._through_rare("r", _PREFERENCE, filters)
+            joined = _JOIN.replace("edges r", f"edges r{index}", 1)
+            sql = f"{_EDGES} FROM {joined} WHERE {' AND '.join(where)}{more} "
+            sql += f"ORDER BY {ob}, r.from_id, r.to_id, r.etype, r.seq LIMIT ? OFFSET ?"
+            return self._fetch(sql, [*params, *held, int(limit), int(skip)])
+
+        return [edge_row(r) for r in await self._off(read)]
 
     async def read_plan(self, ns: str, plan: StorePlan) -> tuple[str, dict[str, Any], list[dict]]:
         """Run a query plan. @param plan (StorePlan): it. @return (tuple[str, dict, list]): query, parameters, rows."""
