@@ -8402,6 +8402,21 @@ async def duplicate_groups(graph):
         }
     )
     finder = g.maintenance.duplicate_entities
+    split = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_dupes_split", resolver="exact")
+    people = [{"id": f"person:{n}", "type": "Person", "name": n, "aliases": ["Nick"]} for n in "abcdef"]
+    people[2]["external_ids"] = people[1]["external_ids"] = {"crm": "1"}
+    await split.insert.facts({"entities": people})
+    for a, b in (("a", "b"), ("e", "d"), ("a", "f")):
+        merge = (await split.entities.merge(f"person:{a}", f"person:{b}")).merges[0]
+        await split.entities.unmerge(merge.id)
+    splits = [await split.maintenance.duplicate_entities()]
+    await split.entities.merge("person:c", "person:b")
+    splits.append(await split.maintenance.duplicate_entities())
+    await split.maintenance.rename_type("Person", "Human", dry_run=False)
+    splits.append(await split.maintenance.duplicate_entities())
+    await split.entities.merge("human:e", "human:d")
+    await split.entities.create("d", "Human", id="human:d", aliases=["Nick"])
+    splits.append(await split.maintenance.duplicate_entities())
     return to_jsonable(
         {
             "groups": [
@@ -8413,6 +8428,7 @@ async def duplicate_groups(graph):
                 await typed.maintenance.duplicate_entities(type="firm"),
                 await finder(max_comparisons=1000),
             ],
+            "splits": splits,
             "errors": [
                 await error_of(finder(threshold=0.0)),
                 await error_of(finder(threshold=1.5)),

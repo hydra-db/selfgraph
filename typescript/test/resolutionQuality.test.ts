@@ -14,12 +14,13 @@ function suite(spec: StoreSpec) {
       ],
     });
     expect(await g.maintenance.duplicateEntities({ threshold: 1 })).toEqual([]);
-    const result = await g.insert.facts(
-      { entities: [{ type: "Person", name: "Ada  Lovelace" }] },
-      { resolver: "default" },
-    );
+    const incoming = { type: "Person", name: "Ada  Lovelace" };
+    const result = await g.insert.facts({ entities: [incoming] }, { resolver: "default" });
     expect(result.merges.map((m) => [m.survivor_id, m.reason])).toEqual([["person:a", "alias"]]);
     await g.entities.unmerge(result.merges[0]!.id);
+    expect(await g.maintenance.duplicateEntities({ threshold: 1 })).toEqual([]);
+    await g.entities.delete("person:ada-lovelace");
+    await g.insert.facts({ entities: [incoming] });
     expect((await g.maintenance.duplicateEntities({ threshold: 1 })).map((d) => d.entities)).toEqual([
       ["person:a", "person:ada-lovelace"],
     ]);

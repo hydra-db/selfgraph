@@ -310,7 +310,7 @@ of the id is kept as it is. Everything that names the old id moves with it:
   decision id is derived again. Preferences keep every version, and decision
   steps follow their relations.
 - **Evidence** moves to the new id, and so do the entity's profile and the
-  merge records it survived. A merge record keeps its id, so `entities.unmerge`
+  merge records it survived or, once undone, was absorbed in. A merge record keeps its id, so `entities.unmerge`
   still takes it, and each live merge record's rewrites point at the moved
   relations, preferences, and decisions, so unmerging after a rename undoes them
   at their new ids.
@@ -383,6 +383,16 @@ order. `reason` and `confidence` come from the group's strongest pair: the
 highest confidence, then `external_id` before `alias` before `similarity`.
 Groups come highest confidence first, then by their first id.
 
+**Unmerged pairs.** Two entities that [`entities.unmerge`](resolution.md#merge-records-and-unmerge)
+split are never in one group, and take no place in `limit`:
+
+- An entity that matches both joins the side it matches best, by the order of
+  `reason` and `confidence` above. Equal matches join in id order.
+- When one side is later merged into another entity, that entity stays apart
+  from the other side too, until that merge is undone.
+- A split lasts through a rename or retype. It ends when the two are merged
+  again, by hand or by an insert, or when one of them is deleted.
+
 Nothing is merged. Review a group, then pass two of its ids to
 [`entities.merge`](resolution.md#merging-stored-entities-by-hand), once per
 entity to fold in. Similarity is a guess from spelling alone, and a group is a
@@ -399,7 +409,7 @@ for group in await graph.maintenance.duplicate_entities():
     print("review:", group.entities, group.reason, group.confidence)
 ```
 
-**Cost.** The finder reads every entity once and keeps the ones it considers in memory.
+**Cost.** The finder reads every entity and merge record once and keeps the ones it considers in memory.
 It scores only same-type names that could reach `threshold`, with the same result as
 scoring every pair. In the worst case that grows with the square of the largest type:
 1,000 entities are about 500,000 pairs, 20,000 are about 200 million.

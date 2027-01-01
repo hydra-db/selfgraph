@@ -324,7 +324,9 @@ absorbed id would fold them, so unmerging restores them too.
   leaves exactly what the insert would have written without them.
 
 The record stays, marked with `reverted_at`. `entities.merges` still lists it, so
-a record with `reverted_at` set is no longer live. Unmerging it twice raises
+a record with `reverted_at` set is no longer live. It also keeps
+[`maintenance.duplicate_entities`](maintenance.md#duplicate_entities) from
+suggesting the pair again; `entities.merge` still merges it. Unmerging it twice raises
 `ValidationError`. `unmerge` takes a merge id (`entitymerge:...`); an entity id
 raises `NotFoundError` saying so.
 

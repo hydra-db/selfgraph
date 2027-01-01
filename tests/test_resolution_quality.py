@@ -18,6 +18,9 @@ def test_resolution_folds_whitespace_without_erasing_name_boundaries():
     result = run(g.insert.facts({"entities": [incoming]}, resolver="default"))
     assert [(m.survivor_id, m.reason) for m in result.merges] == [("person:a", "alias")]
     run(g.entities.unmerge(result.merges[0].id))
+    assert run(g.maintenance.duplicate_entities(threshold=1)) == []
+    run(g.entities.delete("person:ada-lovelace"))
+    run(g.insert.facts({"entities": [incoming]}))
     assert [d.entities for d in run(g.maintenance.duplicate_entities(threshold=1))] == [
         ["person:a", "person:ada-lovelace"]
     ]

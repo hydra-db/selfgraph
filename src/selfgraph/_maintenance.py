@@ -958,8 +958,7 @@ async def _retype(
     dids = await _move_traces(runner, ns, tids, swap, rids)
     await _move_evidence(runner, ns, {**pids, **dids})
     await _ops.rename_stated_refs(runner, ns, [*pids.values(), *dids.values()], moved)
-    merges = await _ops._nodes_where(runner, ns, L_MERGE, "survivor_id", eids)
-    await runner.upsert_nodes(ns, L_MERGE, [(m["id"], {**m, "survivor_id": swap(m["survivor_id"])}) for m in merges])
+    await _move_merges(runner, ns, moved)
     await _move_merge_rewrites(runner, ns, moved, {"relation": rids, "preference": pids, "decision": dids})
     for did in sorted(d for d in tids if dids.get(d) != d):
         await _ops._delete_moved_trace(runner, ns, did, touching.get(did, ()))
@@ -1055,6 +1054,27 @@ def _moved_rewrite(rw: dict, ents: Mapping[str, str], ids: Mapping[str, Mapping[
         out["steps"] = [rids.get(s, s) for s in out["steps"]]
         original = {**original, "steps": [rids.get(s, s) for s in original.get("steps", [])]}
     return {**rw, "id": own.get(rw["id"], rw["id"]), "original": original, "rewritten": out}
+
+
+async def _move_merges(runner: GraphPrimitives, ns: str, moved: Mapping[str, str]) -> None:
+    """Point merge records at the new ids of the entities a retype moved. A live record keeps the id it absorbed, which
+    unmerge gives back.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param moved (Mapping[str, str]): each entity id that changes to its new id.
+    @return (None): nothing.
+    """
+    eids = list(moved)
+    rows = {row["id"]: row for row in await _ops._nodes_where(runner, ns, L_MERGE, "survivor_id", eids)}
+    for row in await _ops._nodes_where(runner, ns, L_MERGE, "absorbed_id", eids):
+        if row.get("reverted_at") is not None:
+            rows[row["id"]] = row
+    changed = []
+    for mid, row in rows.items():
+        sides = ("survivor_id",) if row.get("reverted_at") is None else ("survivor_id", "absorbed_id")
+        changed.append((mid, {**row, **{side: moved.get(row[side], row[side]) for side in sides}}))
+    await runner.upsert_nodes(ns, L_MERGE, changed)
 
 
 async def _move_merge_rewrites(

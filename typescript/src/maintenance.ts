@@ -1096,12 +1096,7 @@ async function retype(
   await moveTraces(runner, ns, tids, swap, rids);
   await moveEvidence(runner, ns, new Map([...pids, ...dids]));
   await ops.renameStatedRefs(runner, ns, [...pids.values(), ...dids.values()], moved);
-  const merges = await ops.nodesWhere(runner, ns, L_MERGE, "survivor_id", eids);
-  await runner.upsertNodes(
-    ns,
-    L_MERGE,
-    merges.map((m) => [m.id as string, { ...m, survivor_id: swap(m.survivor_id as string) }]),
-  );
+  await moveMerges(runner, ns, moved);
   await moveMergeRewrites(runner, ns, moved, { relation: rids, preference: pids, decision: dids });
   for (const did of [...tids].sort(comparePy)) {
     if (dids.get(did) !== did) await ops.deleteMovedTrace(runner, ns, did, touching.get(did));
@@ -1222,6 +1217,36 @@ function movedRewrite(
     original = { ...original, steps: ((original.steps ?? []) as string[]).map((s) => at(rids, s)) };
   }
   return { ...rw, id: at(own, rw.id), original, rewritten: out };
+}
+
+/**
+ * Point merge records at the new ids of the entities a retype moved. A live record keeps the id it absorbed, which unmerge gives back.
+ *
+ * @param runner (GraphPrimitives): the graph runner.
+ * @param ns (string): the namespace.
+ * @param moved (ReadonlyMap<string, string>): each entity id that changes to its new id.
+ * @return (Promise<void>): nothing.
+ */
+async function moveMerges(runner: GraphPrimitives, ns: string, moved: ReadonlyMap<string, string>): Promise<void> {
+  const eids = [...moved.keys()];
+  const rows = new Map<string, Props>();
+  for (const row of await ops.nodesWhere(runner, ns, L_MERGE, "survivor_id", eids)) rows.set(row.id as string, row);
+  for (const row of await ops.nodesWhere(runner, ns, L_MERGE, "absorbed_id", eids)) {
+    if (row.reverted_at != null) rows.set(row.id as string, row);
+  }
+  const swap = (eid: unknown): string => moved.get(eid as string) ?? (eid as string);
+  await runner.upsertNodes(
+    ns,
+    L_MERGE,
+    [...rows].map(([mid, row]) => [
+      mid,
+      {
+        ...row,
+        survivor_id: swap(row.survivor_id),
+        ...(row.reverted_at == null ? {} : { absorbed_id: swap(row.absorbed_id) }),
+      },
+    ]),
+  );
 }
 
 /**

@@ -74,6 +74,7 @@ const PREFIX_LIMIT = 4;
 const PREFIX_SCALE = 0.1;
 const SCORE_SLACK = 1e-9;
 const DUPLICATE_REASONS = ["external_id", "alias", "similarity"];
+type Link = [string, string, [number, string]];
 const SCORE_SLICE_MS = 10;
 const GENERATIONAL = new Set(["jr", "sr"]);
 const DETERMINERS = new Set(["the", "a", "an", "this", "that", "these", "those"]);
@@ -994,7 +995,102 @@ function derivedPair(a: Entity, b: Entity): [number, string] | null {
 }
 
 /**
- * Group the stored entities a fuzzy default resolver would merge, reading every entity in id order. Two entities pair when their types are compatible and the resolver scores one against the other; a group is a connected set of pairs and takes the confidence and reason of its strongest pair. Placeholders never pair. The pair loop yields to the event loop every SCORE_SLICE_MS, so other calls keep running.
+ * Find the entities each entity was split from by an unmerge, which the finder must not suggest merging again. A side that a live merge has since absorbed stands for the entity that holds it now. A split ends when the same two entities are merged again after it.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param stored (ReadonlySet<string>): the id of every stored entity.
+ * @return (Map<string, Set<string>>): each entity id to the ids it stays apart from, in both directions.
+ */
+async function splitPairs(runner: Runner, ns: string, stored: ReadonlySet<string>): Promise<Map<string, Set<string>>> {
+  const into = new Map<string, [number, string]>();
+  const joined = new Map<string, number>();
+  const splits: Array<[string, string, number]> = [];
+  const pairOf = (a: string, b: string): string => JSON.stringify([a, b].sort(comparePy));
+  for await (const rows of ops.scanNodes(runner, ns, L_MERGE)) {
+    for (const row of rows) {
+      const [survivor, absorbed] = [row.survivor_id as string, row.absorbed_id as string];
+      if (row.reverted_at != null) {
+        splits.push([survivor, absorbed, epochMicros(fromIso(row.reverted_at)!)]);
+        continue;
+      }
+      const made = epochMicros(fromIso(row.created_at)!);
+      const pair = pairOf(survivor, absorbed);
+      const last = joined.get(pair);
+      if (last === undefined || made > last) joined.set(pair, made);
+      if (stored.has(absorbed)) continue;
+      const held = into.get(absorbed);
+      if (held === undefined || made > held[0] || (made === held[0] && comparePy(survivor, held[1]) > 0)) {
+        into.set(absorbed, [made, survivor]);
+      }
+    }
+  }
+  const holder = (eid: string): string => {
+    const passed = new Set<string>();
+    let at = eid;
+    while (into.has(at) && !passed.has(at)) {
+      passed.add(at);
+      at = into.get(at)![1];
+    }
+    return at;
+  };
+  const apart = new Map<string, Set<string>>();
+  for (const [survivor, absorbed, undone] of splits) {
+    const [a, b] = [holder(survivor), holder(absorbed)];
+    const merged = [joined.get(pairOf(survivor, absorbed)), joined.get(pairOf(a, b))];
+    if (a === b || merged.some((at) => at !== undefined && at >= undone)) continue;
+    apart.set(a, (apart.get(a) ?? new Set()).add(b));
+    apart.set(b, (apart.get(b) ?? new Set()).add(a));
+  }
+  return apart;
+}
+
+/**
+ * Regroup the entities of each group that holds a split pair, so no group holds both sides of one. Pairs join again strongest first, then by id, and a pair that would bring two sides together is left out. Other groups stay as they are.
+ *
+ * @param links (Link[]): the pairs that scored, each with its confidence and reason.
+ * @param parent (Map<string, string>): the union-find parent map of the groups, updated in place.
+ * @param apart (ReadonlyMap<string, ReadonlySet<string>>): each entity id to the ids it stays apart from.
+ * @return (Link[]): the pairs that still hold.
+ */
+export function keepApart(
+  links: Link[],
+  parent: Map<string, string>,
+  apart: ReadonlyMap<string, ReadonlySet<string>>,
+): Link[] {
+  const mixed = new Set<string>();
+  for (const [a, ids] of apart) {
+    const top = root(parent, a);
+    if ([...ids].some((b) => root(parent, b) === top)) mixed.add(top);
+  }
+  if (!mixed.size) return links;
+  const kept: Link[] = [];
+  const loose: Link[] = [];
+  for (const link of links) (mixed.has(root(parent, link[0])) ? loose : kept).push(link);
+  const members = new Map<string, Set<string>>();
+  for (const [a, b] of loose) for (const eid of [a, b]) members.set(eid, new Set([eid]));
+  for (const eid of members.keys()) parent.delete(eid);
+  const rank = (hit: [number, string]): number => DUPLICATE_REASONS.indexOf(hit[1]);
+  loose.sort((x, y) => y[2][0] - x[2][0] || rank(x[2]) - rank(y[2]) || comparePy(x[0], y[0]) || comparePy(x[1], y[1]));
+  for (const link of loose) {
+    const [ra, rb] = [root(parent, link[0]), root(parent, link[1])].sort(comparePy) as [string, string];
+    if (ra !== rb) {
+      const [few, many] = [members.get(ra)!, members.get(rb)!].sort((x, y) => x.size - y.size) as [
+        Set<string>,
+        Set<string>,
+      ];
+      if ([...few].some((eid) => [...(apart.get(eid) ?? [])].some((other) => many.has(other)))) continue;
+      for (const eid of few) many.add(eid);
+      members.set(ra, many);
+      parent.set(rb, ra);
+    }
+    kept.push(link);
+  }
+  return kept;
+}
+
+/**
+ * Group the stored entities a fuzzy default resolver would merge, reading every entity in id order. Two entities pair when their types are compatible and the resolver scores one against the other; a group is a connected set of pairs and takes the confidence and reason of its strongest pair. Placeholders never pair, and no group holds two entities that an unmerge split (see splitPairs). The pair loop yields to the event loop every SCORE_SLICE_MS, so other calls keep running.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -1017,9 +1113,11 @@ export async function duplicateEntities(
   args.signal?.throwIfAborted();
   const wanted = args.type === null ? null : compatibleTypes(args.type, args.schema);
   const buckets = new Map<string, Entity[]>();
+  const stored = new Set<string>();
   const pages = ops.scanNodes(runner, ns, L_ENTITY);
   for await (const rows of pages) {
     for (const ent of rows.map(decodeEntity)) {
+      stored.add(ent.id);
       const tkey = ops.entityTypeKey(ent.type);
       if (ent.placeholder || (wanted !== null && !wanted.has(tkey))) continue;
       for (const key of [`type:${tkey}`, derivedKey(ent), ...matchKeys(ent.name, ent.aliases, ent.external_ids)]) {
@@ -1045,10 +1143,11 @@ export async function duplicateEntities(
       );
     }
   }
+  const apart = await splitPairs(runner, ns, stored);
   const compatible = new Map<string, Set<string>>();
   const seen = new Set<string>();
   const parent = new Map<string, string>();
-  const links: Array<[string, string, [number, string]]> = [];
+  const links: Link[] = [];
   let slice = Date.now();
   const breathe = async (): Promise<void> => {
     await sleep(0);
@@ -1089,7 +1188,7 @@ export async function duplicateEntities(
   }
   const members = new Map<string, Set<string>>();
   const best = new Map<string, [number, string]>();
-  for (const [aId, bId, hit] of links) {
+  for (const [aId, bId, hit] of keepApart(links, parent, apart)) {
     const top = root(parent, aId);
     const ids = members.get(top) ?? new Set<string>();
     members.set(top, ids.add(aId).add(bId));

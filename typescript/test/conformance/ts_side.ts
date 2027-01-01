@@ -9386,6 +9386,27 @@ async function duplicateGroups(graph: SelfGraph): Promise<unknown> {
     ],
   });
   const finder = (options: DuplicateEntitiesOptions = {}) => g.maintenance.duplicateEntities(options);
+  const split = new SelfGraph(graph.store, { namespace: `${graph.namespace}_dupes_split`, resolver: "exact" });
+  const people = [..."abcdef"].map((n) => ({
+    id: `person:${n}`,
+    type: "Person",
+    name: n,
+    aliases: ["Nick"],
+    external_ids: (n === "b" || n === "c" ? { crm: "1" } : {}) as Record<string, string>,
+  }));
+  await split.insert.facts({ entities: people });
+  for (const [a, b] of ["ab", "ed", "af"]) {
+    const merge = (await split.entities.merge(`person:${a}`, `person:${b}`)).merges[0]!;
+    await split.entities.unmerge(merge.id);
+  }
+  const splits = [await split.maintenance.duplicateEntities()];
+  await split.entities.merge("person:c", "person:b");
+  splits.push(await split.maintenance.duplicateEntities());
+  await split.maintenance.renameType("Person", "Human", { dry_run: false });
+  splits.push(await split.maintenance.duplicateEntities());
+  await split.entities.merge("human:e", "human:d");
+  await split.entities.create("d", "Human", { id: "human:d", aliases: ["Nick"] });
+  splits.push(await split.maintenance.duplicateEntities());
   return toJsonable({
     groups: [
       await finder(),
@@ -9396,6 +9417,7 @@ async function duplicateGroups(graph: SelfGraph): Promise<unknown> {
       await typed.maintenance.duplicateEntities({ type: "firm" }),
       await finder({ max_comparisons: 1000 }),
     ],
+    splits,
     errors: [
       await errorOf(() => finder({ threshold: 0 })),
       await errorOf(() => finder({ threshold: 1.5 })),

@@ -102,6 +102,7 @@ _GENERATIONAL = frozenset({"jr", "sr"})
 _DETERMINERS = frozenset({"the", "a", "an", "this", "that", "these", "those"})
 _ROMAN = LazyPattern("x{0,3}(?:ix|iv|v?i{0,3})")
 _DUPLICATE_REASONS = ("external_id", "alias", "similarity")
+_Link = tuple[str, str, tuple[float, str]]
 _DIGITS = LazyPattern(f"[{DECIMAL_CLASS}]+")
 _NUMBERS = LazyPattern(f"[{DECIMAL_CLASS}]+[{LETTER_CLASS}]*")
 _TRAILING_CAPITAL = LazyPattern(f"(?<=[{LETTER_CLASS}])(?<![{UPPERCASE_CLASS}])[{UPPERCASE_CLASS}](?![{LETTER_CLASS}])")
@@ -843,6 +844,50 @@ def _root(parent: dict[str, str], eid: str) -> str:
     return eid
 
 
+async def _split_pairs(runner: GraphPrimitives, ns: str, stored: Collection[str]) -> dict[str, set[str]]:
+    """Find the entities each entity was split from by an unmerge, which the finder must not suggest merging again.
+
+    A side that a live merge has since absorbed stands for the entity that holds it now. A split ends when the same two
+    entities are merged again after it.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param stored (Collection[str]): the id of every stored entity.
+    @return (dict[str, set[str]]): each entity id to the ids it stays apart from, in both directions.
+    """
+    into: dict[str, tuple[datetime, str]] = {}
+    joined: dict[frozenset[str], datetime] = {}
+    splits: list[tuple[str, str, datetime]] = []
+    async for rows in _ops.scan_nodes(runner, ns, L_MERGE):
+        for row in rows:
+            survivor, absorbed = row["survivor_id"], row["absorbed_id"]
+            undone = from_iso(row.get("reverted_at"))
+            if undone is not None:
+                splits.append((survivor, absorbed, undone))
+                continue
+            made = cast(datetime, from_iso(row["created_at"]))
+            pair = frozenset((survivor, absorbed))
+            joined[pair] = max(made, joined.get(pair, made))
+            if absorbed not in stored:
+                into[absorbed] = max((made, survivor), into.get(absorbed, (made, survivor)))
+
+    def holder(eid: str) -> str:
+        passed: set[str] = set()
+        while eid in into and eid not in passed:
+            passed.add(eid)
+            eid = into[eid][1]
+        return eid
+
+    apart: dict[str, set[str]] = {}
+    for survivor, absorbed, undone in splits:
+        a, b = holder(survivor), holder(absorbed)
+        merged = [joined[pair] for pair in (frozenset((survivor, absorbed)), frozenset((a, b))) if pair in joined]
+        if a != b and not any(at >= undone for at in merged):
+            apart.setdefault(a, set()).add(b)
+            apart.setdefault(b, set()).add(a)
+    return apart
+
+
 async def duplicate_entities(
     runner: GraphPrimitives,
     ns: str,
@@ -856,10 +901,11 @@ async def duplicate_entities(
     """Group the stored entities a fuzzy default resolver would merge, reading every entity in id order.
 
     Two entities pair when their types are compatible and the resolver scores one against the other; a group is a
-    connected set of pairs and takes the confidence and reason of its strongest pair. Placeholders never pair. The
-    pairs are scored on a daemon thread of this call's own, so the event loop keeps serving other calls, store reads
-    keep the default executor, and a cancelled call stops its scoring at the next pair. At most two scans run at
-    once in a process; a call waits for a slot on the event loop, so waiting can be cancelled.
+    connected set of pairs and takes the confidence and reason of its strongest pair. Placeholders never pair, and no
+    group holds two entities that an unmerge split (see _split_pairs). The pairs are scored on a daemon thread of this
+    call's own, so the event loop keeps serving other calls, store reads keep the default executor, and a cancelled call
+    stops its scoring at the next pair. At most two scans run at once in a process; a call waits for a slot on the event
+    loop, so waiting can be cancelled.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -876,8 +922,10 @@ async def duplicate_entities(
     try:
         wanted = None if type is None else compatible_types(type, schema)
         buckets: dict[str, list[Entity]] = {}
+        stored: set[str] = set()
         async for rows in _ops.scan_nodes(runner, ns, L_ENTITY):
             for ent in map(decode_entity, rows):
+                stored.add(ent.id)
                 tkey = _ops.entity_type_key(ent.type)
                 if ent.placeholder or (wanted is not None and tkey not in wanted):
                     continue
@@ -896,10 +944,11 @@ async def duplicate_entities(
                     code="scan_too_large",
                     field="max_comparisons",
                 )
+        apart = await _split_pairs(runner, ns, stored)
     except BaseException:
         _SCAN_SLOTS.release()
         raise
-    return await _off_loop(partial(_duplicate_groups, buckets, resolver, schema, limit))
+    return await _off_loop(partial(_duplicate_groups, buckets, resolver, schema, limit, apart))
 
 
 async def _off_loop(work: Callable[[threading.Event], list[DuplicateEntityGroup]]) -> list[DuplicateEntityGroup]:
@@ -1009,11 +1058,47 @@ def _similar_later(bucket: list[Entity], floor: float) -> Iterator[set[int]]:
         }
 
 
+def _keep_apart(links: list[_Link], parent: dict[str, str], apart: Mapping[str, set[str]]) -> list[_Link]:
+    """Regroup the entities of each group that holds a split pair, so no group holds both sides of one.
+
+    Pairs join again strongest first, then by id, and a pair that would bring two sides together is left out. Other
+    groups stay as they are.
+
+    @param links (list[_Link]): the pairs that scored, each with its confidence and reason.
+    @param parent (dict[str, str]): the union-find parent map of the groups, updated in place.
+    @param apart (Mapping[str, set[str]]): each entity id to the ids it stays apart from.
+    @return (list[_Link]): the pairs that still hold.
+    """
+    mixed = {_root(parent, a) for a, ids in apart.items() if any(_root(parent, a) == _root(parent, b) for b in ids)}
+    if not mixed:
+        return links
+    kept: list[_Link] = []
+    loose: list[_Link] = []
+    for link in links:
+        (loose if _root(parent, link[0]) in mixed else kept).append(link)
+    members = {eid: {eid} for a, b, _ in loose for eid in (a, b)}
+    for eid in members:
+        parent.pop(eid, None)
+    loose.sort(key=lambda link: (-link[2][0], _DUPLICATE_REASONS.index(link[2][1]), link[0], link[1]))
+    for link in loose:
+        ra, rb = sorted((_root(parent, link[0]), _root(parent, link[1])))
+        if ra != rb:
+            few, many = sorted((members[ra], members[rb]), key=len)
+            if any(not many.isdisjoint(apart.get(eid, ())) for eid in few):
+                continue
+            many |= few
+            members[ra] = many
+            parent[rb] = ra
+        kept.append(link)
+    return kept
+
+
 def _duplicate_groups(
     buckets: dict[str, list[Entity]],
     resolver: DefaultResolver,
     schema: Schema | None,
     limit: int,
+    apart: Mapping[str, set[str]],
     stop: threading.Event,
 ) -> list[DuplicateEntityGroup]:
     """Score the pairs in each bucket and join the pairs that score into groups, until stop is set.
@@ -1025,13 +1110,14 @@ def _duplicate_groups(
     @param resolver (DefaultResolver): the fuzzy resolver that scores each pair.
     @param schema (Schema | None): the active schema, for type compatibility.
     @param limit (int): the most groups to return.
+    @param apart (Mapping[str, set[str]]): each entity id to the ids no group may hold it with.
     @param stop (threading.Event): set when the caller is gone; scoring then ends at the next pair.
     @return (list[DuplicateEntityGroup]): the groups, highest confidence first, then by id; empty once stopped.
     """
     compatible: dict[str, set[str]] = {}
     seen: set[tuple[str, str]] = set()
     parent: dict[str, str] = {}
-    links: list[tuple[str, str, tuple[float, str]]] = []
+    links: list[_Link] = []
     floor = resolver.threshold if resolver.fuzzy else math.inf
     for key, bucket in buckets.items():
         typed = key.startswith("type:")
@@ -1062,7 +1148,7 @@ def _duplicate_groups(
                     parent[max(ra, rb)] = min(ra, rb)
     members: dict[str, set[str]] = {}
     best: dict[str, tuple[float, str]] = {}
-    for a_id, b_id, hit in links:
+    for a_id, b_id, hit in _keep_apart(links, parent, apart):
         root = _root(parent, a_id)
         members.setdefault(root, set()).update((a_id, b_id))
         if root not in best or _strength(hit) > _strength(best[root]):
