@@ -114,14 +114,14 @@ function expectSharedResults(ops: unknown, store: string): void {
   const targets = (file: string) => refs[file]!.map(([, target]) => target);
   expect(targets("Comments.md")).toEqual(["note:a1", "note:a2", "note:a3"]);
   expect(targets("Nested.md")).toEqual(["note:a1", "note:a2", "note:a3"]);
-  for (const file of ["Blocks.md", "Markup.md", "Containers.md", "Scope.md", "Depth.md"]) {
+  for (const file of ["Blocks.md", "Closers.md", "Markup.md", "Containers.md", "Scope.md", "Depth.md"]) {
     expect(targets(file), file).toEqual(["note:a1", "note:a2", "note:a3", "note:a4"]);
   }
   expect(targets("Cells.md")).toEqual(["note:a1", "note:a2", "note:a3", "note:a4", "note:a5"]);
   expect(targets("Continuation.md")).toEqual(["note:a1", "note:a2", "note:a3", "note:a4", "note:a5", "note:a6"]);
   expect(refs["Continuation.md"]![0]).toEqual(["USES", "note:a1", "- USES\n  <!--\n  - old\n  -->\n  [[A1]]", 0]);
   expect(refs["Cells.md"]![1]).toEqual(["LINKS_TO", "note:a2", "Run `a\nb` - SEE [[A2]]", 38]);
-  expect(targets("Foot.md")).toEqual(["note:a1", "note:a2"]);
+  for (const file of ["Indented.md", "Foot.md"]) expect(targets(file), file).toEqual(["note:a1", "note:a2"]);
   expect(refs["Foot.md"]![1]).toEqual(["LINKS_TO", "note:a2", "See \\\\[[A2]].", 39]);
   expect(refs["Label.md"]!.map(([kind]) => kind)).toEqual(["USES", "LINKS_TO"]);
   expect(refs["CRLF.md"]).toEqual([["LINKS_TO", "note:real", "See [[Real]].", 22]]);

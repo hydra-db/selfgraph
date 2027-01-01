@@ -25,9 +25,9 @@ _BREAK = re.compile(
 )
 _DEEP = re.compile(r" {4,}" + _FENCE.pattern)
 _QUOTE = re.compile(r" {0,3}> ?")
-_ITEM = re.compile(_QUOTE.pattern + "| *" + _LIST.pattern + r"(?: {1,4}(?=[^ ])|[ \t]|$)| {0,3}\[\^[^\]]+\]: *")
+_ITEM = re.compile(_QUOTE.pattern + "|" + _LIST.pattern + r"(?: {1,4}(?=[^ ])|[ \t]|$)| {0,3}\[\^[^\]]+\]: *")
 _LINK = re.compile(r"(?<![\\!])\[\[([^\[\]\n\x00]+)\]\]")
-_SPAN = re.compile(r"(?<!\\)\||`+|<!--|-->|%%|</(pre|code|script)\s*>|<(?:pre|code|script)(?=[\s/>]|$)", re.I | re.A)
+_SPAN = re.compile(r"(?<!\\)\||`+|<!--|--!?>|%%|</(pre|code|script)\s*>|<(?:pre|code|script)(?=[\s/>]|$)", re.I | re.A)
 _MARKER = re.compile(_LINK.pattern + r"|(?<![\\`])`+|(?<!\\)(?:<!--|%%|<(?:pre|code|script)(?=[\s/>]|$))", re.I | re.A)
 _ESCAPED_PAIRS = re.compile(r"(?<!\\)(?:\\\\)+(?=\[\[|`|<!--|%%|<)")
 _BOUNDARY = LazyPattern(
@@ -94,7 +94,7 @@ def _span_ends(rows: list[str]) -> dict[int, int]:
             if table and key == "|":
                 block.clear()
                 continue
-            if token[1] or key == "-->":
+            if token[1] or key.startswith("--"):
                 key = "<" + token[1].lower() if token[1] else "<!--"
                 block[key] = document[key] = offset + token.end()
                 continue

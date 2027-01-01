@@ -17,11 +17,10 @@ const BREAK =
   /^ {0,3}(?:([-_*])(?: *\1){2,} *|<\/?(?:address|article|aside|base|basefont|blockquote|body|dd|caption|center|col|colgroup|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|pre|script|search|section|style|summary|table|tbody|td|textarea|tfoot|th|thead|title|tr|track|ul)(?=[ />]|$).*)$/is;
 const DEEP = new RegExp(`^ {4,}${FENCE.source.slice(1)}`);
 const QUOTE = /^ {0,3}> ?/;
-const ITEM = new RegExp(
-  `${QUOTE.source}|^ *${LIST.source.slice(1)}(?: {1,4}(?=[^ ])|[ \\t]|$)|^ {0,3}\\[\\^[^\\]]+\\]: *`,
-);
+const ITEM = new RegExp(`${QUOTE.source}|${LIST.source}(?: {1,4}(?=[^ ])|[ \\t]|$)|^ {0,3}\\[\\^[^\\]]+\\]: *`);
 const LINK = /(?<![\\!])\[\[([^[\]\n\0]+)\]\]/g;
-const SPAN = /(?<!\\)\||`+|<!--|-->|%%|<\/(pre|code|script)[ \t\n\v\f\r]*>|<(?:pre|code|script)(?=[ \t\n\v\f\r/>]|$)/gi;
+const SPAN =
+  /(?<!\\)\||`+|<!--|--!?>|%%|<\/(pre|code|script)[ \t\n\v\f\r]*>|<(?:pre|code|script)(?=[ \t\n\v\f\r/>]|$)/gi;
 const MARKER = new RegExp(
   LINK.source + /|(?<![\\`])`+|(?<!\\)(?:<!--|%%|<(?:pre|code|script)(?=[ \t\n\v\f\r/>]|$))/.source,
   "gi",
@@ -126,7 +125,7 @@ function spanEnds(rows: string[]): Map<number, number> {
     const at = offset + token.index,
       after = at + token[0].length;
     let key = token[0].toLowerCase();
-    if (token[1] || key === "-->") {
+    if (token[1] || key.startsWith("--")) {
       key = token[1] ? `<${token[1].toLowerCase()}` : "<!--";
       block.set(key, after);
       document.set(key, after);
