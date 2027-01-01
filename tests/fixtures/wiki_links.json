@@ -1,4 +1,5 @@
 {
   "a/Meeting.md": "[[AI]] owners listed in the team notes 📓 with `` and ``` and ```` before `[[Fake]]` followed by the discussion notes about the database migration from last month and [[UX]]",
+  "CRLF.md": "```md\r\n[[Fake]]\r\n```\r\nSee [[Real]].\r\n",
   "Quoted.md": "---\ntype: [note, idea]\n---\n- Example\n\t> ~~~\n\t> - USES [[Fake]]\n\t> ~~~\n\n- Parent\n  > ~~~\n  > code\n  > ~~~\n    See [[Real]]."
 }

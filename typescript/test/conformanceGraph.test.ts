@@ -111,6 +111,7 @@ function expectSharedResults(ops: unknown, store: string): void {
     ["AI", 0],
     ["UX", 134],
   ]);
+  expect(refs["CRLF.md"]).toEqual([["LINKS_TO", "Real", "See [[Real]].", 22]]);
   expect(refs["Quoted.md"]).toEqual([["LINKS_TO", "Real", "See [[Real]].", 109]]);
   const plural = (ops as { retrieval_plural_seeds: Record<string, { seeds: string[]; verdict: string }> })
     .retrieval_plural_seeds;
