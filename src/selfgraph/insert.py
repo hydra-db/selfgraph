@@ -20,9 +20,10 @@ from ._serde import L_EVIDENCE, L_SOURCE_VERSION, _stored_json, now
 from ._telemetry import counted
 from ._tracing import insert_attributes, sync_attributes, traced_method
 from .code._index import _held_sources, _retired
-from .errors import ExtractionError, SelfGraphError, ValidationError
+from .errors import ExtractionError, SelfGraphError, ValidationError, mask_uri
 from .extraction.chunking import Chunking, chunk_sizes, require_chunking
 from .extraction.extractor import LLMExtractor
+from .extraction.links import Note, notes
 from .ids import (
     _require_id_size,
     _require_str,
@@ -94,6 +95,7 @@ class Insert:
         schema_mode: SchemaMode | None = None,
         resolver: EntityResolver | ResolverMode | None = None,
         contradiction: ContradictionMode | None = None,
+        links: bool = False,
         extraction: ExtractionTier | None = None,
         replace_source: bool = False,
         chunking: Chunking = "tokens",
@@ -126,6 +128,7 @@ class Insert:
             schema_mode: How to handle facts outside the schema, defaulting to the graph's mode.
             resolver: Entity matching policy, defaulting to the graph's policy.
             contradiction: Conflict handling policy, defaulting to the graph's policy.
+            links: read the note identity, wiki links and tags from Markdown.
             extraction: "off", "regex", "spacy", or "llm" for this call, defaulting to the graph's tier.
             replace_source: treat the text as a replacement of source_id's earlier versions.
             chunking: "tokens", or "markdown" to split on headings and keep each chunk's section.
@@ -160,6 +163,7 @@ class Insert:
                 "schema_mode",
                 "resolver",
                 "contradiction",
+                "links",
                 "extraction",
                 "replace_source",
                 "chunking",
@@ -171,6 +175,9 @@ class Insert:
                 "restate",
             ],
         )
+        _require_bool("links", links)
+        if links and facts is not None:
+            raise ValidationError("links and facts cannot be combined", field="links")
         rules = self._rules(redact)
         async with self._c._writing():
             return await self._text(
@@ -188,6 +195,7 @@ class Insert:
                 replace_source=replace_source,
                 chunking=chunking,
                 facts=facts,
+                links=links,
                 force=force,
                 restate=restate,
                 rules=rules,
@@ -221,6 +229,8 @@ class Insert:
         replace_source: bool = False,
         chunking: Chunking = "tokens",
         facts: Extraction | Mapping[str, Any] | Literal["later"] | None = None,
+        links: bool = False,
+        note: Note | None = None,
         restated: bool = False,
         force: bool = False,
         restate: bool = True,
@@ -231,6 +241,7 @@ class Insert:
         """Validate, extract, and write one text, as insert.text does inside its span.
 
         @param text (str): the text.
+        @param note (Note | None): the note resolved against the rest of the folder.
         @param restated (bool): the text restates its whole source, so replace_source retires what it no longer
             yields even when the text is unchanged; every other parameter, restate included, is insert.text's.
         @param rules (Redactor | None): masks the text and evidence quotes before anything else reads them.
@@ -343,8 +354,10 @@ class Insert:
             sizes=sizes,
             extraction=extraction,
         )
-        tier = self._tier(extractor)
-        fingerprint = _fingerprint(extractor, tier, chunking, sizes)
+        if links:
+            note = notes({source_id: text}, schema=active_schema or self._c.schema)[source_id]
+        tier = self._tier(extractor, note)
+        fingerprint = _fingerprint(extractor, tier, chunking, sizes, note)
         if not force:
             version = text_version_id(source_id, text, sizes)
             current, stored = await self._version(source_id, version)
@@ -368,10 +381,14 @@ class Insert:
                 waits=True,
             )
         document = ParsedDocument(text=text, media_type="text/plain", metadata=dict(metadata or {}))
-        facts, found, hidden = _masked(await self._extract(extractor, document), rules)
+        extracted = Extraction() if tier == "links" else await self._extract(extractor, document)
+        if note:
+            extracted = note.facts(source_id, extracted)
+        facts, found, hidden = _masked(extracted, rules)
         facts, missed = check_quotes(facts, source_id, text, chunking, sizes)
         drain = getattr(extractor, "pop_warnings", None)
         warnings = [
+            *(note.warnings if links and note else []),
             *(drain() if callable(drain) else []),
             *redacted_warning(secrets + found, private + hidden, percent),
             *missed,
@@ -397,9 +414,10 @@ class Insert:
             resolver=resolver,
             contradiction=contradiction,
             extracted=True,
+            placeholders=bool(note),
             extraction=tier,
             replace_source=replace_source,
-            restated=restated,
+            restated=restated or None,
             chunking=chunking,
             fingerprint=fingerprint,
             held=extractor.held if isinstance(extractor, LLMExtractor) else None,
@@ -516,21 +534,34 @@ class Insert:
         relations = sorted(t for t in targets if t.lower().startswith("relation:"))
         return SourceDiff(kept=[t for t in relations if await _ops.get_relation_current(reader, ns, t) is not None])
 
-    def _tier(self, extractor: object) -> str:
+    def _tier(self, extractor: object, note: Note | None = None) -> str:
         """Name the extraction tier an extractor runs: custom for a caller's own, llm, or the NER engine.
 
         @param extractor (object): the extractor of the insert.
+        @param note (Note | None): Markdown with its own deterministic extractor.
         @return (str): the tier.
         """
         if self._c._extractor is not None:
             return "custom"
+        if note and not isinstance(extractor, LLMExtractor):
+            return "links"
         return "llm" if isinstance(extractor, LLMExtractor) else getattr(extractor, "tier", "custom")
+
+    async def _prepare_links(self, sources: Mapping[str, str | None], links: bool) -> None:
+        """Check for unread notes before loading the stored schema.
+        @param sources (Mapping): files to index. @param links (bool): whether to index notes."""
+        if links:
+            for source, text in sources.items():
+                if text is None and source.lower().endswith(".md"):
+                    raise ValidationError(f"incomplete wiki link index: no text for {mask_uri(source)}", field="links")
+            await self._c._ensure_ready()
 
     @traced_method("selfgraph.insert.sync", sync_attributes)
     async def sync(
         self,
         sources: Mapping[str, str | None],
         *,
+        links: bool = False,
         remove_missing: bool = False,
         folder: str | None = None,
         path: str | None = None,
@@ -573,6 +604,7 @@ class Insert:
 
         Args:
             sources: each source id with its full text, empty to retire it; None leaves that source as it is.
+            links: resolve Markdown notes and wiki links across the supplied sources.
             remove_missing: retire the sources an earlier sync with the same folder wrote that sources does not name.
             folder: the folder the sources come from, which scopes remove_missing; None is a folder of its own.
             path: the directory the sources were read from, stored on each source to tell two folders apart.
@@ -599,6 +631,7 @@ class Insert:
             "insert.sync",
             options,
             [
+                "links",
                 "remove_missing",
                 "folder",
                 "path",
@@ -621,6 +654,7 @@ class Insert:
         )
         if not isinstance(sources, Mapping):
             raise ValidationError(f"sources must be a mapping of source id to text, got {type_name(sources)}")
+        _require_bool("links", links)
         times = {k: parse_time(v, f"event_time[{k!r}]") for k, v in _per_source("event_time", event_time, sources)}
         extras = {
             k: _require_json_mapping(f"metadata[{k!r}]", v) for k, v in _per_source("metadata", metadata, sources)
@@ -643,6 +677,7 @@ class Insert:
         prompts = as_input(ExtractionPrompts, prompts, "prompts")
         active = as_schema(schema)
         async with self._c._writing(checks=True):
+            await self._prepare_links(sources, links)
             extractor = await self._c._build_extractor(
                 instructions, prompts, schema=active, chunking=chunking, sizes=sizes, extraction=extraction
             )
@@ -658,6 +693,13 @@ class Insert:
             given = sorted(
                 (source_id, normalize_source_text(text)) for source_id, text in sources.items() if text is not None
             )
+            markdown = {
+                sid: rules.mask(text)[0] if rules else text
+                for sid, text in (given if links else ())
+                if text.strip() and not sid.lower().endswith(".txt")
+            }
+            vault = notes(markdown, folder, active or self._c.schema) if markdown else {}
+            warnings.extend(w for note in vault.values() for w in note.warnings)
 
             def fresh(source_id: str, stored: Mapping[str, Any]) -> bool:
                 """Tell whether a stored version has this sync's settings, and the event time and metadata given.
@@ -666,8 +708,11 @@ class Insert:
                 @param stored (Mapping[str, Any]): the stored version, empty when there is none.
                 @return (bool): True when the text need not be extracted again.
                 """
+                note = vault.get(source_id)
+                tier = self._tier(extractor, note)
+                settings = _fingerprint(extractor, tier, chunking, sizes, note) if note else fingerprint
                 fields, applied = version_fields(extras.get(source_id), times.get(source_id)), applied_fields(stored)
-                return _fresh(stored, fingerprint) and all(
+                return _fresh(stored, settings) and all(
                     source_id not in given_for or fields[key] == applied[key]
                     for key, given_for in (("event_time", times), ("metadata_json", extras))
                 )
@@ -727,6 +772,7 @@ class Insert:
                         extraction=extraction,
                         replace_source=True,
                         chunking=chunking,
+                        note=vault.get(source_id),
                         restated=same,
                         force=True,
                         rules=rules,
@@ -754,7 +800,7 @@ class Insert:
                 )
                 retired = len(result.source_diff.retired) if result.source_diff else 0
                 warnings.extend(_retired(source_id, result.warnings, retired, "no longer states them"))
-                before = stored.get("extraction_fingerprint")
+                before = None if source_id in vault else stored.get("extraction_fingerprint")
                 if same and not force and not stored.get("incomplete") and before and before != fingerprint:
                     changed.append(before)
             if changed:
@@ -1058,23 +1104,28 @@ def _other_model(extractor: object, tier: str) -> str | None:
     return getattr(extractor, "model", None) if tier == "spacy" else None
 
 
-def _fingerprint(extractor: object, tier: str, chunking: Chunking, sizes: tuple[int, int] | None = None) -> str:
+def _fingerprint(
+    extractor: object, tier: str, chunking: Chunking, sizes: tuple[int, int] | None = None, note: Note | None = None
+) -> str:
     """Digest the extraction settings that decide what a source yields, so a change to them reads as a change.
 
     @param extractor (object): the extractor of the insert.
     @param tier (str): the extraction tier it runs.
     @param chunking (Chunking): how the text is chunked.
     @param sizes (tuple[int, int] | None): the chunk size and overlap, or None for the defaults, which add nothing.
+    @param note (Note | None): the note and target IDs that can change with other files.
     @return (str): the digest.
     """
     settings: dict[str, Any] = {"chunking": chunking, "extraction": tier}
+    if note:
+        settings["links"] = [note.id, note.name, [(kind, target) for kind, target, _, _ in note.refs]]
     if sizes is not None:
         settings["chunk_size"], settings["chunk_overlap"] = sizes
     if isinstance(extractor, LLMExtractor):
         settings["passes"] = extractor.settings()
     if (model := _other_model(extractor, tier)) is not None:
         settings["spacy_model"] = model
-    return content_hash(json.dumps(settings, sort_keys=True).encode("utf-8"))
+    return ("links:" if note else "") + content_hash(json.dumps(settings, sort_keys=True).encode("utf-8"))
 
 
 def _fresh(stored: Mapping[str, Any], fingerprint: str) -> bool:

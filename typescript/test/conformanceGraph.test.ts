@@ -23,6 +23,59 @@ async function overlap(store: string, steps: Array<() => Promise<unknown>>): Pro
   return out;
 }
 
+/** Check stored wiki links. @param ops (unknown): one SDK's write results. @return (void): nothing. */
+function expectWikiSync(ops: unknown): void {
+  type Link = { from_entity: string; type: string; to_entity: string; evidence: { start_offset: number }[] };
+  const wiki = (ops as { wiki_links: { entities: unknown[]; relations: Link[] } }).wiki_links;
+  expect(wiki.entities).toContainEqual(expect.objectContaining({ id: "company:acme", type: "Company", name: "Acme" }));
+  expect(wiki.entities).toContainEqual(expect.objectContaining({ id: "note:kept", aliases: ["Store #1"] }));
+  const bad = ["A.md", "Checkout.md", "Guide.md", "Lists.md", "Quoted.md", "Shop.md", "Shop.md", "decisions/Draft.md"];
+  const warnings = (ops as { wiki_sync_warnings: string[][] }).wiki_sync_warnings;
+  const warned = (code: string) => warnings.filter(([c]) => c === code).map(([, source]) => source);
+  expect(warned("front_matter_ignored")).toEqual(bad);
+  expect(warned("dropped_reserved_relation")).toEqual(["decisions/Draft.md"]);
+  const links = (id: string) => wiki.relations.filter((r) => r.from_entity === id);
+  for (const id of ["service:checkout", "note:guide", "service:lists", "note:foo"]) expect(links(id)).not.toEqual([]);
+  expect(warned("heading_ignored")).toEqual(["Acme.md", "Ana.md"]);
+  expect(warned("wiki_link_ignored")).toEqual(["Ana.md", "Ana.md"]);
+  expect(ops).toMatchObject({ meetings: ["unchanged", "added"] });
+  expect(wiki.entities).toContainEqual(expect.objectContaining({ id: "note:ana", name: "Ana" }));
+  expect(links("note:ana")).toMatchObject([{ type: "OWNS", to_entity: "note:a-meeting" }]);
+  expect(links("note:a-meeting").map((r) => r.evidence[0]?.start_offset)).toEqual(expect.arrayContaining([0, 134]));
+  expect(wiki.entities).toContainEqual(expect.objectContaining({ id: "note:windows", name: "Title" }));
+  expect(links("note:lookup")).toMatchObject([{ to_entity: "note:windows" }]);
+  expect(links("note:windows")).toContainEqual(
+    expect.objectContaining({
+      to_entity: "database:db",
+      evidence: [expect.objectContaining({ quote: "See [[DB]].", start_offset: 72, end_offset: 83 })],
+    }),
+  );
+  const targets = links("note:kept").map((r) => r.to_entity);
+  expect(targets.sort()).toEqual(["note:ana", "service:decisions-draft", "tag:dev", "tag:ops"]);
+  expect(links("service:decisions-draft")).toMatchObject([{ type: "LINKS_TO", to_entity: "note:alice" }]);
+  expect(links("company:data")).toMatchObject([{ type: "USES", to_entity: "note:b" }]);
+  const edges = (id: string) =>
+    links(id)
+      .map((r) => r.to_entity)
+      .sort();
+  expect(edges("note:comments")).toEqual(["note:a1", "note:a2", "note:a3"]);
+  expect(edges("note:nested")).toEqual(["note:a1", "note:a2", "note:a3"]);
+  for (const id of ["note:blocks", "note:closers", "note:markup", "note:containers", "note:scope", "note:depth"]) {
+    expect(edges(id), id).toEqual(["note:a1", "note:a2", "note:a3", "note:a4"]);
+  }
+  expect(edges("note:cells")).toEqual(["note:a1", "note:a2", "note:a3", "note:a4", "note:a5"]);
+  expect(edges("note:continuation")).toEqual(["note:a1", "note:a2", "note:a3", "note:a4", "note:a5", "note:a6"]);
+  expect(links("note:continuation")).toContainEqual(expect.objectContaining({ type: "USES", to_entity: "note:a1" }));
+  expect(links("note:cells").every((r) => r.type === "LINKS_TO")).toBe(true);
+  for (const id of ["note:indented", "note:foot"]) expect(edges(id), id).toEqual(["note:a1", "note:a2"]);
+  expect(links("note:foot").find((r) => r.to_entity === "note:a2")!.evidence).toMatchObject([
+    { quote: "See \\\\[[A2]].", start_offset: 39 },
+  ]);
+  expect(links("note:label")).toContainEqual(expect.objectContaining({ type: "USES", to_entity: "note:a1" }));
+  const real = { type: "LINKS_TO", to_entity: "note:real", evidence: [{ quote: "See [[Real]]." }] };
+  for (const id of ["note:quoted", "note:crlf"]) expect(links(id), id).toMatchObject([real]);
+}
+
 /**
  * Check the results both SDKs must return for the shared write operations.
  * @param ops (unknown): one SDK's write results.
@@ -106,6 +159,7 @@ function expectSharedResults(ops: unknown, store: string): void {
     "entity",
     "relation",
   ]);
+  expectWikiSync(ops);
   const refs = (ops as { wiki_refs: Record<string, [string, string, string, number][]> }).wiki_refs;
   const targets = (file: string) => refs[file]!.map(([, target]) => target);
   expect(targets("a/Meeting.md")).toEqual(["note:ai", "note:ux"]);
@@ -128,6 +182,7 @@ function expectSharedResults(ops: unknown, store: string): void {
   expect(refs["Foot.md"]![1]).toEqual(["LINKS_TO", "note:a2", "See \\\\[[A2]].", 39]);
   expect(refs["Label.md"]!.map(([kind]) => kind)).toEqual(["USES", "LINKS_TO"]);
   expect((ops as { wiki_metadata: unknown }).wiki_metadata).toMatchObject({
+    "Escapes.md": ["note:fast", "Note", [], []],
     "Windows.md": ["service:kept", "Service", ["Cart"], ["backend"]],
     "Unicode.md": ["note:k", "Note", ["Foo\u2029- Bar"], ["a\u2028- b"]],
     "ByteOrder.md": ["note:bom", "Note", ["\ufeff#x"], ["\ufefftag"]],
@@ -135,6 +190,7 @@ function expectSharedResults(ops: unknown, store: string): void {
   expect((ops as { wiki_errors: unknown }).wiki_errors).toEqual([
     "ambiguous wiki link [[a]] in c.md (matches one/a.md, two/a.md), use a path",
     "sub/a.md: conflicting note ID note:sub-a with sub-a.md. Set a unique id: in the front matter of one file.",
+    "ambiguous wiki link [[a]] in c.md (matches 0/a.md, 1/a.md, 2/a.md, 3/a.md, 4/a.md and 2 more), use a path",
   ]);
   expect(refs["decisions/Unicode.md"]).toEqual([]);
   expect(targets("Unicode.md")).toEqual(["note:shared-id"]);

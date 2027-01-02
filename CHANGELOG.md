@@ -13,6 +13,7 @@ under Unreleased here.
 ### Added
 
 - `Schema.from_ogs` and `schema.to_ogs` read and write Ontology Graph Specification documents, and the CLI and MCP `get_schema` accept the `ogs` format (#2267).
+- `sync --links` and `upsert text --links` read [Markdown wiki links and front matter](docs/inserting.md#wiki-links) without an LLM. Both SDKs and the MCP tools `sync_folder` and `insert_text` accept `links` (#1672).
 - `extraction="off"` on the graph stores texts with their passages and extracts nothing, to load many documents fast (#2085).
 - `readiness` and `check_readiness` report the graph's `tiers`, and the memory block that `selfgraph install` writes tells agents to check them before the first save (#1774).
 - A store can offer `hold_writes` (`holdWrites`) to commit a whole write group at once, as `KuzuStore` and `LadybugStore` do, and `upsert_typed_nodes` (`upsertTypedNodes`) to take the nodes of several types in one call, as they and `SQLiteStore` do (#2136).

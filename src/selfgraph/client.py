@@ -2273,7 +2273,7 @@ class SelfGraph:
         extraction: str | None = None,
         replace_source: bool = False,
         placeholders: bool = False,
-        restated: bool = False,
+        restated: bool | None = False,
         generated: bool = False,
         chunking: Chunking = "tokens",
         fingerprint: str | None = None,
@@ -2303,7 +2303,7 @@ class SelfGraph:
         @param extraction (str | None): the extraction tier that ran, named in the result's tiers.
         @param replace_source (bool): retire what earlier versions of the source stated and this one does not.
         @param placeholders (bool): store a placeholder for each entity reference the graph does not hold yet.
-        @param restated (bool): set by a writer that restates the whole source, so when the text's version is already
+        @param restated (bool | None): None detects link imports. True restates the whole source, so when the version is
             stored replace_source retires what it no longer yields.
         @param generated (bool): the caller built the facts with canonical ids for this call alone and reads only the
             diff and warnings, so the facts are not copied and the result may leave out the records.
@@ -2378,7 +2378,7 @@ class SelfGraph:
             prior = await _ops.source_targets(tx, ns, replaced) if replaced else set()
             left = await _recount_stopped(tx, ns, replaced, prior, stopped)
             plain = restated and fingerprint is None and not (judged or caps or (resolution and resolution.changed))
-            fresh = plain and not prior and await _ops.first_statement(tx, ns, replaced, resolved, warnings)
+            fresh = plain is True and not prior and await _ops.first_statement(tx, ns, replaced, resolved, warnings)
             had = [] if fresh or source_id is None else await _ops.current_versions(tx, ns, source_id)
             before = version = None
             if source_id is not None:
@@ -2425,7 +2425,9 @@ class SelfGraph:
             )
             source_version = recorded = None
             base_evidence = []
-            restates = restated and before is not None
+            previous = before.get("extraction_fingerprint") if before else None
+            linked = str(previous).startswith("links:") or (fingerprint or "").startswith("links:")
+            restates = before is not None and (linked if restated is None else restated)
 
             incomplete = any(w.code == "extraction_partial_failure" and w.chunk_id is not None for w in warnings)
             completes = not (incomplete or waits) and before is not None and _ops.failed_in_part(before)

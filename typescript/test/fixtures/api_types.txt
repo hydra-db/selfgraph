@@ -593,6 +593,7 @@ type src/index.ts InsertResult
   .outcomes: Record<string, Record<Outcome, number>>
   .usage: Record<string, number> | null
 type src/index.ts InsertTextOptions
+  .links?: boolean | undefined
   .source_id?: string | null | undefined
   .event_time?: DateTimeInput | null | undefined
   .metadata?: JsonObject | null | undefined
@@ -1204,6 +1205,7 @@ type src/index.ts SuggestSchemaOptions
   .min_count?: number | undefined
   .counts?: false | undefined
 type src/index.ts SyncOptions
+  .links?: boolean | undefined
   .remove_missing?: boolean | undefined
   .folder?: string | null | undefined
   .path?: string | null | undefined

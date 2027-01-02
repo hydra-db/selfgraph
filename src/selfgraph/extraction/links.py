@@ -39,9 +39,9 @@ _BOUNDARY = LazyPattern(
     rf"(?<=[.!?])(?<!(?<![{WORD_CLASS}])(?ai:Dr|Mr|Ms)\.)(?<!(?<![{WORD_CLASS}])(?ai:Mrs)\.)(?<!(?<![{WORD_CLASS}])(?ai:Prof)\.)\s+"
 )
 _TYPED = LazyPattern(rf"\s*([{ALNUM_CLASS}][{WORD_CLASS}{MARK_CLASS}]*)\s+")
-_QUOTED = r""""(?:\\.|[^"\\\n])*"|'(?:''|[^'\n])*'"""
-_COMMENT = re.compile(r"(?<!\w)(?:" + _QUOTED + r")|(?<!\S)#.*")
-_VALUE = re.compile(_QUOTED + r"""|[^,'"\s][^,]*""")
+_QUOTED = re.compile(r""""(?:\\.|[^"\\\n])*"|'(?:''|[^'\n])*'""")
+_FRONT_MARK = re.compile(r"""(?<!\w)["']|(?<!\S)#""")
+_VALUE = re.compile(_QUOTED.pattern + r"""|[^,'"\s][^,]*""")
 _EXPORT = re.compile(
     r'^---\nid: (".+")\ntype: "(.+)"\n(?:aliases: \[.*\]\n)?---\n# (.+)\n'
     r"(?:\n## (?:Properties|Links|Decisions)\n(?:- .*\n)+)*"
@@ -304,6 +304,25 @@ class Note:
         return prose.model_copy(update={"entities": entities + prose.entities, "relations": links + prose.relations})
 
 
+def _strip_comment(row: str) -> str:
+    """Skip quoted scalars when removing a front matter comment.
+    @param row (str): one line. @return (str): text before the comment."""
+    if "#" not in row:
+        return row
+    pos, unclosed = 0, False
+    while marker := _FRONT_MARK.search(row, pos):
+        if marker[0] == "#":
+            return row[: marker.start()]
+        pos = marker.end()
+        if unclosed and marker[0] == '"':
+            continue
+        if quoted := _QUOTED.match(row, marker.start()):
+            pos = quoted.end()
+        elif marker[0] == '"':
+            unclosed = True
+    return row
+
+
 def _parse_note(text: str, path: str, schema: Schema | None, source: str) -> tuple[Note, bool]:
     """Read a note. @param text (str): Markdown. @param path (str): relative path. @param schema (Schema | None): names.
     @param source (str): path. @return (tuple): note and whether its ID was generated."""
@@ -313,7 +332,7 @@ def _parse_note(text: str, path: str, schema: Schema | None, source: str) -> tup
     decision = re.match(r'^---\nid: ("decision:.+")\nstatus: ".+"\n---\n# .+', metadata)
     if decision and source.split("/")[-2:-1] == ["decisions"] and (did := _serde._loads(decision[1], "")):
         return Note(did, stem, "Note", [], [], [], []), False
-    clean = _COMMENT.sub(lambda m: "" if m[0].startswith("#") else m[0], "\n".join(rows[1:end]))
+    clean = "\n".join(map(_strip_comment, rows[1:end]))
     fields = dict(re.findall(r"(?m)^(\w+):(.*(?:\n(?:(?:[ \t\]]|-(?=[ \t]|$)).*)?)*)", clean))
     warnings, aliases, tags = [], [], []
     eid, kind = "", canonical_entity_type("Note", schema)
@@ -413,7 +432,10 @@ def notes(sources: dict[str, str], folder: str | None = None, schema: Schema | N
             if matches := index.get(key) or index.get(stem):
                 eid = result[next(iter(matches))].id
                 if len(matches) > 1 and any(result[file].id != eid for file in matches):
-                    paths = ", ".join(map(mask_uri, sorted(matches)))
+                    shown = sorted(matches)[:5]
+                    paths = ", ".join(map(mask_uri, shown))
+                    if len(matches) > len(shown):
+                        paths += f" and {len(matches) - len(shown)} more"
                     raise ValidationError(
                         f"ambiguous wiki link [[{mask_uri(target)}]] in {mask_uri(source)} "
                         f"(matches {paths}), use a path",

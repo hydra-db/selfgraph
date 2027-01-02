@@ -5924,14 +5924,25 @@ async def write(graph):
         (await named_type.retrieve("Which package manager does Atlas use?", max_nodes=n)).context for n in (2, 200)
     ]
     out["vault_names"] = await vault_names(graph)
+    link_schema = {"entities": [{"name": "Company", "aliases": ["Org"]}]}
+    seed = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_links", schema=link_schema)
+    await seed.entities.create("Seed", "Company")
+    linked = SelfGraph(store=graph.store, namespace=seed.namespace)
     vault = json.loads((Path(__file__).parents[3] / "tests/fixtures/wiki_links.json").read_text(encoding="utf-8"))
+    synced = await linked.insert.sync(vault, links=True)
+    out["wiki_sync_warnings"] = [[w.code, w.source_id] for w in synced.warnings]
+    meetings = await linked.insert.sync({"a/Meeting.md": vault["a/Meeting.md"], "b/Meeting.md": "Second"}, links=True)
+    out["meetings"] = [s.status for s in meetings.sources]
+    out["wiki_links"] = to_jsonable(await linked.export_facts())
     vault["Prefixes.md"] = "> " * 50_000 + "\n\n" + "- " * 50_000 + "item\n\nSee [[A1]]."
     vault["Oversize.md"] = "[[Cart]] [[" + "x" * 1100 + "]] [[A2]]"
+    vault["Escapes.md"] = "---\ndescription: " + '\\"' * 20_000 + " # comment\nid: note:fast\n---\n# Escapes"
     parsed_notes = notes(vault)
     out["wiki_metadata"] = {path: [n.id, n.type, n.aliases, n.tags] for path, n in parsed_notes.items()}
     out["wiki_errors"] = [
         wiki_error({"two/a.md": "# Two", "one/a.md": "# One", "c.md": "[[b]] [[a]]"}),
         wiki_error({"sub-a.md": "# First", "sub/a.md": "# Second"}),
+        wiki_error({"c.md": "[[a]]", **{f"{i}/a.md": "# A" for i in reversed(range(7))}}),
     ]
     out["wiki_refs"] = {path: note.refs for path, note in parsed_notes.items()}
     out["wiki_warnings"] = [[w.code, w.source_id] for note in parsed_notes.values() for w in note.warnings]

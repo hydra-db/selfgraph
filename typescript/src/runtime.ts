@@ -631,7 +631,7 @@ export async function syncFiles(
   const name = diskName(real);
   const prefix = name ? `${name}/` : "";
   const sources: Record<string, string | null> = Object.create(null);
-  if (!scan.unreadable.length && options.remove_missing === true) {
+  if (!scan.unreadable.length && (options.remove_missing === true || options.links)) {
     for (const path of scan.kept) if (!isBlank(path) && !hasControl(path)) sources[prefix + path] = null;
   }
   const skipped: InsertWarning[] = [
@@ -653,7 +653,7 @@ export async function syncFiles(
       ),
   ];
   for (const path of [...scan.found.keys()].sort(comparePy)) {
-    const [text, reason] = changed.has(path) ? await sourceText(folder, path, inside) : [null, null];
+    const [text, reason] = changed.has(path) || options.links ? await sourceText(folder, path, inside) : [null, null];
     sources[prefix + path] = text;
     if (reason !== null) {
       skipped.push({
@@ -661,6 +661,10 @@ export async function syncFiles(
         source_id: prefix + path,
       });
     }
+  }
+  if (options.links) {
+    const missing = skipped.find((w) => !w.source_id?.toLowerCase().endsWith(".txt"));
+    if (missing) throw new ValidationError(`incomplete wiki link index: ${missing.message}`, { field: "links" });
   }
   const result = await graph.insert.sync(sources, { ...options, ...removeMissing, folder: name || real, path: real });
   result.warnings.unshift(...skipped);

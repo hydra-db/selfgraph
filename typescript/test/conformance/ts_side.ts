@@ -7176,9 +7176,20 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   }
   out.retrieval_named_type = namedContexts;
   out.vault_names = await vaultNames(graph);
+  const linkSchema = { entities: [{ name: "Company", aliases: ["Org"] }] };
+  const seed = new SelfGraph(graph.store, { namespace: `${graph.namespace}_links`, schema: linkSchema });
+  await seed.entities.create("Seed", "Company");
+  const linked = new SelfGraph(graph.store, { namespace: seed.namespace });
   const vault = JSON.parse(readFileSync(new URL("../../../tests/fixtures/wiki_links.json", import.meta.url), "utf8"));
+  const imported = await linked.insert.sync(vault, { links: true });
+  out.wiki_sync_warnings = imported.warnings.map((w) => [w.code, w.source_id]);
+  const meetingFiles = { "a/Meeting.md": vault["a/Meeting.md"], "b/Meeting.md": "Second" };
+  const meetings = await linked.insert.sync(meetingFiles, { links: true });
+  out.meetings = meetings.sources.map((s) => s.status);
+  out.wiki_links = await linked.exportFacts();
   vault["Prefixes.md"] = `${"> ".repeat(50_000)}\n\n${"- ".repeat(50_000)}item\n\nSee [[A1]].`;
   vault["Oversize.md"] = `[[Cart]] [[${"x".repeat(1100)}]] [[A2]]`;
+  vault["Escapes.md"] = "---\ndescription: " + '\\"'.repeat(20_000) + " # comment\nid: note:fast\n---\n# Escapes";
   const parsedNotes = notes(new Map(Object.entries<string>(vault)), null, null);
   out.wiki_metadata = Object.fromEntries(
     Array.from(parsedNotes, ([path, n]) => [path, [n.id, n.type, n.aliases, n.tags]]),
@@ -7186,6 +7197,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.wiki_errors = [
     wikiError({ "two/a.md": "# Two", "one/a.md": "# One", "c.md": "[[b]] [[a]]" }),
     wikiError({ "sub-a.md": "# First", "sub/a.md": "# Second" }),
+    wikiError({ "c.md": "[[a]]", ...Object.fromEntries(Array.from("6543210", (i) => [`${i}/a.md`, "# A"])) }),
   ];
   out.wiki_refs = Object.fromEntries(Array.from(parsedNotes, ([path, note]) => [path, note.refs]));
   out.wiki_warnings = Array.from(parsedNotes.values()).flatMap((note) =>

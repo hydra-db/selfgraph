@@ -823,6 +823,7 @@ export const TOOLS: Tool[] = [
       instructions: optObj,
       prompts: optObj,
       replace_source: z.boolean().default(false),
+      links: z.boolean().default(false),
       chunking: z.enum(CHUNKINGS).default("tokens"),
       facts: factsInput.nullish(),
       force: z.boolean().default(false),
@@ -836,6 +837,7 @@ export const TOOLS: Tool[] = [
           surfaced(
             await g.insert.text(a.text, {
               replace_source: a.replace_source,
+              links: a.links,
               chunking: a.chunking,
               source_id: a.source_id,
               event_time: time(a.event_time, "event_time"),
@@ -961,6 +963,7 @@ export const TOOLS: Tool[] = [
       remove_missing: z.boolean().default(false),
       resolver,
       contradiction,
+      links: z.boolean().default(false),
       chunking: z.enum(CHUNKINGS).default("tokens"),
       force: z.boolean().default(false),
       dry_run: z.boolean().default(false),
@@ -984,6 +987,7 @@ export const TOOLS: Tool[] = [
         remove_missing: a.remove_missing,
         resolver: a.resolver,
         contradiction: a.contradiction,
+        links: a.links,
         chunking: a.chunking,
         force: a.force,
         dry_run: a.dry_run,

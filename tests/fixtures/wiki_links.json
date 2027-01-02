@@ -25,6 +25,8 @@
   "two/Shared.md": "---\nid: note:shared-id\n---\n# Shared Two",
   "Unicode.md": "---\nid: note:k\ntags:\n  - a\u2028- b\naliases: Foo\u2029- Bar\n---\u0085\n# Unicode\n[[Shared]]",
   "ByteOrder.md": "---\nid: note:bom\naliases: \ufeff#x\ntags: [\ufefftag]\n---\u001c\n# Byte order",
+  "WindowsTitle.md": "\ufeff---\r\nid: note:windows\r\naliases: [Desk]\r\ntags: [win]\r\n---\r\n# Title #\r\n📚 Ready. See [[DB]].",
+  "Lookup.md": "Link to [[Title]].",
   "Windows.md": "---\r\nid: service:kept\r\ntype: Service\r\naliases: [Cart]\r\ntags: [backend]\r\n---\r\n# Delivery\r\n📦 Ready. See [[A1]].",
   "WinExport.md": "---\r\nid: \"note:app\"\r\ntype: \"Note\"\r\n---\r\n# WinExport\r\n\r\n## Properties\r\n- detail: \"[[Fake]]\"\r\n\r\n## Links\r\n- USES [[A1]]\r\n",
   "CRLF.md": "```md\r\n[[Fake]]\r\n```\r\nSee [[Real]].\r\n",

@@ -33,14 +33,29 @@ const BOUNDARY = new RegExp(
   "gu",
 );
 const TYPED = new RegExp(`^[${PY_WS_CLASS}]*([${ALNUM_CLASS}][${WORD_CLASS}${MARK_CLASS}]*)[${PY_WS_CLASS}]+$`, "u");
-const QUOTED = /"(?:\\[^\n]|[^"\\\n])*"|'(?:''|[^'\n])*'/;
-const COMMENT = new RegExp(`(?<![${WORD_CLASS}])(?:${QUOTED.source})|(?<![^${PY_WS_CLASS}])#[^\\n]*`, "gu");
+const QUOTED = /"(?:\\[^\n]|[^"\\\n])*"|'(?:''|[^'\n])*'/y;
+const FRONT_MARK = new RegExp(`(?<![${WORD_CLASS}])["']|(?<![^${PY_WS_CLASS}])#`, "gu");
 const VALUE = new RegExp(`${QUOTED.source}|[^,'"${PY_WS_CLASS}][^,]*`, "gu");
 const LIST_VALUE = new RegExp(`^-(?:[${PY_WS_CLASS}]|$)`, "u");
 const FIELD = /(?<![^\n])(\w+):([^\n]*(?:\n(?:(?:[ \t\]]|-(?=[ \t]|\n|$))[^\n]*)?)*)/g;
 const FRONT_END = new RegExp(`^(?:---|[.]{3})[${PY_WS_CLASS}]*$`, "u");
 const EXPORT =
   /^---\nid: ("[^\n]+")\ntype: "([^\n]+)"\n(?:aliases: \[[^\n]*\]\n)?---\n# ([^\n]+)\n(?:\n## (?:Properties|Links|Decisions)\n(?:- [^\n]*\n)+)*$/;
+
+/** Remove a front matter comment. @param row (string): one line. @return (string): text before the comment. */
+function stripComment(row: string): string {
+  if (!row.includes("#")) return row;
+  let unclosed = false;
+  FRONT_MARK.lastIndex = 0;
+  for (let marker = FRONT_MARK.exec(row); marker; marker = FRONT_MARK.exec(row)) {
+    if (marker[0] === "#") return row.slice(0, marker.index);
+    if (unclosed && marker[0] === '"') continue;
+    QUOTED.lastIndex = marker.index;
+    if (QUOTED.test(row)) FRONT_MARK.lastIndex = QUOTED.lastIndex;
+    else if (marker[0] === '"') unclosed = true;
+  }
+  return row;
+}
 
 /** Read scalars in a field. @param raw (string): value. @param key (string): field. @return (string[]): items. */
 function values(raw: string, key: string): string[] {
@@ -52,8 +67,7 @@ function values(raw: string, key: string): string[] {
 
 /** Read note metadata. @param front (string): front matter. @param schema (ParsedSchema | null): names. @param source (string): path. @return (object): fields and warnings. */
 function fields(front: string, schema: ParsedSchema | null, source: string) {
-  const clean = front.replace(COMMENT, (token) => (token.startsWith("#") ? "" : token));
-  const data = new Map(Array.from(clean.matchAll(FIELD), ([, key, value]) => [key, value]));
+  const data = new Map(Array.from(front.matchAll(FIELD), ([, key, value]) => [key, value]));
   const [warnings, aliases, tags]: [m.InsertWarning[], string[], string[]] = [[], [], []];
   let [type, given] = [canonicalEntityType("Note", schema), ""];
   for (const key of ["type", "id", "aliases", "tags"].filter((k) => data.has(k))) {
@@ -380,7 +394,11 @@ function parseNote(text: string, path: string, schema: ParsedSchema | null, sour
   const history = loads(/^---\nid: ("decision:[^\n]+")\nstatus: "[^\n]+"\n---\n# [^\n]+/.exec(metadata)?.[1], "");
   if (history && source.split("/").at(-2) === "decisions")
     return [{ id: history, name: stem, type: "Note", aliases: [], tags: [], refs: [], warnings: [] }, false];
-  const { aliases, tags, type, given, warnings } = fields(rows.slice(1, Math.max(end, 0)).join("\n"), schema, source);
+  const { aliases, tags, type, given, warnings } = fields(
+    rows.slice(1, Math.max(end, 0)).map(stripComment).join("\n"),
+    schema,
+    source,
+  );
   let title = "";
   const match = EXPORT.exec(metadata);
   if (match) {
@@ -454,7 +472,9 @@ export function notes(sources: Map<string, string>, folder: string | null, schem
       if (!matches) continue;
       const id = result.get(matches.values().next().value!)!.id;
       if (matches.size > 1 && [...matches].some((file) => result.get(file)!.id !== id)) {
-        const paths = [...matches].sort(comparePy).map(maskUri).join(", ");
+        const shown = [...matches].sort(comparePy).slice(0, 5);
+        let paths = shown.map(maskUri).join(", ");
+        if (matches.size > shown.length) paths += ` and ${matches.size - shown.length} more`;
         throw new ValidationError(
           `ambiguous wiki link [[${maskUri(target)}]] in ${maskUri(source)} (matches ${paths}), use a path`,
           { field: "links" },
