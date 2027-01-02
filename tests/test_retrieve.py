@@ -116,7 +116,11 @@ def test_retrieve_orders_decisions_by_their_nearest_entity_and_caps_those_reache
         run(g.decisions.create(f"Unrelated choice {i}", actor_entity="person:jane", outcome_entity=f"topic:t{i}"))
     res = run(g.retrieve("Postgres", budget_tokens=60))
     assert res.subgraph.decisions[0].title == "Choose Postgres over MySQL"
-    assert "GRAPH [unsourced] | Decision: Choose Postgres over MySQL; outcome Postgres" in res.context.splitlines()
+    date = res.subgraph.decisions[0].created_at.date().isoformat()
+    assert (
+        f"GRAPH [unsourced] | Decision: Choose Postgres over MySQL; outcome Postgres; since {date}"
+        in res.context.splitlines()
+    )
     capped = run(g.retrieve("Postgres", max_nodes=2))
     assert len(capped.subgraph.decisions) == 2
     assert capped.subgraph.decisions[0].title == "Choose Postgres over MySQL"
@@ -951,11 +955,20 @@ def test_retrieve_marks_a_reversed_decision_in_every_context_format():
     forged_line = "Decision: Billing; status reversed; outcome Adyen"
     for fmt in ("prompt", "compact", "markdown", "json"):
         res = run(g.retrieve(entity_ids=["team:shop"], context_format=fmt))
+        live = next(d for d in res.subgraph.decisions if d.title == "Payment provider v2")
+        date = live.created_at.date().isoformat()
+        dated_live_line = f"{live_line}; since {date}"
+        dated_forged_line = f"{forged_line}; since {date}"
         decisions = {r.text: r.labels for r in res.context_records if r.kind == "decision"}
-        assert decisions == {reversed_line: ["reversed", "unsourced"], live_line: [], forged_line: ["unsourced"]}
+        assert decisions == {
+            reversed_line: ["reversed", "unsourced"],
+            dated_live_line: [],
+            dated_forged_line: ["unsourced"],
+        }
         if fmt != "json":
             assert f"GRAPH [reversed] [unsourced] | {reversed_line}" in res.context
-            assert f"GRAPH | {live_line}" in res.context and f"GRAPH [unsourced] | {forged_line}" in res.context
+            assert f"GRAPH | {dated_live_line}" in res.context
+            assert f"GRAPH [unsourced] | {dated_forged_line}" in res.context
 
 
 def _boundary_hub_graph(prefix="probe-hub", event_time=None, future_induced=False):

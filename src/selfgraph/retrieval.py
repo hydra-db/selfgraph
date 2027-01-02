@@ -2474,6 +2474,65 @@ def _preference_conflicts(preferences: Iterable[Preference]) -> list[RelationCon
     return found
 
 
+def _effective_date(version: Relation | Preference | DecisionTrace) -> str:
+    """Format a version's effective time as a UTC ISO date.
+
+    @param version (Relation | Preference | DecisionTrace): the version.
+    @return (str): the YYYY-MM-DD date string.
+    """
+    return _ops.effective_time(version).astimezone(timezone.utc).date().isoformat()
+
+
+def _dated_decisions(decisions: Iterable[DecisionTrace]) -> set[str]:
+    """Find current decisions to date when more than one current decision is shown.
+
+    @param decisions (Iterable[DecisionTrace]): the collected decisions.
+    @return (set[str]): decision ids whose prompt line includes their effective date.
+    """
+    active = [d for d in decisions if d.status != "reversed"]
+    if len(active) < 2:
+        return set()
+    return {d.id for d in active}
+
+
+def _decision_rank(d: DecisionTrace, dist: dict[str, int], unsourced: Collection[str]) -> tuple[int, bool, bool, int]:
+    """Rank a decision by entity distance, trust, and effective time.
+
+    @param d (DecisionTrace): the decision.
+    @param dist (dict[str, int]): each entity's closeness rank to the query.
+    @param unsourced (Collection[str]): decision ids without evidence.
+    @return (tuple[int, bool, bool, int]): the decision's sort keys.
+    """
+    return (
+        _nearest(d, dist),
+        d.id in unsourced,
+        d.status == "reversed",
+        -_ops._micros(_ops.effective_time(d)),
+    )
+
+
+def _decision_line(d: DecisionTrace, names: dict[str, str], dated: Collection[str]) -> str:
+    """Format a decision record's prompt text.
+
+    @param d (DecisionTrace): the decision.
+    @param names (dict[str, str]): display names by entity id.
+    @param dated (Collection[str]): decision ids that include their effective date.
+    @return (str): the formatted line body.
+    """
+    parts = [f"Decision: {d.title}"]
+    if d.summary:
+        parts.append(f"summary {d.summary}")
+    if d.outcome_entity:
+        parts.append(f"outcome {names.get(d.outcome_entity, d.outcome_entity)}")
+    if passed := [names.get(a, a) for a in d.alternative_entities if a != d.outcome_entity]:
+        parts.append("alternatives " + ", ".join(passed))
+    if d.rationale:
+        parts.append(f"rationale {d.rationale}")
+    if d.id in dated:
+        parts.append(f"since {_effective_date(d)}")
+    return "; ".join(parts)
+
+
 async def _load(graph: SelfGraph, ns: str, known: dict[str, Entity], ids: Iterable[str]) -> None:
     """Read the entities not loaded yet into known, a batch of ids per query; a deleted one stays absent.
 
@@ -4016,25 +4075,6 @@ async def _rerank(
     return [records[i] for i in order]
 
 
-def _decision_line(d: DecisionTrace, names: Mapping[str, str]) -> str:
-    """Render a decision as its context line.
-
-    @param d (DecisionTrace): the decision.
-    @param names (Mapping[str, str]): the display name of each entity id.
-    @return (str): the line.
-    """
-    parts = [f"Decision: {d.title}"]
-    if d.summary:
-        parts.append(f"summary {d.summary}")
-    if d.outcome_entity:
-        parts.append(f"outcome {names.get(d.outcome_entity, d.outcome_entity)}")
-    if passed := [names.get(a, a) for a in d.alternative_entities if a != d.outcome_entity]:
-        parts.append("alternatives " + ", ".join(passed))
-    if d.rationale:
-        parts.append(f"rationale {d.rationale}")
-    return "; ".join(parts)
-
-
 def _passage_cap(facts: list[ContextRecord], number: int | None, budget_tokens: int, read: set[str]) -> int:
     """Work out the tokens passages may take: their share, and what the facts do not need of the rest.
 
@@ -4044,7 +4084,6 @@ def _passage_cap(facts: list[ContextRecord], number: int | None, budget_tokens: 
     @param facts (list[ContextRecord]): the graph records to keep space for.
     @param number (int | None): the highest citation number a fact can get, or None when records are not numbered.
     @param budget_tokens (int): the context's token budget.
-    @param read (set[str]): filled with the ids of the records counted.
     @return (int): the most tokens for passages.
     """
     share = budget_tokens - budget_tokens * _PASSAGE_BUDGET_PERCENT // 100
@@ -4052,7 +4091,6 @@ def _passage_cap(facts: list[ContextRecord], number: int | None, budget_tokens: 
     for fact in facts:
         if wanted >= share:
             break
-        read.add(fact.id)
         line = prompt_line(fact, number)
         wanted += max(context_tokens(line) + 1, context_tokens(line + "\n"))
     return budget_tokens - min(share, wanted)
@@ -4181,11 +4219,21 @@ async def _assemble(
     seed_rank = {eid: i for i, eid in enumerate(seed_ids)}
     unseeded = len(seed_rank)
 
-    def rel_rank(r: Relation) -> tuple[int, int, int, bool, bool, bool, float]:
+    dated_relations = conflicted
+
+    def rel_rank(r: Relation) -> tuple[int, int, int, bool, bool, bool, int]:
         a, b = dist.get(r.from_entity, far), dist.get(r.to_entity, far)
         seed = min(seed_rank.get(r.from_entity, unseeded), seed_rank.get(r.to_entity, unseeded))
         unnamed = not _named(r.type, terms)
-        return min(a, b), max(a, b), seed, r.certified_at is None, r.id in unsourced, unnamed, -r.created_at.timestamp()
+        return (
+            min(a, b),
+            max(a, b),
+            seed,
+            r.certified_at is None,
+            r.id in unsourced,
+            unnamed,
+            -_ops._micros(_ops.effective_time(r)),
+        )
 
     ordered = sorted(relations, key=rel_rank)
     for r in ordered:
@@ -4193,6 +4241,8 @@ async def _assemble(
         props = _format_props(r.properties)
         if props:
             line += f" {props}"
+        if r.id in dated_relations:
+            line += f" (since {_effective_date(r)})"
         labels: list[ContextLabel] = []
         if r.certified_at is not None:
             labels.append("certified")
@@ -4220,11 +4270,7 @@ async def _assemble(
         verb = preference_edge_type(p.stance).lower()
         subject = names.get(p.subject_entity, p.subject_entity)
         value = names.get(p.value_entity, p.value_entity)
-        since = (
-            f", since {_ops.effective_time(p).astimezone(timezone.utc).date().isoformat()}"
-            if p.id in conflicted
-            else ""
-        )
+        since = f", since {_effective_date(p)}" if p.id in conflicted else ""
         about = f", about {names[p.about_entity]}" if p.about_entity in names else ""
         line = f"{subject} {verb} {value} ({p.key}{about}{since})"
         if p.strength is not None:
@@ -4238,13 +4284,16 @@ async def _assemble(
             )
         )
 
-    for d in sorted(decisions, key=lambda d: (_nearest(d, dist), d.id in unsourced)):
+    dated_decisions = _dated_decisions(decisions)
+    for d in sorted(decisions, key=lambda d: _decision_rank(d, dist, unsourced)):
         labels = ["reversed"] if d.status == "reversed" else []
         if d.id in unsourced:
             labels.append("unsourced")
         reached = [eid for eid in _decision_refs(d) if eid in dist]
         group = last if reached and all(eid in late for eid in reached) else records
-        group.append(ContextRecord(kind="decision", id=d.id, text=_decision_line(d, names), labels=labels))
+        group.append(
+            ContextRecord(kind="decision", id=d.id, text=_decision_line(d, names, dated_decisions), labels=labels)
+        )
 
     entities = sorted((e for e in entities if not e.placeholder), key=lambda e: dist.get(e.id, far))
     nodes = [ContextRecord(kind="entity", id=e.id, text=_entity_line(e)) for e in entities]

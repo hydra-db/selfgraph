@@ -1947,6 +1947,47 @@ function preferenceConflicts(preferences: readonly Preference[]): RelationConfli
 }
 
 /**
+ * Format a version's effective time as a UTC ISO date.
+ *
+ * @param version (Relation | Preference | DecisionTrace): the version.
+ * @return (string): the YYYY-MM-DD date string.
+ */
+function effectiveDate(version: Relation | Preference | DecisionTrace): string {
+  return toIso(ops.effectiveTime(version))?.slice(0, 10) ?? "";
+}
+
+/**
+ * Find current decisions to date when more than one current decision is shown.
+ *
+ * @param decisions (readonly DecisionTrace[]): the collected decisions.
+ * @return (Set<string>): decision ids whose prompt line includes their effective date.
+ */
+function datedDecisionIds(decisions: readonly DecisionTrace[]): Set<string> {
+  const active = decisions.filter((d) => d.status !== "reversed");
+  if (active.length < 2) return new Set();
+  return new Set(active.map((d) => d.id));
+}
+
+/**
+ * Format a decision record's prompt text.
+ *
+ * @param d (DecisionTrace): the decision.
+ * @param nameOf ((id: string) => string): display name lookup by entity id.
+ * @param dated (Set<string>): decision ids that include their effective date.
+ * @return (string): the formatted line body.
+ */
+function decisionLine(d: DecisionTrace, nameOf: (id: string) => string, dated: Set<string>): string {
+  const parts = [`Decision: ${d.title}`];
+  if (d.summary) parts.push(`summary ${d.summary}`);
+  if (d.outcome_entity) parts.push(`outcome ${nameOf(d.outcome_entity)}`);
+  const passed = d.alternative_entities.filter((a) => a !== d.outcome_entity);
+  if (passed.length) parts.push(`alternatives ${passed.map(nameOf).join(", ")}`);
+  if (d.rationale) parts.push(`rationale ${d.rationale}`);
+  if (dated.has(d.id)) parts.push(`since ${effectiveDate(d)}`);
+  return parts.join("; ");
+}
+
+/**
  * Load the adjacency of entities within depth - 1 hops of the seeds, one batched query per hop, leaving anything past the limit to lazy traversal.
  *
  * @param store (GraphPrimitives): the graph reader.
@@ -4704,13 +4745,22 @@ async function assemble(
   const seedRank = new Map(seedIds.map((id, i) => [id, i]));
   const rankOf = (id: string): number => seedRank.get(id) ?? seedRank.size;
   const lacking = (id: string): number => (unsourced.has(id) ? 1 : 0);
+  const datedRelations = conflicted;
   const relRank = (r: Relation): [number, number, number, number, number, number, number] => {
     const a = distOf(r.from_entity);
     const b = distOf(r.to_entity);
     const seed = Math.min(rankOf(r.from_entity), rankOf(r.to_entity));
     const uncertified = r.certified_at === null ? 1 : 0;
     const unnamed = named(r.type, terms) ? 0 : 1;
-    return [Math.min(a, b), Math.max(a, b), seed, uncertified, lacking(r.id), unnamed, -epochMicros(r.created_at)];
+    return [
+      Math.min(a, b),
+      Math.max(a, b),
+      seed,
+      uncertified,
+      lacking(r.id),
+      unnamed,
+      -epochMicros(ops.effectiveTime(r)),
+    ];
   };
   const ordered = [...relations].sort((x, y) => {
     const [a0, a1, a2, a3, a4, a5, a6] = relRank(x);
@@ -4721,6 +4771,7 @@ async function assemble(
     let line = `${nameOf(r.from_entity)} -[${r.type}]-> ${nameOf(r.to_entity)}`;
     const props = formatProps(r.properties);
     if (props) line += ` ${props}`;
+    if (datedRelations.has(r.id)) line += ` (since ${effectiveDate(r)})`;
     const labels: ContextLabel[] = [];
     if (r.certified_at !== null) labels.push("certified");
     if (conflicted.has(r.id)) labels.push("conflict");
@@ -4740,7 +4791,7 @@ async function assemble(
     lacking(a.id) - lacking(b.id);
   for (const p of [...preferences].sort(prefRank)) {
     const verb = preferenceEdgeType(p.stance).toLowerCase();
-    const since = conflicted.has(p.id) ? `, since ${toIso(ops.effectiveTime(p))?.slice(0, 10)}` : "";
+    const since = conflicted.has(p.id) ? `, since ${effectiveDate(p)}` : "";
     const about = p.about_entity !== null && names.has(p.about_entity) ? `, about ${names.get(p.about_entity)}` : "";
     let line = `${nameOf(p.subject_entity)} ${verb} ${nameOf(p.value_entity)} (${p.key}${about}${since})`;
     if (p.strength !== null) line += ` [strength ${pyFloatRepr(p.strength)}]`;
@@ -4750,20 +4801,20 @@ async function assemble(
     (late.has(p.subject_entity) ? last : records).push(record("preference", p.id, line, labels));
   }
 
+  const datedDecisions = datedDecisionIds(decisions);
+  const reversedDecision = (d: DecisionTrace): number => (d.status === "reversed" ? 1 : 0);
+  const newestDecision = (d: DecisionTrace): number => -epochMicros(ops.effectiveTime(d));
   const byDecision = (a: DecisionTrace, b: DecisionTrace): number =>
-    nearest(a, dist) - nearest(b, dist) || lacking(a.id) - lacking(b.id);
+    nearest(a, dist) - nearest(b, dist) ||
+    lacking(a.id) - lacking(b.id) ||
+    reversedDecision(a) - reversedDecision(b) ||
+    newestDecision(a) - newestDecision(b);
   for (const d of [...decisions].sort(byDecision)) {
-    const parts = [`Decision: ${d.title}`];
-    if (d.summary) parts.push(`summary ${d.summary}`);
-    if (d.outcome_entity) parts.push(`outcome ${nameOf(d.outcome_entity)}`);
-    const passed = d.alternative_entities.filter((a) => a !== d.outcome_entity);
-    if (passed.length) parts.push(`alternatives ${passed.map(nameOf).join(", ")}`);
-    if (d.rationale) parts.push(`rationale ${d.rationale}`);
     const labels: ContextLabel[] = d.status === "reversed" ? ["reversed"] : [];
     if (unsourced.has(d.id)) labels.push("unsourced");
     const reached = decisionRefs(d).filter((id) => dist.has(id));
     const group = reached.length && reached.every((id) => late.has(id)) ? last : records;
-    group.push(record("decision", d.id, parts.join("; "), labels));
+    group.push(record("decision", d.id, decisionLine(d, nameOf, datedDecisions), labels));
   }
 
   const shown = entities.filter((e) => !e.placeholder).sort((a, b) => distOf(a.id) - distOf(b.id));

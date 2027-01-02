@@ -520,7 +520,7 @@ def picked(g, **options):
 
 def test_reversed_decisions_come_after_the_others_at_the_same_distance():
     g = billing(fresh_graph("reversed"))
-    behind = [f"decision:{i}" for i in range(4)]
+    behind = [f"decision:{i}" for i in range(3, -1, -1)]
     for options in ({}, {"rerank": "lexical"}, {"diversity": 0.8}, {"rerank": "lexical", "diversity": 0.8}):
         assert picked(g, **options) == ["decision:9", *behind]
         assert picked(g, budget_tokens=150, **options)[0] == "decision:9"
@@ -549,5 +549,5 @@ def test_a_decision_reversed_later_is_ranked_by_its_status_then():
     assert picked(g) == ["decision:2", "decision:1", "decision:3"]
     past = run(g.retrieve("Billing database", as_of=then)).context_records
     assert [(r.id, r.labels) for r in past if r.kind == "decision"] == [
-        (f"decision:{i}", ["unsourced"]) for i in (1, 2, 3)
+        (f"decision:{i}", ["unsourced"]) for i in (2, 1, 3)
     ]

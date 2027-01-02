@@ -120,7 +120,12 @@ See the [retrieval reference](../retrieval.md#how-it-works) for API behavior.
    entity. Among relations equally close to the query (the same nearer
    and farther end distance), those of the best-ranked seed come first, then
    certified ones, then sourced ones, then those whose type shares a stem with
-   a query word, then the newest.
+   a query word, then the newest by effective time. Conflicted relations, those
+   at an endpoint over a schema `max_count`, show `(since YYYY-MM-DD)`.
+   Schemaless rivals stay undated. When more than one current (non-reversed)
+   decision is found, each of them shows `; since YYYY-MM-DD`, also when the
+   budget leaves only one. Among decisions with the same distance and evidence,
+   the newest by effective time comes first. Reversed decisions stay undated.
 
 **Cost.** Seeding scores every entity, with no cap. The first query reads every
 entity once and keeps each one's folded text, token count, and stem counts on the

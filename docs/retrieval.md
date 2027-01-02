@@ -213,8 +213,8 @@ header), and `conflicts` lists the endpoint with all of their ids, including
 ones the walk or the budget left out:
 
 ```text
-GRAPH [conflict] | Ann -[WORKS_AT]-> Globex
-GRAPH [conflict] | Ann -[WORKS_AT]-> Acme
+GRAPH [conflict] | Ann -[WORKS_AT]-> Globex (since 2022-01-01)
+GRAPH [conflict] | Ann -[WORKS_AT]-> Acme (since 2020-01-01)
 ```
 
 ```json
@@ -241,6 +241,13 @@ GRAPH [conflict] | Ana prefers pnpm (package_manager, since 2026-11-01)
 
 A preference with an `about_entity` names it after the key, such as
 `Ana prefers bun (package_manager, about Atlas)`.
+
+Conflicted relations, those at an endpoint over a schema `max_count`, show
+`(since YYYY-MM-DD)`. Schemaless rival relations stay undated. When more than
+one current (non-reversed) decision is found, each of them shows
+`; since YYYY-MM-DD`, also when the budget leaves only one. Among decisions
+with the same distance and evidence, the newest by effective time comes first.
+Reversed decisions stay undated.
 
 `conflicts` is sorted by endpoint, type, then side, and each `relations` list
 by id. Nothing is stored, so a later `supersede` write, a delete, or a source

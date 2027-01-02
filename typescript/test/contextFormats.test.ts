@@ -44,16 +44,18 @@ await forEachStore("context formats", (spec) => {
 
     const prompt = await graph.retrieve("where does Ann work");
     expect(prompt.context.split("\n").slice(0, 2)).toEqual([
-      "GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Globex",
-      "GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Acme",
+      "GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Globex (since 2022-01-01)",
+      "GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Acme (since 2020-01-01)",
     ]);
     expect(prompt.conflicts).toEqual(expected);
     const compact = await graph.retrieve("where does Ann work", { context_format: "compact" });
     expect(compact.context).toMatch(
-      /^GRAPH \[conflict\] \[unsourced\] \| Ann -\[WORKS_AT\]-> Globex \|\| GRAPH \[conflict\] \[unsourced\] \| Ann -\[WORKS_AT\]-> Acme/,
+      /^GRAPH \[conflict\] \[unsourced\] \| Ann -\[WORKS_AT\]-> Globex \(since 2022-01-01\) \|\| GRAPH \[conflict\] \[unsourced\] \| Ann -\[WORKS_AT\]-> Acme \(since 2020-01-01\)/,
     );
     const markdown = await graph.retrieve("where does Ann work", { context_format: "markdown" });
-    expect(markdown.context.startsWith("- ` GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Globex `")).toBe(true);
+    expect(
+      markdown.context.startsWith("- ` GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Globex (since 2022-01-01) `"),
+    ).toBe(true);
     const json = await graph.retrieve("where does Ann work", { context_format: "json" });
     const records = JSON.parse(json.context) as { id: string; labels: string[] }[];
     expect(records.slice(0, 2).map((r) => [r.id, r.labels])).toEqual([
@@ -63,7 +65,7 @@ await forEachStore("context formats", (spec) => {
 
     const cut = await graph.retrieve(null, { entity_ids: ["company:acme"], depth: 1, budget_tokens: 60 });
     expect(cut.subgraph.relations.map((r) => r.id)).toEqual([acme]);
-    expect(cut.context.split("\n")[0]).toBe("GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Acme");
+    expect(cut.context.split("\n")[0]).toBe("GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Acme (since 2020-01-01)");
     expect(cut.conflicts).toEqual(expected);
     const before = await graph.retrieve("where does Ann work", { as_of: "2021-01-01T00:00:00Z" });
     expect([before.context.includes("[conflict]"), before.conflicts]).toEqual([false, []]);
@@ -371,6 +373,198 @@ await forEachStore("context formats", (spec) => {
     expect([relation.labels, relation.metadata, relation.start_offset]).toEqual([["certified"], null, null]);
     expect(found.evidence!.map((e) => [e.id, e.labels])).toEqual(found.context_records.map((r) => [r.id, r.labels]));
     expect(found.evidence!.find((e) => e.kind === "passage")!.metadata).toEqual(url);
+  });
+
+  it("leaves schemaless rivals undated and dates current decisions newest first", async () => {
+    const graph = open();
+    await graph.insert.facts({
+      entities: [
+        { type: "Service", name: "Billing" },
+        { type: "Database", name: "Postgres" },
+        { type: "Database", name: "CockroachDB" },
+        { type: "Team", name: "Platform" },
+      ],
+    });
+    await graph.relations.create("service:billing", "RUNS_ON", "database:postgres", {
+      event_time: "2026-11-01T00:00:00Z",
+    });
+    await graph.relations.create("service:billing", "RUNS_ON", "database:cockroachdb", {
+      event_time: "2026-12-01T00:00:00Z",
+    });
+    await graph.decisions.create("Use Postgres", {
+      id: "decision:old",
+      outcome_entity: "database:postgres",
+      event_time: "2026-11-01T00:00:00Z",
+    });
+    await graph.decisions.create("Move to CockroachDB", {
+      id: "decision:new",
+      outcome_entity: "database:cockroachdb",
+      event_time: "2026-12-01T00:00:00Z",
+    });
+    const res = await graph.retrieve("what database does Billing run on");
+    expect(res.conflicts).toEqual([]);
+    expect(res.context_records.filter((r) => r.kind === "relation").map((r) => r.text)).toEqual([
+      "Billing -[RUNS_ON]-> CockroachDB",
+      "Billing -[RUNS_ON]-> Postgres",
+    ]);
+    expect(res.context_records.filter((r) => r.kind === "relation").every((r) => !r.labels.includes("conflict"))).toBe(
+      true,
+    );
+    expect(res.context_records.filter((r) => r.kind === "decision").map((r) => r.text)).toEqual([
+      "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01",
+      "Decision: Use Postgres; outcome Postgres; since 2026-11-01",
+    ]);
+    const before = await graph.retrieve("what database does Billing run on", { as_of: "2026-11-15T00:00:00Z" });
+    expect(before.context_records.filter((r) => r.kind === "relation").map((r) => r.text)).toEqual([
+      "Billing -[RUNS_ON]-> Postgres",
+    ]);
+    expect(before.context_records.filter((r) => r.kind === "decision").map((r) => r.text)).toEqual([
+      "Decision: Use Postgres; outcome Postgres",
+    ]);
+  });
+
+  it("does not date a sole current decision because of a reversed one", async () => {
+    const graph = open();
+    await graph.insert.facts({
+      entities: [
+        { type: "Team", name: "Platform" },
+        { type: "Database", name: "Postgres" },
+        { type: "Database", name: "CockroachDB" },
+        { type: "Database", name: "MySQL" },
+      ],
+    });
+    await graph.decisions.create("Use Postgres", {
+      id: "decision:old",
+      actor_entity: "team:platform",
+      outcome_entity: "database:postgres",
+      status: "reversed",
+      event_time: "2026-11-01T00:00:00Z",
+    });
+    await graph.decisions.create("Move to CockroachDB", {
+      id: "decision:new",
+      actor_entity: "team:platform",
+      outcome_entity: "database:cockroachdb",
+      event_time: "2026-12-01T00:00:00Z",
+    });
+    const res = await graph.retrieve("database decision Platform");
+    expect(res.context_records.filter((r) => r.kind === "decision").map((r) => [r.id, r.labels, r.text])).toEqual([
+      ["decision:new", ["unsourced"], "Decision: Move to CockroachDB; outcome CockroachDB"],
+      ["decision:old", ["reversed", "unsourced"], "Decision: Use Postgres; outcome Postgres"],
+    ]);
+    await graph.decisions.create("Keep MySQL", {
+      id: "decision:mid",
+      actor_entity: "team:platform",
+      outcome_entity: "database:mysql",
+      event_time: "2026-11-15T00:00:00Z",
+    });
+    const competing = await graph.retrieve("database decision Platform");
+    expect(competing.context_records.filter((r) => r.kind === "decision").map((r) => [r.id, r.labels, r.text])).toEqual(
+      [
+        ["decision:new", ["unsourced"], "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01"],
+        ["decision:mid", ["unsourced"], "Decision: Keep MySQL; outcome MySQL; since 2026-11-15"],
+        ["decision:old", ["reversed", "unsourced"], "Decision: Use Postgres; outcome Postgres"],
+      ],
+    );
+  });
+
+  it("sorts same-day competing decisions newest first by timestamp", async () => {
+    const graph = open();
+    await graph.insert.facts({
+      entities: [
+        { type: "Team", name: "Platform" },
+        { type: "Database", name: "Postgres" },
+        { type: "Database", name: "CockroachDB" },
+      ],
+    });
+    await graph.decisions.create("Use Postgres", {
+      id: "decision:a",
+      actor_entity: "team:platform",
+      outcome_entity: "database:postgres",
+      event_time: "2026-12-01T09:00:00Z",
+    });
+    await graph.decisions.create("Move to CockroachDB", {
+      id: "decision:z",
+      actor_entity: "team:platform",
+      outcome_entity: "database:cockroachdb",
+      event_time: "2026-12-01T15:00:00Z",
+    });
+    const res = await graph.retrieve("database decision Platform");
+    expect(res.context_records.filter((r) => r.kind === "decision").map((r) => [r.id, r.text])).toEqual([
+      ["decision:z", "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01"],
+      ["decision:a", "Decision: Use Postgres; outcome Postgres; since 2026-12-01"],
+    ]);
+  });
+
+  it("sorts reversed decisions newest effective first with one current decision", async () => {
+    const graph = open();
+    await graph.insert.facts({
+      entities: [
+        { type: "Team", name: "Platform" },
+        { type: "Database", name: "Postgres" },
+        { type: "Database", name: "CockroachDB" },
+        { type: "Database", name: "MySQL" },
+      ],
+    });
+    await graph.decisions.create("Use Postgres", {
+      id: "decision:a",
+      actor_entity: "team:platform",
+      outcome_entity: "database:postgres",
+      status: "reversed",
+      event_time: "2026-11-01T00:00:00Z",
+    });
+    await graph.decisions.create("Move to CockroachDB", {
+      id: "decision:z",
+      actor_entity: "team:platform",
+      outcome_entity: "database:cockroachdb",
+      status: "reversed",
+      event_time: "2026-12-01T00:00:00Z",
+    });
+    await graph.decisions.create("Keep MySQL", {
+      id: "decision:current",
+      actor_entity: "team:platform",
+      outcome_entity: "database:mysql",
+      event_time: "2026-12-15T00:00:00Z",
+    });
+    const res = await graph.retrieve("database decision Platform");
+    expect(res.context_records.filter((r) => r.kind === "decision").map((r) => [r.id, r.labels, r.text])).toEqual([
+      ["decision:current", ["unsourced"], "Decision: Keep MySQL; outcome MySQL"],
+      ["decision:z", ["reversed", "unsourced"], "Decision: Move to CockroachDB; outcome CockroachDB"],
+      ["decision:a", ["reversed", "unsourced"], "Decision: Use Postgres; outcome Postgres"],
+    ]);
+  });
+
+  it("shows dates newest first on decisions linked only by rival relation steps", async () => {
+    const graph = open();
+    await graph.insert.facts({
+      entities: [
+        { type: "Service", name: "Billing" },
+        { type: "Database", name: "Postgres" },
+        { type: "Database", name: "CockroachDB" },
+      ],
+    });
+    const oldRel = await graph.relations.create("service:billing", "RUNS_ON", "database:postgres", {
+      event_time: "2026-11-01T00:00:00Z",
+    });
+    const newRel = await graph.relations.create("service:billing", "RUNS_ON", "database:cockroachdb", {
+      event_time: "2026-12-01T00:00:00Z",
+    });
+    await graph.decisions.create("Use Postgres", {
+      id: "decision:old",
+      outcome_entity: "database:postgres",
+      steps: [oldRel.id],
+      event_time: "2026-11-01T00:00:00Z",
+    });
+    await graph.decisions.create("Move to CockroachDB", {
+      id: "decision:new",
+      outcome_entity: "database:cockroachdb",
+      steps: [newRel.id],
+      event_time: "2026-12-01T00:00:00Z",
+    });
+    const res = await graph.retrieve("what database does Billing run on");
+    expect(res.context_records.filter((r) => r.kind === "decision").map((r) => [r.id, r.text])).toEqual([
+      ["decision:new", "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01"],
+      ["decision:old", "Decision: Use Postgres; outcome Postgres; since 2026-11-01"],
+    ]);
   });
 });
 

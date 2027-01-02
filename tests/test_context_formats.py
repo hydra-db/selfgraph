@@ -80,15 +80,16 @@ def test_relations_over_a_max_count_are_marked_as_conflicts_at_read_time():
 
     prompt = run(graph.retrieve("where does Ann work"))
     assert prompt.context.splitlines()[:2] == [
-        "GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Globex",
-        "GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Acme",
+        "GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Globex (since 2022-01-01)",
+        "GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Acme (since 2020-01-01)",
     ]
     assert [c.model_dump() for c in prompt.conflicts] == expected
     assert run(graph.retrieve("where does Ann work", context_format="compact")).context.startswith(
-        "GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Globex || GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Acme"
+        "GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Globex (since 2022-01-01) || "
+        "GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Acme (since 2020-01-01)"
     )
     markdown = run(graph.retrieve("where does Ann work", context_format="markdown")).context
-    assert markdown.startswith("- ` GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Globex `")
+    assert markdown.startswith("- ` GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Globex (since 2022-01-01) `")
     records = json.loads(run(graph.retrieve("where does Ann work", context_format="json")).context)
     assert [(r["id"], r["labels"]) for r in records[:2]] == [
         (globex, ["conflict", "unsourced"]),
@@ -98,7 +99,7 @@ def test_relations_over_a_max_count_are_marked_as_conflicts_at_read_time():
 
     cut = run(graph.retrieve(entity_ids=["company:acme"], depth=1, budget_tokens=60))
     assert [r.id for r in cut.subgraph.relations] == [acme]
-    assert cut.context.splitlines()[0] == "GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Acme"
+    assert cut.context.splitlines()[0] == "GRAPH [conflict] [unsourced] | Ann -[WORKS_AT]-> Acme (since 2020-01-01)"
     assert [c.model_dump() for c in cut.conflicts] == expected
     before = run(graph.retrieve("where does Ann work", as_of="2021-01-01T00:00:00Z"))
     assert "[conflict]" not in before.context and before.conflicts == []
@@ -327,3 +328,223 @@ def test_records_with_no_evidence_are_marked_unsourced():
     then = run(graph.retrieve("cache leak", known_at=learned))
     assert marks(then) == [("relation", [], ["obs:heap"]), ("relation", ["unsourced"], []), *unsourced]
     assert [labels for _, labels, _ in marks(run(graph.retrieve("cache leak")))] == [[], [], [], []]
+
+
+def test_schemaless_rivals_stay_undated_and_current_decisions_date_newest_first():
+    graph = fresh_graph("context-dated-rivals")
+    entities = [
+        {"type": "Service", "name": "Billing"},
+        {"type": "Database", "name": "Postgres"},
+        {"type": "Database", "name": "CockroachDB"},
+        {"type": "Team", "name": "Platform"},
+    ]
+    run(graph.insert.facts({"entities": entities}))
+    run(graph.relations.create("service:billing", "RUNS_ON", "database:postgres", event_time="2026-11-01T00:00:00Z"))
+    run(graph.relations.create("service:billing", "RUNS_ON", "database:cockroachdb", event_time="2026-12-01T00:00:00Z"))
+    run(
+        graph.decisions.create(
+            "Use Postgres",
+            id="decision:old",
+            outcome_entity="database:postgres",
+            event_time="2026-11-01T00:00:00Z",
+        )
+    )
+    run(
+        graph.decisions.create(
+            "Move to CockroachDB",
+            id="decision:new",
+            outcome_entity="database:cockroachdb",
+            event_time="2026-12-01T00:00:00Z",
+        )
+    )
+    res = run(graph.retrieve("what database does Billing run on"))
+    assert res.conflicts == []
+    rel_lines = [r.text for r in res.context_records if r.kind == "relation"]
+    assert rel_lines == [
+        "Billing -[RUNS_ON]-> CockroachDB",
+        "Billing -[RUNS_ON]-> Postgres",
+    ]
+    assert all("conflict" not in r.labels for r in res.context_records if r.kind == "relation")
+    dec_lines = [r.text for r in res.context_records if r.kind == "decision"]
+    assert dec_lines == [
+        "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01",
+        "Decision: Use Postgres; outcome Postgres; since 2026-11-01",
+    ]
+    before = run(graph.retrieve("what database does Billing run on", as_of="2026-11-15T00:00:00Z"))
+    assert [r.text for r in before.context_records if r.kind == "relation"] == ["Billing -[RUNS_ON]-> Postgres"]
+    assert [r.text for r in before.context_records if r.kind == "decision"] == [
+        "Decision: Use Postgres; outcome Postgres"
+    ]
+
+
+def test_reversed_decision_does_not_date_a_sole_current_decision():
+    graph = fresh_graph("context-dated-reversed")
+    entities = [
+        {"type": "Team", "name": "Platform"},
+        {"type": "Database", "name": "Postgres"},
+        {"type": "Database", "name": "CockroachDB"},
+        {"type": "Database", "name": "MySQL"},
+    ]
+    run(graph.insert.facts({"entities": entities}))
+    run(
+        graph.decisions.create(
+            "Use Postgres",
+            id="decision:old",
+            actor_entity="team:platform",
+            outcome_entity="database:postgres",
+            status="reversed",
+            event_time="2026-11-01T00:00:00Z",
+        )
+    )
+    run(
+        graph.decisions.create(
+            "Move to CockroachDB",
+            id="decision:new",
+            actor_entity="team:platform",
+            outcome_entity="database:cockroachdb",
+            event_time="2026-12-01T00:00:00Z",
+        )
+    )
+    res = run(graph.retrieve("database decision Platform"))
+    assert [(r.id, r.labels, r.text) for r in res.context_records if r.kind == "decision"] == [
+        ("decision:new", ["unsourced"], "Decision: Move to CockroachDB; outcome CockroachDB"),
+        ("decision:old", ["reversed", "unsourced"], "Decision: Use Postgres; outcome Postgres"),
+    ]
+    run(
+        graph.decisions.create(
+            "Keep MySQL",
+            id="decision:mid",
+            actor_entity="team:platform",
+            outcome_entity="database:mysql",
+            event_time="2026-11-15T00:00:00Z",
+        )
+    )
+    competing = run(graph.retrieve("database decision Platform"))
+    assert [(r.id, r.labels, r.text) for r in competing.context_records if r.kind == "decision"] == [
+        ("decision:new", ["unsourced"], "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01"),
+        ("decision:mid", ["unsourced"], "Decision: Keep MySQL; outcome MySQL; since 2026-11-15"),
+        ("decision:old", ["reversed", "unsourced"], "Decision: Use Postgres; outcome Postgres"),
+    ]
+
+
+def test_reversed_decisions_sort_newest_effective_first_with_one_current_decision():
+    graph = fresh_graph("context-reversed-effective")
+    run(
+        graph.insert.facts(
+            {
+                "entities": [
+                    {"type": "Team", "name": "Platform"},
+                    {"type": "Database", "name": "Postgres"},
+                    {"type": "Database", "name": "CockroachDB"},
+                    {"type": "Database", "name": "MySQL"},
+                ]
+            }
+        )
+    )
+    run(
+        graph.decisions.create(
+            "Use Postgres",
+            id="decision:a",
+            actor_entity="team:platform",
+            outcome_entity="database:postgres",
+            status="reversed",
+            event_time="2026-11-01T00:00:00Z",
+        )
+    )
+    run(
+        graph.decisions.create(
+            "Move to CockroachDB",
+            id="decision:z",
+            actor_entity="team:platform",
+            outcome_entity="database:cockroachdb",
+            status="reversed",
+            event_time="2026-12-01T00:00:00Z",
+        )
+    )
+    run(
+        graph.decisions.create(
+            "Keep MySQL",
+            id="decision:current",
+            actor_entity="team:platform",
+            outcome_entity="database:mysql",
+            event_time="2026-12-15T00:00:00Z",
+        )
+    )
+    res = run(graph.retrieve("database decision Platform"))
+    assert [(r.id, r.labels, r.text) for r in res.context_records if r.kind == "decision"] == [
+        ("decision:current", ["unsourced"], "Decision: Keep MySQL; outcome MySQL"),
+        ("decision:z", ["reversed", "unsourced"], "Decision: Move to CockroachDB; outcome CockroachDB"),
+        ("decision:a", ["reversed", "unsourced"], "Decision: Use Postgres; outcome Postgres"),
+    ]
+
+
+def test_same_day_competing_decisions_sort_newest_first_by_timestamp():
+    graph = fresh_graph("context-same-day-decisions")
+    entities = [
+        {"type": "Team", "name": "Platform"},
+        {"type": "Database", "name": "Postgres"},
+        {"type": "Database", "name": "CockroachDB"},
+    ]
+    run(graph.insert.facts({"entities": entities}))
+    run(
+        graph.decisions.create(
+            "Use Postgres",
+            id="decision:a",
+            actor_entity="team:platform",
+            outcome_entity="database:postgres",
+            event_time="2026-12-01T09:00:00Z",
+        )
+    )
+    run(
+        graph.decisions.create(
+            "Move to CockroachDB",
+            id="decision:z",
+            actor_entity="team:platform",
+            outcome_entity="database:cockroachdb",
+            event_time="2026-12-01T15:00:00Z",
+        )
+    )
+    res = run(graph.retrieve("database decision Platform"))
+    assert [(r.id, r.text) for r in res.context_records if r.kind == "decision"] == [
+        ("decision:z", "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01"),
+        ("decision:a", "Decision: Use Postgres; outcome Postgres; since 2026-12-01"),
+    ]
+
+
+def test_decisions_linked_only_by_rival_relation_steps_show_dates_newest_first():
+    graph = fresh_graph("context-step-decisions")
+    entities = [
+        {"type": "Service", "name": "Billing"},
+        {"type": "Database", "name": "Postgres"},
+        {"type": "Database", "name": "CockroachDB"},
+    ]
+    run(graph.insert.facts({"entities": entities}))
+    old_rel = run(
+        graph.relations.create("service:billing", "RUNS_ON", "database:postgres", event_time="2026-11-01T00:00:00Z")
+    )
+    new_rel = run(
+        graph.relations.create("service:billing", "RUNS_ON", "database:cockroachdb", event_time="2026-12-01T00:00:00Z")
+    )
+    run(
+        graph.decisions.create(
+            "Use Postgres",
+            id="decision:old",
+            outcome_entity="database:postgres",
+            steps=[old_rel.id],
+            event_time="2026-11-01T00:00:00Z",
+        )
+    )
+    run(
+        graph.decisions.create(
+            "Move to CockroachDB",
+            id="decision:new",
+            outcome_entity="database:cockroachdb",
+            steps=[new_rel.id],
+            event_time="2026-12-01T00:00:00Z",
+        )
+    )
+    res = run(graph.retrieve("what database does Billing run on"))
+    assert [(r.id, r.text) for r in res.context_records if r.kind == "decision"] == [
+        ("decision:new", "Decision: Move to CockroachDB; outcome CockroachDB; since 2026-12-01"),
+        ("decision:old", "Decision: Use Postgres; outcome Postgres; since 2026-11-01"),
+    ]

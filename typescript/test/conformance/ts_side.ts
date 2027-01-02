@@ -7241,6 +7241,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.context_boundary = await contextBoundary(graph);
   out.context_conflicts = await contextConflicts(graph);
   out.context_unsourced = await contextUnsourced(graph);
+  out.context_rival_dates = await contextRivalDates(graph);
   const capped = new SelfGraph(graph.store, {
     namespace: graph.namespace,
     schema: USES_SPEC,
@@ -7874,6 +7875,51 @@ async function contextUnsourced(graph: SelfGraph): Promise<unknown> {
     out[format] = [result.context, result.context_records];
   }
   return out;
+}
+
+/**
+ * Compare schemaless rival relation dates and competing decision dates across SDKs.
+ *
+ * @param graph (SelfGraph): the conformance graph with a shared store.
+ * @return (unknown): relation and decision context records.
+ */
+async function contextRivalDates(graph: SelfGraph): Promise<unknown> {
+  const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_rival_dates` });
+  await g.insert.facts({
+    entities: [
+      { type: "Service", name: "Billing" },
+      { type: "Database", name: "Postgres" },
+      { type: "Database", name: "CockroachDB" },
+      { type: "Team", name: "Platform" },
+    ],
+  });
+  await g.relations.create("service:billing", "RUNS_ON", "database:postgres", {
+    event_time: "2026-11-01T00:00:00Z",
+  });
+  await g.relations.create("service:billing", "RUNS_ON", "database:cockroachdb", {
+    event_time: "2026-12-01T00:00:00Z",
+  });
+  await g.decisions.create("Use Postgres", {
+    id: "decision:old",
+    actor_entity: "team:platform",
+    outcome_entity: "database:postgres",
+    event_time: "2026-11-01T00:00:00Z",
+  });
+  await g.decisions.create("Move to CockroachDB", {
+    id: "decision:new",
+    actor_entity: "team:platform",
+    outcome_entity: "database:cockroachdb",
+    event_time: "2026-12-01T00:00:00Z",
+  });
+  await g.decisions.create("Keep Postgres", {
+    id: "decision:independent",
+    outcome_entity: "database:postgres",
+    event_time: "2026-12-01T00:00:00Z",
+  });
+  const result = await g.retrieve("what database does Billing run on");
+  return result.context_records
+    .filter((r) => r.kind === "relation" || r.kind === "decision")
+    .map((r) => [r.kind, r.text, r.labels]);
 }
 
 /**
