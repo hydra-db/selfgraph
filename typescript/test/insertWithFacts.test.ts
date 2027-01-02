@@ -8,6 +8,7 @@ import { DEFAULT_SETTINGS } from "../src/runtime.js";
 import { cannedLlm, forEachStore, freshGraphs, tempDir, tempKuzu } from "./helpers.js";
 
 const TEXT = "Ann Lee leads the Payments team at Acme. In March, Bob Diaz joined Payments.";
+const repeated = "Bob Diaz joined Payments. Later, Bob Diaz joined Payments.";
 const QUOTE = "Ann Lee leads the Payments team";
 const FACTS: FactsInput = {
   entities: [
@@ -311,6 +312,18 @@ await forEachStore("insert.text with facts", (spec) => {
     const given = await g.insert.facts(withEvidence({ quote: INVENTED }), { source_id: "doc2" });
     expect(given.warnings).toEqual([]);
     expect(await located(g, given.relations[0]!.id)).toContainEqual(["doc2", INVENTED, null, null, null]);
+  });
+
+  it.each([
+    [58, 33],
+    [20, 0],
+  ])("takes the repeat ending nearest a lone end_offset %i", async (end, at) => {
+    const g = open();
+    const facts = withEvidence({ quote: "bob diaz joined payments", end_offset: end });
+    const result = await g.insert.text(repeated, { source_id: "doc1", facts });
+    expect(result.warnings).toEqual([]);
+    const [[, stored, , begin, stop]] = (await located(g, result.relations[0]!.id)) as [Located];
+    expect([stored, begin, stop]).toEqual(["Bob Diaz joined Payments", at, at + 24]);
   });
 
   it("reports a quote the text does not hold from sync", async () => {

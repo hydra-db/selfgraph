@@ -6,6 +6,17 @@ from selfgraph import ValidationError
 Q3 = {"valid_from": "2024-07-01", "valid_to": "2024-10-01"}
 
 
+PRE_AS_OF_PLAIN = (
+    "W251bGwsbnVsbCxudWxsLGZhbHNlLG51bGwsbnVsbCwib3ZlcmxhcHMiLCJyZWxhdGlvbjo3NDE2NDkwYjA3ZTQ5N2NiMGQ4NDQ5M2EiXQ=="
+)
+
+
+PRE_AS_OF_RANGE = (
+    "W251bGwsbnVsbCxudWxsLGZhbHNlLCIyMDI0LTA3LTAxIiwiMjAyNC0xMC0wMSIsIm92ZXJsYXBzIiwicmVsYXRpb246YTRiNjk4OTY3ZmNl"
+    "YjJjNzJjYzgxZjgzIl0="
+)
+
+
 def hired(person, company, when):
     return {
         "entities": [{"name": person, "type": "Person"}, {"name": company, "type": "Company"}],
@@ -125,3 +136,21 @@ def test_a_list_cursor_carries_as_of_and_known_at():
         with pytest.raises(ValidationError) as err:
             run(g.relations.list(limit=1, cursor=first.next_cursor, **other))
         assert err.value.code == "invalid_cursor"
+
+
+def test_a_list_cursor_from_before_as_of_still_resumes():
+    g = staffed("list-cursor-compat")
+    assert run(g.relations.list(limit=1)).next_cursor == PRE_AS_OF_PLAIN
+    rest = run(g.relations.list(limit=2, cursor=PRE_AS_OF_PLAIN)).items
+    assert sorted(r.from_entity for r in rest) == ["person:ann", "person:bob"]
+    window = {"valid_from": "2024-07-01", "valid_to": "2024-10-01"}
+    assert run(g.relations.list(limit=1, **window)).next_cursor == PRE_AS_OF_RANGE
+    assert [r.from_entity for r in run(g.relations.list(cursor=PRE_AS_OF_RANGE, **window)).items] == ["person:bob"]
+    for at in ({"as_of": "2024-09-01"}, {"known_at": "2024-09-01"}):
+        with pytest.raises(ValidationError) as err:
+            run(g.relations.list(limit=1, cursor=PRE_AS_OF_PLAIN, **at))
+        assert err.value.code == "invalid_cursor"
+    timed = run(g.relations.list(limit=1, as_of="2024-12-01")).next_cursor
+    with pytest.raises(ValidationError) as err:
+        run(g.relations.list(limit=1, cursor=timed))
+    assert err.value.code == "invalid_cursor"

@@ -72,15 +72,20 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("drains a HydraDB Cloud renewal before releasing its write lease", async () => {
+const LEASES = [
+  ["HydraDB Cloud", cloudStore, 10_000, 30_000],
+  ["FalkorDB", falkorStore, 3_334, 10_000],
+] as const;
+
+it.each(LEASES)("drains a %s renewal before releasing its write lease", async (_, makeStore, renewal) => {
   const seen: string[] = [];
   const started = deferred();
   const gate = deferred();
-  const store = cloudStore(seen, started, gate);
+  const store = makeStore(seen, started, gate);
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   try {
     const write = store.holdWriters(async () => {
-      vi.advanceTimersByTime(10_000);
+      vi.advanceTimersByTime(renewal);
       await started.promise;
     });
     await started.promise;
@@ -94,88 +99,37 @@ it("drains a HydraDB Cloud renewal before releasing its write lease", async () =
   }
 });
 
-it("drains a FalkorDB renewal before releasing its write lease", async () => {
-  const seen: string[] = [];
-  const started = deferred();
-  const gate = deferred();
-  const store = falkorStore(seen, started, gate);
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  try {
-    const write = store.holdWriters(async () => {
-      vi.advanceTimersByTime(3_334);
+it.each(LEASES)(
+  "releases a %s lease after one lease term when its renewal stalls",
+  async (_, makeStore, renewal, term) => {
+    const seen: string[] = [];
+    const started = deferred();
+    const gate = deferred();
+    const store = makeStore(seen, started, gate);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"] });
+    try {
+      let finished = false;
+      const write = store
+        .holdWriters(async () => {
+          vi.advanceTimersByTime(renewal);
+          await started.promise;
+        })
+        .then(() => {
+          finished = true;
+        });
       await started.promise;
-    });
-    await started.promise;
-    await flush();
-    gate.open();
-    await write;
-    expect(seen).toEqual(["take", "renew_start", "renew_end", "free"]);
-  } finally {
-    gate.open();
-    vi.useRealTimers();
-  }
-});
-
-it("releases a HydraDB Cloud lease after one lease term when its renewal stalls", async () => {
-  const seen: string[] = [];
-  const started = deferred();
-  const gate = deferred();
-  const store = cloudStore(seen, started, gate);
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"] });
-  try {
-    let finished = false;
-    const write = store
-      .holdWriters(async () => {
-        vi.advanceTimersByTime(10_000);
-        await started.promise;
-      })
-      .then(() => {
-        finished = true;
-      });
-    await started.promise;
-    await flush();
-    const finishedBeforeDrain = finished;
-    await vi.advanceTimersByTimeAsync(30_000);
-    await write;
-    const seenBeforeRenewal = [...seen];
-    gate.open();
-    await flush();
-    expect(finishedBeforeDrain).toBe(false);
-    expect(seenBeforeRenewal).toEqual(["take", "renew_start", "free"]);
-  } finally {
-    gate.open();
-    vi.useRealTimers();
-  }
-});
-
-it("releases a FalkorDB lease after one lease term when its renewal stalls", async () => {
-  const seen: string[] = [];
-  const started = deferred();
-  const gate = deferred();
-  const store = falkorStore(seen, started, gate);
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"] });
-  try {
-    let finished = false;
-    const write = store
-      .holdWriters(async () => {
-        vi.advanceTimersByTime(3_334);
-        await started.promise;
-      })
-      .then(() => {
-        finished = true;
-      });
-    await started.promise;
-    await flush();
-    const finishedBeforeDrain = finished;
-    await vi.advanceTimersByTimeAsync(10_000);
-    await write;
-    const seenBeforeRenewal = [...seen];
-    gate.open();
-    await flush();
-    expect(finishedBeforeDrain).toBe(false);
-    expect(seenBeforeRenewal).toEqual(["take", "renew_start", "free"]);
-  } finally {
-    gate.open();
-    vi.useRealTimers();
-  }
-});
+      await flush();
+      const finishedBeforeDrain = finished;
+      await vi.advanceTimersByTimeAsync(term);
+      await write;
+      const seenBeforeRenewal = [...seen];
+      gate.open();
+      await flush();
+      expect(finishedBeforeDrain).toBe(false);
+      expect(seenBeforeRenewal).toEqual(["take", "renew_start", "free"]);
+    } finally {
+      gate.open();
+      vi.useRealTimers();
+    }
+  },
+);

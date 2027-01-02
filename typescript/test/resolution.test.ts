@@ -2043,7 +2043,7 @@ function suite(spec: StoreSpec) {
     expect(again.created_at.getTime()).toBeGreaterThan(first.created_at.getTime());
   });
 
-  it.runIf(spec.name === "hydradb")(
+  it.runIf(["hydradb", "kuzu"].includes(spec.name))(
     "finds alias and external id matches through the key index and drops stale keys",
     async () => {
       const first = open({ resolver: "default" });
@@ -2054,8 +2054,11 @@ function suite(spec: StoreSpec) {
         { type: "Company", name: "International Business Machines", external_ids: { ticker: "IBM" } },
         { type: "Person", name: "Robert Smith", aliases: ["Bob Smith"] },
       );
-      const keys = "MATCH (k:_SgEntityKey) WHERE k.eid IN $iids RETURN count(*) AS n";
-      const own = { iids: [surrogateKey(ns, robert)] } as never;
+      const [keys, own] = (
+        spec.name === "kuzu"
+          ? ["MATCH (k:K) WHERE k.ns = $ns AND k.eid = $eid RETURN count(*) AS n", { ns, eid: robert }]
+          : ["MATCH (k:_SgEntityKey) WHERE k.eid IN $iids RETURN count(*) AS n", { iids: [surrogateKey(ns, robert)] }]
+      ) as [string, never];
       expect((await first.runCypher(keys, own)).rows).toEqual([{ n: 5 }]);
 
       const g = new SelfGraph(spec.make(), { namespace: ns, resolver: "default" });
@@ -2081,42 +2084,6 @@ function suite(spec: StoreSpec) {
       }
     },
   );
-
-  it.runIf(spec.name === "kuzu")("indexes keys and drops stale ones", async () => {
-    const first = open({ resolver: "default" });
-    const ns = first.namespace;
-    const robert = entityId("Person", "Robert Smith");
-    await seed(
-      first,
-      { type: "Company", name: "International Business Machines", external_ids: { ticker: "IBM" } },
-      { type: "Person", name: "Robert Smith", aliases: ["Bob Smith"] },
-    );
-    const keys = "MATCH (k:K) WHERE k.ns = $ns AND k.eid = $eid RETURN count(*) AS n";
-    const own = { ns, eid: robert } as never;
-    expect((await first.runCypher(keys, own)).rows).toEqual([{ n: 5 }]);
-
-    const g = new SelfGraph(spec.make(), { namespace: ns, resolver: "default" });
-    try {
-      const { merges } = await g.insert.facts({
-        entities: [
-          { type: "Person", name: "bob smith" },
-          { type: "Company", name: "IBM Corp", external_ids: { ticker: "IBM" } },
-        ],
-      });
-      expect(merges.map((m) => [m.survivor_id, m.reason]).sort()).toEqual([
-        [IBM, "external_id"],
-        [robert, "alias"],
-      ]);
-      await g.entities.update(robert, { remove_aliases: (await g.entities.get(robert))!.aliases });
-      expect((await g.insert.facts({ entities: [{ type: "Person", name: "Bob Smith" }] })).merges).toEqual([]);
-      expect((await g.entities.find("Bob Smith")).map((m) => m.entity.id)).toEqual(["person:bob-smith"]);
-      expect((await g.runCypher(keys, own)).rows).toEqual([{ n: 3 }]);
-      await g.entities.delete(robert);
-      expect((await g.runCypher(keys, own)).rows).toEqual([{ n: 0 }]);
-    } finally {
-      await g.close();
-    }
-  });
 
   it.runIf(spec.name === "kuzu")("reads no entity pages when the default resolver resolves a new entity", async () => {
     const g = open({ resolver: "default" });

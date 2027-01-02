@@ -48,6 +48,30 @@ def test_a_passed_schema_replaces_a_stored_one_that_is_no_longer_valid():
     assert new_graph(namespace=ns).schema == fixed.schema
 
 
+def test_an_older_schema_version_never_replaces_a_newer_stored_one(caplog):
+    ns = unique_ns("stored-schema")
+    v1 = {"version": "1", "entities": [{"name": "Person"}]}
+    newer = new_graph(namespace=ns, schema={**SCHEMA, "version": "2"})
+    older = new_graph(namespace=ns, schema=v1)
+    run(newer.entities.create("Ann", "Person"))
+    with pytest.raises(ValidationError) as caught:
+        run(older.entities.create("Bob", "Person"))
+    assert (caught.value.code, caught.value.field, str(caught.value)) == (
+        "schema_outdated",
+        "schema",
+        f"namespace {ns!r} stores schema version '2', newer than this graph's schema version '1'; "
+        "the stored schema was not replaced",
+    )
+    assert _ids(new_graph(namespace=ns)) == ["person:ann"]
+    assert new_graph(namespace=ns).schema == newer.schema
+    with caplog.at_level(logging.WARNING, logger="selfgraph"):
+        new_graph(namespace=ns, schema=v1)
+    assert [r.getMessage() for r in caplog.records] == [
+        f"namespace {ns!r} stores schema version '2', newer than this graph's schema version '1'; "
+        "this graph's writes fail with schema_outdated"
+    ]
+
+
 def test_schema_versions_compare_as_dotted_numbers():
     cases = [("1.9", "1.10", True), ("1.10", "1.9", False), ("10", "9", False), ("2.0", "2", True), ("2", "beta", True)]
     versions = []

@@ -30,6 +30,20 @@ STEM_PAIRS = json.loads((Path(__file__).parent / "fixtures" / "stem_cases.json")
 GLOBEX = ids.relation_id("person:ann", "WORKS_AT", "company:globex")
 
 
+TERMS = {
+    "entities": [
+        {
+            "name": "Company",
+            "synonyms": ["employer", "firm"],
+            "certified": True,
+            "definitions": [{"name": "headcount", "expression": "count(Person)", "synonyms": ["staff size"]}],
+        },
+        {"name": "Person", "aliases": ["user"]},
+    ],
+    "relations": [{"type": "WORKS_AT", "synonyms": ["employed by"]}],
+}
+
+
 class Embedder:
     def __init__(self):
         self.calls = []
@@ -494,6 +508,16 @@ def test_from_tables_upper_cases_first_character_like_typescript():
         "Ǆungla",
         "SS",
     ]
+
+
+def test_synonym_seeding_finds_entities_by_a_type_synonym():
+    g = fresh_graph("tier", schema=TERMS)
+    run(g.insert.facts({"entities": [{"type": "Company", "name": "Acme"}, {"type": "Person", "name": "Ann"}]}))
+    found = run(g.retrieve("which employers are there"))
+    assert found.tiers["seeds"] == "synonyms"
+    assert [s.id for s in found.seeds] == ["company:acme"]
+    assert run(g.retrieve("which employers are there", seeds="bm25")).seeds == []
+    assert run(fresh_graph("tier").retrieve("which employers")).tiers["seeds"] == "bm25"
 
 
 def test_embedding_seeding_fuses_with_bm25_and_embeds_each_entity_once():

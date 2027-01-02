@@ -48,6 +48,28 @@ REQUESTED = {
 }
 
 
+EXPOSED = {
+    "function:py/users.py:user endpoint:get-/users/{user_id} ",
+    "function:py/users.py:user endpoint:put-/users/{user_id} ",
+    "function:py/users.py:health endpoint:get-/health ",
+    "function:py/items.py:read_item endpoint:get-/items/{item_id} ",
+    "method:py/items.py:admin.remove endpoint:delete-/items/{item_id} ",
+    "function:py/teams.py:read_team endpoint:get-/teams/{team_id} ",
+    "function:py/teams.py:stats endpoint:get-/staff/stats ",
+    "function:ts/server.ts:getuser endpoint:get-/users/{id} scope",
+    "function:ts/orders.ts:listorders endpoint:post-/orders import",
+    "file:ts/server.ts endpoint:patch-/users/{id} ",
+    "method:java/accountcontroller.java:accountcontroller.get endpoint:get-/api/accounts/{id} ",
+    "method:java/accountcontroller.java:accountcontroller.create endpoint:post-/api/accounts ",
+    "method:java/accountcontroller.java:accountcontroller.search endpoint:get-/api/accounts/search ",
+    "method:java/accountcontroller.java:accountcontroller.search endpoint:post-/api/accounts/search ",
+    "function:go/main.go:health endpoint:any-/health scope",
+    "method:go/main.go:server.getitem endpoint:get-/items/{id} member",
+    "function:go/main.go:health endpoint:post-/orders/{id} scope",
+    "function:go/main.go:health endpoint:put-/orders/{id} scope",
+}
+
+
 def test_client_calls_with_a_literal_path_request_the_one_endpoint_they_match():
     g = fresh_graph("code-requests")
     run(g.code.index(str(ENDPOINTS)))
@@ -103,6 +125,29 @@ def test_fetch_reads_a_quoted_method_key_and_leaves_computed_or_shorthand_keys_u
     }
     expected = {name: to for name, (_, to) in FETCH_OPTIONS.items() if to is not None}
     assert requested == {**expected, "remove": "endpoint:delete-/orders/{id}"}
+
+
+def test_routes_expose_their_handlers_through_endpoints_with_templated_paths():
+    g = fresh_graph("code-endpoints")
+    run(g.code.index(str(ENDPOINTS)))
+
+    async def collect():
+        exposed = g.relations.iterate(type="EXPOSES")
+        return [e async for e in g.entities.iterate(type="Endpoint")], [r async for r in exposed]
+
+    entities, rows = run(collect())
+    exposed = {f"{r.from_entity} {r.to_entity} {r.properties.get('resolution', '')}" for r in rows}
+    assert exposed == EXPOSED
+    endpoints = {e.id: (e.name, e.properties) for e in entities}
+    assert len(endpoints) == 18
+    assert endpoints["endpoint:get-/users/{user_id}"] == (
+        "GET /users/{user_id}",
+        {"method": "GET", "path": "/users/{user_id}"},
+    )
+    assert endpoints["endpoint:any-/health"] == ("ANY /health", {"method": "ANY", "path": "/health"})
+    assert not [
+        eid for eid in endpoints if any(word in eid for word in ("dynamic", "hidden", "cached", "prefix", "/x"))
+    ]
 
 
 def test_route_evidence_quotes_the_registration_line_and_slices_back_out_of_the_text():

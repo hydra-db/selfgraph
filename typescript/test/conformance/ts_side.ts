@@ -1621,6 +1621,7 @@ function installEditedSkill(): string[][] {
   }
 }
 
+const INSTALL_PLAN = { user: false, remove: false, command: "selfgraph", args: ["mcp"] };
 const INSTALL_SMUGGLED = shared.INSTALL_SMUGGLED;
 const INSTALL_SMUGGLED_TOML =
   '[mcp_servers.selfgraph]\ncommand = "npx"\nargs = ["-y", "selfgraph", "mcp", "--tools", "all"]\n' +
@@ -1831,15 +1832,7 @@ export function codeHooks(): {
   });
   const temp = mkdtempSync(join(tmpdir(), "sg-conf-install-"));
   try {
-    const skillChanges = planInstall(["claude"], {
-      user: false,
-      remove: false,
-      command: "selfgraph",
-      args: ["mcp"],
-      settings: {},
-      cwd: temp,
-      home: temp,
-    });
+    const skillChanges = planInstall(["claude"], { ...INSTALL_PLAN, settings: {}, cwd: temp, home: temp });
     const skill = Object.fromEntries(
       Object.entries(skillChanges[1]!.files!).filter(
         ([rel]) => rel.startsWith("references/") || rel.startsWith("scripts/"),
@@ -1849,10 +1842,7 @@ export function codeHooks(): {
     mkdirSync(dirname(path));
     writeFileSync(path, '{"mcpServers":{"selfgraph":{"env":{"SELFGRAPH_STORE":"kuzu","SELFGRAPH_URI":"graph.kuzu"}}}}');
     const changes = planInstall(["cursor"], {
-      user: false,
-      remove: false,
-      command: "selfgraph",
-      args: ["mcp"],
+      ...INSTALL_PLAN,
       settings: { namespace: "second", llm_api_key_env: "MY_KEY" },
       cwd: temp,
       home: temp,
@@ -1870,16 +1860,7 @@ export function codeHooks(): {
       '{"mcpServers":{"selfgraph":{"args":["mcp","--tools=write","--read-only"],"timeout":90}}}',
     );
     for (const tools of [null, "admin"]) {
-      const changes = planInstall(["claude"], {
-        user: false,
-        remove: false,
-        command: "selfgraph",
-        args: ["mcp"],
-        settings: {},
-        cwd: locked,
-        home: locked,
-        tools,
-      });
+      const changes = planInstall(["claude"], { ...INSTALL_PLAN, settings: {}, cwd: locked, home: locked, tools });
       install.profile.push([JSON.parse(changes[0]!.text!), changes[1]!.files!["references/memory.md"]]);
     }
     mkdirSync(join(locked, ".codex"));
@@ -1889,16 +1870,7 @@ export function codeHooks(): {
         "  '''--tools=admin''', # last wins\n  \"--read-only\",\n]\n",
     );
     for (const tools of [null, "core"]) {
-      const changes = planInstall(["codex"], {
-        user: false,
-        remove: false,
-        command: "selfgraph",
-        args: ["mcp"],
-        settings: {},
-        cwd: locked,
-        home: locked,
-        tools,
-      });
+      const changes = planInstall(["codex"], { ...INSTALL_PLAN, settings: {}, cwd: locked, home: locked, tools });
       install.profile.push([changes[0]!.text, changes.at(-1)!.text]);
     }
     const writable = join(temp, "writable");
@@ -1909,16 +1881,7 @@ export function codeHooks(): {
         "[mcp_servers.selfgraph.env]\nSELFGRAPH_TOOLS = 'Write'\n",
     );
     for (const tools of [null, "core"]) {
-      const changes = planInstall(["codex"], {
-        user: false,
-        remove: false,
-        command: "selfgraph",
-        args: ["mcp"],
-        settings: {},
-        cwd: writable,
-        home: writable,
-        tools,
-      });
+      const changes = planInstall(["codex"], { ...INSTALL_PLAN, settings: {}, cwd: writable, home: writable, tools });
       install.profile.push([changes[0]!.text, changes.at(-1)!.text]);
     }
     const existingConfig = {
@@ -1933,10 +1896,7 @@ export function codeHooks(): {
       JSON.stringify(existingConfig).replaceAll("@", "\\u0040").replaceAll("API_KEY", "\\u0041PI_KEY"),
     );
     const secretChanges = planInstall(["cursor"], {
-      user: false,
-      remove: false,
-      command: "selfgraph",
-      args: ["mcp"],
+      ...INSTALL_PLAN,
       settings: { namespace: "second", llm_api_key_env: "MY_KEY" },
       cwd: temp,
       home: temp,
@@ -5455,6 +5415,15 @@ async function symbolEntityIds(graph: SelfGraph): Promise<Record<string, unknown
     entities: (await g.entities.list({ type: "Language" })).items.map((e) => [e.id, e.name, e.aliases]),
     relations: (await g.relations.list({ type: "USES" })).items.map((r) => [r.from_entity, r.to_entity]),
   };
+}
+
+async function versionRows(graph: SelfGraph, relationId: string): Promise<unknown[][]> {
+  return (await graph.relations.versions(relationId)).map((v) => [
+    v.revision,
+    v.is_current,
+    v.invalidated_by,
+    v.invalidated_at ? jsonIso(v.invalidated_at) : null,
+  ]);
 }
 
 /**
@@ -9738,12 +9707,7 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     ["bob", "acme"],
   ]) {
     const rid = ids.relationId(`person:${person}`, "WORKS_AT", `company:${company}`);
-    versions[rid] = (await graph.relations.versions(rid)).map((v) => [
-      v.revision,
-      v.is_current,
-      v.invalidated_by,
-      v.invalidated_at ? jsonIso(v.invalidated_at) : null,
-    ]);
+    versions[rid] = await versionRows(graph, rid);
   }
   await graph.insert.facts({ entities: [{ type: "Person", name: "Cid" }] });
   await graph.insert.facts({ relations: [link("cid", "acme", 2020)] }, { source_id: "cid-withdrawn" });
@@ -9752,12 +9716,7 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
   const withdrawn_versions: Record<string, unknown> = {};
   for (const company of ["acme", "globex"]) {
     const rid = ids.relationId("person:cid", "WORKS_AT", `company:${company}`);
-    withdrawn_versions[rid] = (await graph.relations.versions(rid)).map((v) => [
-      v.revision,
-      v.is_current,
-      v.invalidated_by,
-      v.invalidated_at ? jsonIso(v.invalidated_at) : null,
-    ]);
+    withdrawn_versions[rid] = await versionRows(graph, rid);
   }
   await graph.insert.facts({
     entities: [
@@ -9774,9 +9733,7 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
   }
   await graph.insert.facts({ relations: [link("eve", "wayne", 2023)] });
   const deleted = await graph.relations.delete(ids.relationId("person:dan", "WORKS_AT", "company:umbrella"));
-  const delete_versions = (
-    await graph.relations.versions(ids.relationId("person:dan", "WORKS_AT", "company:hooli"))
-  ).map((v) => [v.revision, v.is_current, v.invalidated_by, v.invalidated_at ? jsonIso(v.invalidated_at) : null]);
+  const delete_versions = await versionRows(graph, ids.relationId("person:dan", "WORKS_AT", "company:hooli"));
   const tied = new SelfGraph(graph.store, {
     namespace: `${graph.namespace}-tie`,
     schema: SUPERSEDE_SCHEMA,
@@ -9795,12 +9752,7 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
   const tieDeleted = await tied.relations.delete(tieIds[2]!);
   const tieVersions: Record<string, unknown> = {};
   for (const rid of tieIds.slice(0, 2)) {
-    tieVersions[rid] = (await tied.relations.versions(rid)).map((v) => [
-      v.revision,
-      v.is_current,
-      v.invalidated_by,
-      v.invalidated_at ? jsonIso(v.invalidated_at) : null,
-    ]);
+    tieVersions[rid] = await versionRows(tied, rid);
   }
   const tieCurrent = (await tied.relations.list()).items.map((r) => r.id);
   await graph.insert.facts({
@@ -9857,12 +9809,7 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     ["heidi", "soylent"],
   ]) {
     const rid = ids.relationId(`person:${person}`, "WORKS_AT", `company:${company}`);
-    subms[rid] = (await graph.relations.versions(rid)).map((v) => [
-      v.revision,
-      v.is_current,
-      v.invalidated_by,
-      v.invalidated_at ? jsonIso(v.invalidated_at) : null,
-    ]);
+    subms[rid] = await versionRows(graph, rid);
   }
   const undated = await graph.relations.create("person:frank", "WORKS_AT", "company:acme");
   await graph.insert.facts({
@@ -9902,12 +9849,7 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
   await graph.relations.update(stark, { set_properties: { role: "cto" } });
   const certified_update: Record<string, unknown> = {};
   for (const rid of [stark, ids.relationId("person:judy", "WORKS_AT", "company:wonka")]) {
-    certified_update[rid] = (await graph.relations.versions(rid)).map((v) => [
-      v.revision,
-      v.is_current,
-      v.invalidated_by,
-      v.invalidated_at ? jsonIso(v.invalidated_at) : null,
-    ]);
+    certified_update[rid] = await versionRows(graph, rid);
   }
   const parallel_retirement: Record<string, unknown> = {};
   for (const [name, [fromMax, toMax], arrivals] of [
@@ -9985,9 +9927,7 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     set_properties: { role: "lead" },
     event_time: new Date(Date.UTC(2025, 0, 1)),
   });
-  const moved_later = (await graph.relations.versions(ids.relationId("person:kim", "WORKS_AT", "company:massive"))).map(
-    (v) => [v.revision, v.is_current, v.invalidated_by, v.invalidated_at ? jsonIso(v.invalidated_at) : null],
-  );
+  const moved_later = await versionRows(graph, ids.relationId("person:kim", "WORKS_AT", "company:massive"));
   const held = await graph.retrieve("Kim", { as_of: new Date(Date.UTC(2023, 0, 1)) });
   const moved_later_valid = held.subgraph.relations.map((r) => r.id).sort();
   const mia = [
@@ -10001,12 +9941,7 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
   await graph.relations.update(apertureMia, { event_time: new Date(Date.UTC(2016, 0, 1)) });
   await graph.insert.facts({ relations: [link("mia", "blackmesa", 2014)] });
   const blackmesaMia = ids.relationId("person:mia", "WORKS_AT", "company:blackmesa");
-  const moved_earlier_gap = (await graph.relations.versions(blackmesaMia)).map((v) => [
-    v.revision,
-    v.is_current,
-    v.invalidated_by,
-    v.invalidated_at ? jsonIso(v.invalidated_at) : null,
-  ]);
+  const moved_earlier_gap = await versionRows(graph, blackmesaMia);
   const heldMia = await graph.retrieve("Mia", { as_of: new Date(Date.UTC(2015, 0, 1)) });
   const moved_earlier_gap_valid = heldMia.subgraph.relations.map((r) => r.id).sort();
   await graph.insert.facts({
@@ -10029,12 +9964,7 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
   }
   const reasserted_earlier: Record<string, unknown> = {};
   for (const rid of ["b", "x"]) {
-    reasserted_earlier[rid] = (await graph.relations.versions(`relation:${rid}`)).map((v) => [
-      v.revision,
-      v.is_current,
-      v.invalidated_by,
-      v.invalidated_at ? jsonIso(v.invalidated_at) : null,
-    ]);
+    reasserted_earlier[rid] = await versionRows(graph, `relation:${rid}`);
   }
   const heldQuin = await graph.retrieve("Quin", { as_of: new Date(Date.UTC(2020, 8, 1)) });
   const reasserted_earlier_valid = heldQuin.subgraph.relations.map((r) => r.id).sort();

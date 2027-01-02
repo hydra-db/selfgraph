@@ -212,6 +212,23 @@ def test_studio_reports_a_taken_port():
         bound.close()
 
 
+def test_studio_records_leave_call_sites_out_and_keep_retired_facts(store):
+    site = {"id": "callsite:app.py:run", "type": "CallSite", "name": "run"}
+    owns = {"from_entity": "person:ann", "to_entity": "company:acme", "type": "OWNS"}
+    with SyncSelfGraph(store=SQLiteStore(store)) as graph:
+        graph.insert.facts(
+            {"entities": [site], "relations": [{**owns, "to_entity": site["id"], "type": "CALL_SITE"}, owns]},
+            source_id="app.py",
+        )
+        graph.insert.text("Ann left.", source_id="app.py", facts={}, replace_source=True)
+    with client(store) as http:
+        records = http.post("/api/records").json()
+    assert {r["type"]: r["is_current"] for r in records["relations"]} == {"WORKS_AT": True, "OWNS": False}
+    assert [r["type"] for r in records["changes"]["relations_retired"]] == ["OWNS"]
+    assert {e["id"] for e in records["entities"]} == {"person:ann", "company:acme"}
+    assert not any("callsite" in e["target_id"] for e in records["evidence"])
+
+
 def test_studio_reads_the_relations_true_on_a_past_day(store):
     with SyncSelfGraph(store=SQLiteStore(store)) as graph:
         graph.relations.create("person:ann", "FOUNDED", "company:acme", event_time="2020-01-01")

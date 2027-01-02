@@ -73,6 +73,19 @@ const sorted = (ids: string[]) => [...ids].sort();
 
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "mt");
+  const movedJob = async () => {
+    const g = open({ contradiction: "supersede", schema: SINGLE_EMPLOYER });
+    await g.insert.facts({ entities: ANN_AT_ACME.entities });
+    const ids: string[] = [];
+    for (const [company, year] of [
+      ["acme", 2020],
+      ["globex", 2021],
+    ] as const) {
+      const res = await g.insert.facts({ relations: [worksAt("person:ann", `company:${company}`, year)] });
+      ids.push(res.relations[0]!.id);
+    }
+    return { g, ids };
+  };
 
   it("scores in place, idempotently, and keeps relevance across updates", async () => {
     const g = open();
@@ -288,16 +301,7 @@ function suite(spec: StoreSpec) {
 
   it("keeps current facts when a history prune is cut off at any write, and a retry finishes it", async () => {
     const build = async () => {
-      const g = open({ contradiction: "supersede", schema: SINGLE_EMPLOYER });
-      await g.insert.facts({ entities: ANN_AT_ACME.entities });
-      const ids: string[] = [];
-      for (const [company, year] of [
-        ["acme", 2020],
-        ["globex", 2021],
-      ] as const) {
-        const res = await g.insert.facts({ relations: [worksAt("person:ann", `company:${company}`, year)] });
-        ids.push(res.relations[0]!.id);
-      }
+      const { g, ids } = await movedJob();
       for (const name of ["Bo", "Cy"]) {
         await g.entities.create(name, "Person");
         ids.push((await g.relations.create("person:ann", "KNOWS", `person:${name.toLowerCase()}`)).id);
@@ -337,16 +341,7 @@ function suite(spec: StoreSpec) {
   });
 
   it("compacts history retired before a time and prunes orphaned entities", async () => {
-    const g = open({ contradiction: "supersede", schema: SINGLE_EMPLOYER });
-    await g.insert.facts({ entities: ANN_AT_ACME.entities });
-    const ids: string[] = [];
-    for (const [company, year] of [
-      ["acme", 2020],
-      ["globex", 2021],
-    ] as const) {
-      const res = await g.insert.facts({ relations: [worksAt("person:ann", `company:${company}`, year)] });
-      ids.push(res.relations[0]!.id);
-    }
+    const { g, ids } = await movedJob();
     const [acme, globex] = ids as [string, string];
     for (const v of [1, 2]) await g.relations.update(globex, { set_properties: { v } });
     await g.entities.create("Lonely", "Person");
@@ -391,16 +386,7 @@ function suite(spec: StoreSpec) {
   });
 
   it("keeps a retired relation a decision uses as a step in a history prune", async () => {
-    const g = open({ contradiction: "supersede", schema: SINGLE_EMPLOYER });
-    await g.insert.facts({ entities: ANN_AT_ACME.entities });
-    const ids: string[] = [];
-    for (const [company, year] of [
-      ["acme", 2020],
-      ["globex", 2021],
-    ] as const) {
-      const res = await g.insert.facts({ relations: [worksAt("person:ann", `company:${company}`, year)] });
-      ids.push(res.relations[0]!.id);
-    }
+    const { g, ids } = await movedJob();
     const [acme, globex] = ids as [string, string];
     const dec = await g.decisions.create("Move to Globex", { steps: [acme, globex], actor_entity: "person:ann" });
     const cutoff = later(0.0005);
@@ -466,16 +452,7 @@ function suite(spec: StoreSpec) {
   });
 
   it("keeps a retired relation a decision took as a step since the scan in an applied history prune", async () => {
-    const g = open({ contradiction: "supersede", schema: SINGLE_EMPLOYER });
-    await g.insert.facts({ entities: ANN_AT_ACME.entities });
-    const ids: string[] = [];
-    for (const [company, year] of [
-      ["acme", 2020],
-      ["globex", 2021],
-    ] as const) {
-      const res = await g.insert.facts({ relations: [worksAt("person:ann", `company:${company}`, year)] });
-      ids.push(res.relations[0]!.id);
-    }
+    const { g, ids } = await movedJob();
     const [acme, globex] = ids as [string, string];
     await g.decisions.create("Move to Globex", { steps: [acme, globex], actor_entity: "person:ann" });
     const done = await withStepsUnseenByThePlan(() =>

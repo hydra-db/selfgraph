@@ -170,6 +170,29 @@ def test_a_preference_update_waits_for_a_write_still_running_in_its_transaction_
     assert [(v.revision, v.is_current) for v in run(g.preferences.versions(pref.id))] == [(2, True), (1, False)]
 
 
+def test_an_opposite_stance_supersedes_the_preference_and_creating_it_again_reasserts_it():
+    g = new_graph()
+    seed(g)
+    liked = run(g.preferences.create("person:soham", "database", "company:neo4j", event_time="2025-01-01"))
+    avoided = run(g.preferences.create("person:soham", "database", "company:neo4j", stance="disinterest"))
+    assert [w.code for w in avoided.warnings] == ["preference_superseded"]
+    assert liked.id in avoided.warnings[0].message and avoided.id in avoided.warnings[0].message
+    assert [p.id for p in run(g.preferences.list("person:soham")).items] == [avoided.id]
+    assert run(g.preferences.get(liked.id)) is None
+    assert run(g.preferences.versions(liked.id))[0].invalidated_by == avoided.id
+    assert "avoids Neo4j" in run(g.retrieve("Soham")).context
+    assert "prefers Neo4j" not in run(g.retrieve("Soham")).context
+    assert "prefers Neo4j" in run(g.retrieve("Soham", as_of="2025-06-01")).context
+    with pytest.raises(ValidationError) as exc:
+        run(g.preferences.update(liked.id, strength=0.5))
+    assert exc.value.code == "preference_invalidated"
+    again = run(g.preferences.create("person:soham", "database", "company:neo4j"))
+    assert again.revision == 2 and [w.code for w in again.warnings] == ["preference_superseded"]
+    assert [p.id for p in run(g.preferences.list("person:soham")).items] == [liked.id]
+    with pytest.raises(ConflictError):
+        run(g.preferences.create("person:soham", "database", "company:neo4j"))
+
+
 def test_a_new_value_for_a_preference_key_warns_and_keeps_both_current():
     g = new_graph()
     seed(g)

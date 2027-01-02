@@ -11,7 +11,6 @@ import {
   DEFAULT_SETTINGS,
   type Entity,
   type Extractor,
-  type JsonObject,
   type SelfGraph,
 } from "../src/index.js";
 import { boundedImpact, callTool, close, configure } from "../src/mcp.js";
@@ -36,35 +35,7 @@ const RENAMED =
   "diff --git a/old.py b/stats.py\nsimilarity index 100%\nrename from old.py\nrename to stats.py\n" +
   "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-from old import avg\n+from stats import avg\n";
 
-/**
- * Read a file path, then one "name line end_line callee..." declaration per line, as code.index states them.
- *
- * @param text (string): the file description.
- * @return (object): the File, its declarations, CONTAINS from their owners, and CALLS to the callees.
- */
-function facts(text: string) {
-  const [path, ...rows] = text.split("\n").filter(Boolean) as [string, ...string[]];
-  const fileId = `file:${path}`;
-  const entities: Array<{ id: string; type: string; name: string; properties: JsonObject }> = [
-    { id: fileId, type: "File", name: path, properties: { path } },
-  ];
-  const relations: Array<{ from_entity: string; type: string; to_entity: string }> = [];
-  for (const row of rows) {
-    const [name, line, end, ...callees] = row.split(" ") as [string, string, string, ...string[]];
-    const eid = `function:${path}:${name}`;
-    const properties = { path, line: Number(line), end_line: Number(end) };
-    entities.push({ id: eid, type: "Function", name, properties });
-    const owner = name.includes(".") ? `function:${path}:${name.slice(0, name.lastIndexOf("."))}` : fileId;
-    relations.push({ from_entity: owner, type: "CONTAINS", to_entity: eid });
-    for (const callee of callees) {
-      const target = callee.includes(":") ? callee : `function:${path}:${callee}`;
-      relations.push({ from_entity: eid, type: "CALLS", to_entity: target });
-    }
-  }
-  return { entities, relations };
-}
-
-const declarations: Extractor = { extract: async (document: { text: string }) => facts(document.text) };
+const declarations: Extractor = { extract: async (document: { text: string }) => codeFacts(document.text) };
 const ids = (entities: Entity[]) => entities.map((e) => e.id);
 const reached = (result: ChangeImpactResult) => result.reached.map((r) => [r.entity.id, r.distance]);
 const notices = (result: ChangeImpactResult) => result.notices.map((n) => [n.path, n.line, n.code]);
@@ -301,7 +272,7 @@ describe("change impact from the CLI and MCP", () => {
     const found = result as ChangeImpactResult;
     expect(ids(found.changed)).toEqual(["function:stats.py:total"]);
     expect(found.reached.map((r) => r.entity.id)).toEqual(["function:stats.py:avg", "function:stats.py:helper.inner"]);
-    const check = facts("test_stats.py\ncheck 1 2 function:stats.py:avg\n");
+    const check = codeFacts("test_stats.py\ncheck 1 2 function:stats.py:avg\n");
     expect((await callTool("insert_facts", { facts: check, source_id: "test_stats.py" })).isError).toBe(false);
     for (const asked of [{ changes: { "stats.py": [[2, 2]] } }, { entity_id: "function:stats.py:total" }]) {
       const tests = (await callTool("code_impact", { ...asked, tests: true })).result as ChangeImpactResult;

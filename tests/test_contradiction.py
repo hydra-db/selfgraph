@@ -122,6 +122,31 @@ def test_supersede_resolves_conflicts_within_a_batch_in_input_order():
     assert [r.id for r in run(g.relations.list()).items] == [GLOBEX]
 
 
+def test_supersede_writes_an_older_fact_as_already_invalidated():
+    g = graph(contradiction="supersede")
+    insert(g, works_at("globex", 2023))
+    result = insert(g, works_at("acme", 2020))
+    assert [(w.code, w.message) for w in result.warnings] == [
+        (
+            "contradiction_out_of_order",
+            f"relation {ACME} is older than current WORKS_AT relation {GLOBEX} at from entity person:ann, "
+            f"so {GLOBEX} stays current",
+        )
+    ]
+    [rel] = result.relations
+    assert (rel.is_current, rel.invalidated_at, rel.invalidated_by) == (False, utc(2023), GLOBEX)
+    assert [r.id for r in run(g.relations.list()).items] == [GLOBEX]
+    assert [r.id for r in run(g.relations.list(include_invalidated=True)).items] == sorted([ACME, GLOBEX])
+    assert [(r.id, r.is_current) for r in insert(g, works_at("acme", 2020)).relations] == [(ACME, False)]
+
+    def valid(year):
+        return {r.id for r in run(g.retrieve("Ann", as_of=utc(year))).subgraph.relations}
+
+    assert (valid(2019), valid(2021), valid(2024)) == (set(), {ACME}, {GLOBEX})
+    late = run(g.relations.create("person:ann", "WORKS_AT", "company:initech", event_time=utc(2022)))
+    assert (late.is_current, late.invalidated_by) == (False, GLOBEX)
+
+
 def test_restating_history_is_idempotent_and_a_newer_reassertion_supersedes_back():
     g = graph(contradiction="supersede")
     insert(g, works_at("acme", 2020))
@@ -281,6 +306,18 @@ def test_surface_variants_that_share_an_id_are_one_relation_not_a_conflict():
     assert [w.code for w in result.warnings] == ["rows_folded"] and {r.id for r in result.relations} == {ACME}
 
 
+def test_a_child_type_with_the_same_name_is_a_different_entity_without_resolution():
+    spec = {**SPEC, "entities": [*SPEC["entities"], {"name": "Manager", "parent": "Person"}]}
+    ents = [*PEOPLE, {"type": "Manager", "name": "Ann"}]
+    rels = [works_at("acme"), {**works_at("globex"), "from_entity": "manager:ann"}]
+    exact = run(fresh_graph("contra", schema=spec).insert.facts({"entities": ents, "relations": rels}))
+    assert exact.warnings == []
+    g = fresh_graph("contra", schema=spec, resolver="default")
+    run(g.insert.facts({"entities": PEOPLE, "relations": [works_at("acme")]}))
+    merged = run(g.insert.facts({"entities": [{"type": "Manager", "name": "Ann"}], "relations": rels[1:]}))
+    assert [w.code for w in merged.warnings] == ["entity_merged", "contradiction"]
+
+
 def test_a_moved_relation_that_ties_with_a_retired_one_is_ranked():
     g = fresh_graph("contra", schema=SPEC, contradiction="supersede")
     run(g.insert.facts({"entities": PEOPLE, "relations": [works_at("initech", 2019), works_at("globex", 2020)]}))
@@ -305,6 +342,36 @@ def test_equal_effective_times_are_not_out_of_order():
     first = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
     later = run(g.relations.create("person:ann", "WORKS_AT", "company:globex", event_time=first.created_at))
     assert later.is_current and run(g.relations.get(ACME)) is None
+
+
+@pytest.mark.parametrize("companies", [("acme", "globex"), ("globex", "acme")], ids=["acme-first", "globex-first"])
+@pytest.mark.parametrize("year", [None, 2024], ids=["undated", "dated"])
+def test_equal_effective_times_follow_input_then_write_order(companies, year):
+    first, last = (ids.relation_id("person:ann", "WORKS_AT", f"company:{c}") for c in companies)
+    g = graph(contradiction="supersede")
+    result = insert(g, *(works_at(c, year) for c in companies))
+    assert [(r.id, r.is_current) for r in result.relations] == [(first, False), (last, True)]
+    insert(g, works_at("initech", 2000))
+    insert(g, *(works_at(c, year) for c in companies))
+    assert [r.id for r in run(g.relations.list()).items] == [last]
+    g = graph(contradiction="supersede")
+    insert(g, works_at(companies[0], 2024))
+    assert insert(g, works_at(companies[1], 2024)).relations[0].is_current
+    insert(g, works_at(companies[0], 2024), works_at(companies[1], 2024))
+    assert [r.id for r in run(g.relations.list()).items] == [last]
+    g = graph(contradiction="supersede")
+    insert(g, *(works_at(c, 2024) for c in (*companies, companies[0])))
+    assert [r.id for r in run(g.relations.list()).items] == [first]
+    g = graph(contradiction="supersede")
+    insert(g, works_at(companies[0], 2024))
+    result = insert(g, works_at(companies[1], 2024), works_at(companies[0], 2024))
+    assert [(w.code, w.message) for w in result.warnings] == [
+        (
+            "contradiction_out_of_order",
+            f"relation {first} has the same effective time as, and was written before, current WORKS_AT relation "
+            f"{last} at from entity person:ann, so {last} stays current",
+        )
+    ]
 
 
 def test_a_noop_write_keeps_retired_equal_time_history():
@@ -612,50 +679,11 @@ def test_fact_dated_before_multiple_higher_ranked_relations_retires_at_earliest_
     run(g.insert.facts({"entities": [*PEOPLE, *companies]}))
     co = [ids.relation_id("person:ann", "WORKS_AT", f"company:co{i}") for i in range(5)]
     run(g.relations.create("person:ann", "WORKS_AT", "company:co0", event_time=utc(2016)))
-    run(
-        g.insert.facts(
-            {
-                "relations": [
-                    {
-                        "from_entity": "person:ann",
-                        "type": "WORKS_AT",
-                        "to_entity": "company:co1",
-                        "event_time": utc(2017),
-                    }
-                ]
-            }
-        )
-    )
-    run(
-        g.insert.facts(
-            {
-                "relations": [
-                    {
-                        "from_entity": "person:ann",
-                        "type": "WORKS_AT",
-                        "to_entity": "company:co2",
-                        "event_time": utc(2013),
-                    }
-                ]
-            }
-        )
-    )
+    insert(g, works_at("co1", 2017))
+    insert(g, works_at("co2", 2013))
     run(g.relations.create("person:ann", "WORKS_AT", "company:co3", event_time=utc(2015)))
     run(g.relations.update(co[1], set_properties={"p": 1}))
-    run(
-        g.insert.facts(
-            {
-                "relations": [
-                    {
-                        "from_entity": "person:ann",
-                        "type": "WORKS_AT",
-                        "to_entity": "company:co2",
-                        "event_time": utc(2019),
-                    }
-                ]
-            }
-        )
-    )
+    insert(g, works_at("co2", 2019))
     run(g.relations.create("person:ann", "WORKS_AT", "company:co4", event_time=utc(2012)))
     [co4] = run(g.relations.versions(co[4]))
     assert (co4.is_current, co4.invalidated_at) == (False, utc(2015))

@@ -740,6 +740,20 @@ def test_chunks_extract_concurrently_up_to_the_setting_and_merge_in_order():
     assert orders[0] == orders[1] == [f"Chunk{i}" for i in range(6)]
 
 
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_reply_quoting_invalid_api_key_is_not_an_auth_failure(wrapped):
+    config = LLMConfig(provider="openai", model="m")
+    exc = ValueError('Could not parse model reply: "invalid API key"')
+    error = InstructorRetryException(exc) if wrapped else exc
+    assert _fatal(error, config, "openai/m") is None
+    auth = _fatal(AuthenticationError("unauthorized"), config, "openai/m")
+    assert auth.code == "llm_auth_failed"
+    assert str(auth) == (
+        "LLM authentication failed for provider openai: check the API key, set by "
+        "api_key in the llm config (or SELFGRAPH_LLM_API_KEY)"
+    )
+
+
 class _RateLimited(Exception):
     def __init__(self, status: int, headers: dict[str, str]) -> None:
         super().__init__("slow down")
@@ -1021,6 +1035,59 @@ def test_a_reply_without_the_pass_list_is_retried_and_fails_extraction(monkeypat
         "extraction failed for the whole input (4 of 4 LLM calls failed); first: entities extraction failed on chunk 0:"
     )
     assert sorted(calls) == sorted(["EntitiesOut", "RelationsOut", "PreferencesOut", "DecisionsOut"] * 2)
+
+
+def test_promoted_preference_keeps_endpoint_type_disambiguation():
+    class LLM:
+        async def generate(self, *, system, user, output):
+            kind = next(iter(output.model_fields))
+            if kind == "entities":
+                return {
+                    kind: [
+                        {"type": "Person", "name": "Sam"},
+                        {"type": "Company", "name": "Sam"},
+                        {"type": "Language", "name": "Python"},
+                        {"type": "Animal", "name": "Python"},
+                        {"type": "Language", "name": "Java"},
+                        {"type": "Coffee", "name": "Java"},
+                    ]
+                }
+            if kind == "relations":
+                return {
+                    kind: [
+                        {"from_name": "Sam", "type": "PREFERS", "to_name": "Python"},
+                        {"from_name": "Sam", "type": "AVOIDS", "to_name": "Java"},
+                    ]
+                }
+            return {kind: []}
+
+    schema = {
+        "entities": [
+            {"name": "Person"},
+            {"name": "Company"},
+            {"name": "Language"},
+            {"name": "Animal"},
+            {"name": "Coffee"},
+        ],
+        "relations": [
+            {"type": "PREFERS", "from": {"types": ["Person"]}, "to": {"types": ["Language"]}},
+            {"type": "AVOIDS", "from": {"types": ["Person"]}, "to": {"types": ["Language"]}},
+        ],
+    }
+    typed = fresh_graph("promoted-pref-types", llm=LLM(), resolver="exact", schema=schema)
+    typed_result = run(typed.insert.text("Sam prefers Python and avoids Java."))
+    assert typed_result.relations == []
+    assert [(p.subject_entity, p.stance, p.key, p.value_entity) for p in typed_result.preferences] == [
+        ("person:sam", "preference", "language", "language:python"),
+        ("person:sam", "disinterest", "language", "language:java"),
+    ]
+    assert typed_result.warnings == []
+
+    untyped = fresh_graph("promoted-pref-untyped", llm=LLM(), resolver="exact")
+    untyped_result = run(untyped.insert.text("Sam prefers Python and avoids Java."))
+    assert untyped_result.relations == []
+    assert untyped_result.preferences == []
+    assert [w.code for w in untyped_result.warnings] == ["extraction_partial_failure"] * 4
 
 
 def test_one_base_url_reaches_the_same_endpoint_as_typescript_with_the_schema_and_extras(monkeypatch):

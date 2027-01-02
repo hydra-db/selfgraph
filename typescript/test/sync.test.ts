@@ -10,29 +10,28 @@ import {
 } from "../src/index.js";
 import { currentVersions, storedSchema, syncedSources } from "../src/ops.js";
 import * as provenance from "../src/provenance.js";
-import { cannedLlm, countStoreWrites, forEachStore, freshGraphs, type StoreSpec, storeCalls } from "./helpers.js";
+import {
+  cannedLlm,
+  countingExtractor,
+  countStoreWrites,
+  forEachStore,
+  freshGraphs,
+  type StoreSpec,
+  storeCalls,
+} from "./helpers.js";
 
-/**
- * An extractor that counts its calls and reads one "from TYPE to" relation per line, between Thing entities.
- *
- * @return (Extractor & { calls: number }): the extractor.
- */
-function countingExtractor(): Extractor & { calls: number } {
-  const extractor = {
-    calls: 0,
-    extract: async (document: { text: string }) => {
-      extractor.calls += 1;
-      const entities = new Map<string, { type: string; name: string }>();
-      const relations: Array<{ from_entity: string; type: string; to_entity: string }> = [];
-      for (const line of document.text.split("\n")) {
-        const [a, rtype, b] = line.split(" ") as [string, string, string];
-        for (const name of [a, b]) entities.set(name, { type: "Thing", name });
-        relations.push({ from_entity: `thing:${a}`, type: rtype, to_entity: `thing:${b}` });
-      }
-      return { entities: [...entities.values()], relations };
+function rowsLlm(read: () => { entities: string[][]; relations: string[][] }): LLMClient {
+  return {
+    async generate({ output }) {
+      const [field] = Object.keys((output as unknown as { shape: object }).shape);
+      if (field === "entities") return { entities: read().entities.map(([type, name]) => ({ type, name })) } as never;
+      if (field === "relations")
+        return {
+          relations: read().relations.map(([from_entity, type, to_entity]) => ({ from_entity, type, to_entity })),
+        } as never;
+      return { [field as string]: [] } as never;
     },
   };
-  return extractor;
 }
 
 const failing = vi.hoisted(() => ({ op: null as string | null }));
@@ -905,17 +904,7 @@ function suite(spec: StoreSpec): void {
         ["Bob", "KNOWS", "Cy"],
       ],
     };
-    const llm: LLMClient = {
-      async generate({ output }) {
-        const [field] = Object.keys((output as unknown as { shape: object }).shape);
-        if (field === "entities") return { entities: reply.entities.map(([type, name]) => ({ type, name })) } as never;
-        if (field === "relations")
-          return {
-            relations: reply.relations.map(([from_entity, type, to_entity]) => ({ from_entity, type, to_entity })),
-          } as never;
-        return { [field as string]: [] } as never;
-      },
-    };
+    const llm = rowsLlm(() => reply);
     const g = open({ llm });
     const first = await g.insert.sync({ "notes.md": "Ann works at Acme. Bob knows Cy." });
     const works = first.sources[0]!.result!.relations.find((r) => r.type === "WORKS_AT")!.id;
@@ -945,17 +934,7 @@ function suite(spec: StoreSpec): void {
         ["Bob", "KNOWS", "Cy"],
       ],
     };
-    const llm: LLMClient = {
-      async generate({ output }) {
-        const [field] = Object.keys((output as unknown as { shape: object }).shape);
-        if (field === "entities") return { entities: reply.entities.map(([type, name]) => ({ type, name })) } as never;
-        if (field === "relations")
-          return {
-            relations: reply.relations.map(([from_entity, type, to_entity]) => ({ from_entity, type, to_entity })),
-          } as never;
-        return { [field as string]: [] } as never;
-      },
-    };
+    const llm = rowsLlm(() => reply);
     const g = open({ llm });
     const first = await g.insert.sync({ "notes.md": "Dr. Lee works at MD Anderson. Bob knows Cy." });
     const works = first.sources[0]!.result!.relations.find((r) => r.type === "WORKS_AT")!.id;

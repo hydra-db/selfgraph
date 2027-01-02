@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { relationId } from "../src/ids.js";
 import { FalkorDBStore, KuzuStore, type LLMClient, SelfGraph, ValidationError } from "../src/index.js";
 import { EntityInput, Extraction, parseOrThrow } from "../src/models.js";
-import { asSchema, Schema, validateAgainstSchema } from "../src/schema.js";
+import { asSchema, renderSchemaCatalog, Schema, validateAgainstSchema } from "../src/schema.js";
 import { suggestKey } from "../src/validate.js";
 import { freshGraphs, KUZU_SPEC, SINGLE_EMPLOYER } from "./helpers.js";
 
@@ -71,6 +71,24 @@ const WRITE_SPEC = {
 };
 
 const check = (schema: unknown, facts: unknown) => validateAgainstSchema(Extraction.parse(facts), Schema.parse(schema));
+
+const TYPES_SPEC = {
+  entities: [
+    {
+      name: "Thing",
+      properties: [
+        { name: "b", type: "boolean" as const },
+        { name: "j", type: "json" as const },
+        { name: "f", type: "float" as const },
+        { name: "i", type: "integer" as const },
+        { name: "s", type: "string" as const },
+      ],
+    },
+  ],
+};
+
+const PERSON = { id: "person:p", type: "Person", name: "P", properties: { age: 1 } };
+const COMPANY = { id: "company:c", type: "Company", name: "C" };
 
 describe("explicit entity alias references", () => {
   const fresh = freshGraphs(KUZU_SPEC, "explicit_alias_refs");
@@ -254,6 +272,60 @@ describe("Schema.parse and asSchema", () => {
 });
 
 describe("validateAgainstSchema", () => {
+  it.each([
+    [
+      "a schema with nothing to check against",
+      {},
+      {
+        entities: [{ id: "thing:x", type: "Whatever", name: "X" }],
+        relations: [{ from_entity: "thing:x", type: "ANYTHING", to_entity: "thing:x" }],
+      },
+      [],
+    ],
+    [
+      "an endpoint whose types are unrestricted",
+      { entities: [{ name: "Person" }, { name: "Company" }], relations: [{ type: "RELATES_TO" }] },
+      {
+        entities: [PERSON, COMPANY],
+        relations: [{ from_entity: "person:p", type: "RELATES_TO", to_entity: "company:c" }],
+      },
+      [],
+    ],
+    [
+      "valid property values, an int for a float, and null",
+      TYPES_SPEC,
+      {
+        entities: [
+          { id: "thing:a", type: "Thing", name: "A", properties: { b: true, j: { x: [1, 2] }, f: 3, i: 7, s: "hi" } },
+          { id: "thing:b", type: "Thing", name: "B", properties: { b: null, i: null } },
+        ],
+      },
+      [],
+    ],
+    [
+      "wrong property types and a boolean given as an integer",
+      TYPES_SPEC,
+      {
+        entities: [
+          { id: "thing:x", type: "Thing", name: "X", properties: { b: "yes", f: "big", i: true, s: 5, j: 42 } },
+        ],
+      },
+      Array(4).fill("property_type_mismatch"),
+    ],
+    [
+      "a missing required property and a type mismatch in order",
+      SPEC,
+      {
+        entities: [
+          { ...PERSON, properties: { score: "high" } },
+          { ...COMPANY, properties: { founded: 5 } },
+        ],
+      },
+      ["missing_required_property", "property_type_mismatch", "property_type_mismatch"],
+    ],
+  ])("gives the codes for %s", (_, schema, facts, expected) => {
+    expect(check(schema, facts).map((w) => w.code)).toEqual(expected);
+  });
   it("checks datetime properties as ISO 8601", () => {
     const spec = { entities: [{ name: "Event", properties: [{ name: "at", type: "datetime" }] }] };
     const codes = (value: unknown) =>
@@ -261,6 +333,27 @@ describe("validateAgainstSchema", () => {
     const good = ["2024-01-02", "2024-01-02T03:04:05Z", "2024-01-02T03:04:05+05:30", "2024", "2024-03"];
     expect(good.map(codes)).toEqual(Array(5).fill([]));
     expect(["yesterday", "", "2024-13-01", 5].map(codes)).toEqual(Array(4).fill(["property_type_mismatch"]));
+  });
+});
+
+describe("renderSchemaCatalog", () => {
+  it("lists entities with aliases and relations with endpoints, and nothing for an empty schema", () => {
+    const [entities, relations] = renderSchemaCatalog(Schema.parse(SPEC));
+    expect(entities).toBe(
+      "Extract entities using these known types where they fit:\n" +
+        "- Person: a human. aliases: user\n" +
+        "- Manager: no description\n" +
+        "- Company: no description. aliases: org",
+    );
+    const [listed, rules] = relations.split(/\n(?=[^\n]*$)/);
+    expect(listed).toBe("Known relationship types:\n- WORKS_AT (Person -> Company)\n- KNOWS (Person -> Person)");
+    expect(rules).toMatch(/^Only extract a relationship that the text itself states; /);
+    expect(rules).toMatch(/use a short type of your own instead of the nearest listed one\.$/);
+    expect(renderSchemaCatalog(Schema.parse({ entities: SPEC.entities }))[1]).toBe("");
+    expect(renderSchemaCatalog(Schema.parse({}))).toEqual(["", ""]);
+    expect(renderSchemaCatalog(Schema.parse(RULES_SPEC))[1]).toMatch(
+      /- HOLDS \(any -> any\)\. properties: since \(integer, >= 1900\)$/m,
+    );
   });
 });
 

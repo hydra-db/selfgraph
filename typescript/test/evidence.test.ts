@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { type Evidence, ids, type Page, type SelfGraph } from "../src/index.js";
+import { type Evidence, ids, NotFoundError, type Page, type SelfGraph } from "../src/index.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const FACTS = {
@@ -92,6 +92,48 @@ function suite(spec: StoreSpec) {
       expect((await g.relations.get(REL))!.source_count).toBe(2);
       expect(await all((id, o) => g.relations.evidence(id, o), REL)).toHaveLength(2);
     });
+  });
+
+  it("records the evidence of a created relation, rejects bad offsets, and needs a known object", async () => {
+    const g = open();
+    await expect(g.entities.evidence("person:nobody")).rejects.toBeInstanceOf(NotFoundError);
+    await expect(g.relations.evidence("relation:nothing")).rejects.toBeInstanceOf(NotFoundError);
+    const cursorError = await g.entities.evidence("person:nobody", { cursor: "NTA=" }).catch((exc) => exc);
+    expect(cursorError).toBeInstanceOf(NotFoundError);
+    expect(cursorError.code).toBe("not_found");
+    await expect(g.relations.evidence("relation:nothing", { cursor: "NTA=" })).rejects.toBeInstanceOf(NotFoundError);
+    await g.entities.create("Ada", "Person");
+    expect((await g.entities.evidence("person:ada")).items).toEqual([]);
+    await g.entities.create("Acme", "Company");
+    const rel = await g.relations.create("person:ada", "WORKS_AT", "company:acme", {
+      evidence: [{ source_id: "m", quote: "a", start_offset: 1, end_offset: 2, confidence: 0.5 }],
+    });
+    expect(rel.source_count).toBe(1);
+    expect(await all((id, o) => g.relations.evidence(id, o), rel.id)).toEqual([
+      {
+        source_id: "m",
+        source_version: "m:manual",
+        chunk_id: null,
+        quote: "a",
+        start_offset: 1,
+        end_offset: 2,
+        confidence: 0.5,
+        alignment: null,
+        is_current: true,
+      },
+    ]);
+    for (const [bad, message] of [
+      [{ start_offset: -1 }, "evidence start_offset cannot be negative, got -1"],
+      [{ end_offset: -2 }, "evidence end_offset cannot be negative, got -2"],
+      [{ start_offset: 5, end_offset: 2 }, "evidence start_offset 5 is greater than end_offset 2"],
+      [{ confidence: 1.5 }, "evidence confidence must be between 0 and 1, got 1.5"],
+      [{ confidence: -0.5 }, "evidence confidence must be between 0 and 1, got -0.5"],
+    ] as const) {
+      await expect(
+        g.relations.create("person:ada", "KNOWS", "company:acme", { evidence: [{ source_id: "m", ...bad }] }),
+      ).rejects.toThrow(message);
+      await expect(g.relations.update(REL, { evidence: [{ source_id: "m", ...bad }] })).rejects.toThrow(message);
+    }
   });
 
   it("counts only live sources on the next insert after unmerging a widely stated entity", async () => {

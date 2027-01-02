@@ -132,6 +132,29 @@ def test_retrieve_strategies_and_depth_bound_traversal():
 
 
 @pytest.mark.parametrize("strategy", ["bfs", "dfs", "ppr"])
+@pytest.mark.parametrize("depth", [0, 1])
+def test_retrieve_collects_relations_between_boundary_entities(strategy, depth):
+    g = fresh_graph("boundary")
+    run(
+        g.insert.facts(
+            {
+                "entities": [{"type": "Thing", "name": n} for n in ["Ada", "Bob", "Cy"]],
+                "relations": [
+                    {"id": "relation:ab", "from_entity": "thing:ada", "type": "LINKS", "to_entity": "thing:bob"},
+                    {"id": "relation:ac", "from_entity": "thing:ada", "type": "LINKS", "to_entity": "thing:cy"},
+                    {"id": "relation:bc", "from_entity": "thing:bob", "type": "KNOWS", "to_entity": "thing:cy"},
+                ],
+                "decisions": [{"title": "Choose Cy", "steps": ["relation:bc"]}],
+            }
+        )
+    )
+    result = run(g.retrieve("Ada" if depth else "Ada Bob Cy", k=1 if depth else 3, depth=depth, strategy=strategy))
+    assert {e.id for e in result.subgraph.entities} == {"thing:ada", "thing:bob", "thing:cy"}
+    assert {r.id for r in result.subgraph.relations} == {"relation:ab", "relation:ac", "relation:bc"}
+    assert [d.title for d in result.subgraph.decisions] == ["Choose Cy"]
+
+
+@pytest.mark.parametrize("strategy", ["bfs", "dfs", "ppr"])
 def test_boundary_completion_obeys_relation_time_filters(strategy):
     g = fresh_graph("boundary-time")
     run(
@@ -787,6 +810,19 @@ def _match_edges_spy(store, watch):
 
     store.match_edges = spy
     return calls
+
+
+@pytest.mark.parametrize("strategy", ["bfs", "dfs", "ppr"])
+def test_retrieve_boundary_hub_reads_bounded_edges(strategy):
+    g = _boundary_hub_graph()
+    calls = _match_edges_spy(g.store, ["thing:hub", "thing:bob"])
+    result = run(g.retrieve("Ada", k=1, depth=1, skip_hubs=True, strategy=strategy))
+    assert calls["rows"] < HUB_DEGREE * 3
+    assert result.hubs == ["thing:hub"]
+    assert any(
+        line.startswith("GRAPH [unsourced] (via hub) |") and "Hub" in line for line in result.context.splitlines()
+    )
+    assert "relation:hb" in {r.id for r in result.subgraph.relations}
 
 
 @pytest.mark.parametrize("strategy", ["bfs"])

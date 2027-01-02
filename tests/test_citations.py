@@ -213,6 +213,18 @@ def test_check_citations_passes_a_refusal_and_reads_ranges_footnotes_and_lenticu
     assert check_citations(f"Ann works at Acme [{2**70}].", evidence).unknown == [2**70]
 
 
+def test_check_citations_rejects_two_evidence_records_with_one_number_in_either_order():
+    good = {"n": 1, "kind": "passage", "id": "p1", "text": "The fee is 25 dollars."}
+    other = {"n": 1, "kind": "passage", "id": "p2", "text": "Unrelated text about reporting."}
+    for evidence in ([good, other], [other, good], {"evidence": [good, {**good, "n": 2}, other]}):
+        with pytest.raises(ValidationError) as caught:
+            check_citations("The fee is 25 dollars [1].", evidence)
+        assert (str(caught.value), caught.value.field) == (
+            "evidence has more than one record numbered 1; give each record its own number, as a numbered retrieve does",
+            "evidence",
+        )
+
+
 def test_check_citations_reads_a_whole_float_number_as_that_integer():
     record = {"kind": "passage", "id": "p1", "text": "The fee is 25 dollars."}
     for n in (1.0, 1e0):
@@ -398,6 +410,24 @@ def test_check_citations_checks_the_sign_currency_and_percent_mark_of_a_number()
     }
     for (answer, record), ok in cases.items():
         assert check_citations(answer, [{"n": 1, "kind": "passage", "id": "p1", "text": record}]).ok is ok, answer
+
+
+def test_check_citations_splits_after_closing_punctuation():
+    evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": "Ann acquired Globex Corp. next."}]
+    for first in (
+        'Bob said "No."',
+        "Bob asked “Why?”",
+        "Bob refused (for now!)",
+        "Bob said 'No.'",
+        "Bob said ‘No.’",
+        "Bob said «No.»",
+        "He runs (Acme Corp.)",
+    ):
+        report = check_citations(f"{first} Ann acquired Globex [1].", evidence)
+        assert (report.uncited, report.unsupported) == ([first], [])
+
+    report = check_citations("Ann (“Globex Corp.” next) acquired Globex [1].", evidence)
+    assert report.ok
 
 
 def test_check_citations_keeps_a_superscript_or_a_fraction_apart_from_the_digits_before_it():

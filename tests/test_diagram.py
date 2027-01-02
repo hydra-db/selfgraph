@@ -55,6 +55,11 @@ PATH_DOT = """digraph {
 }"""
 
 
+def relation(rid, source, kind, target):
+    row = {"id": rid, "from_entity": source, "type": kind, "to_entity": target}
+    return Relation(**row, revision=1, created_at=T, is_current=True)
+
+
 def entity(eid, name, etype="Thing"):
     return Entity(id=eid, type=etype, name=name, created_at=T, updated_at=T)
 
@@ -105,15 +110,7 @@ def test_a_path_renders_its_steps_with_the_start_and_end_marked():
 def test_labels_escape_quotes_brackets_newlines_and_keep_unicode():
     odd = entity("thing:odd", 'A "q" [b] (c) {d} | #1 <i> & `t` \\ x\ny\rz')
     uni = entity("thing:uni", "Zoë 東京 🚀")
-    rel = Relation(
-        id="relation:r",
-        revision=1,
-        from_entity="thing:odd",
-        type="SEES",
-        to_entity="thing:uni",
-        created_at=T,
-        is_current=True,
-    )
+    rel = relation("relation:r", "thing:odd", "SEES", "thing:uni")
     result = NeighborsResult(start=odd, relations=[rel], neighbors=[{"entity": uni, "distance": 1}])
     assert neighbors_mermaid(result).splitlines()[1:3] == [
         '    n0["A #34;q#34; #91;b#93; #40;c#41; #123;d#125; #124; #35;1 #60;i#62; #38; #96;t#96; \\ x#10;y#13;z (Thing)"]',
@@ -133,15 +130,7 @@ def test_labels_escape_quotes_brackets_newlines_and_keep_unicode():
 
 def test_empty_neighbors_render_the_start_alone_and_skip_relations_off_the_result():
     start = entity("thing:a", "a")
-    stray = Relation(
-        id="relation:x",
-        revision=1,
-        from_entity="thing:a",
-        type="LINKS",
-        to_entity="thing:z",
-        created_at=T,
-        is_current=True,
-    )
+    stray = relation("relation:x", "thing:a", "LINKS", "thing:z")
     empty = NeighborsResult(start=start, relations=[stray])
     assert neighbors_mermaid(empty) == "\n".join(
         ["flowchart LR", '    n0["a (Thing)"]', "    classDef start stroke-width:3px", "    class n0 start"]
@@ -162,15 +151,7 @@ def test_diagrams_refuse_a_retrieve_result(draw):
 def test_graphml_renders_walks_subgraphs_and_escapes_xml():
     start = entity("thing:a", "A & <B> \"C\" 'D' \x01\u202e\ufffe\uffff")
     end = entity("thing:b", "Bob")
-    edge = Relation(
-        id="relation:1",
-        revision=1,
-        from_entity="thing:a",
-        type="KNOWS & TRUSTS",
-        to_entity="thing:b",
-        created_at=T,
-        is_current=True,
-    )
+    edge = relation("relation:1", "thing:a", "KNOWS & TRUSTS", "thing:b")
     walk = PathResult(start=start, end=end, found=True, steps=[], truncated=True)
     xml_text = neighbors_graphml(walk)
     root = ET.fromstring(xml_text)

@@ -282,3 +282,18 @@ it("keeps abbreviations inside cited sentences while splitting real sentence end
   const uncited = checkCitations("Duke Energy Corp. operates in the U.S.", evidence);
   expect([uncited.ok, uncited.uncited]).toEqual([false, ["Duke Energy Corp. operates in the U.S."]]);
 });
+
+it("checkCitations skips function words but not acronyms and names", () => {
+  for (const [answer, text, missing] of [
+    ["Le plafond est fixé à 32 600 € par enfant pour les familles [1].", "Plafond fixé 32 600 € enfant.", ["familles"]],
+    ["Für einen Antrag mit einem Formular [1].", "Antrag Formular", []],
+    ["Les familles ont un plafond [1].", "Familles plafond", []],
+    ["À Paris, une famille per ora [1].", "Paris famille ora", []],
+    ["The UN sanctioned Iran [1].", "The EU sanctioned Iran.", ["UN"]],
+    ["UN sanctioned Iran [1].", "The EU sanctioned Iran.", ["UN"]],
+    ["Ed met Al about Y, OS and NAS [1].", "Met.", ["Ed", "Al", "Y", "OS", "NAS"]],
+  ] as const) {
+    const report = checkCitations(answer, [{ n: 1, kind: "passage", id: "p1", text }]);
+    expect(report.unsupported.flatMap((u) => u.missing)).toEqual(missing);
+  }
+});

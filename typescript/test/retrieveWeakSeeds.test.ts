@@ -58,6 +58,27 @@ function suite(spec: StoreSpec): void {
     const found = await collected(g, "Is the Quartz outage hitting Harbor or R?", 10);
     expect(found).toEqual(expect.arrayContaining(["thing:ashgrove", "thing:crane", "thing:dplyr"]));
   });
+
+  it("the line of a best scoring seed matched only on its type does not lead the context", async () => {
+    const g = open();
+    const names = ["North", "South", "East", "West"].map((n) => `Charge engine ${n} for many regions and tenants`);
+    await g.insert.facts({
+      entities: [
+        { type: "Function", name: "zed", aliases: ["zed helper"] },
+        { type: "Gateway", name: "Alpha" },
+        ...names.map((name) => ({ type: "Service", name })),
+      ],
+      relations: names.map((n) => ({
+        from_entity: `service:${n.toLowerCase().replaceAll(" ", "-")}`,
+        type: "CALLS",
+        to_entity: "gateway:alpha",
+      })),
+    });
+    const result = await g.retrieve("which function charges a card");
+    expect(result.seeds[0]!.id).toBe("function:zed");
+    expect(result.context_records.slice(0, 4).map((r) => r.kind)).toEqual(Array(4).fill("relation"));
+    expect(result.context).toContain("zed helper");
+  });
 }
 
 await forEachStore("weak seeds", suite);

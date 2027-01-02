@@ -49,6 +49,14 @@ def test_unused_lists_what_nothing_uses_and_counts_unresolved_calls_of_its_name(
 
 
 @needs_python
+def test_unused_leaves_out_handlers_tests_and_exported_functions():
+    g = indexed("unused-skip")
+    assert ids(run(g.code.unused(skip_handlers=True))) == [DEAD, TEST, FLUSH, DROP, SAVE]
+    assert ids(run(g.code.unused(skip_tests=True))) == [DEAD, *HANDLERS, FLUSH, DROP, SAVE]
+    assert ids(run(g.code.unused(skip_exported=True))) == [DEAD, DROP]
+
+
+@needs_python
 def test_a_resolved_call_of_another_name_hides_no_unresolved_call_on_its_line(tmp_path):
     (tmp_path / "a.py").write_text("from b import save as alias\n\n\ndef go(o):\n    alias(); o.save(); o.save()\n")
     (tmp_path / "b.py").write_text("def save():\n    pass\n\n\nclass Store:\n    def save(self):\n        pass\n")

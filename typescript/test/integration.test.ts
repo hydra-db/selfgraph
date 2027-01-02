@@ -140,6 +140,28 @@ async function dropEdgeKeys(store: GraphStore, kuzu: boolean, ns?: string, id?: 
   else await raw._run("MATCH (k:EdgeKey {id: $id, ns: $ns}) DELETE k", { id, ns });
 }
 
+function countEdgeRows(g: SelfGraph, ids: string[]): { rows: number } {
+  const real = g.store.matchEdges.bind(g.store);
+  const watch = new Set(ids);
+  const reads = { rows: 0 };
+  g.store.matchEdges = async (ns: string, options: Parameters<typeof g.store.matchEdges>[1]) => {
+    const batch = await real(ns, options);
+    const o = options ?? {};
+    const subset = (v?: readonly string[] | null) => !!v && v.length > 0 && v.every((x) => watch.has(x));
+    if (
+      watch.has(o.from_id!) ||
+      watch.has(o.to_id!) ||
+      subset(o.from_in) ||
+      subset(o.to_in) ||
+      (o.limit ?? Number.POSITIVE_INFINITY) <= HUB_DEGREE
+    ) {
+      reads.rows += batch.length;
+    }
+    return batch;
+  };
+  return reads;
+}
+
 function suite(spec: StoreSpec) {
   const keyless = spec.name === "hydradb" || spec.name === "sqlite";
   let graph: SelfGraph;
@@ -1554,29 +1576,12 @@ function suite(spec: StoreSpec) {
           })),
         ],
       });
-      const real = g.store.matchEdges.bind(g.store);
-      const watch = new Set(["thing:hub", "thing:bob"]);
-      let rows = 0;
-      g.store.matchEdges = async (ns: string, options: Parameters<typeof g.store.matchEdges>[1]) => {
-        const batch = await real(ns, options);
-        const o = options ?? {};
-        const subset = (v?: readonly string[] | null) => !!v && v.length > 0 && v.every((x) => watch.has(x));
-        if (
-          watch.has(o.from_id!) ||
-          watch.has(o.to_id!) ||
-          subset(o.from_in) ||
-          subset(o.to_in) ||
-          (o.limit ?? Number.POSITIVE_INFINITY) <= HUB_DEGREE
-        ) {
-          rows += batch.length;
-        }
-        return batch;
-      };
+      const reads = countEdgeRows(g, ["thing:hub", "thing:bob"]);
       const result = await g.retrieve("Ada", { k: 1, depth: 1, skip_hubs: true, strategy, as_of: "2025-01-01" });
-      expect(rows).toBeLessThan(HUB_DEGREE * 3);
+      expect(reads.rows).toBeLessThan(HUB_DEGREE * 3);
       expect(result.hubs).toEqual(["thing:hub"]);
       expect(result.subgraph.relations.map((r) => r.id)).not.toContain("relation:hb");
-      rows = 0;
+      reads.rows = 0;
       const later = await g.retrieve("Ada", { k: 1, depth: 1, skip_hubs: true, strategy, as_of: "2035-01-01" });
       expect(later.subgraph.relations.map((r) => r.id)).toContain("relation:hb");
     });
@@ -1603,31 +1608,14 @@ function suite(spec: StoreSpec) {
           })),
         ],
       });
-      const real = g.store.matchEdges.bind(g.store);
-      const watch = new Set(["thing:mid", "thing:big"]);
-      let rows = 0;
-      g.store.matchEdges = async (ns: string, options: Parameters<typeof g.store.matchEdges>[1]) => {
-        const batch = await real(ns, options);
-        const o = options ?? {};
-        const subset = (v?: readonly string[] | null) => !!v && v.length > 0 && v.every((x) => watch.has(x));
-        if (
-          watch.has(o.from_id!) ||
-          watch.has(o.to_id!) ||
-          subset(o.from_in) ||
-          subset(o.to_in) ||
-          (o.limit ?? Number.POSITIVE_INFINITY) <= HUB_DEGREE
-        ) {
-          rows += batch.length;
-        }
-        return batch;
-      };
+      const reads = countEdgeRows(g, ["thing:mid", "thing:big"]);
       const result = await g.retrieve("Ada", { k: 1, depth: 1, skip_hubs: true, strategy });
-      expect(rows).toBeLessThan(HUB_DEGREE * 4);
+      expect(reads.rows).toBeLessThan(HUB_DEGREE * 4);
       expect(result.hubs).toEqual(["thing:big"]);
       await g.relations.create(`thing:leaf${HUB_DEGREE - 3}`, "HAS", "thing:mid", { placeholders: true });
-      rows = 0;
+      reads.rows = 0;
       const again = await g.retrieve("Ada", { k: 1, depth: 1, skip_hubs: true, strategy });
-      expect(rows).toBeLessThan(HUB_DEGREE * 4);
+      expect(reads.rows).toBeLessThan(HUB_DEGREE * 4);
       expect(again.hubs).toEqual(["thing:big", "thing:mid"]);
     });
     it(`obeys time filters when completing boundary relations: ${strategy}`, async () => {

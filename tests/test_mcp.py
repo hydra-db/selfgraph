@@ -1120,6 +1120,17 @@ def test_retrieve_tool_sends_context_and_seed_ids_and_the_subgraph_only_on_reque
     assert [r["id"] for r in full.structured_content["subgraph"]["relations"]] == ["relation:ab"]
 
 
+@needs_mcp
+def test_graph_diff_tool_pages_by_default(server):
+    people = [{"type": "Person", "name": f"P{i}"} for i in range(srv.DEFAULT_PAGE_LIMIT + 5)]
+    run(srv.insert_facts({"entities": people}))
+    for args in ({"since": "2000-01-01"}, {"since": "2000-01-01", "limit": None}):
+        first = run(server.call_tool("graph_diff", args)).structured_content
+        assert len(first["entities_created"]) == srv.DEFAULT_PAGE_LIMIT and first["next_cursor"]
+    rest = run(server.call_tool("graph_diff", {"since": "2000-01-01", "cursor": first["next_cursor"]}))
+    assert len(rest.structured_content["entities_created"]) == 5 and "next_cursor" not in rest.structured_content
+
+
 def _people_at_missing_companies(count, prefix="p"):
     """Facts with count people, each working at a company the facts do not hold.
 

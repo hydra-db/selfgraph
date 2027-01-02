@@ -42,6 +42,48 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 `;
 
+function freshHome(home: string): void {
+  for (const key of ["HOME", "USERPROFILE"]) vi.stubEnv(key, home);
+  for (const key of ["SELFGRAPH_STORE", "SELFGRAPH_URI"]) vi.stubEnv(key, undefined);
+}
+
+function captureProject(folder: string) {
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(folder);
+  const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
+  const capture =
+    (key: "out" | "err") =>
+    (chunk: unknown, ...rest: unknown[]) => {
+      chunks[key].push(String(chunk));
+      (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
+      return true;
+    };
+  const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
+  const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
+  const reset = () => {
+    chunks.out.length = 0;
+    chunks.err.length = 0;
+  };
+  const restore = () => {
+    for (const spy of [out, err, cwd]) spy.mockRestore();
+    vi.unstubAllEnvs();
+  };
+  return { chunks, cwd, reset, restore };
+}
+
+function mockLocalNode(): void {
+  vi.resetModules();
+  vi.doMock("../src/stores/localHydradb.js", async () => {
+    const { SQLiteStore: FileStore } = await import("../src/stores/sqlite.js");
+    return {
+      LocalHydraDBStore: class extends FileStore {
+        constructor(folder: string) {
+          super(join(folder, "node.sqlite"));
+        }
+      },
+    };
+  });
+}
+
 /**
  * Open a SQLite file in another process that runs each statement it is sent, as another writer would.
  *
@@ -455,17 +497,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     mkdirSync(join(app, ".git"), { recursive: true });
     vi.stubEnv("HOME", dir);
     vi.stubEnv("USERPROFILE", dir);
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
-    const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
-    const capture =
-      (key: "out" | "err") =>
-      (chunk: unknown, ...rest: unknown[]) => {
-        chunks[key].push(String(chunk));
-        (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-        return true;
-      };
-    const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
-    const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
+    const { chunks, restore } = captureProject(app);
     try {
       const store = buildStore(checkSettings({ ...DEFAULT_SETTINGS, store: "SQLite" })) as SQLiteStore;
       const digest = createHash("sha256").update(realpathSync(app)).digest("hex").slice(0, 12);
@@ -485,10 +517,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       expect(await main(["query", "MATCH (n) RETURN n"])).toBe(1);
       expect(chunks.err.join("")).toContain("error[unsupported_read]: the sqlite store cannot run Cypher");
     } finally {
-      out.mockRestore();
-      err.mockRestore();
-      cwd.mockRestore();
-      vi.unstubAllEnvs();
+      restore();
     }
   });
 
@@ -496,21 +525,8 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     const home = join(dir, "left");
     const app = join(home, "app");
     mkdirSync(join(app, ".git"), { recursive: true });
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
-    vi.stubEnv("SELFGRAPH_STORE", undefined);
-    vi.stubEnv("SELFGRAPH_URI", undefined);
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
-    const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
-    const capture =
-      (key: "out" | "err") =>
-      (chunk: unknown, ...rest: unknown[]) => {
-        chunks[key].push(String(chunk));
-        (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-        return true;
-      };
-    const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
-    const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
+    freshHome(home);
+    const { chunks, reset, restore } = captureProject(app);
     try {
       const [kuzu, path] = [defaultStorePath(), defaultStorePath("sqlite")];
       expect(await main(["--store", "kuzu", "entity", "create", "--name", "Ann", "--type", "Person"])).toBe(0);
@@ -523,8 +539,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       );
       expect([chunks.err.join("").includes("field: store"), existsSync(path)]).toEqual([true, false]);
       expect(await main(["migrate", "--to", path])).toBe(0);
-      chunks.out.length = 0;
-      chunks.err.length = 0;
+      reset();
       expect(await main(["entity", "get", "person:ann"])).toBe(0);
       expect(JSON.parse(chunks.out.join("")).id).toBe("person:ann");
       expect(chunks.err.join("")).toContain(
@@ -540,10 +555,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       expect(local).toBeInstanceOf(LocalHydraDBStore);
       await local.close();
     } finally {
-      out.mockRestore();
-      err.mockRestore();
-      cwd.mockRestore();
-      vi.unstubAllEnvs();
+      restore();
     }
   });
 
@@ -551,8 +563,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     const home = join(dir, "hidden");
     const [app, moved] = [join(home, "a", "shop"), join(home, "b", "shop")];
     for (const folder of [app, moved]) mkdirSync(join(folder, ".git"), { recursive: true });
-    for (const key of ["HOME", "USERPROFILE"]) vi.stubEnv(key, home);
-    for (const key of ["SELFGRAPH_STORE", "SELFGRAPH_URI"]) vi.stubEnv(key, undefined);
+    freshHome(home);
     const chunks: string[] = [];
     const write = (chunk: unknown, ...rest: unknown[]) => {
       chunks.push(String(chunk));
@@ -601,26 +612,9 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     const home = join(dir, "shared");
     const app = join(home, "app");
     mkdirSync(join(app, ".git"), { recursive: true });
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
-    vi.stubEnv("SELFGRAPH_STORE", undefined);
-    vi.stubEnv("SELFGRAPH_URI", undefined);
+    freshHome(home);
     const shared = join(home, ".selfgraph", "default.kuzu");
-    const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
-    const capture =
-      (key: "out" | "err") =>
-      (chunk: unknown, ...rest: unknown[]) => {
-        chunks[key].push(String(chunk));
-        (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-        return true;
-      };
-    const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
-    const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
-    const reset = () => {
-      chunks.out.length = 0;
-      chunks.err.length = 0;
-    };
+    const { chunks, reset, restore } = captureProject(app);
     try {
       const create = ["--store", "kuzu", "--uri", shared, "entity", "create", "--name", "Ann", "--type", "Person"];
       expect(await main(create)).toBe(0);
@@ -640,10 +634,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       expect(await main(["migrate", "--to", join(home, "out.sqlite")])).toBe(0);
       expect(JSON.parse(chunks.out.join("")).from).toBe(shared);
     } finally {
-      out.mockRestore();
-      err.mockRestore();
-      cwd.mockRestore();
-      vi.unstubAllEnvs();
+      restore();
     }
   });
 
@@ -651,40 +642,16 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     const home = join(dir, "node");
     const app = join(home, "app");
     mkdirSync(join(app, ".git"), { recursive: true });
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
-    vi.stubEnv("SELFGRAPH_STORE", undefined);
-    vi.stubEnv("SELFGRAPH_URI", undefined);
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
-    const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
-    const capture =
-      (key: "out" | "err") =>
-      (chunk: unknown, ...rest: unknown[]) => {
-        chunks[key].push(String(chunk));
-        (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-        return true;
-      };
-    const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
-    const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
-    vi.resetModules();
-    vi.doMock("../src/stores/localHydradb.js", async () => {
-      const { SQLiteStore: FileStore } = await import("../src/stores/sqlite.js");
-      return {
-        LocalHydraDBStore: class extends FileStore {
-          constructor(folder: string) {
-            super(join(folder, "node.sqlite"));
-          }
-        },
-      };
-    });
+    freshHome(home);
+    const { chunks, reset, restore } = captureProject(app);
+    mockLocalNode();
     try {
       const fresh = await import("../src/cli.js");
       expect(await fresh.main(["entity", "create", "--name", "Ann", "--type", "Person"])).toBe(0);
       expect(existsSync(join(defaultStorePath("hydradb"), "migrated"))).toBe(true);
       expect(await fresh.main(["--store", "sqlite", "entity", "create", "--name", "Zed", "--type", "Person"])).toBe(0);
       expect(existsSync(defaultStorePath("sqlite"))).toBe(true);
-      chunks.out.length = 0;
-      chunks.err.length = 0;
+      reset();
       expect(await fresh.main(["entity", "get", "person:ann"])).toBe(0);
       expect([JSON.parse(chunks.out.join("")).id, chunks.err.join("").includes("keeps using it")]).toEqual([
         "person:ann",
@@ -693,10 +660,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     } finally {
       vi.doUnmock("../src/stores/localHydradb.js");
       vi.resetModules();
-      out.mockRestore();
-      err.mockRestore();
-      cwd.mockRestore();
-      vi.unstubAllEnvs();
+      restore();
     }
   });
 
@@ -706,36 +670,9 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     for (const name of ["app", "new"]) mkdirSync(join(home, name, ".git"), { recursive: true });
     mkdirSync(join(home, ".selfgraph"));
     writeFileSync(shared, "");
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
-    vi.stubEnv("SELFGRAPH_STORE", undefined);
-    vi.stubEnv("SELFGRAPH_URI", undefined);
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(join(home, "app"));
-    const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
-    const capture =
-      (key: "out" | "err") =>
-      (chunk: unknown, ...rest: unknown[]) => {
-        chunks[key].push(String(chunk));
-        (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-        return true;
-      };
-    const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
-    const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
-    const reset = () => {
-      chunks.out.length = 0;
-      chunks.err.length = 0;
-    };
-    vi.resetModules();
-    vi.doMock("../src/stores/localHydradb.js", async () => {
-      const { SQLiteStore: FileStore } = await import("../src/stores/sqlite.js");
-      return {
-        LocalHydraDBStore: class extends FileStore {
-          constructor(folder: string) {
-            super(join(folder, "node.sqlite"));
-          }
-        },
-      };
-    });
+    freshHome(home);
+    const { chunks, cwd, reset, restore } = captureProject(join(home, "app"));
+    mockLocalNode();
     try {
       const fresh = await import("../src/cli.js");
       expect(await fresh.main(["entity", "get", "person:ann"])).toBe(2);
@@ -757,10 +694,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     } finally {
       vi.doUnmock("../src/stores/localHydradb.js");
       vi.resetModules();
-      out.mockRestore();
-      err.mockRestore();
-      cwd.mockRestore();
-      vi.unstubAllEnvs();
+      restore();
     }
   });
 
@@ -772,21 +706,10 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     vi.stubEnv("USERPROFILE", home);
     for (const key of ["SELFGRAPH_STORE", "SELFGRAPH_URI", "SELFGRAPH_DATABASE", "SELFGRAPH_NAMESPACE"])
       vi.stubEnv(key, undefined);
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
-    const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
-    const capture =
-      (key: "out" | "err") =>
-      (chunk: unknown, ...rest: unknown[]) => {
-        chunks[key].push(String(chunk));
-        (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-        return true;
-      };
-    const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
-    const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
+    const { chunks, reset, restore } = captureProject(app);
     try {
       expect(await main(["--store", "sqlite", "entity", "create", "--name", "Ann", "--type", "Person"])).toBe(0);
-      chunks.out.length = 0;
-      chunks.err.length = 0;
+      reset();
       expect(await main(["--database", "other", "init"])).toBe(0);
       expect(JSON.parse(chunks.out.join(""))).toEqual({
         ok: true,
@@ -800,10 +723,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
         warned.includes("so SelfGraph keeps using it"),
       ]).toEqual([true, true]);
     } finally {
-      out.mockRestore();
-      err.mockRestore();
-      cwd.mockRestore();
-      vi.unstubAllEnvs();
+      restore();
     }
   });
 

@@ -74,6 +74,13 @@ const employer = (company: string, year: number) => `Ann works at ${company} sin
 
 const currentIds = async (g: SelfGraph) => (await g.relations.list()).items.map((r) => r.id);
 
+const ONE_TO_ONE: Schema = {
+  entities: [{ name: "Person" }, { name: "Company" }],
+  relations: [
+    { type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"], max_count: 1 } },
+  ],
+};
+
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "temporal");
 
@@ -363,6 +370,22 @@ function suite(spec: StoreSpec): void {
     expect(old!.certifications.map((c) => [c.by, c.until])).toEqual([["alice", current!.created_at]]);
   });
 
+  it("known_at quotes an entity passage once its evidence was recorded and a text match once stored", async () => {
+    let names = ["Ann"];
+    const extractor: Extractor = {
+      extract: async () => ({ entities: names.map((name) => ({ type: "Person", name })) }),
+    };
+    const g = open({ extractor });
+    const bob = (await g.entities.create("Bob", "Person")).id;
+    await g.insert.text("Ann met Bob.", { source_id: "note" });
+    const learned = await instant();
+    names = ["Ann", "Bob"];
+    await g.insert.text("Ann met Bob.", { source_id: "note", force: true });
+    expect((await g.retrieve(null, { entity_ids: [bob] })).context).toContain("Ann met Bob.");
+    expect((await g.retrieve(null, { entity_ids: [bob], known_at: learned })).context).not.toContain("Ann met Bob.");
+    expect((await g.retrieve("Bob", { known_at: learned })).context).toContain("Ann met Bob.");
+  });
+
   it("a retired fact is invalidated by the next newer one", async () => {
     const rels = [annAt("acme", 2019), annAt("initech", 2020), annAt("globex", 2022)];
     const initech = ids.relationId("person:ann", "WORKS_AT", "company:initech");
@@ -407,12 +430,6 @@ function suite(spec: StoreSpec): void {
   });
 
   it("a relation ends at the earliest endpoint that displaces it in any order", async () => {
-    const spec: Schema = {
-      entities: [{ name: "Person" }, { name: "Company" }],
-      relations: [
-        { type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"], max_count: 1 } },
-      ],
-    };
     const entities = [
       { type: "Person", name: "Ann" },
       { type: "Person", name: "Bob" },
@@ -433,7 +450,7 @@ function suite(spec: StoreSpec): void {
     const annAcme = ids.relationId("person:ann", "WORKS_AT", "company:acme");
     const bobAcme = ids.relationId("person:bob", "WORKS_AT", "company:acme");
     for (const batches of [[[0], [1], [2]], [[2], [1], [0]], [[0], [3], [1, 2]], [[0, 1, 2, 3]]]) {
-      const g = open({ schema: spec, contradiction: "supersede" });
+      const g = open({ schema: ONE_TO_ONE, contradiction: "supersede" });
       await g.insert.facts({ entities });
       for (const batch of batches) await g.insert.facts({ relations: batch.map((i) => rels[i]!) });
       const [ended] = await g.relations.versions(annAcme);
@@ -441,7 +458,7 @@ function suite(spec: StoreSpec): void {
       expect((await g.relations.get(bobAcme))?.is_current).toBe(true);
     }
 
-    const subms = open({ schema: spec, contradiction: "supersede" });
+    const subms = open({ schema: ONE_TO_ONE, contradiction: "supersede" });
     await subms.insert.facts({
       entities,
       relations: [
@@ -471,7 +488,7 @@ function suite(spec: StoreSpec): void {
       "2024-01-01T00:00:00.000200Z",
     ]);
 
-    const lateSubms = open({ schema: spec, contradiction: "supersede" });
+    const lateSubms = open({ schema: ONE_TO_ONE, contradiction: "supersede" });
     await lateSubms.insert.facts({
       entities,
       relations: [
@@ -599,13 +616,7 @@ function suite(spec: StoreSpec): void {
   });
 
   it("a delete counts retired history at the other endpoint", async () => {
-    const spec: Schema = {
-      entities: [{ name: "Person" }, { name: "Company" }],
-      relations: [
-        { type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"], max_count: 1 } },
-      ],
-    };
-    const g = open({ schema: spec, contradiction: "supersede" });
+    const g = open({ schema: ONE_TO_ONE, contradiction: "supersede" });
     await g.insert.facts({
       entities: [
         ...["Ann", "Bob"].map((name) => ({ type: "Person", name })),
@@ -665,15 +676,9 @@ function suite(spec: StoreSpec): void {
   }
 
   it("restating a retired relation earlier by create settles the other end it sat at", async () => {
-    const spec: Schema = {
-      entities: [{ name: "Person" }, { name: "Company" }],
-      relations: [
-        { type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"], max_count: 1 } },
-      ],
-    };
     const day = (month: number, date: number): Date => new Date(Date.UTC(2020, month - 1, date));
     const settled = async (how: "insert" | "create") => {
-      const g = open({ schema: spec, contradiction: "supersede" });
+      const g = open({ schema: ONE_TO_ONE, contradiction: "supersede" });
       await g.insert.facts({
         entities: [
           ...["Ann", "Bob", "Cy"].map((name) => ({ type: "Person", name })),

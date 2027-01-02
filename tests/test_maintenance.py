@@ -31,6 +31,17 @@ def _later(days):
     return datetime.now(timezone.utc) + timedelta(days=days)
 
 
+def test_relevance_formula():
+    assert relevance_score([T0], T0, 30, 0) == 0.5
+    assert relevance_score([T0, None], T0 + timedelta(days=30), 30, 1) == 0.375
+    assert relevance_score([T0 - timedelta(days=60), T0], T0 + timedelta(days=60), 30, 3) == 0.21875
+    assert relevance_score([T0 + timedelta(days=5)], T0, 30, 0) == 0.5
+    assert relevance_score([T0], T0, 30, 63) == 0.992188
+    assert relevance_score([datetime(2026, 1, 1)], T0 + timedelta(days=10), 7, 2) == 0.309582
+    assert relevance_score([T0], T0, 30, 999_998) == 0.999999
+    assert relevance_score([T0], T0, 0.25, 999_999_999) == 0.999999
+
+
 def test_decay_scores_in_place_and_is_idempotent():
     g = fresh_graph("mt")
     run(g.entities.create("A", "T", id="t:a", properties={"k": 1}))

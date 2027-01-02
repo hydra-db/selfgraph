@@ -455,6 +455,14 @@ def test_llm_install_runs_outside_the_working_directory(monkeypatch, tmp_path):
     assert not Path(seen["cwd"]).exists()
 
 
+def test_pip_command_uses_safe_path_where_available(monkeypatch):
+    monkeypatch.setattr("selfgraph.errors.on_path", lambda *_, **__: None)
+    command = pip_command(isolated=True)
+    if sys.version_info >= (3, 11):
+        assert command[:3] == [sys.executable, "-P", "-m"]
+    assert command[-3:] == ["-m", "pip", "install"]
+
+
 @pytest.mark.skipif(os.name != "nt", reason="PATHEXT is a Windows lookup")
 def test_llm_install_finds_uv_through_every_pathext_suffix(monkeypatch, tmp_path):
     trusted = tmp_path / "trusted"

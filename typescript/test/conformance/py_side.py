@@ -1445,6 +1445,7 @@ def install_edited_skill():
         return [[line for line in out if "/selfgraph/examples/" not in line] for out in (rerun, forced, states)]
 
 
+INSTALL_PLAN = {"user": False, "remove": False, "command": "selfgraph", "args": ["mcp"]}
 INSTALL_SMUGGLED = SHARED["INSTALL_SMUGGLED"]
 INSTALL_SMUGGLED_TOML = (
     '[mcp_servers.selfgraph]\ncommand = "npx"\nargs = ["-y", "selfgraph", "mcp", "--tools", "all"]\n'
@@ -1604,26 +1605,14 @@ def code_hooks():
     import tempfile
 
     with tempfile.TemporaryDirectory() as temp:
-        changes = plan_install(
-            ["claude"],
-            user=False,
-            remove=False,
-            command="selfgraph",
-            args=["mcp"],
-            settings={},
-            cwd=Path(temp),
-            home=Path(temp),
-        )
+        changes = plan_install(["claude"], **INSTALL_PLAN, settings={}, cwd=Path(temp), home=Path(temp))
         skill = {rel: text for rel, text in changes[1].files.items() if rel.startswith(("references/", "scripts/"))}
         path = Path(temp) / ".cursor/mcp.json"
         path.parent.mkdir()
         path.write_text('{"mcpServers":{"selfgraph":{"env":{"SELFGRAPH_STORE":"kuzu","SELFGRAPH_URI":"graph.kuzu"}}}}')
         changes = plan_install(
             ["cursor"],
-            user=False,
-            remove=False,
-            command="selfgraph",
-            args=["mcp"],
+            **INSTALL_PLAN,
             settings={"namespace": "second", "llm_api_key_env": "MY_KEY"},
             cwd=Path(temp),
             home=Path(temp),
@@ -1636,17 +1625,7 @@ def code_hooks():
         )
         install["profile"] = []
         for tools in (None, "admin"):
-            changes = plan_install(
-                ["claude"],
-                user=False,
-                remove=False,
-                command="selfgraph",
-                args=["mcp"],
-                settings={},
-                cwd=locked,
-                home=locked,
-                tools=tools,
-            )
+            changes = plan_install(["claude"], **INSTALL_PLAN, settings={}, cwd=locked, home=locked, tools=tools)
             install["profile"].append([json.loads(changes[0].text), changes[1].files["references/memory.md"]])
         (locked / ".codex").mkdir()
         (locked / ".codex/config.toml").write_text(
@@ -1654,17 +1633,7 @@ def code_hooks():
             "  '''--tools=admin''', # last wins\n  \"--read-only\",\n]\n"
         )
         for tools in (None, "core"):
-            changes = plan_install(
-                ["codex"],
-                user=False,
-                remove=False,
-                command="selfgraph",
-                args=["mcp"],
-                settings={},
-                cwd=locked,
-                home=locked,
-                tools=tools,
-            )
+            changes = plan_install(["codex"], **INSTALL_PLAN, settings={}, cwd=locked, home=locked, tools=tools)
             install["profile"].append([changes[0].text, changes[-1].text])
         writable = Path(temp) / "writable"
         (writable / ".codex").mkdir(parents=True)
@@ -1702,10 +1671,7 @@ def code_hooks():
         )
         changes = plan_install(
             ["cursor"],
-            user=False,
-            remove=False,
-            command="selfgraph",
-            args=["mcp"],
+            **INSTALL_PLAN,
             settings={"namespace": "second", "llm_api_key_env": "MY_KEY"},
             cwd=Path(temp),
             home=Path(temp),
@@ -4356,6 +4322,13 @@ async def symbol_entity_ids(graph):
     }
 
 
+async def _version_rows(graph, relation_id):
+    return [
+        [v.revision, v.is_current, v.invalidated_by, _serde.json_iso(v.invalidated_at) if v.invalidated_at else None]
+        for v in await graph.relations.versions(relation_id)
+    ]
+
+
 async def _source_restore_boundaries(graph):
     """Read repeated and backfilled source restores from the SDK.
 
@@ -6204,15 +6177,7 @@ async def supersede(graph):
     out["versions"] = {}
     for person, company in (("ann", "acme"), ("ann", "globex"), ("ann", "initech"), ("bob", "acme")):
         rid = ids.relation_id(f"person:{person}", "WORKS_AT", f"company:{company}")
-        out["versions"][rid] = [
-            [
-                v.revision,
-                v.is_current,
-                v.invalidated_by,
-                _serde.json_iso(v.invalidated_at) if v.invalidated_at else None,
-            ]
-            for v in await graph.relations.versions(rid)
-        ]
+        out["versions"][rid] = await _version_rows(graph, rid)
     await graph.insert.facts({"entities": [{"type": "Person", "name": "Cid"}]})
     await graph.insert.facts({"relations": [link("cid", "acme", 2020)]}, source_id="cid-withdrawn")
     await graph.insert.text("nothing happened.", source_id="cid-withdrawn", replace_source=True)
@@ -6221,15 +6186,7 @@ async def supersede(graph):
     out["withdrawn_versions"] = {}
     for company in ("acme", "globex"):
         rid = ids.relation_id("person:cid", "WORKS_AT", f"company:{company}")
-        out["withdrawn_versions"][rid] = [
-            [
-                v.revision,
-                v.is_current,
-                v.invalidated_by,
-                _serde.json_iso(v.invalidated_at) if v.invalidated_at else None,
-            ]
-            for v in await graph.relations.versions(rid)
-        ]
+        out["withdrawn_versions"][rid] = await _version_rows(graph, rid)
     await graph.insert.facts(
         {
             "entities": [
@@ -6243,10 +6200,7 @@ async def supersede(graph):
     await graph.insert.facts({"relations": [link("eve", "wayne", 2023)]})
     deleted = await graph.relations.delete(ids.relation_id("person:dan", "WORKS_AT", "company:umbrella"))
     out["delete_restored"] = deleted.restored_relations
-    out["delete_versions"] = [
-        [v.revision, v.is_current, v.invalidated_by, _serde.json_iso(v.invalidated_at) if v.invalidated_at else None]
-        for v in await graph.relations.versions(ids.relation_id("person:dan", "WORKS_AT", "company:hooli"))
-    ]
+    out["delete_versions"] = await _version_rows(graph, ids.relation_id("person:dan", "WORKS_AT", "company:hooli"))
     tied = SelfGraph(
         store=graph.store,
         namespace=graph.namespace + "-tie",
@@ -6270,18 +6224,7 @@ async def supersede(graph):
     out["delete_tie"] = {
         "restored": tie_deleted.restored_relations,
         "current": [r.id for r in (await tied.relations.list()).items],
-        "versions": {
-            rid: [
-                [
-                    v.revision,
-                    v.is_current,
-                    v.invalidated_by,
-                    _serde.json_iso(v.invalidated_at) if v.invalidated_at else None,
-                ]
-                for v in await tied.relations.versions(rid)
-            ]
-            for rid in tie_ids[:2]
-        },
+        "versions": {rid: await _version_rows(tied, rid) for rid in tie_ids[:2]},
     }
     await graph.insert.facts(
         {
@@ -6338,15 +6281,7 @@ async def supersede(graph):
     out["subms"] = {}
     for person, company in (("frank", "cyberdyne"), ("heidi", "soylent")):
         rid = ids.relation_id(f"person:{person}", "WORKS_AT", f"company:{company}")
-        out["subms"][rid] = [
-            [
-                v.revision,
-                v.is_current,
-                v.invalidated_by,
-                _serde.json_iso(v.invalidated_at) if v.invalidated_at else None,
-            ]
-            for v in await graph.relations.versions(rid)
-        ]
+        out["subms"][rid] = await _version_rows(graph, rid)
     undated = await graph.relations.create("person:frank", "WORKS_AT", "company:acme")
     await graph.insert.facts(
         {
@@ -6390,15 +6325,7 @@ async def supersede(graph):
     await graph.insert.facts({"relations": [link("judy", "wonka", 2022)]})
     await graph.relations.update(stark, set_properties={"role": "cto"})
     out["certified_update"] = {
-        rid: [
-            [
-                v.revision,
-                v.is_current,
-                v.invalidated_by,
-                _serde.json_iso(v.invalidated_at) if v.invalidated_at else None,
-            ]
-            for v in await graph.relations.versions(rid)
-        ]
+        rid: await _version_rows(graph, rid)
         for rid in (stark, ids.relation_id("person:judy", "WORKS_AT", "company:wonka"))
     }
     out["parallel_retirement"] = {}
@@ -6470,10 +6397,7 @@ async def supersede(graph):
     later = datetime(2025, 1, 1, tzinfo=timezone.utc)
     nakatomi = ids.relation_id("person:kim", "WORKS_AT", "company:nakatomi")
     await graph.relations.update(nakatomi, set_properties={"role": "lead"}, event_time=later)
-    out["moved_later"] = [
-        [v.revision, v.is_current, v.invalidated_by, _serde.json_iso(v.invalidated_at) if v.invalidated_at else None]
-        for v in await graph.relations.versions(ids.relation_id("person:kim", "WORKS_AT", "company:massive"))
-    ]
+    out["moved_later"] = await _version_rows(graph, ids.relation_id("person:kim", "WORKS_AT", "company:massive"))
     held = await graph.retrieve("Kim", as_of=datetime(2023, 1, 1, tzinfo=timezone.utc))
     out["moved_later_valid"] = sorted(r.id for r in held.subgraph.relations)
     mia = [{"type": "Person", "name": "Mia"}, *({"type": "Company", "name": n} for n in ("Aperture", "BlackMesa"))]
@@ -6483,10 +6407,7 @@ async def supersede(graph):
     await graph.relations.update(aperture_mia, event_time=datetime(2016, 1, 1, tzinfo=timezone.utc))
     await graph.insert.facts({"relations": [link("mia", "blackmesa", 2014)]})
     blackmesa_mia = ids.relation_id("person:mia", "WORKS_AT", "company:blackmesa")
-    out["moved_earlier_gap"] = [
-        [v.revision, v.is_current, v.invalidated_by, _serde.json_iso(v.invalidated_at) if v.invalidated_at else None]
-        for v in await graph.relations.versions(blackmesa_mia)
-    ]
+    out["moved_earlier_gap"] = await _version_rows(graph, blackmesa_mia)
     held_mia = await graph.retrieve("Mia", as_of=datetime(2015, 1, 1, tzinfo=timezone.utc))
     out["moved_earlier_gap_valid"] = sorted(r.id for r in held_mia.subgraph.relations)
     ron = [{"type": "Person", "name": n} for n in ("Ola", "Pat", "Quin")]
@@ -6501,18 +6422,7 @@ async def supersede(graph):
         await graph.relations.create(
             f"person:{person}", "WORKS_AT", f"company:{company}", id=f"relation:{rid}", event_time=when
         )
-    out["reasserted_earlier"] = {
-        rid: [
-            [
-                v.revision,
-                v.is_current,
-                v.invalidated_by,
-                _serde.json_iso(v.invalidated_at) if v.invalidated_at else None,
-            ]
-            for v in await graph.relations.versions(f"relation:{rid}")
-        ]
-        for rid in ("b", "x")
-    }
+    out["reasserted_earlier"] = {rid: await _version_rows(graph, f"relation:{rid}") for rid in ("b", "x")}
     held_quin = await graph.retrieve("Quin", as_of=datetime(2020, 9, 1, tzinfo=timezone.utc))
     out["reasserted_earlier_valid"] = sorted(r.id for r in held_quin.subgraph.relations)
     lee = [{"type": "Person", "name": "Lee"}, {"type": "Company", "name": "Umbrella"}]
