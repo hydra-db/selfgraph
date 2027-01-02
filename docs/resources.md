@@ -853,7 +853,15 @@ await graph.sources.erase("crm-export-2024");
   `rationale`, and `outcome_entity`. Each evidence record keeps the
   values its source stated, which is how erase tells them apart. A value a source
   changed counts as its own only until then. Erase also cleans the relation
-  versions a tombstone keeps after a delete or a prune. Tombstones and changed
+  versions a tombstone keeps after a delete or a prune, and what an undone merge
+  left on its survivor, also when that unmerge was cut off; the record of that
+  merge keeps only what other sources stated, until they are erased too. Five
+  values after an unmerge are not found: one on a relation the unmerge restored
+  that another source states too, one a source added while the entities were
+  merged that the unmerge copied to a restored relation, one a merge left on a
+  fact that was then deleted or merged again, one left on the survivor when the
+  absorbed entity was deleted since, and one the survivor went back to when
+  another source was erased, replaced, or retired. Tombstones, undone merges, and changed
   values stored by an earlier release stay as they are. Then it deletes
   the source's evidence, passages, versions, and the source itself, so `as_of`
   and `search` no longer see them. The

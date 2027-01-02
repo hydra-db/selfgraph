@@ -6,6 +6,7 @@ from helpers import (
     AUTO_COMMIT,
     KUZU,
     WORKS_AT_SPEC,
+    cut_store_write,
     employment_graph,
     extracting_llm,
     fresh_graph,
@@ -563,6 +564,26 @@ async def _delete_twice(g):
     await g.entities.delete("person:ann")
 
 
+async def _unmerge(g):
+    await g.insert.facts(_person("Annie"), source_id="wiki")
+    annie = {**KNOWS, "from_entity": "person:annie", "properties": {"pin": SSN}}
+    await g.insert.facts({**_person("Annie", properties={"pin": SSN}), "relations": [annie]}, source_id="crm")
+    await g.entities.unmerge((await g.entities.merge("person:ann", "person:annie")).merges[0].id)
+
+
+async def _unmerge_what_only_it_states(g):
+    await g.insert.text("Cy", source_id="crm", facts=_person("Cy", properties={"pin": SSN}), replace_source=True)
+    merge = (await g.entities.merge("person:bob", "person:cy")).merges[0].id
+    await g.insert.text("Bob", source_id="crm", facts=_person("Bob"), replace_source=True)
+    await g.entities.unmerge(merge)
+
+
+async def _merge_onto_its_relation(g):
+    robert = {**KNOWS, "to_entity": "person:robert"}
+    await g.insert.facts({**_person("Robert"), "relations": [robert]}, source_id="wiki")
+    await g.entities.merge("person:bob", "person:robert")
+
+
 async def _rename_onto_removed(g):
     await g.entities.update("person:ann", remove_properties=["ssn"])
     await g.insert.facts(_person("Ann", properties={"title": "none"}), source_id="crm")
@@ -579,6 +600,9 @@ HIDDEN = {
         "Ann knows Bob.", source_id="crm", facts=_stated(ssn=f"{SSN}-2"), replace_source=True
     ),
     "restate": lambda g: g.insert.facts(_stated(ssn=f"{SSN}-2"), source_id="crm"),
+    "unmerge": _unmerge,
+    "unmerge-only": _unmerge_what_only_it_states,
+    "merge": _merge_onto_its_relation,
     "resolve": lambda g: g.insert.facts(
         _person("Annie", aliases=["Ann"], properties={"ssn": "none"}), source_id="wiki"
     ),
@@ -978,6 +1002,141 @@ def test_2128_sources_erase_goes_back_to_the_newest_value_left_in_a_tombstone():
         ]
         kept = [json.loads(v["properties_json"]).get("desk") for v in json.loads(tombstone["versions_json"])]
         assert kept == left
+
+
+def _annie(g):
+    run(g.insert.facts(_stated(), source_id="wiki"))
+    for source in ("crm", "hr"):
+        pins = {"pin": SSN, source: f"{SSN}-{source}"}
+        rel = {"from_entity": "person:annie", "type": source.upper(), "to_entity": "person:bob", "properties": pins}
+        run(g.insert.facts({**_person("Annie", properties=pins), "relations": [rel]}, source_id=source))
+    return run(g.entities.merge("person:ann", "person:annie")).merges[0].id
+
+
+def _erase_both(g):
+    for source, left in (("crm", True), ("hr", False)):
+        run(g.sources.erase(source))
+        kept = "".join(row.model_dump_json() for row in run(g.export_snapshot(allow_inconsistent=True)))
+        assert (f"{SSN}-{source}" in kept, SSN in kept) == (False, left)
+
+
+def test_2128_sources_erase_takes_back_what_an_unmerge_left_for_each_source_in_turn(monkeypatch):
+    for again in (False, True):
+        g = fresh_graph("sources-erase-undone")
+        merge = _annie(g)
+        with cut_store_write(g, monkeypatch) as writes:
+            run(g.entities.unmerge(merge))
+        if again:
+            run(g.entities.merge("person:ann", "person:annie"))
+        _erase_both(g)
+    for cut in range(len(writes) if AUTO_COMMIT else 0):
+        g = fresh_graph("sources-erase-cut")
+        merge = _annie(g)
+        with cut_store_write(g, monkeypatch, cut), pytest.raises(ConnectionError):
+            run(g.entities.unmerge(merge))
+        _erase_both(g)
+
+
+@pytest.mark.parametrize("sources", [("crm", "hr"), ("hr", "crm")])
+@pytest.mark.parametrize("newest_first", [False, True])
+def test_2128_sources_erase_keeps_a_value_another_undone_merge_brought_too(newest_first, sources):
+    g = fresh_graph(f"sources-erase-shared-{newest_first}-{sources[0]}")
+    run(g.insert.facts(_stated(), source_id="wiki"))
+    for name, source in (("Annie", "crm"), ("Abe", "hr")):
+        rel = {"from_entity": f"person:{name.lower()}", "type": "KNOWS", "to_entity": "person:bob"}
+        facts = {**_person(name, properties={"pin": SSN}), "relations": [{**rel, "properties": {"pin": SSN}}]}
+        run(g.insert.facts(facts, source_id=source))
+    merges = [run(g.entities.merge("person:ann", f"person:{name}")).merges[0].id for name in ("annie", "abe")]
+    for merge in reversed(merges) if newest_first else merges:
+        run(g.entities.unmerge(merge))
+    for source, left in zip(sources, (True, False), strict=True):
+        run(g.sources.erase(source))
+        rows = [row.model_dump_json() for row in run(g.export_snapshot(allow_inconsistent=True))]
+        ann = [row for row in rows if "history_json" in row and '"person:ann"' in row]
+        knows = [v.properties for v in run(g.relations.versions(KNOWS_ID))]
+        assert (SSN in "".join(ann), SSN in str(knows), SSN in "".join(rows)) == (left, left and not newest_first, left)
+
+
+@pytest.mark.parametrize("by_hand", [False, True])
+def test_2128_sources_erase_takes_back_a_merged_value_a_later_write_changed_before_the_unmerge(by_hand):
+    g = fresh_graph(f"sources-erase-changed-undone-{by_hand}")
+    run(g.insert.facts(_person("Ann"), source_id="wiki"))
+    annie = _person("Annie", aliases=["Ann"], properties={"ssn": SSN})
+    merge = run(g.insert.facts(annie, source_id="crm")).merges[0].id
+    none = {"ssn": "none"}
+    later = g.insert.facts(_person("Ann", properties=none), source_id="wiki") if not by_hand else None
+    run(later or g.entities.update("person:ann", properties=none))
+    run(g.entities.unmerge(merge))
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:ann")).properties == {"ssn": "none"}
+    assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
+
+
+def test_2128_sources_erase_takes_back_a_value_an_undone_merge_left_with_a_restored_entity():
+    g = fresh_graph("sources-erase-restored-history")
+    run(g.insert.facts(_person("Annie"), source_id="s2"))
+    merge = run(g.insert.facts(_person("Bobby", aliases=["Annie"], properties={"title": "H"}))).merges[0].id
+    run(g.insert.facts(_person("Bobby", properties={"title": "T3", "ssn": SSN}), source_id="s3"))
+    run(g.insert.facts(_person("Annie", properties={"title": "T2", "ssn": "2"}), source_id="s2"))
+    run(g.entities.unmerge(merge))
+    run(g.sources.erase("s3"))
+    assert run(g.entities.get("person:annie")).properties == {"title": "T2", "ssn": "2"}
+    assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
+
+
+@pytest.mark.parametrize("merged", [False, True])
+@pytest.mark.parametrize("how", ["before", "after", "other key", "retire", "replace"])
+def test_2128_sources_erase_takes_what_an_undone_merge_left_on_a_relation_but_not_what_was_set_by_hand(how, merged):
+    g = fresh_graph(f"sources-erase-undone-edit-{how[:5]}-{merged}")
+    for facts in (_stated(), _person("Annie")):
+        run(g.insert.facts(facts, source_id="wiki"))
+    merge = run(g.entities.merge("person:ann", "person:annie")).merges[0].id if merged else ""
+    for source, pin in (("crm", "1"), ("crm", SSN), ("hr", SSN)):
+        knows = {**KNOWS, "from_entity": "person:annie", "properties": {"pin": pin}}
+        run(g.insert.text("Annie", source_id=source, facts={**_person("Annie"), "relations": [knows]}))
+    merge = merge or run(g.entities.merge("person:ann", "person:annie")).merges[0].id
+    said = {"relations": [{**KNOWS, "properties": {"x" if how == "other key" else "pin": "left"}}]}
+    for facts in (said, _person("Ann")) if how == "replace" else (said,):
+        run(g.insert.text(f"Ann {[*facts]}", source_id="hr", facts=facts, replace_source=True))
+    if how == "retire":
+        run(g.sources.retire("hr"))
+    for step in ("before", "unmerge", "after"):
+        if step == "unmerge":
+            run(g.entities.unmerge(merge))
+        elif step == how:
+            run(g.relations.update(KNOWS_ID, set_properties={"pin": SSN}))
+    for source in ("crm", "hr"):
+        run(g.sources.erase(source))
+        pins = [version.properties.get("pin") for version in run(g.relations.versions(KNOWS_ID))]
+        assert pins[0] == (SSN if how in ("before", "after") else None)
+    assert SSN not in pins[1:]
+
+
+def test_2128_sources_erase_does_not_bring_back_the_record_of_an_undone_merge_whose_entity_it_deleted():
+    g = fresh_graph("sources-erase-undone-gone")
+    run(g.insert.facts(_stated(), source_id="wiki"))
+    run(g.insert.facts(_person("Zed", properties={"ssn": SSN}), source_id="crm"))
+    run(g.insert.facts({"relations": [{**KNOWS, "from_entity": "person:zed"}]}, source_id="hr"))
+    run(g.entities.unmerge(run(g.entities.merge("person:ann", "person:zed")).merges[0].id))
+    for relation in run(g.relations.list(from_entity="person:zed")).items:
+        run(g.relations.delete(relation.id))
+    run(g.sources.erase("crm"))
+    assert run(g.entities.get("person:zed")) is None
+    assert run(g.entities.merges("person:ann")).items == []
+    assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
+
+
+@pytest.mark.parametrize("kind", ["entity", "relation"])
+def test_2128_sources_erase_takes_back_what_an_unmerge_left_on_what_a_new_type_moved(kind):
+    g = fresh_graph(f"sources-erase-undone-{kind}-type")
+    run(g.insert.facts(_stated(), source_id="wiki"))
+    run(_unmerge(g))
+    if kind == "entity":
+        run(g.entities.retype("person:ann", "Human"))
+    else:
+        run(g.maintenance.rename_type("KNOWS", "MET", kind="relation", dry_run=False))
+    run(g.sources.erase("crm"))
+    assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
 
 
 CHANGED = {

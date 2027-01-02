@@ -15,7 +15,7 @@ import {
   ValidationError,
 } from "../src/index.js";
 import { quoteCheck } from "../src/provenance.js";
-import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec, storeCalls } from "./helpers.js";
+import { countStoreWrites, forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec, storeCalls } from "./helpers.js";
 
 const PEOPLE = [
   { type: "Person", name: "Ann" },
@@ -126,8 +126,43 @@ const hidden: Record<string, (g: SelfGraph) => Promise<unknown>> = {
   },
   replace: (g) => g.insert.text("Ann knows Bob.", { source_id: "crm", facts: again, replace_source: true }),
   restate: (g) => g.insert.facts(again, { source_id: "crm" }),
+  unmerge: async (g) => {
+    await g.insert.facts(person("Annie"), { source_id: "wiki" });
+    const relations = [{ ...KNOWS, from_entity: "person:annie", properties: { pin: SSN } }];
+    await g.insert.facts({ ...person("Annie", { properties: { pin: SSN } }), relations }, { source_id: "crm" });
+    await g.entities.unmerge((await g.entities.merge("person:ann", "person:annie")).merges[0]!.id);
+  },
+  "unmerge-only": async (g) => {
+    const cy = person("Cy", { properties: { pin: SSN } });
+    await g.insert.text("Cy", { source_id: "crm", facts: cy, replace_source: true });
+    const merge = (await g.entities.merge("person:bob", "person:cy")).merges[0]!.id;
+    await g.insert.text("Bob", { source_id: "crm", facts: person("Bob"), replace_source: true });
+    await g.entities.unmerge(merge);
+  },
+  merge: async (g) => {
+    const relations = [{ ...KNOWS, to_entity: "person:robert" }];
+    await g.insert.facts({ ...person("Robert"), relations }, { source_id: "wiki" });
+    await g.entities.merge("person:bob", "person:robert");
+  },
   resolve: (g) =>
     g.insert.facts(person("Annie", { aliases: ["Ann"], properties: { ssn: "none" } }), { source_id: "wiki" }),
+};
+
+const mergeAnnie = async (g: SelfGraph) => {
+  await g.insert.facts(stated(), { source_id: "wiki" });
+  for (const source_id of ["crm", "hr"]) {
+    const properties = { pin: SSN, [source_id]: `${SSN}-${source_id}` };
+    const rel = { from_entity: "person:annie", type: source_id.toUpperCase(), to_entity: "person:bob", properties };
+    await g.insert.facts({ ...person("Annie", { properties }), relations: [rel] }, { source_id });
+  }
+  return (await g.entities.merge("person:ann", "person:annie")).merges[0]!.id;
+};
+const eraseBoth = async (g: SelfGraph) => {
+  for (const [source, left] of Object.entries({ crm: true, hr: false })) {
+    await g.sources.erase(source);
+    const kept = JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }));
+    expect([kept.includes(`${SSN}-${source}`), kept.includes(SSN)]).toEqual([false, left]);
+  }
 };
 
 it("stops looking for a quote once its repeats settle the answer", () => {
@@ -951,6 +986,129 @@ function suite(spec: StoreSpec): void {
       const versions = JSON.parse(tombstone.versions_json as string) as Array<{ properties_json: string }>;
       expect(versions.map((v) => JSON.parse(v.properties_json).desk)).toEqual(desks);
     }
+  });
+
+  it("takes back what an unmerge left for each source in turn (#2128)", async () => {
+    let writes: string[] = [];
+    for (const again of [false, true]) {
+      const g = open();
+      const id = await mergeAnnie(g);
+      writes = await countStoreWrites(g, null, async () => void (await g.entities.unmerge(id)));
+      if (again) await g.entities.merge("person:ann", "person:annie");
+      await eraseBoth(g);
+    }
+    for (let cut = 0; cut < (spec.transactional ? 0 : writes.length); cut++) {
+      const g = open();
+      const merge = await mergeAnnie(g);
+      await countStoreWrites(g, cut, () => expect(g.entities.unmerge(merge)).rejects.toThrow("connection lost"));
+      await eraseBoth(g);
+    }
+  });
+
+  it.each([
+    ["oldest", ["crm", "hr"]],
+    ["oldest", ["hr", "crm"]],
+    ["newest", ["crm", "hr"]],
+    ["newest", ["hr", "crm"]],
+  ])("keeps a value another undone merge brought too, undone %s first, erasing %s (#2128)", async (first, sources) => {
+    const g = open();
+    await g.insert.facts(stated(), { source_id: "wiki" });
+    for (const [name, source_id] of Object.entries({ Annie: "crm", Abe: "hr" })) {
+      const knows = { ...KNOWS, from_entity: `person:${name.toLowerCase()}`, properties: { pin: SSN } };
+      await g.insert.facts({ ...person(name, { properties: { pin: SSN } }), relations: [knows] }, { source_id });
+    }
+    const annie = (await g.entities.merge("person:ann", "person:annie")).merges[0]!.id;
+    const merges = [annie, (await g.entities.merge("person:ann", "person:abe")).merges[0]!.id];
+    for (const id of first === "newest" ? merges.reverse() : merges) await g.entities.unmerge(id);
+    for (const [at, source] of sources.entries()) {
+      await g.sources.erase(source);
+      const rows = (await g.exportSnapshot({ allow_inconsistent: true })).map((row) => JSON.stringify(row));
+      const ann = rows.filter((row) => row.includes("history_json") && row.includes('"person:ann"'));
+      const versions = await g.relations.versions(knowsId);
+      const held = [ann, versions.map((v) => v.properties), rows].map((part) => JSON.stringify(part).includes(SSN));
+      expect(held).toEqual([at === 0, at === 0 && first === "oldest", at === 0]);
+    }
+  });
+
+  it("takes back a value an undone merge left with a restored entity (#2128)", async () => {
+    const g = open();
+    await g.insert.facts(person("Annie"), { source_id: "s2" });
+    const { merges } = await g.insert.facts(person("Bobby", { aliases: ["Annie"], properties: { title: "H" } }));
+    await g.insert.facts(person("Bobby", { properties: { title: "T3", ssn: SSN } }), { source_id: "s3" });
+    await g.insert.facts(person("Annie", { properties: { title: "T2", ssn: "2" } }), { source_id: "s2" });
+    await g.entities.unmerge(merges[0]!.id);
+    await g.sources.erase("s3");
+    expect((await g.entities.get("person:annie"))!.properties).toEqual({ title: "T2", ssn: "2" });
+    expect(JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }))).not.toContain(SSN);
+  });
+
+  const LEFT = ["before", "after", "other key", "retire", "replace"];
+  it.each(LEFT.flatMap((how) => [false, true].map((merged) => [how, merged] as const)))(
+    "takes what an undone merge left on a relation, not a value set by hand, %s, merged first: %s (#2128)",
+    async (how, merged) => {
+      const g = open();
+      for (const facts of [stated(), person("Annie")]) await g.insert.facts(facts, { source_id: "wiki" });
+      const join = async () => (await g.entities.merge("person:ann", "person:annie")).merges[0]!.id;
+      const first = merged ? await join() : "";
+      for (const pins of [{ crm: "1" }, { crm: SSN }, { hr: SSN }]) {
+        const [source_id, pin] = Object.entries(pins)[0]!;
+        const relations = [{ ...KNOWS, from_entity: "person:annie", properties: { pin } }];
+        await g.insert.text("Annie", { source_id, facts: { ...person("Annie"), relations } });
+      }
+      const merge = first || (await join());
+      const said = { relations: [{ ...KNOWS, properties: { [how === "other key" ? "x" : "pin"]: "left" } }] };
+      for (const facts of how === "replace" ? [said, person("Ann")] : [said]) {
+        await g.insert.text(`Ann ${Object.keys(facts)}`, { source_id: "hr", facts, replace_source: true });
+      }
+      if (how === "retire") await g.sources.retire("hr");
+      const setByHand = () => g.relations.update(knowsId, { set_properties: { pin: SSN } });
+      if (how === "before") await setByHand();
+      await g.entities.unmerge(merge);
+      if (how === "after") await setByHand();
+      let pins: unknown[] = [];
+      for (const source of ["crm", "hr"]) {
+        await g.sources.erase(source);
+        pins = (await g.relations.versions(knowsId)).map((version) => version.properties.pin);
+        expect(pins[0]).toBe(["before", "after"].includes(how) ? SSN : undefined);
+      }
+      expect(pins.slice(1)).not.toContain(SSN);
+    },
+  );
+
+  it("does not bring back the record of an undone merge whose entity it deleted (#2128)", async () => {
+    const g = open();
+    await g.insert.facts(stated(), { source_id: "wiki" });
+    await g.insert.facts(person("Zed", { properties: { ssn: SSN } }), { source_id: "crm" });
+    await g.insert.facts({ relations: [{ ...KNOWS, from_entity: "person:zed" }] }, { source_id: "hr" });
+    await g.entities.unmerge((await g.entities.merge("person:ann", "person:zed")).merges[0]!.id);
+    for (const { id } of (await g.relations.list({ from_entity: "person:zed" })).items) await g.relations.delete(id);
+    await g.sources.erase("crm");
+    expect(await g.entities.get("person:zed")).toBeNull();
+    expect((await g.entities.merges("person:ann")).items).toEqual([]);
+    expect(JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }))).not.toContain(SSN);
+  });
+
+  it.each(["entity", "relation"])("takes back what an unmerge left before a new %s type (#2128)", async (kind) => {
+    const g = open();
+    await g.insert.facts(stated(), { source_id: "wiki" });
+    await hidden.unmerge!(g);
+    if (kind === "entity") await g.entities.retype("person:ann", "Human");
+    else await g.maintenance.renameType("KNOWS", "MET", { kind: "relation", dry_run: false });
+    await g.sources.erase("crm");
+    expect(JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }))).not.toContain(SSN);
+  });
+
+  it.each(["hand", "wiki"])("takes back a merged value %s changed before the unmerge (#2128)", async (by) => {
+    const g = open();
+    await g.insert.facts(person("Ann"), { source_id: "wiki" });
+    const annie = person("Annie", { aliases: ["Ann"], properties: { ssn: SSN } });
+    const { merges } = await g.insert.facts(annie, { source_id: "crm" });
+    if (by === "hand") await g.entities.update("person:ann", { properties: { ssn: "none" } });
+    else await g.insert.facts(person("Ann", { properties: { ssn: "none" } }), { source_id: "wiki" });
+    await g.entities.unmerge(merges[0]!.id);
+    await g.sources.erase("crm");
+    expect((await g.entities.get("person:ann"))!.properties).toEqual({ ssn: "none" });
+    expect(JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }))).not.toContain(SSN);
   });
 
   const later = {

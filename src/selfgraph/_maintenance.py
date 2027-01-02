@@ -961,6 +961,7 @@ async def _retype(
     merges = await _ops._nodes_where(runner, ns, L_MERGE, "survivor_id", eids)
     await runner.upsert_nodes(ns, L_MERGE, [(m["id"], {**m, "survivor_id": swap(m["survivor_id"])}) for m in merges])
     await _move_merge_rewrites(runner, ns, moved, {"relation": rids, "preference": pids, "decision": dids})
+    await _move_undone(runner, ns, {**moved, **rids})
     for did in sorted(d for d in tids if dids.get(d) != d):
         await _ops._delete_moved_trace(runner, ns, did, touching.get(did, ()))
     await _ops.clear_pending_tombstones(runner, ns, "entity", {e.id: e.created_at for e in entities if e.id in moved})
@@ -1083,6 +1084,29 @@ async def _move_merge_rewrites(
         await runner.upsert_nodes(ns, L_MERGE_ENTRY, rows)
 
 
+async def _move_undone(runner: GraphPrimitives, ns: str, moved: Mapping[str, str]) -> None:
+    """Point what undone merge records keep of the evidence they moved at the new ids of its targets, so an erase still
+    finds the values there.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param moved (Mapping[str, str]): each entity and relation id to its new id.
+    @return (None): nothing.
+    """
+    changed = []
+    async for page in _ops.scan_nodes(runner, ns, L_MERGE):
+        for record in page:
+            kept = _stored_json(record, "moved_json", {}, dict)
+            if not kept:
+                continue
+            rows = [{**row, "target_id": moved.get(row["target_id"], row["target_id"])} for row in kept["rows"]]
+            back = [[moved.get(eid, eid) for eid in pair] for pair in kept["back"]]
+            if (rows, back) != (kept["rows"], kept["back"]):
+                changed.append((record["id"], {**record, "moved_json": _dumps({**kept, "rows": rows, "back": back})}))
+    for batch in _ops._batches(changed):
+        await runner.upsert_nodes(ns, L_MERGE, batch)
+
+
 async def rename_relation_type(runner: GraphPrimitives, ns: str, old: str, new: str, apply: bool) -> RenameTypeResult:
     """Give every relation of one type, with every version, a new type, deriving its id again when it was derived.
 
@@ -1117,6 +1141,7 @@ async def rename_relation_type(runner: GraphPrimitives, ns: str, old: str, new: 
     await _ops._repoint_steps(
         runner, ns, tids, await move_relations(runner, ns, edges, {}, new), preserve_timestamp=True
     )
+    await _move_undone(runner, ns, rids)
     await _ops.clear_pending_tombstones(
         runner, ns, "relation", {rid: at for rid, at in _ops._first_created(edges).items() if rid in changed}
     )

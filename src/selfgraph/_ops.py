@@ -4036,6 +4036,7 @@ def _stated_in_turn(
         _values_by_key gives them, and when their source changed each, or _OPEN, those stated last at the end.
     """
     said: dict[tuple[str, Any], list[tuple[str, str, dict[Hashable, Any], dict[Hashable, tuple[str, str]], str]]] = {}
+    out: list[tuple[str, str, dict[Hashable, Any], dict[Hashable, str]]] = []
     apart = set()
     rows = sorted(rows, key=_evidence_order)
     own: dict[tuple[str, Any], set[Hashable]] = {}
@@ -4056,10 +4057,12 @@ def _stated_in_turn(
                 for i, s in _ended(values, key).items()
             }
             spans[next(reversed(stated))] = at, _OPEN
-            said.setdefault((key, row.get("source_id")), []).append((at, first, stated, spans, rank))
             if values.get("moved"):
                 apart.add((key, row.get("source_id")))
-    out: list[tuple[str, str, dict[Hashable, Any], dict[Hashable, str]]] = []
+            if row.get("merge_id"):
+                out.append((rank, key, stated, dict.fromkeys(stated, max(at, first))))
+            else:
+                said.setdefault((key, row.get("source_id")), []).append((at, first, stated, spans, rank))
     for (key, source), records in said.items():
         if (key, source) in apart:
             out += [(rank, key, stated, {}) for _, _, stated, _, rank in records]
@@ -4083,7 +4086,7 @@ def _stated_in_turn(
 def _stated_until(
     rows: Iterable[dict],
     sets: Sequence[Mapping[str, Any]],
-    starts: Sequence[str],
+    starts: Sequence[str] = (),
     by_hand: Collection[tuple[int, str]] = (),
 ) -> dict[str, Until]:
     """How long the values some evidence rows state of one target count as theirs, over the property sets it held.
@@ -4094,7 +4097,7 @@ def _stated_until(
 
     @param rows (Iterable[dict]): the target's evidence rows.
     @param sets (Sequence[Mapping[str, Any]]): the property sets the target held, oldest first.
-    @param starts (Sequence[str]): when the target took each set.
+    @param starts (Sequence[str]): when the target took each set, or none for values a merge brought it later.
     @param by_hand (Collection[tuple[int, str]]): the values written by hand, which are not theirs (see _hand_sets).
     @return (dict[str, Until]): by property key, the last set each value counts in, under its _json_key, and the newest
         value of the record whose newest value the target held last.
@@ -4125,10 +4128,10 @@ def _stated_until(
             end = math.inf if last is None or index == newest else last
             if index == newest and last is not None and (runs[key, newest][-1][0], key) in by_hand:
                 end = max((end for start, end in runs[key, newest] if (start, key) not in by_hand), default=0)
-            if index != newest and (left := ends.get(index, _OPEN)) != _OPEN:
+            if starts and (left := ends.get(index, _OPEN)) != _OPEN:
                 own = [end for start, end in runs.get((key, index), []) if starts[start] <= left]
-                end = min(end, max(own, default=0))
-            until[index] = max(until.get(index, 0), end)
+                end = min(end, max(own, default=-1))
+            until[index] = max(until.get(index, -1), end)
         at = -1 if last is None else last
         if at >= backs.get(key, -1):
             backs[key], back = at, value
@@ -4145,7 +4148,8 @@ def _statements(evidence: Iterable[dict]) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     for row in sorted(evidence, key=_evidence_order):
         if evidence_values(row).keys() - {"starts", "dropped", "returned"}:
-            kept = {key: row.get(key) for key in ("id", "target_id", "source_id", "created_at", "values_json")}
+            keys = ("id", "target_id", "source_id", "source_version", "created_at", "values_json", "merge_id")
+            kept = {key: row.get(key) for key in keys if key in row or key != "merge_id"}
             out.setdefault(row["target_id"], []).append(kept)
     return out
 
@@ -9778,7 +9782,7 @@ async def _entities_held(
 
 
 async def _drop_merges(
-    runner: GraphPrimitives, ns: str, merges: list[str], skip: set[str], targets: Collection[str]
+    runner: GraphPrimitives, ns: str, merges: list[str], skip: set[str], targets: Collection[str], left: dict[str, dict]
 ) -> None:
     """Delete merge records with their entries, so none can be undone, and take their ids off the evidence they moved.
     Evidence that names an absorbed entity names its survivor instead, as no record leads there any more.
@@ -9788,6 +9792,7 @@ async def _drop_merges(
     @param merges (list[str]): the merge record ids.
     @param skip (set[str]): evidence ids about to be deleted, left as they are.
     @param targets (Collection[str]): the preferences to check for an absorbed entity named before another one.
+    @param left (dict[str, dict]): what to write over a stored record, by id, instead of deleting it.
     @return (None): nothing.
     """
     records, entries = await _reads(
@@ -9812,7 +9817,9 @@ async def _drop_merges(
             await rename_stated_refs(runner, ns, targets, {row["absorbed_id"]: row["survivor_id"]})
     for batch in _batches([row["id"] for row in entries]):
         await runner.delete_nodes(ns, L_MERGE_ENTRY, batch)
-    for batch in _batches(list(records)):
+    for batch in _batches([(mid, row) for mid, row in left.items() if mid in records]):
+        await runner.upsert_nodes(ns, L_MERGE, batch)
+    for batch in _batches([mid for mid in records if mid not in left]):
         await runner.delete_nodes(ns, L_MERGE, batch)
 
 
@@ -10068,6 +10075,191 @@ async def _unstate_deleted(runner: GraphPrimitives, ns: str, source_id: str) -> 
         await runner.upsert_nodes(ns, L_TOMBSTONE, batch)
 
 
+def _cut_off(record: dict) -> bool:
+    """Tell whether the unmerge of a merge record never finished, so its survivor may still hold what the merge added.
+
+    @param record (dict): the stored merge record node.
+    @return (bool): True when it was cut off.
+    """
+    return record.get("reverted_at") is None or "cut_off" in _stored_json(record, "moved_json", {}, dict)
+
+
+def _moved_rows(record: dict) -> list[dict]:
+    """The statements a merge record moved, each with its merge id, a cut-off unmerge's also on what it restored.
+
+    @param record (dict): the stored merge record node.
+    @return (list[dict]): the evidence rows, empty for a merge no unmerge touched.
+    """
+    moved = _stored_json(record, "moved_json", {}, dict)
+    rows = [{**row, "merge_id": record["id"]} for row in moved.get("rows", [])]
+    if not rows or not _cut_off(record):
+        return rows
+    back = [(to, row) for target, to in moved["back"] for row in rows if row["target_id"] == target]
+    return rows + [{**row, "target_id": to, "merge_id": None} for to, row in back]
+
+
+def _added_keys(record: dict) -> list[str]:
+    """The property keys an undone merge answers for on its survivor: those it added, and those another merge added
+    first whose source was erased since.
+
+    @param record (dict): the stored merge record node.
+    @return (list[str]): the keys.
+    """
+    handed = _stored_json(record, "moved_json", {}, dict).get("added", [])
+    return _dedup_list([*_stored_json(record, "added_properties_json", [], list), *handed])
+
+
+def _moved_by_others(record: dict, source_id: str, at: str) -> dict | None:
+    """Cut an undone merge record down to the values other sources gave, so erasing them later still finds those.
+
+    @param record (dict): the stored merge record node.
+    @param source_id (str): the erased source.
+    @param at (str): when a cut-off unmerge counts as undone, since the record can no longer be replayed.
+    @return (dict | None): the record without the absorbed entity, or None when no other source gave a value.
+    """
+    moved = _stored_json(record, "moved_json", {}, dict)
+    rows = [row for row in moved["rows"] if row["source_id"] != source_id]
+    sources = sorted({row["source_id"] for row in rows} - {HAND.source_id})
+    if not sources:
+        return None
+    said = {key for row in rows for key in _values_by_key(evidence_values(row))}
+    added = [key for key in _added_keys(record) if key in said]
+    moved = {"sources": sources, "rows": rows, "back": moved["back"]}
+    return {
+        **record,
+        **dict.fromkeys(("added_aliases_json", "replaced_aliases_json"), "[]"),
+        **dict.fromkeys(("added_external_ids_json", "matched_json"), "[]"),
+        **dict.fromkeys(("source_entries", "rewrite_entries"), 0),
+        "absorbed_json": "{}",
+        "added_properties_json": _dumps(added),
+        "reason": "",
+        "source_id": None,
+        "undo_json": None,
+        "reverted_at": record.get("reverted_at") or at,
+        "moved_json": _dumps({**moved, "cut_off": True} if _cut_off(record) else moved),
+    }
+
+
+async def _unstate_undone(runner: GraphPrimitives, ns: str, source_id: str, source: Sequence[dict]) -> list[dict]:
+    """Take the values undone merges brought from an erased source off what stayed with their survivors.
+
+    A relation another source kept on the survivor loses them in every version. The survivor loses them from the
+    property sets it held while it was merged, for the keys it got from the merge, or from every set it holds when the
+    unmerge was cut off, which may also have restored an original without moving its evidence back. A value another
+    undone merge brought too stays while its source does, and that merge's record answers for the key from then on.
+    A value a relation took again later, by hand or from another statement, is not the merge's and stays.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_id (str): the erased source.
+    @param source (Sequence[dict]): the erased source's versions as stored before the erase.
+    @return (list[dict]): the records of the merges an unmerge undid, or began to, that had moved its evidence.
+    """
+    marked = [row async for page in scan_nodes(runner, ns, L_MERGE) for row in page if row.get("moved_json")]
+    undone = [row for row in marked if source_id in _stored_json(row, "moved_json", {}, dict)["sources"]]
+    rows = [row for record in undone for row in _moved_rows(record)]
+    survivors = {record["survivor_id"] for record in undone}
+    targets = _dedup_list([*sorted(survivors), *(row["target_id"] for row in rows)])
+    records, touched = {record["id"]: record for record in undone}, set(targets)
+    for record in marked:
+        near = [row for row in _moved_rows(record) if row["target_id"] in touched]
+        if near and record["id"] not in records:
+            records[record["id"]] = record
+            rows += near
+    held = {mid: record["survivor_id"] for mid, record in records.items() if not _cut_off(record)}
+    stored = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", targets)
+    others = [row for row in (*rows, *stored) if row["source_id"] != source_id]
+    erased = [row for row in rows if row["source_id"] == source_id]
+    whole, lasting = ([r for r in part if held.get(r.get("merge_id")) != r["target_id"]] for part in (erased, others))
+    await _unstate(runner, ns, source_id, whole, lasting, targets, source)
+    span = {mid: (_when(records[mid]["created_at"]), _when(records[mid]["reverted_at"])) for mid in held}
+    for record in undone:
+        survivor = record["survivor_id"]
+        said = [row for row in erased if (row["merge_id"], row["target_id"]) == (record["id"], survivor)]
+        node = await runner.get_node(ns, L_ENTITY, survivor) if record["id"] in held else None
+        history = _stored_json(node, "history_json", [], list) if node else []
+        if not node or not history:
+            continue
+        added = _added_keys(record)
+        merged_at = span[record["id"]][0]
+        sets = [*(h["properties"] for h in history), _stored_json(node, "properties_json", {}, dict)]
+        starts = [_when(node["created_at"]), *(_when(h["until"]) for h in history)]
+        during = {
+            mid: [start < reverted and (i == len(history) or starts[i + 1] > merged) for i, start in enumerate(starts)]
+            for mid, (merged, reverted) in span.items()
+        }
+        within, always = during[record["id"]], [True] * len(sets)
+        gone = _stated_until(said, [old if at else {} for old, at in zip(sets, within, strict=True)])
+        before = [old for old, start in zip(sets, starts, strict=True) if start < merged_at][-1:]
+        gone = {key: until for key, until in gone.items() if key in added or not any(key in old for old in before)}
+        by_merge: dict[str | None, list[dict]] = {}
+        for row in others:
+            if row["target_id"] == survivor:
+                by_merge.setdefault(row.get("merge_id"), []).append(row)
+        stating = {
+            mid: _stated_until(rows, [old if at else {} for old, at in zip(sets, during.get(mid, always), strict=True)])
+            for mid, rows in by_merge.items()
+        }
+        kept: dict[tuple[str | None, ...], dict[str, Until]] = {}
+        left = []
+        for i, h in enumerate(history):
+            if not within[i]:
+                left.append(h)
+                continue
+            also = tuple(mid for mid in by_merge if mid not in during or during[mid][i])
+            if also not in kept:
+                known = kept[also] = {}
+                for key, (until, back) in ((key, held) for mid in also for key, held in stating[mid].items()):
+                    ends = known.setdefault(key, ({}, back))[0]
+                    ends.update({index: max(end, ends.get(index, 0)) for index, end in until.items()})
+            left.append({**h, "properties": _unstated(h["properties"], i, gone, kept[also], {})})
+        for mid in span.keys() - {record["id"]}:
+            other = records[mid]
+            handed = [key for key in gone if key in stating.get(mid, {}) and key not in _added_keys(other)]
+            if handed:
+                moved = _stored_json(other, "moved_json", {}, dict)
+                other["moved_json"] = _dumps({**moved, "added": [*moved.get("added", []), *handed]})
+                await runner.upsert_nodes(ns, L_MERGE, [(mid, other)])
+        if not _json_equal(left, history):
+            props = {**node, "history_json": _dumps(left)}
+            await runner.upsert_nodes(ns, L_ENTITY, [(survivor, props)], extra_label=node["type"])
+    return undone
+
+
+async def _unstate_rewrites(runner: GraphPrimitives, ns: str, erased: list[dict], others: list[dict]) -> None:
+    """Take the values only an erased source stated of a relation off the merge records that joined another to it.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param erased (list[dict]): the erased source's evidence rows.
+    @param others (list[dict]): the other evidence rows of the targets it backs.
+    @return (None): nothing.
+    """
+    gone, kept = _statements(erased), _statements(others)
+    found = []
+    async for page in scan_nodes(runner, ns, L_MERGE_ENTRY):
+        for row in page:
+            rewrite = _stored_json(row, "value_json", {}, dict) if row.get("kind") == "rewrite" else {}
+            if rewrite.get("kind") == "relation" and rewrite["id"] in gone:
+                found.append((row, rewrite))
+    versions = await _relation_versions(runner, ns, _dedup_list(rewrite["id"] for _, rewrite in found))
+    changed = []
+    for row, rewrite in found:
+        rid, written = rewrite["id"], rewrite["rewritten"]
+        edges = sorted(versions.get(rid, []), key=_revision)
+        sets = [_stored_json(edge["props"], "properties_json", {}, dict) for edge in edges]
+        old = written.get("properties", {})
+        at = max((i for i, properties in enumerate(sets) if _json_equal(properties, old)), default=0)
+        starts = [edge["props"]["created_at"] for edge in edges]
+        values, also = _stated_until(gone[rid], sets, starts), _stated_until(kept.get(rid, []), sets, starts)
+        left = _unstated(old, at, values, also, also)
+        if not _json_equal(left, old):
+            rewrite["rewritten"] = {**written, "properties": left}
+            changed.append((row["id"], {**row, "value_json": _dumps(rewrite)}))
+    for batch in _batches(changed):
+        await runner.upsert_nodes(ns, L_MERGE_ENTRY, batch)
+
+
 async def _merged_into(runner: GraphPrimitives, ns: str, eids: Iterable[str]) -> dict[str, str]:
     """Find the stored entity each entity id now stands for: itself, or the one merges folded it into.
 
@@ -10259,7 +10451,7 @@ async def erase_source(
 ) -> dict[str, Any]:
     """Erase a stored source for good: retire it, delete the facts only it wrote and the merges that moved
     its evidence, settle the max_count endpoints and what the LLM judge retired only after those deletes so a fact
-    they displaced comes back from its own start, take its own values off what stays and tombstones, then delete
+    they displaced comes back from its start, take its values off what stays, tombstones, and undone merges, then delete
     its evidence, passages, versions, and node. A fact or entity also written without a source is kept, and so is an
     entity that a kept fact still references, marked KEPT so the next source is not taken for a second writer. Who
     first wrote a preference or decision that stays is recorded, as HAND or in the sourced_from of its other evidence,
@@ -10348,6 +10540,7 @@ async def erase_source(
             deleted.append(await delete_preference(runner, ns, pid))
     counts["deleted_decisions"] += await _delete_traces(runner, ns, dict.fromkeys(kinds["decision"], ()))
     await _unstate_facts(runner, ns, rows, others, shared - gone, True)
+    undone = await _unstate_undone(runner, ns, source_id, stored)
     deleted.append(await delete_entities(runner, ns, kinds["entity"], caps))
     for result in deleted:
         for key in _NO_DELETES:
@@ -10357,9 +10550,11 @@ async def erase_source(
     unchanged = await _unchanged_hubs(runner, ns, source_id, rows, hubs)
     unread = await _evidence_of(runner, ns, sorted(hubs.difference(unchanged - counted.keys())))
     others += [row for held_rows in unread.values() for row in held_rows if row["source_id"] != source_id]
+    await _unstate_rewrites(runner, ns, rows, others)
     await _unstate(runner, ns, source_id, rows, others, shared.union(held) - unchanged, stored)
     await _unstate_deleted(runner, ns, source_id)
-    await _drop_merges(runner, ns, merges, set(evidence), shared)
+    rest = {row["id"]: cut for row in undone if (cut := _moved_by_others(row, source_id, cast(str, to_iso(known))))}
+    await _drop_merges(runner, ns, _dedup_list([*merges, *(row["id"] for row in undone)]), set(evidence), shared, rest)
     whole, _ = await lock_hubs(runner, ns, shared)
     await _drop_witnesses(runner, ns, sorted(shared.union(held) - whole.counts.keys()))
     left = await _live_sources(runner, ns, [row for row in others if row["target_id"] in counted])
