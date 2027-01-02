@@ -52,6 +52,7 @@ import {
   RelationOut,
   StepOut,
 } from "../../src/extraction/extractor.js";
+import { notes } from "../../src/extraction/links.js";
 import { DEFAULT_PROMPTS, render as renderPrompt } from "../../src/extraction/prompts.js";
 import type {
   DuplicateEntitiesOptions,
@@ -3330,6 +3331,7 @@ export const CLI_USAGE_ARGV: string[][] = [
   ["--store", "sqlite", "--uri", ":memory:", "export", "mermaid", "--max-nodes", "0"],
   ["--store", "sqlite", "--uri", ":memory:", "export", "dot", "--query", ""],
   ["--store", "sqlite", "--uri", ":memory:", "view", "--query", ""],
+  ["--store", "sqlite", "--uri", ":memory:", "sync", "/__selfgraph_conformance_missing_sync_dir__"],
 ];
 
 /**
@@ -6232,6 +6234,17 @@ async function syncMoved(g: SelfGraph): Promise<unknown[]> {
   return out;
 }
 
+/** Resolve invalid notes. @param files (Record): notes by path. @return (string): the validation message. */
+function wikiError(files: Record<string, string>): string {
+  try {
+    notes(new Map(Object.entries(files)), null, null);
+    return "accepted";
+  } catch (err) {
+    if (!(err instanceof ValidationError)) throw err;
+    return err.message;
+  }
+}
+
 export async function write(graph: SelfGraph): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   const storedErrors: unknown[] = [];
@@ -7169,11 +7182,27 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   const linked = new SelfGraph(graph.store, { namespace: seed.namespace });
   const vault = JSON.parse(readFileSync(new URL("../../../tests/fixtures/wiki_links.json", import.meta.url), "utf8"));
   const imported = await linked.insert.sync(vault, { links: true });
-  out.wiki_warnings = imported.warnings.map((w) => [w.code, w.source_id]);
+  out.wiki_sync_warnings = imported.warnings.map((w) => [w.code, w.source_id]);
   const meetingFiles = { "a/Meeting.md": vault["a/Meeting.md"], "b/Meeting.md": "Second" };
   const meetings = await linked.insert.sync(meetingFiles, { links: true });
   out.meetings = meetings.sources.map((s) => s.status);
   out.wiki_links = await linked.exportFacts();
+  vault["Prefixes.md"] = `${"> ".repeat(50_000)}\n\n${"- ".repeat(50_000)}item\n\nSee [[A1]].`;
+  vault["Oversize.md"] = `[[Cart]] [[${"x".repeat(1100)}]] [[A2]]`;
+  vault["Escapes.md"] = "---\ndescription: " + '\\"'.repeat(20_000) + " # comment\nid: note:fast\n---\n# Escapes";
+  const parsedNotes = notes(new Map(Object.entries<string>(vault)), null, null);
+  out.wiki_metadata = Object.fromEntries(
+    Array.from(parsedNotes, ([path, n]) => [path, [n.id, n.type, n.aliases, n.tags]]),
+  );
+  out.wiki_errors = [
+    wikiError({ "two/a.md": "# Two", "one/a.md": "# One", "c.md": "[[b]] [[a]]" }),
+    wikiError({ "sub-a.md": "# First", "sub/a.md": "# Second" }),
+    wikiError({ "c.md": "[[a]]", ...Object.fromEntries(Array.from("6543210", (i) => [`${i}/a.md`, "# A"])) }),
+  ];
+  out.wiki_refs = Object.fromEntries(Array.from(parsedNotes, ([path, note]) => [path, note.refs]));
+  out.wiki_warnings = Array.from(parsedNotes.values()).flatMap((note) =>
+    note.warnings.map((w) => [w.code, w.source_id]),
+  );
   out.export_facts = await exportRoundTrip(graph);
   out.snapshot = await snapshotCase(graph);
   out.source_evidence = sourceEvidenceCase();

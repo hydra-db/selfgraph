@@ -110,6 +110,7 @@ from selfgraph.extraction.extractor import (
     _RelOut,
     _StepOut,
 )
+from selfgraph.extraction.links import notes
 from selfgraph.extraction.prompts import DEFAULT_PROMPTS
 from selfgraph.extraction.prompts import render as render_prompt
 from selfgraph.llm.base import model_shorthand
@@ -5053,6 +5054,15 @@ async def sync_moved(g):
     return out
 
 
+def wiki_error(files):
+    """Resolve invalid notes. @param files (dict): notes by path. @return (str): the validation message."""
+    try:
+        notes(files)
+        return "accepted"
+    except ValidationError as exc:
+        return str(exc)
+
+
 async def write(graph):
     from selfgraph.models import CypherResult
 
@@ -5920,10 +5930,22 @@ async def write(graph):
     linked = SelfGraph(store=graph.store, namespace=seed.namespace)
     vault = json.loads((Path(__file__).parents[3] / "tests/fixtures/wiki_links.json").read_text(encoding="utf-8"))
     synced = await linked.insert.sync(vault, links=True)
-    out["wiki_warnings"] = [[w.code, w.source_id] for w in synced.warnings]
+    out["wiki_sync_warnings"] = [[w.code, w.source_id] for w in synced.warnings]
     meetings = await linked.insert.sync({"a/Meeting.md": vault["a/Meeting.md"], "b/Meeting.md": "Second"}, links=True)
     out["meetings"] = [s.status for s in meetings.sources]
     out["wiki_links"] = to_jsonable(await linked.export_facts())
+    vault["Prefixes.md"] = "> " * 50_000 + "\n\n" + "- " * 50_000 + "item\n\nSee [[A1]]."
+    vault["Oversize.md"] = "[[Cart]] [[" + "x" * 1100 + "]] [[A2]]"
+    vault["Escapes.md"] = "---\ndescription: " + '\\"' * 20_000 + " # comment\nid: note:fast\n---\n# Escapes"
+    parsed_notes = notes(vault)
+    out["wiki_metadata"] = {path: [n.id, n.type, n.aliases, n.tags] for path, n in parsed_notes.items()}
+    out["wiki_errors"] = [
+        wiki_error({"two/a.md": "# Two", "one/a.md": "# One", "c.md": "[[b]] [[a]]"}),
+        wiki_error({"sub-a.md": "# First", "sub/a.md": "# Second"}),
+        wiki_error({"c.md": "[[a]]", **{f"{i}/a.md": "# A" for i in reversed(range(7))}}),
+    ]
+    out["wiki_refs"] = {path: note.refs for path, note in parsed_notes.items()}
+    out["wiki_warnings"] = [[w.code, w.source_id] for note in parsed_notes.values() for w in note.warnings]
     out["export_facts"] = await export_round_trip(graph)
     out["snapshot"] = await snapshot_case(graph)
     out["source_evidence"] = source_evidence_case()
@@ -9627,6 +9649,7 @@ CLI_USAGE_ARGV = [
     ["--store", "sqlite", "--uri", ":memory:", "export", "mermaid", "--max-nodes", "0"],
     ["--store", "sqlite", "--uri", ":memory:", "export", "dot", "--query", ""],
     ["--store", "sqlite", "--uri", ":memory:", "view", "--query", ""],
+    ["--store", "sqlite", "--uri", ":memory:", "sync", "/__selfgraph_conformance_missing_sync_dir__"],
 ]
 
 
