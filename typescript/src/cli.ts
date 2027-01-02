@@ -36,7 +36,7 @@ import {
   Option as CommanderOption,
   Help,
 } from "commander";
-import { CHUNKINGS, type Chunking, TOKENIZER_MISSING } from "./chunking.js";
+import { CHUNKINGS, type Chunking, chunkSizes, TOKENIZER_MISSING } from "./chunking.js";
 import { checkCitations } from "./citations.js";
 import { buildGraph, SelfGraph } from "./client.js";
 import { gitDiff, staleFiles } from "./code/changes.js";
@@ -91,6 +91,7 @@ import {
   llmServerPackages,
   MISSING_CODE_GRAMMAR,
   memoryNotes,
+  nodeHoldsData,
   planHooks,
   planInstall,
   SHARED_NAMESPACE,
@@ -190,6 +191,7 @@ import {
   globPattern,
   ignoredSettings,
   kuzuFile,
+  legacyFile,
   maintain,
   misspeltEnv,
   misspeltEnvText,
@@ -223,8 +225,8 @@ import { fromOssie } from "./schemaImport.js";
 import { parseAuth } from "./stores/bolt.js";
 import { databasePath, KuzuStore } from "./stores/kuzu.js";
 import { LadybugStore } from "./stores/ladybug.js";
-import { LocalHydraDBStore } from "./stores/localHydradb.js";
-import { SQLiteStore } from "./stores/sqlite.js";
+import { canStartNode, LocalHydraDBStore } from "./stores/localHydradb.js";
+import { canOpenSqlite, SQLiteStore } from "./stores/sqlite.js";
 import { fromTables } from "./tables.js";
 import { EXTRACTION_TIERS, LEVELS, RERANK_TIERS, SEED_TIERS } from "./tiers.js";
 import { didYouMean, parseInterval, parseTime, suggestKey } from "./validate.js";
@@ -931,6 +933,7 @@ const relationTypes = (o: { relationType: string[]; type: string[] }, command: s
 
 const UNCHECKED = new Set(["migrate", "doctor"]);
 const checkedSettings = new WeakMap<object, GraphSettings>();
+const checkedSyncSettings = new WeakMap<object, { settings: GraphSettings; useSqliteFallback: boolean }>();
 
 let lastSettings: GraphSettings | null = null;
 
@@ -996,8 +999,8 @@ function settingsOf(cmd: { optsWithGlobals(): GlobalOptions }): GraphSettings {
  * @param cmd (Command): the command being run.
  * @return (GraphSettings): the settings to connect with.
  */
-function connectSettings(cmd: { optsWithGlobals(): GlobalOptions }): GraphSettings {
-  const settings = checkedSettings.get(cmd) ?? checkSettings(settingsOf(cmd));
+function connectSettings(cmd: { optsWithGlobals(): GlobalOptions }, resolved?: GraphSettings): GraphSettings {
+  const settings = resolved ?? checkedSettings.get(cmd) ?? checkSettings(settingsOf(cmd));
   const ignored = ignoredSettings(settings);
   const flags = cmd.optsWithGlobals();
   for (const key of ignored) {
@@ -1239,8 +1242,12 @@ async function printResult(cmd: { optsWithGlobals(): GlobalOptions }, result: un
  * @param cmd (Command): the command being run.
  * @param call ((graph: SelfGraph) => Promise<unknown>): the graph call whose result is printed.
  */
-async function emit(cmd: { optsWithGlobals(): GlobalOptions }, call: (graph: SelfGraph) => Promise<unknown>) {
-  const graph = SelfGraph.connect(connectSettings(cmd));
+async function emit(
+  cmd: { optsWithGlobals(): GlobalOptions },
+  call: (graph: SelfGraph) => Promise<unknown>,
+  settings = connectSettings(cmd),
+) {
+  const graph = SelfGraph.connect(settings);
   try {
     const started = performance.now();
     await printResult(cmd, await call(graph), started);
@@ -1799,31 +1806,68 @@ export async function* watchFolder(graph: SelfGraph, folder: string, o: SyncFlag
  * @param o (SyncFlags): the sync command's flags.
  */
 async function syncCommand(cmd: { optsWithGlobals(): GlobalOptions }, directory: string, o: SyncFlags): Promise<void> {
+  chunkSizes(o.chunkSize, o.chunkOverlap);
+  const { settings, useSqliteFallback } = syncSettings(cmd);
   let isDirectory = false;
   try {
     isDirectory = statSync(directory).isDirectory();
   } catch {}
   if (!isDirectory) throw new ValidationError(`${pyRepr(directory)} is not a directory`, { field: "directory" });
   checkWatch(o);
+  if (useSqliteFallback) {
+    const path = defaultStorePath("sqlite");
+    note(
+      cmd,
+      `no Docker or graph-node with openssl on PATH; this sync uses the SQLite store at ${pyRepr(path)}; ` +
+        "later commands in this project will reuse this graph",
+    );
+  }
   if (o.watch === undefined) {
     const globs = (o.glob.length ? o.glob : SYNC_GLOBS).map(globPattern);
-    return emit(cmd, async (g) => {
-      const scan = scanFolder(directory, globs);
-      const taken = o.fullResult === true ? null : new BriefResults();
-      const sync = () => syncCliFiles(g, directory, o, scan, new Set(scan.found.keys()));
-      const result = await (taken === null ? sync() : taken.taking(sync));
-      await stillCurrent(g, directory, o, scan);
-      const passed = result.sources.every((source) => source.status !== "failed");
-      const shown = boundedSync(toJsonable(checked(result, passed)) as Record<string, unknown>, taken === null);
-      return taken?.fill(shown) ?? shown;
-    });
+    return emit(
+      cmd,
+      async (g) => {
+        const scan = scanFolder(directory, globs);
+        const taken = o.fullResult === true ? null : new BriefResults();
+        const sync = () => syncCliFiles(g, directory, o, scan, new Set(scan.found.keys()));
+        const result = await (taken === null ? sync() : taken.taking(sync));
+        await stillCurrent(g, directory, o, scan);
+        const passed = result.sources.every((source) => source.status !== "failed");
+        const shown = boundedSync(toJsonable(checked(result, passed)) as Record<string, unknown>, taken === null);
+        return taken?.fill(shown) ?? shown;
+      },
+      settings,
+    );
   }
-  const graph = SelfGraph.connect(connectSettings(cmd));
+  const graph = SelfGraph.connect(settings);
   try {
     for await (const line of watchFolder(graph, directory, o)) await writeOut(`${line}\n`);
   } finally {
     await graph.close();
   }
+}
+
+function syncSettings(cmd: { optsWithGlobals(): GlobalOptions }): {
+  settings: GraphSettings;
+  useSqliteFallback: boolean;
+} {
+  const checked = checkedSyncSettings.get(cmd);
+  if (checked) return checked;
+  const raw = settingsOf(cmd);
+  const o = cmd.optsWithGlobals() as GlobalOptions & SyncFlags;
+  chunkSizes(o.chunkSize, o.chunkOverlap);
+  const useSqliteFallback = !(
+    raw.store !== null ||
+    raw.uri !== null ||
+    raw.start_local !== null ||
+    nodeHoldsData() ||
+    legacyFile(raw) !== null ||
+    canStartNode() ||
+    !canOpenSqlite()
+  );
+  const effective = useSqliteFallback ? { ...raw, store: "sqlite" } : raw;
+  const settings = checkSettings(connectSettings(cmd, effective));
+  return { settings, useSqliteFallback };
 }
 
 const ANALYZE_KEYS = [
@@ -3070,7 +3114,12 @@ export function buildParser(): Command<[], GlobalOptions> {
         process.stderr.write(`warning: ${misspeltEnvText(name, meant)}\n`);
       }
       const remote = action.name() === "install" && action.opts().url !== undefined;
-      if (!UNCHECKED.has(action.name()) && !remote) checkedSettings.set(action, checkSettings(settingsOf(action)));
+      if (action.name() === "sync") {
+        const sync = syncSettings(action);
+        checkedSyncSettings.set(action, sync);
+        checkedSettings.set(action, sync.settings);
+      } else if (!UNCHECKED.has(action.name()) && !remote)
+        checkedSettings.set(action, checkSettings(settingsOf(action)));
       const o: GlobalOptions = action.optsWithGlobals();
       const output = process.env.SELFGRAPH_OUTPUT;
       namingVariable({ output: o.output || output }, () => outputMode(o.output, output, process.stdout.isTTY === true));

@@ -229,7 +229,7 @@ last line break.
 | `neighbors`, `path` | List the entities near an entity, or find how two connect. See [`neighbors` and `path`](#neighbors-and-path). |
 | `upsert text` | Extracts from text, or `-` for stdin, with the configured LLM, else spaCy or the regex fallback ([inserting](inserting.md#from-text)). `--metadata` takes a JSON object or `KEY=VALUE` pairs, repeatable and merged in order. `--replace-source` makes the text [replace](inserting.md#replacing-a-source) the earlier versions of `--source-id`. `--chunking markdown` splits it on [headings](inserting.md#markdown), and `--chunk-size` and `--chunk-overlap` set the [chunk size](inserting.md#chunk-size). `--facts FILE` stores the facts in that JSON file with the text instead of extracting ([facts with their text](inserting.md#facts-with-their-text)); `--no-restate` with `--replace-source` finishes a version written over several calls. `--force` extracts text that `--source-id` already holds [again](inserting.md#inserting-the-same-text-again). |
 | `upsert facts` | Inserts facts from a JSON file, or `-` for stdin. `--placeholders` stores a [placeholder](inserting.md#references-to-entities-not-yet-inserted) for an entity reference not yet in the graph instead of failing. `--replace-source` makes the facts [replace](inserting.md#from-facts) what `--source-id` stated before. `--jsonl` reads one facts object per line and writes `--batch-size` lines per call, 100 by default ([batch size](inserting.md#batch-size)). `insert text` and `insert facts` still work as compatibility aliases. |
-| `sync DIR` | Syncs the text files under `DIR`, extracting only those that changed, once or with `--watch` until interrupted. Without `--watch`, exits 1 when a source failed. See [`sync`](#sync). |
+| `sync DIR` | Syncs the text files under `DIR`, extracting only those that changed, once or with `--watch` until interrupted. For a first sync, if no local HydraDB launcher is available, no store was chosen, and SQLite is available, it uses this project’s SQLite file; later commands in the project, including `retrieve`, reuse that graph. Without `--watch`, exits 1 when a source failed. See [`sync`](#sync). |
 | `code index DIR...` | Indexes source code into the graph, writing only the files that changed, once or with `--watch` until interrupted. See [`code index`](#code-index). |
 | `code commits [DIR...]` | Records the commits of git folders as sources linked to the code they change. See [`code commits`](#code-commits). |
 | `code hook install [DIR...]` | Writes git hooks that index the code again after each commit, merge, and checkout. See [`code hook install`](#code-hook-install). |
@@ -551,6 +551,12 @@ Syncs the files under `DIR` with
 the name of `DIR` as it is on disk, in its stored letter case, a slash, and its path inside `DIR` with forward slashes, such
 as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. Two folders that each hold a `README.md` keep two sources, and moving
 `DIR` elsewhere keeps its source ids.
+
+With no store or URI set, a first sync uses the SQLite file when this project
+has no graph yet and neither Docker nor `graph-node` with `openssl` is on
+`PATH`. SelfGraph prints the selected file on stderr. Existing project graphs,
+explicit store settings, and `--start-local` choices keep their configured
+behavior.
 
 | Flag | Default | Meaning |
 |------|---------|---------|

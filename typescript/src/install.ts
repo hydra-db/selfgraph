@@ -3092,7 +3092,7 @@ function entryStore(env: Record<string, string>, args: string[] = []): string {
  *
  * @return (boolean): true when the project already uses the node.
  */
-function nodeHoldsData(): boolean {
+export function nodeHoldsData(): boolean {
   const node = defaultStorePath("hydradb");
   if (["migrated", "volume"].some((marker) => existsSync(join(node, marker)))) return true;
   try {

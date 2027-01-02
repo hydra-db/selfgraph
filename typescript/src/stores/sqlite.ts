@@ -285,6 +285,21 @@ export function loadSqlite(): typeof import("node:sqlite") {
 }
 
 /**
+ * Whether this runtime can open an in-memory SQLite database.
+ *
+ * @return (boolean): true when Node's built-in SQLite module can be loaded and opened.
+ */
+export function canOpenSqlite(): boolean {
+  try {
+    const db = new (loadSqlite().DatabaseSync)(":memory:");
+    db.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether a SQLite file holds a graph; one that cannot be read counts as holding one.
  *
  * @param file (string): the existing file.

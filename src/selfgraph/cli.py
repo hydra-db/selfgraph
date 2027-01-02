@@ -58,6 +58,8 @@ from ._install import (
     HYDRADB_INSTALL_WARNING,
     SHARED_NAMESPACE,
     Change,
+    _can_start_node,
+    _node_holds_data,
     _secret,
     apply_changes,
     apply_hooks,
@@ -95,7 +97,7 @@ from .errors import (
     split_scheme,
     surface_hint,
 )
-from .extraction.chunking import CHUNKINGS
+from .extraction.chunking import CHUNKINGS, chunk_sizes
 from .ids import _has_surrogate
 from .llm.base import summarize_error
 from .mcp.server import BriefResults, bounded_code_index, bounded_impact, bounded_sync, require_read
@@ -4228,16 +4230,31 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     args.color = color_on(args.color, os.environ, sys.stdout.isatty())
     flags = {key: getattr(args, key, None) for key in SETTING_KEYS}
     settings = settings_from_env(**flags)
-    args.settings, args.only_namespace = settings, flags["namespace"] or os.environ.get("SELFGRAPH_NAMESPACE")
-    args.store = resolved_kind(settings)
-    remote = args.command == "install" and args.url is not None
-    ignored = ignored_settings(settings) if args.command not in ("version", "migrate") and not remote else []
-    for key in ignored:
-        if getattr(args, key, None) is not None:
-            print(f"warning: --{key.replace('_', '-')} is ignored by store {args.store}", file=sys.stderr)
-    misspelt = misspelt_env(settings.llm_api_key_env, auth_env=settings.auth_env)
-    settings = dataclasses.replace(settings, **dict.fromkeys(ignored))
+    sync_settings_checked = False
+    misspelt = None
     try:
+        if args.command == "sync":
+            misspelt = misspelt_env(settings.llm_api_key_env, auth_env=settings.auth_env)
+            for name, meant in misspelt:
+                print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
+            settings, use_sqlite_fallback = _checked_sync_settings(settings, args)
+            sync_settings_checked = True
+        else:
+            use_sqlite_fallback = False
+        args.settings, args.only_namespace = settings, flags["namespace"] or os.environ.get("SELFGRAPH_NAMESPACE")
+        args.store = resolved_kind(settings)
+        remote = args.command == "install" and args.url is not None
+        ignored = (
+            ignored_settings(settings)
+            if not sync_settings_checked and args.command not in ("version", "migrate") and not remote
+            else []
+        )
+        for key in ignored:
+            if getattr(args, key, None) is not None:
+                print(f"warning: --{key.replace('_', '-')} is ignored by store {args.store}", file=sys.stderr)
+        if misspelt is None:
+            misspelt = misspelt_env(settings.llm_api_key_env, auth_env=settings.auth_env)
+        settings = dataclasses.replace(settings, **dict.fromkeys(ignored))
         if args.command == "drop-namespace" and misspelt:
             name, meant = misspelt[0]
             raise ValidationError(
@@ -4247,15 +4264,26 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             )
         flags_only = [(f"SELFGRAPH_{key.upper()}", f"--{key}") for key in ("host", "port", "transport")]
         flagged = [(name, flag) for name, flag in flags_only if args.command == "mcp" and name in os.environ]
-        for name, meant in () if args.command == "doctor" else [*misspelt, *flagged]:
+        for name, meant in () if args.command == "doctor" or sync_settings_checked else [*misspelt, *flagged]:
             print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
-        if args.command not in _UNCHECKED and not remote:
+        if args.command not in _UNCHECKED and not remote and not sync_settings_checked:
             settings = check_settings(settings)
+            args.settings = settings
         output = os.environ.get("SELFGRAPH_OUTPUT")
         if args.command == "diff" and (args.output or output) == "json":
             args.json = True
         with naming_variable({"output": args.output or output}):
             args.output = output_mode(args.output, output, sys.stdout.isatty())
+        if args.command == "sync":
+            if not Path(args.directory).is_dir():
+                raise ValidationError(f"{args.directory!r} is not a directory", field="directory")
+            _check_watch(args)
+            if use_sqlite_fallback and not args.quiet:
+                sqlite_path = _default_store_path("sqlite")
+                write_note(
+                    f"no Docker or graph-node with openssl on PATH; this sync uses the SQLite store at "
+                    f"{sqlite_path!r}; later commands in this project will reuse this graph"
+                )
         if args.command == "mcp":
             from .mcp.server import run_http, run_stdio
 
@@ -4313,6 +4341,35 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             return 2
         print(error_text(internal_error(exc, settings.uri, settings.llm_base_url), command, colored), file=sys.stderr)
         return 1
+
+
+def _checked_sync_settings(settings: GraphSettings, args: argparse.Namespace) -> tuple[GraphSettings, bool]:
+    """Validate sync arguments once, clearing settings ignored by the effective store first.
+
+    @param settings (GraphSettings): the settings before parsing file-backed values.
+    @param args (argparse.Namespace): the parsed sync command.
+    @return (GraphSettings): validated settings, including parsed stdin-backed values.
+    """
+    chunk_sizes(args.chunk_size, args.chunk_overlap)
+    use_sqlite_fallback = (
+        settings.store is None
+        and settings.uri is None
+        and settings.start_local is None
+        and not _node_holds_data()
+        and _legacy_file(settings) is None
+        and not _can_start_node()
+    )
+    if use_sqlite_fallback:
+        settings = dataclasses.replace(settings, store="sqlite")
+    args.store = resolved_kind(settings)
+    ignored = ignored_settings(settings)
+    for key in ignored:
+        if getattr(args, key, None) is not None:
+            print(f"warning: --{key.replace('_', '-')} is ignored by store {args.store}", file=sys.stderr)
+    settings = check_settings(dataclasses.replace(settings, **dict.fromkeys(ignored)))
+    with naming_variable({"log_level": os.environ.get("SELFGRAPH_LOG_LEVEL")}):
+        log_level(os.environ.get("SELFGRAPH_LOG_LEVEL"))
+    return settings, use_sqlite_fallback
 
 
 if __name__ == "__main__":

@@ -38,6 +38,8 @@ const STARS = /(\*{1,3})(?=\S)(.+?)(?<=\S)\1/g;
 const UNDERSCORES = /(?<![A-Za-z0-9])(_{1,3})(?=\S)(.+?)(?<=\S)\1(?![A-Za-z0-9])/g;
 const RUN = /([A-Za-z]+)|([0-9]+)|([\x80-\u{10ffff}]+)|(\n)|[!-/:-@[-`{-~]+/gu;
 
+export { FENCE, FENCE_END, HEADING, LIST, withoutClosing };
+
 let encoder: Encoder | null | undefined;
 let loading: Promise<void> | null = null;
 

@@ -106,6 +106,25 @@ function expectSharedResults(ops: unknown, store: string): void {
     "entity",
     "relation",
   ]);
+  const refs = (ops as { wiki_refs: Record<string, [string, string, string, number][]> }).wiki_refs;
+  const targets = (file: string) => refs[file]!.map(([, target]) => target);
+  expect(targets("a/Meeting.md")).toEqual(["AI", "UX"]);
+  expect(refs["a/Meeting.md"]!.map(([, , , start]) => start)).toEqual([0, 134]);
+  expect(refs["Span.md"]).toEqual([["LINKS_TO", "T", "See `one\ntwo\nthree` and [[T]].", 0]]);
+  expect(targets("Comments.md")).toEqual(["A1", "A2", "A3"]);
+  expect(targets("Nested.md")).toEqual(["A1", "A2", "A3"]);
+  for (const file of ["Blocks.md", "Closers.md", "Markup.md", "Containers.md", "Scope.md", "Depth.md"]) {
+    expect(targets(file), file).toEqual(["A1", "A2", "A3", "A4"]);
+  }
+  expect(targets("Cells.md")).toEqual(["A1", "A2", "A3", "A4", "A5"]);
+  expect(targets("Continuation.md")).toEqual(["A1", "A2", "A3", "A4", "A5", "A6"]);
+  expect(refs["Continuation.md"]![0]).toEqual(["USES", "A1", "- USES\n  <!--\n  - old\n  -->\n  [[A1]]", 0]);
+  expect(refs["Cells.md"]![1]).toEqual(["LINKS_TO", "A2", "Run `a\nb` - SEE [[A2]]", 38]);
+  for (const file of ["Indented.md", "Foot.md"]) expect(targets(file), file).toEqual(["A1", "A2"]);
+  expect(refs["Foot.md"]![1]).toEqual(["LINKS_TO", "A2", "See \\\\[[A2]].", 39]);
+  expect(refs["Label.md"]!.map(([kind]) => kind)).toEqual(["USES", "LINKS_TO"]);
+  expect(refs["CRLF.md"]).toEqual([["LINKS_TO", "Real", "See [[Real]].", 22]]);
+  expect(refs["Quoted.md"]).toEqual([["LINKS_TO", "Real", "See [[Real]].", 109]]);
   const plural = (ops as { retrieval_plural_seeds: Record<string, { seeds: string[]; verdict: string }> })
     .retrieval_plural_seeds;
   expect(Object.values(plural).map((row) => [row.seeds.length > 0, row.verdict])).toEqual(
