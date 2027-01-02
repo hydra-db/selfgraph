@@ -178,6 +178,16 @@ print(result.source_diff)  # kept, added, and retired relation ids
   passages. The newest version's relations stay current, with no warning. A
   relation only the backfill states ends where the next version starts, and one
   only the version it cuts short stated now ends where the backfill starts.
+- A date with no time names the whole UTC day when the version already stored was
+  saved that day without an `event_time`: the version saved later is the newer
+  one and becomes current. Its facts keep the date you gave, so they start at
+  midnight UTC and `as_of` later that day reads them and no longer the undated
+  version, also when a version from a later day stays current. Midnight UTC
+  written out, such as `2026-06-17T00:00:00Z`, is read the same way. An earlier
+  day, a time before the save, or a date when another version has a time that day
+  before the save still makes a backfill. The source keeps one time for each text,
+  so a time sent with a text it already had can be missed here. A month or year
+  means its first day.
 - Every entity and relation the older versions supported is recounted, so a
   source whose new text no longer states a fact stops counting in its
   `source_count`. Its evidence records stay. Text extracted again unchanged

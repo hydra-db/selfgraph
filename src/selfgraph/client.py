@@ -2385,8 +2385,9 @@ class SelfGraph:
                 version = await insert_version(tx, ns, source_id, parsed_text, sizes, facts, replace_source)
                 before = await tx.get_node(ns, L_SOURCE_VERSION, version)
             said_at = None if waits else _ops.saved_at(before, had)
+            ends = await _ops.covered_ends(tx, ns, replaced, version, start, resolved)
             if mode == "strict" and conflicts == "warn":
-                await _ops.require_max_count(tx, ns, caps, resolved.relations, start, created_at, said_at)
+                await _ops.require_max_count(tx, ns, caps, resolved.relations, start, created_at, ends, said_at)
             await _ops.require_relation_identities(tx, ns, resolved.relations)
             await _ops.require_preference_identities(tx, ns, resolved.preferences)
             again = source_id if replaced or said_at is not None else None
@@ -2407,6 +2408,7 @@ class SelfGraph:
                     contradiction=conflicts,
                     caps=caps,
                     returned=returned,
+                    ends=ends,
                     dry_run=True,
                     said_at=said_at,
                 )
@@ -2507,6 +2509,7 @@ class SelfGraph:
                 warnings=found,
                 via=None if resolution is None else [[resolution.statements(rel)] * len(ev) for rel, ev in items],
                 returned=returned,
+                ends=ends,
                 unfinished=prior,
                 first=fresh and generated,
                 evidence_first=tracked,
@@ -2613,8 +2616,8 @@ class SelfGraph:
                 kept |= await _ops.restated_by_held(tx, ns, prior, held_facts)
                 spared = kept
                 kept = await _ops.keep_held(tx, ns, source_id, source_version, kept, stale, base_evidence, created_at)
-                retired, notes, marks, counted = (
-                    ([], [], [], _ops.SourceCounts({}, {}))
+                retired, notes, marks, counted, moved = (
+                    ([], [], [], _ops.SourceCounts({}, {}), [])
                     if fresh or withheld or (incomplete and held is None)
                     else await _ops.replace_source(
                         tx,
@@ -2629,10 +2632,11 @@ class SelfGraph:
                     )
                 )
                 found[:] = [*await _ops.recheck_value_changes(tx, ns, preferences, found), *notes]
-                if conflicts == "supersede" and retired:
+                if conflicts == "supersede" and (gone := [*retired, *moved]):
                     relations = await _ops.restore_stated(
-                        tx, ns, source_id, retired, relations, caps, created_at, dict(marks)
+                        tx, ns, source_id, gone, relations, caps, created_at, dict(marks)
                     )
+                    found[:] = _ops.drop_day_order(found, relations, marks)
                 retried = completes and not withheld and not (incomplete and held is None)
                 loose = stale - kept - {e.id for e in entities} if retried else set()
                 await _ops.drop_stand_ins(tx, ns, source_id, loose, _FALLBACK_TYPE)

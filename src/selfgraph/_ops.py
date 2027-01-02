@@ -4906,16 +4906,20 @@ def effective_time(version: Relation | Preference | DecisionTrace) -> datetime:
     return aware(version.event_time or version.created_at)
 
 
-def _reasserts(prev: Relation, effective: datetime, retired_with_source: Collection[str] = ()) -> bool:
+def _reasserts(
+    prev: Relation, effective: datetime, retired_with_source: Collection[str] = (), end: str | None = None
+) -> bool:
     """Tell whether a write at an effective time brings a retired relation back as current.
 
     @param prev (Relation): the stored version.
     @param effective (datetime): the write's effective time.
     @param retired_with_source (Collection[str]): relation ids retired along with a self-retired source version.
+    @param end (str | None): an end the write's source version covers, from covered_ends.
     @return (bool): True when prev is retired and the write reasserts it.
     """
+    ended = prev.invalidated_at
     return not prev.is_current and (
-        prev.invalidated_at is None or effective >= prev.invalidated_at or prev.id in retired_with_source
+        ended is None or effective >= ended or prev.id in retired_with_source or to_iso(ended) == end
     )
 
 
@@ -4930,7 +4934,8 @@ def _inherited_start(prev: Relation, contradiction: str, returns: bool, created_
     """
     if prev.invalidated_at is not None and contradiction != "supersede":
         return None
-    return None if returns and not _reasserts(prev, aware(prev.event_time or created_at)) else prev.event_time
+    start, ended = aware(prev.event_time or created_at), prev.invalidated_at
+    return None if returns and ended is not None and start <= ended else prev.event_time
 
 
 async def retired_since(
@@ -5541,6 +5546,7 @@ async def require_max_count(
     relations: Iterable[RelationInput],
     default_event_time: datetime | None,
     created_at: datetime,
+    ends: Mapping[str, str],
     said_at: datetime | None = None,
 ) -> None:
     """Reject relations that would exceed a schema max_count, against the stored graph or each other, before writing.
@@ -5553,6 +5559,7 @@ async def require_max_count(
     @param relations (Iterable[RelationInput]): the relations about to be written.
     @param default_event_time (datetime | None): fallback event time.
     @param created_at (datetime): timestamp of the planned write.
+    @param ends (Mapping[str, str]): what covered_ends lists.
     @param said_at (datetime | None): when the text was saved, for facts written only now (see _stands).
     @return (None): nothing; raises ValidationError on the first relation over a max_count.
     """
@@ -5574,7 +5581,7 @@ async def require_max_count(
         if edge is not None and rid not in admitted:
             prev = _relation_of(edge)
             stands = await _stands(runner, ns, edge["props"], said_at, rel.event_time or default_event_time)
-            back = _reasserts(prev, effective, retired_with_source) if stands is None else stands
+            back = _reasserts(prev, effective, retired_with_source, ends.get(rid)) if stands is None else stands
             if not prev.is_current and not back:
                 continue
         tracker.admit(rid, rtype, rel.from_entity, rel.to_entity, (effective,))
@@ -5881,6 +5888,8 @@ async def resettle_endpoints(
     @param only (Callable[[list[str]], Awaitable[Collection[str]]] | None): given the ids that would come back, reads
         those that may, or None for any.
     @param keep (Collection[str]): the ids only turns away that a source still states.
+        When given, a relation that none of the moved ones retired still displaces the others while it held, and one
+        that a relation its source ended had retired stays retired.
     @param kept (bool): the moved relations were retired, not deleted.
     @param back (Iterable[dict]): the newest edge rows of other retired relations to bring back as well.
     @param deleting (str | None): on deletion, the erased source id or empty string. None for moves and retirements.
@@ -5920,7 +5929,9 @@ async def resettle_endpoints(
     if only is not None and stale:
         allowed = await only([e["props"]["id"] for e in stale])
         drop = {e["props"]["id"] for e in stale if e["props"]["id"] not in allowed} - set(keep)
-        stale = [e for e in stale if e["props"]["id"] in allowed]
+        drop -= {e["props"]["id"] for e in stale if keep and e["props"]["invalidated_by"] not in ends_at}
+        over = {i for i, e in found.items() if keep and i not in ends_at and _by_source(e["props"]["invalidated_by"])}
+        stale = [e for e in stale if e["props"]["id"] in allowed and e["props"]["invalidated_by"] not in over]
     older = _clear_older_pointers(every, found, {e["props"]["id"] for e in moved}) if in_place else []
     if not stale:
         if older:
@@ -6475,6 +6486,7 @@ async def upsert_relations(
     warnings: list[InsertWarning] | None = None,
     via: list[list[list[str]]] | None = None,
     returned: Collection[str] = frozenset(),
+    ends: Mapping[str, str] | None = None,
     resaved: Collection[str] = (),
     unfinished: Collection[str] = (),
     dry_run: bool = False,
@@ -6516,6 +6528,7 @@ async def upsert_relations(
     @param returned (Collection[str]): the ids the source states again after its current text dropped them (see
         returned_targets); one a rival retired comes back even when nothing about it changed,
         starting at the write when its stored start is before that retirement.
+    @param ends (Mapping[str, str] | None): what covered_ends lists.
     @param unfinished (Collection[str]): the ids the source already supports, which are in returned only to finish a
         stopped write.
     @param resaved (Collection[str]): the ids retired along with a source version that is current again, which come
@@ -6619,7 +6632,8 @@ async def upsert_relations(
             stands = await _stands(runner, ns, edge["props"], said_at, named)
             sources = await _relation_source_count(runner, ns, prev, counts)
             merged_properties = _merge_props(prev.properties, rel.properties)
-            reassert = _reasserts(prev, effective, retired_with_source) if stands is None else stands
+            end = (ends or {}).get(rid)
+            reassert = _reasserts(prev, effective, retired_with_source, end) if stands is None else stands
             unchanged = _json_equal(prev.properties, merged_properties) and to_iso(prev.event_time) == to_iso(
                 event_time
             )
@@ -8863,6 +8877,33 @@ async def returned_targets(
     return {row["target_id"] for row in rows} - {r["target_id"] for r in rows if r["source_version"] in kept}
 
 
+async def covered_ends(
+    runner: GraphPrimitives, ns: str, source_id: str | None, version: str | None, at: datetime | None, facts: Extraction
+) -> dict[str, str]:
+    """Find where the relations a source states again ended, when that is within the time its new version takes over.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_id (str | None): the source whose text is replaced, or None for none.
+    @param version (str | None): the new version, which can be stored already with another time.
+    @param at (datetime | None): the event time of the new version.
+    @param facts (Extraction): the facts the source's new text states.
+    @return (dict[str, str]): the last such end by relation id.
+    """
+    if source_id is None or at is None:
+        return {}
+    rows = await _version_nodes(runner, ns, source_id)
+    histories = {row["id"]: _stored_json(row, "replacements_json", [], list) for row in rows}
+    later = _next_version(rows, version or "", at, histories)
+    stated, ends = relation_ids(facts.relations), {}
+    for row in rows:
+        end = from_iso(row.get("replaced_at"))
+        if end is not None and at < end and (later is None or end < later[0]):
+            for rid in stated.intersection(await _version_targets(runner, ns, source_id, row["id"])):
+                ends[rid] = max(ends.get(rid, ""), row["replaced_at"])
+    return ends
+
+
 async def resaved_targets(
     runner: GraphPrimitives, ns: str, source_id: str | None, version: str | None, facts: Extraction
 ) -> set[str]:
@@ -9230,7 +9271,7 @@ async def replace_source(
     known: datetime,
     restated: bool = False,
     was_current: bool = False,
-) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]:
+) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts, list[str]]:
     """Make one version of a source replace its others: mark them replaced_at and replaced_by, so retrieval stops
     quoting them, and retire the current relations and preferences among some candidates whose every evidence record
     is from one of them, as a newer fact retires one: invalidated_at is set and nothing is deleted. Such a decision
@@ -9252,9 +9293,8 @@ async def replace_source(
         at the insert's effective time even when its evidence is from the version just recorded, as when the text is
         unchanged but what it yields is not.
     @param was_current (bool): the kept version was linked and current before recording it again.
-    @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]): the retired relation ids,
-        one warning per decision, the version marks still to write last, and the counts to pass to keep_witnesses once
-        they are written.
+    @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts, list[str]]): what
+        _supersede_source returns.
     """
     stored = None if restated else await runner.get_node(ns, L_SOURCE_VERSION, version)
     if stored is not None and stored.get("replaced_by") is None:
@@ -9335,6 +9375,23 @@ async def _restored_counts(
     mine = {r["id"] for r in own}
     evidence.update((t, [e for e in whole.evidence[t] if e not in mine]) for t in held if t not in unsure)
     return SourceCounts(counts, evidence)
+
+
+def drop_day_order(
+    warnings: Iterable[InsertWarning], relations: Iterable[Relation], marks: Iterable[tuple[str, dict]]
+) -> list[InsertWarning]:
+    """Leave out that a relation is older than one that stays current, when its source version replaced one saved with
+    no event_time on the day it is dated and the relation is current after all.
+
+    @param warnings (Iterable[InsertWarning]): the insert's warnings.
+    @param relations (Iterable[Relation]): the relations the insert wrote, as restore_stated returned them.
+    @param marks (Iterable[tuple[str, dict]]): the version marks replace_source returned.
+    @return (list[InsertWarning]): the warnings that hold.
+    """
+    if not any(_never_held(row, _stored_json(row, "replacements_json", [], list)) for _, row in marks):
+        return list(warnings)
+    wrong = tuple(f"relation {r.id} " for r in relations if r.is_current)
+    return [w for w in warnings if w.code != "contradiction_out_of_order" or not w.message.startswith(wrong)]
 
 
 async def restated_by_held(runner: GraphPrimitives, ns: str, ids: Iterable[str], facts: Sequence[HeldFact]) -> set[str]:
@@ -9700,7 +9757,7 @@ async def remove_source(
     if resumes:
         await runner.upsert_nodes(ns, L_SOURCE_VERSION, [(row["id"], {**row, "unfinished": True}) for row in rows])
     stale = await source_targets(runner, ns, source_id)
-    retired, warnings, marks, counted = await _supersede_source(
+    retired, warnings, marks, counted, _ = await _supersede_source(
         runner, ns, source_id, None, current[-1], stale, at, known, erased=erased
     )
     await _resettle_retired(
@@ -10799,10 +10856,49 @@ def _source_version_start(row: dict, history: list[dict[str, Any]]) -> datetime:
     return _parse_iso(row.get("event_time") or row["created_at"])
 
 
+def _never_held(row: dict, history: list[dict[str, Any]]) -> bool:
+    """Tell whether a source version was replaced from before its own start, so it never took effect.
+
+    @param row (dict): the stored source version.
+    @param history (list[dict[str, Any]]): its decoded replacements_json.
+    @return (bool): True when it ended before it started.
+    """
+    end = from_iso(row.get("replaced_at"))
+    return end is not None and end < _source_version_start(row, history)
+
+
+def _names_day(at: datetime, start: datetime, row: dict, history: list[dict[str, Any]]) -> bool:
+    """Tell whether a time is a date alone, midnight UTC, naming the day a source version was saved with no event_time.
+
+    @param at (datetime): when another version takes effect.
+    @param start (datetime): when this version takes effect, from _source_version_start.
+    @param row (dict): the stored source version.
+    @param history (list[dict[str, Any]]): its decoded replacements_json.
+    @return (bool): True when it does, so the version saved later is the newer one.
+    """
+    saved = cast(str, to_iso(start))
+    return saved in {row["created_at"], *(r["until"] for r in history)} and to_iso(at) == f"{saved[:10]}T00:00:00+00:00"
+
+
+def _reaches(at: datetime, row: dict, history: list[dict[str, Any]], later: tuple[datetime, str] | None) -> bool:
+    """Tell whether a source version still holds at a time another one takes effect, or on the day that time names.
+
+    @param at (datetime): when the other version takes effect.
+    @param row (dict): the stored source version.
+    @param history (list[dict[str, Any]]): its decoded replacements_json.
+    @param later (tuple[datetime, str] | None): what _next_version found after that time.
+    @return (bool): True when the other version cuts it short.
+    """
+    start, end = _source_version_start(row, history), from_iso(row.get("replaced_at"))
+    named = _names_day(at, start, row, history) and (later is None or start < later[0])
+    return (start <= at or named) and (end is None or at < end)
+
+
 def _next_version(
     rows: list[dict], keep: str, at: datetime, histories: Mapping[str, list[dict[str, Any]]]
 ) -> tuple[datetime, str] | None:
-    """Find the version of a source that takes effect first after a time, other than the one being written.
+    """Find the version of a source that takes effect first after a time, other than the one being written. A version
+    that never held does not count, nor does one saved with no event_time on the day the time names.
 
     @param rows (list[dict]): every stored version of the source.
     @param keep (str): the version being added or restored.
@@ -10810,8 +10906,15 @@ def _next_version(
     @param histories (Mapping[str, list[dict[str, Any]]]): each version's decoded replacements_json, by id.
     @return (tuple[datetime, str] | None): the next version's start and id, or None when none starts later.
     """
-    starts = ((_source_version_start(row, histories[row["id"]]), row["id"]) for row in rows if row["id"] != keep)
-    return min(((start, sid) for start, sid in starts if start > at), default=None)
+    starts = [
+        (start, row["id"])
+        for row in rows
+        if row["id"] != keep
+        and (start := _source_version_start(row, histories[row["id"]])) > at
+        and not _never_held(row, histories[row["id"]])
+        and not _names_day(at, start, row, histories[row["id"]])
+    ]
+    return min(starts, default=None)
 
 
 async def _version_targets(runner: GraphPrimitives, ns: str, source_id: str, version: str) -> list[str]:
@@ -10840,8 +10943,9 @@ async def _end_backfill(
     known: datetime,
     stated: list[str],
     whole: Collection[str],
-) -> None:
-    """End the relations of a backfilled source version, and of the version it cuts short, where their windows end.
+) -> list[str]:
+    """End the relations of a backfilled source version where its window ends, and take that window out of the
+    relations only the versions it cuts short stated, which go on after it when a later version states them.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -10854,54 +10958,98 @@ async def _end_backfill(
     @param known (datetime): the timestamp of the write.
     @param stated (list[str]): the ids the backfilled version has evidence on.
     @param whole (Collection[str]): the ids other sources are known to state still (see lock_hubs).
-    @return (None): nothing.
+    @return (list[str]): the relations cut that another relation had ended, whose endpoints to settle again.
     """
     later = _next_version(rows, keep, at, histories)
+    cut = [r for r in rows if r["id"] != keep and r.get("replaced_at") and _reaches(at, r, histories[r["id"]], later)]
+    if later is None and not cut:
+        return []
+    held: dict[str, set[str | None]] = {}
+    for row in cut:
+        gone = _source_version_start(row, histories[row["id"]]) > at
+        for rid in set(await _version_targets(runner, ns, source_id, row["id"])).difference(stated):
+            held.setdefault(rid, set()).add(None if gone else row["replaced_by"])
+    found = await _relation_versions(runner, ns, sorted(held))
+    elsewhere = await _stated_elsewhere(runner, ns, source_id, list(found))
+    lives = set() if head is None else set(await _version_targets(runner, ns, source_id, head))
+    stop = None if later is None else later[0]
+    ended, moved, written = {}, [], []
+    for rid, edges in found.items():
+        edges.sort(key=_revision)
+        newest, versions = edges[-1], [_relation_of(e) for e in edges]
+        last, by = newest["props"], newest["props"].get("invalidated_by")
+        ends = last.get("certified_at") is None if last["is_current"] else by
+        ends = ends and (later is None or held[rid] & {None, by})
+        was = version_in(versions, AsOf(at, window=Window(at, stop)))
+        if rid in elsewhere or not ends or (was is None and by not in held[rid] - {None}):
+            continue
+        props = {e["props"]["revision"]: e["props"] for e in edges}
+        start = to_iso(min(at, effective_time(versions[-1])))
+        parts = [{**_retired(newest, keep, at, known)["props"], "event_time": start}]
+        times = {stop, *(t for t in map(effective_time, versions) if stop and t > stop)} - {None}
+        goes_on = stop is not None and (rid in lives or not last["is_current"])
+        for t in sorted(cast(set[datetime], times)) if goes_on else ():
+            piece = version_as_of(versions, AsOf(t))
+            if piece is not None and (t == stop or effective_time(piece) == t):
+                end = _known_retirement(versions, piece, None) or piece
+                until = {k: v for k, v in props[end.revision].items() if k.startswith("invalidated_")}
+                parts.append({**props[piece.revision], **until, "event_time": to_iso(t), "is_current": False})
+        parts[-1]["is_current"] = last["is_current"] and goes_on
+        parts = [{**p, "revision": last["revision"] + n, "created_at": to_iso(known)} for n, p in enumerate(parts, 1)]
+        if last["is_current"]:
+            parts.insert(0, {**last, "is_current": False})
+        gone = was and _known_retirement(versions, was, None)
+        ended[rid] = gone.invalidated_by if gone and stop and cast(datetime, gone.invalidated_at) <= stop else rid
+        if not _by_source(by) and (by or not goes_on):
+            moved.append(rid)
+        written += [(newest["type"], newest["from_id"], newest["to_id"], p) for p in parts]
+    if written:
+        written.sort(key=lambda row: bool(row[3]["is_current"]))
+        await _precheck_edges(runner, ns, L_ENTITY, L_ENTITY, written)
+        await schedule(runner, ns, [props for *_, props in written])
+        await runner.create_edges(ns, L_ENTITY, L_ENTITY, written)
     if later is None:
-        return
+        return moved
     unsure = [rid for rid in stated if rid not in whole]
     support, active = await _source_support(runner, ns, source_id, head, unsure)
+    after = next(row for row in rows if row["id"] == later[1])
+    own = after.get("replaced_by"), from_iso(after.get("replaced_at"))
     retirements = []
     for rid in unsure:
-        if any(map(active, support.get(rid, []))):
+        edge = await _newest_edge(runner, ns, rid, _is_relation_type)
+        if edge is None or edge["props"].get("certified_at") is not None or any(map(active, support.get(rid, []))):
             continue
-        edge = await runner.get_current_edge(ns, rid)
-        if edge is not None and _is_relation_type(edge["type"]) and edge["props"].get("certified_at") is None:
-            retirements.append((edge, later[1], later[0]))
-    for row in rows:
-        start, end = _source_version_start(row, histories[row["id"]]), from_iso(row.get("replaced_at"))
-        if row["id"] == keep or start > at or end is None or end <= at:
-            continue
-        for rid in sorted(set(await _version_targets(runner, ns, source_id, row["id"])) - set(stated)):
-            edge = await _newest_edge(runner, ns, rid, _is_relation_type)
-            if edge is not None and edge["props"].get("invalidated_by") == row["replaced_by"]:
-                retirements.append((edge, keep, at))
+        by = edge["props"].get("invalidated_by")
+        if edge["props"]["is_current"] or by in ended:
+            end = own if own[1] and ended.get(by) == rid else (ended.get(by) or later[1], later[0])
+            retirements.append((edge, *end))
     await retire_relations(runner, ns, retirements, known)
+    return moved
 
 
 def _source_backfill_marks(
     rows: list[dict], keep: str, at: datetime, known: datetime, histories: Mapping[str, list[dict[str, Any]]]
-) -> list[tuple[str, dict]] | None:
-    """Close a backfilled source version at the next version's effective start.
+) -> tuple[bool, list[tuple[str, dict]]]:
+    """Close a backfilled source version at the next version's effective start, and the versions a version cuts short
+    at its own.
 
     @param rows (list[dict]): every stored version of the source.
     @param keep (str): the version being added or restored.
     @param at (datetime): when the version takes effect.
     @param known (datetime): when the graph learned about the write.
     @param histories (Mapping[str, list[dict[str, Any]]]): each version's decoded replacements_json, by id.
-    @return (list[tuple[str, dict]] | None): the changed rows, or None for a write at the end of the timeline.
+    @return (tuple[bool, list[tuple[str, dict]]]): whether a version takes effect later, and the changed rows, without
+        the current ones for a write at the end of the timeline.
     """
     later = _next_version(rows, keep, at, histories)
-    if later is None:
-        return None
-    starts = [(_source_version_start(row, histories[row["id"]]), row["id"], row) for row in rows]
+    cut = [row["id"] for row in rows if row["id"] != keep and _reaches(at, row, histories[row["id"]], later)]
     known_at = to_iso(known)
     marks = []
-    for start, sid, row in starts:
-        end = from_iso(row.get("replaced_at"))
-        if sid == keep:
+    for row in rows:
+        sid, end = row["id"], from_iso(row.get("replaced_at"))
+        if sid == keep and later is not None:
             boundary, successor = later
-        elif start <= at and (end is None or at < end):
+        elif sid in cut and (later is not None or end is not None):
             boundary, successor = at, keep
         else:
             continue
@@ -10916,7 +11064,7 @@ def _source_backfill_marks(
         marks.append(
             (sid, {**row, "replaced_at": new_end, "replaced_by": successor, "replacements_json": _dumps(history)})
         )
-    return marks
+    return later is not None, marks
 
 
 async def _drop_statements(
@@ -10952,7 +11100,7 @@ async def _supersede_source(
     restated: bool = False,
     was_current: bool = False,
     erased: Collection[str] = (),
-) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]:
+) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts, list[str]]:
     """Retire the candidates no current evidence supports, mark every version of the source but one replaced, and
     recount the sources of each candidate and, when the kept version was replaced before or is backfilled, of each of
     its targets, as they are with the marks stored. The version marks are returned unwritten, for
@@ -10973,20 +11121,22 @@ async def _supersede_source(
     @param was_current (bool): the kept version was linked and current before recording it again.
     @param erased (Collection[str]): the ids of the preferences about to be deleted for good, which no longer count as
         having held until they were retired.
-    @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]): the retired relation ids,
-        one warning per decision, the version marks still to write last, and the counts to pass to keep_witnesses once
-        they are written.
+    @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts, list[str]]): the retired
+        relation ids, one warning per decision, the version marks still to write last, the counts to pass to
+        keep_witnesses once they are written, and what _end_backfill returned.
     """
     rows = await _version_nodes(runner, ns, source_id)
     histories = {row["id"]: _stored_json(row, "replacements_json", [], list) for row in rows}
     known_at = to_iso(known)
-    historical_marks = None if keep is None or was_current else _source_backfill_marks(rows, keep, at, known, histories)
+    backfill, marks = False, []
+    if keep is not None and not was_current:
+        backfill, marks = _source_backfill_marks(rows, keep, at, known, histories)
     head = keep
-    if historical_marks is not None:
+    if backfill:
         head = next((row["id"] for row in rows if row["id"] != keep and row.get("replaced_by") is None), None)
 
     candidates = sorted(set(stale))
-    returns = historical_marks is not None or any(r["id"] == keep and r.get("replaced_by") is not None for r in rows)
+    returns = bool(marks) or any(r["id"] == keep and r.get("replaced_by") is not None for r in rows)
     revived = await _version_targets(runner, ns, source_id, keep) if keep is not None and returns else []
     whole, hubs = await lock_hubs(runner, ns, [*candidates, *revived])
     await _drop_witnesses(runner, ns, _dedup_list([*candidates, *revived]))
@@ -11073,13 +11223,13 @@ async def _supersede_source(
     await retire_relations(runner, ns, retirements, known)
     if restated and was_current:
         await _drop_statements(runner, ns, [r for rid in unsure for r in support.get(rid, [])], by, known)
-    if keep is not None and historical_marks is not None:
-        await _end_backfill(runner, ns, source_id, keep, head, rows, histories, at, known, revived, whole.counts.keys())
+    cut = []
+    if keep is not None and not was_current:
+        cut = await _end_backfill(runner, ns, source_id, keep, head, rows, histories, at, known, revived, whole.counts)
     await _restore_stances(
         runner, ns, stances, partial(_source_support, runner, ns, source_id, head, restated=restated), at, known, erased
     )
-    marks = historical_marks or []
-    for row in rows if historical_marks is None else []:
+    for row in rows if not backfill else []:
         history = histories[row["id"]]
         if row["id"] == keep and row.get("replaced_by") is not None:
             history[-1]["until"] = known_at
@@ -11092,12 +11242,12 @@ async def _supersede_source(
             mark = {"replaced_at": to_iso(at), "replaced_by": by, "replacements_json": _dumps(history)}
             marks.append((row["id"], {**finished(row), **mark}))
         elif row["id"] != keep and row.get("unfinished"):
-            marks.append((row["id"], finished(row)))
+            marks.append((row["id"], finished(dict(marks).get(row["id"], row))))
     targets = _dedup_list([*candidates, *revived])
     read = {rid: support.get(rid, []) for rid in unsure}
     counted = await _restored_counts(runner, ns, source_id, targets, whole, dict(marks), read)
     await _write_source_counts(runner, ns, counted.counts)
-    return retired, warnings, marks, SourceCounts({t: counted.counts[t] for t in hubs}, counted.evidence)
+    return retired, warnings, marks, SourceCounts({t: counted.counts[t] for t in hubs}, counted.evidence), cut
 
 
 async def _ensure_profile(runner: GraphPrimitives, ns: str, subject_id: str, created_at: datetime) -> str:

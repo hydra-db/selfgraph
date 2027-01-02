@@ -672,6 +672,7 @@ async function finishSourceReplacement(
     conflicts: string;
     completes: boolean;
     caps: Parameters<typeof ops.restoreStated>[5];
+    warnings: InsertWarning[];
   },
 ): Promise<[Entity[], Relation[], SourceDiff, InsertWarning[], boolean]> {
   const produced = new Set(args.relations.map((r) => r.id));
@@ -688,9 +689,9 @@ async function finishSourceReplacement(
   const { source_id, source_version, base_evidence, created_at } = args;
   const spared = new Set(held);
   const kept = await ops.keepHeld(tx, ns, source_id, source_version, held, new Set(stale), base_evidence, created_at);
-  const [retired, notes, marks, counted]: Awaited<ReturnType<typeof ops.replaceSource>> =
+  const [retired, notes, moved, marks, counted]: Awaited<ReturnType<typeof ops.replaceSource>> =
     args.fresh || withheld || (args.incomplete && args.held === null)
-      ? [[], [], [], { counts: new Map(), evidence: new Map() }]
+      ? [[], [], [], [], { counts: new Map(), evidence: new Map() }]
       : await ops.replaceSource(
           tx,
           ns,
@@ -703,19 +704,13 @@ async function finishSourceReplacement(
           args.was_current,
         );
   let written = args.entities;
-  let relations =
-    args.conflicts === "supersede" && retired.length
-      ? await ops.restoreStated(
-          tx,
-          ns,
-          args.source_id,
-          retired,
-          args.relations,
-          args.caps,
-          args.created_at,
-          new Map(marks),
-        )
-      : args.relations;
+  const gone = args.conflicts === "supersede" ? [...retired, ...moved] : [];
+  let relations = args.relations;
+  if (gone.length) {
+    const { caps, warnings } = args;
+    relations = await ops.restoreStated(tx, ns, source_id, gone, relations, caps, created_at, new Map(marks));
+    warnings.splice(0, warnings.length, ...ops.dropDayOrder(warnings, relations, marks));
+  }
   if (args.completes && !withheld && !(args.incomplete && args.held === null)) {
     const inserted = new Set(args.entities.map((e) => e.id));
     const loose = stale.filter((id) => !kept.has(id) && !inserted.has(id));
@@ -971,8 +966,10 @@ export class Insert {
       const maxCount = mode === "strict" && conflicts !== "off";
       const checked = await enforceSchema(tx, ns, resolved, activeSchema, mode, true, maxCount, null, true);
       const found = [...outdated, ...(extracted ? [] : ops.foldedWarnings(canonical))];
+      const replaced = source.replace_source ? source.source_id : null;
+      const ends = await ops.coveredEnds(tx, ns, replaced, version, start, resolved);
       if (mode === "strict" && conflicts === "warn")
-        await ops.requireMaxCount(tx, ns, caps, resolved.relations, start, createdAt, saidAt);
+        await ops.requireMaxCount(tx, ns, caps, resolved.relations, start, createdAt, ends, saidAt);
       await ops.requireRelationIdentities(tx, ns, resolved.relations);
       await ops.requirePreferenceIdentities(tx, ns, resolved.preferences);
       const check = { judged, caps, given: facts, saidAt };
@@ -985,7 +982,7 @@ export class Insert {
           resolved.relations.map((rel) => [rel, []] as const),
           start,
           createdAt,
-          { contradiction: conflicts, caps, returned, dry_run: true, said_at: saidAt },
+          { contradiction: conflicts, caps, returned, ends, dry_run: true, said_at: saidAt },
         );
         judgment = await judgeContradictions(
           tx,
@@ -1059,6 +1056,7 @@ export class Insert {
         caps,
         warnings: found,
         returned,
+        ends,
         unfinished: prior,
         evidence_first: tracked,
         said_at: saidAt,
@@ -1175,6 +1173,7 @@ export class Insert {
           conflicts,
           caps,
           completes,
+          warnings: found,
         });
         if (source.replace_source) diff = restatedDiff;
         found.splice(0, found.length, ...(await ops.recheckValueChanges(tx, ns, preferences, found)), ...notes);

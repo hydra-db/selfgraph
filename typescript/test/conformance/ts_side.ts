@@ -6115,6 +6115,38 @@ async function symbolEntityIds(graph: SelfGraph): Promise<Record<string, unknown
 }
 
 /**
+ * Replace an undated source with versions dated the day it was saved, taken from its stored time.
+ *
+ * @param graph (SelfGraph): the open graph whose store to use.
+ * @return (Promise<unknown[]>): per contradiction mode, the current employers and warning codes after each version, then who a read at the first save gives, now and as known after the second.
+ */
+async function sameDaySource(graph: SelfGraph): Promise<unknown[]> {
+  const out = [];
+  for (const [mode, options] of [
+    ["warn", {}],
+    ["supersede", { schema: SUPERSEDE_SCHEMA, contradiction: "supersede" }],
+  ] as const) {
+    const g = new SelfGraph(graph.store, { namespace: `${graph.namespace}_same_day_${mode}`, ...options });
+    const saved: Date[] = [];
+    for (const step of ["Acme|", "Globex|", "Acme again|day", "Acme again|day", "Globex too|T00:00:00.000001Z"]) {
+      const [text, time] = step.split("|") as [string, string];
+      const name = text.split(" ")[0]!;
+      const event_time = time ? saved[0]!.toISOString().slice(0, 10) + time.replace("day", "") : null;
+      const rel = { from_entity: "person:ann", type: "WORKS_AT", to_entity: `company:${name.toLowerCase()}` };
+      const entities = Object.entries({ Person: "Ann", Company: name }).map(([type, name]) => ({ type, name }));
+      const facts = { entities, relations: [rel] };
+      const result = await g.insert.text(text, { source_id: "note", replace_source: true, event_time, facts });
+      saved.push(result.created_at);
+      const current = (await g.relations.list()).items.map((r) => r.to_entity);
+      out.push([mode, current, result.relations.map((r) => r.is_current), result.warnings.map((w) => w.code)]);
+    }
+    const read = async (known_at?: Date) => (await g.retrieve("Ann", { as_of: saved[0], known_at })).subgraph.relations;
+    for (const known of [undefined, saved[1]]) out.push([mode, (await read(known)).map((r) => r.to_entity)]);
+  }
+  return out;
+}
+
+/**
  * Read repeated and backfilled source restores from the SDK.
  * @param graph (SelfGraph): the graph under test.
  * @return (Promise<unknown[]>): the quoted passages at and after each restore.
@@ -7060,6 +7092,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     backfilledRelations.push(result.subgraph.relations.map((r) => r.to_entity).sort(comparePy));
   }
   out.backfilled_relations = backfilledRelations;
+  out.same_day_source = await sameDaySource(graph);
   out.source_restore_boundaries = await sourceRestoreBoundaries(graph);
   const synced = new SelfGraph(graph.store, { namespace: `${graph.namespace}_sync`, extraction: "regex" });
   const folder = { "a.md": "Alice works at Acme. Bob knows Carol.", "notes/b.md": "Dan met Erin." };

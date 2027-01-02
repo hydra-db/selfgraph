@@ -4965,6 +4965,32 @@ async def symbol_entity_ids(graph):
     }
 
 
+async def _same_day_source(graph):
+    """Replace an undated source with versions dated the day it was saved, taken from its stored time.
+
+    @param graph (SelfGraph): the open graph whose store to use.
+    @return (list): per mode, the employers and warning codes after each version, then two reads at the first save.
+    """
+    source = {"source_id": "note", "replace_source": True}
+    out = []
+    for mode, options in (("warn", {}), ("supersede", {"schema": SUPERSEDE_SCHEMA, "contradiction": "supersede"})):
+        g = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_same_day_{mode}", **options)
+        saved = []
+        for text, time in (("Acme", None), ("Globex", None), *[("Acme again", "")] * 2, ("Globex too", "Z")):
+            company = text.split(" ")[0]
+            rel = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": f"company:{company.lower()}"}
+            people = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": company}]
+            day = None if time is None else json_iso(saved[0])[:10] + (time and "T00:00:00.000001Z")
+            result = await g.insert.text(text, facts={"entities": people, "relations": [rel]}, event_time=day, **source)
+            saved.append(result.created_at)
+            current = [r.to_entity for r in (await g.relations.list()).items]
+            out.append([mode, current, [r.is_current for r in result.relations], [w.code for w in result.warnings]])
+        for known in (None, saved[1]):
+            read = await g.retrieve("Ann", as_of=saved[0], known_at=known)
+            out.append([mode, [r.to_entity for r in read.subgraph.relations]])
+    return out
+
+
 async def _source_restore_boundaries(graph):
     """Read repeated and backfilled source restores from the SDK.
 
@@ -5807,6 +5833,7 @@ async def write(graph):
     for date in ("2001-01-01T00:00:00Z", "2002-01-01T00:00:00Z", "2004-01-01T00:00:00Z", None):
         result = await backfill.retrieve("Ann lives", as_of=date)
         out["backfilled_relations"].append(sorted(r.to_entity for r in result.subgraph.relations))
+    out["same_day_source"] = await _same_day_source(graph)
     out["source_restore_boundaries"] = await _source_restore_boundaries(graph)
     synced = SelfGraph(store=graph.store, namespace=f"{graph.namespace}_sync", extraction="regex")
     folder = {"a.md": "Alice works at Acme. Bob knows Carol.", "notes/b.md": "Dan met Erin."}
