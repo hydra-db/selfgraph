@@ -107,11 +107,10 @@ function expectSharedResults(ops: unknown, store: string): void {
     "relation",
   ]);
   const refs = (ops as { wiki_refs: Record<string, [string, string, string, number][]> }).wiki_refs;
-  expect(refs["a/Meeting.md"]!.map(([, target, , start]) => [target, start])).toEqual([
-    ["note:ai", 0],
-    ["note:ux", 134],
-  ]);
   const targets = (file: string) => refs[file]!.map(([, target]) => target);
+  expect(targets("a/Meeting.md")).toEqual(["note:ai", "note:ux"]);
+  expect(refs["a/Meeting.md"]!.map(([, , , start]) => start)).toEqual([0, 134]);
+  expect(refs["Span.md"]).toEqual([["LINKS_TO", "note:t", "See `one\ntwo\nthree` and [[T]].", 0]]);
   expect(targets("Comments.md")).toEqual(["note:a1", "note:a2", "note:a3"]);
   expect(targets("Nested.md")).toEqual(["note:a1", "note:a2", "note:a3"]);
   for (const file of ["Blocks.md", "Closers.md", "Markup.md", "Containers.md", "Scope.md", "Depth.md"]) {
