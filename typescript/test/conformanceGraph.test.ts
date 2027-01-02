@@ -127,7 +127,17 @@ function expectSharedResults(ops: unknown, store: string): void {
   for (const file of ["Indented.md", "Foot.md"]) expect(targets(file), file).toEqual(["note:a1", "note:a2"]);
   expect(refs["Foot.md"]![1]).toEqual(["LINKS_TO", "note:a2", "See \\\\[[A2]].", 39]);
   expect(refs["Label.md"]!.map(([kind]) => kind)).toEqual(["USES", "LINKS_TO"]);
-  expect((ops as { wiki_metadata: unknown }).wiki_metadata).toEqual(["service:kept", "Service", ["Cart"], ["backend"]]);
+  expect((ops as { wiki_metadata: unknown }).wiki_metadata).toMatchObject({
+    "Windows.md": ["service:kept", "Service", ["Cart"], ["backend"]],
+    "Unicode.md": ["note:k", "Note", ["Foo\u2029- Bar"], ["a\u2028- b"]],
+    "ByteOrder.md": ["note:bom", "Note", ["\ufeff#x"], ["\ufefftag"]],
+  });
+  expect((ops as { wiki_errors: unknown }).wiki_errors).toEqual([
+    "ambiguous wiki link [[a]] in c.md (matches one/a.md, two/a.md), use a path",
+    "sub/a.md: conflicting note ID note:sub-a with sub-a.md. Set a unique id: in the front matter of one file.",
+  ]);
+  expect(refs["decisions/Unicode.md"]).toEqual([]);
+  expect(targets("Unicode.md")).toEqual(["note:shared-id"]);
   expect(refs["Windows.md"]).toEqual([["LINKS_TO", "note:a1", "See [[A1]].", 98]]);
   expect(targets("WinExport.md")).toEqual(["note:a1"]);
   expect(targets("Oversize.md")).toEqual(["service:kept", "note:a2"]);

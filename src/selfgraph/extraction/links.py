@@ -387,28 +387,39 @@ def notes(sources: dict[str, str], folder: str | None = None, schema: Schema | N
             note, derived = _parse_note(text, path, schema, source)
             owner, owner_derived = claimed.get(note.id, ("", False))
             if owner and (derived or owner_derived):
-                raise ValidationError(f"conflicting note IDs with {mask_uri(owner)}", field="links")
+                raise ValidationError(
+                    f"conflicting note ID {mask_uri(note.id)} with {mask_uri(owner)}. "
+                    "Set a unique id: in the front matter of one file.",
+                    field="links",
+                )
         except ValidationError as exc:
             raise ValidationError(f"{mask_uri(source)}: {exc}", code=exc.code, field=exc.field) from exc
         result[source], claimed[note.id] = note, (source, derived)
         path = casefold(normalize_text(path))
-        exact[path].add(note.id)
-        files[path.rsplit("/", 1)[-1]].add(note.id)
+        exact[path].add(source)
+        files[path.rsplit("/", 1)[-1]].add(source)
         for key in [note.name, *note.aliases]:
-            names[casefold(normalize_text(key))].add(note.id)
+            names[casefold(normalize_text(key))].add(source)
 
     def resolve(target: str, source: str, note: Note) -> tuple[str, str]:
         """@param target (str): link. @param source (str): path. @param note (Note): owner. @return (tuple): ID, key."""
         relative = target.startswith(("./", "../"))
+        lookup = target
         if relative:
-            target = posixpath.normpath(posixpath.join(posixpath.dirname(source.removeprefix(prefix)), target))
-        key = casefold(normalize_text(target))
+            lookup = posixpath.normpath(posixpath.join(posixpath.dirname(source.removeprefix(prefix)), target))
+        key = casefold(normalize_text(lookup))
         stem = key.removesuffix(".md") or key
         for index in (exact,) if relative else (exact, files, names):
             if matches := index.get(key) or index.get(stem):
-                if len(matches) > 1:
-                    raise ValidationError(f"ambiguous wiki link in {mask_uri(source)}, use a path", field="links")
-                return next(iter(matches)), ""
+                eid = result[next(iter(matches))].id
+                if len(matches) > 1 and any(result[file].id != eid for file in matches):
+                    paths = ", ".join(map(mask_uri, sorted(matches)))
+                    raise ValidationError(
+                        f"ambiguous wiki link [[{mask_uri(target)}]] in {mask_uri(source)} "
+                        f"(matches {paths}), use a path",
+                        field="links",
+                    )
+                return eid, ""
         if ids._is_blank(stem) or ids._has_control(stem):
             note.warnings.append(InsertWarning(code="wiki_link_ignored", message="invalid link", source_id=source))
             return "", ""

@@ -5054,6 +5054,15 @@ async def sync_moved(g):
     return out
 
 
+def wiki_error(files):
+    """Resolve invalid notes. @param files (dict): notes by path. @return (str): the validation message."""
+    try:
+        notes(files)
+        return "accepted"
+    except ValidationError as exc:
+        return str(exc)
+
+
 async def write(graph):
     from selfgraph.models import CypherResult
 
@@ -5919,8 +5928,11 @@ async def write(graph):
     vault["Prefixes.md"] = "> " * 50_000 + "\n\n" + "- " * 50_000 + "item\n\nSee [[A1]]."
     vault["Oversize.md"] = "[[Cart]] [[" + "x" * 1100 + "]] [[A2]]"
     parsed_notes = notes(vault)
-    windows = parsed_notes["Windows.md"]
-    out["wiki_metadata"] = [windows.id, windows.type, windows.aliases, windows.tags]
+    out["wiki_metadata"] = {path: [n.id, n.type, n.aliases, n.tags] for path, n in parsed_notes.items()}
+    out["wiki_errors"] = [
+        wiki_error({"two/a.md": "# Two", "one/a.md": "# One", "c.md": "[[b]] [[a]]"}),
+        wiki_error({"sub-a.md": "# First", "sub/a.md": "# Second"}),
+    ]
     out["wiki_refs"] = {path: note.refs for path, note in parsed_notes.items()}
     out["wiki_warnings"] = [[w.code, w.source_id] for note in parsed_notes.values() for w in note.warnings]
     out["export_facts"] = await export_round_trip(graph)

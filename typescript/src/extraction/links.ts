@@ -6,7 +6,7 @@ import { canonicalEntityId, contentHash, entityId, normalizeRelType, normalizeTe
 import { casefold } from "../internal/casefold.js";
 import { loads } from "../internal/json.js";
 import { MARK_CLASS } from "../internal/marks.js";
-import { cpLen, PY_WS_CLASS, pyStrip, utf8 } from "../internal/py.js";
+import { comparePy, cpLen, PY_WS_CLASS, pyStrip, utf8 } from "../internal/py.js";
 import { ALNUM_CLASS, lower, upper, WORD_CLASS } from "../internal/unicode.js";
 import * as m from "../models.js";
 import * as ops from "../ops.js";
@@ -33,19 +33,21 @@ const BOUNDARY = new RegExp(
   "gu",
 );
 const TYPED = new RegExp(`^[${PY_WS_CLASS}]*([${ALNUM_CLASS}][${WORD_CLASS}${MARK_CLASS}]*)[${PY_WS_CLASS}]+$`, "u");
-const QUOTED = /"(?:\\.|[^"\\\n])*"|'(?:''|[^'\n])*'/;
-const COMMENT = new RegExp(`(?<![${WORD_CLASS}])(?:${QUOTED.source})|(?<!\\S)#[^\\n]*`, "gu");
-const VALUE = new RegExp(`${QUOTED.source}|[^,'"\\s][^,]*`, "g");
-const FIELD = /^(\w+):([^\n]*(?:\n(?:(?:[ \t\]]|-(?=[ \t]|$))[^\n]*)?)*)/gm;
+const QUOTED = /"(?:\\[^\n]|[^"\\\n])*"|'(?:''|[^'\n])*'/;
+const COMMENT = new RegExp(`(?<![${WORD_CLASS}])(?:${QUOTED.source})|(?<![^${PY_WS_CLASS}])#[^\\n]*`, "gu");
+const VALUE = new RegExp(`${QUOTED.source}|[^,'"${PY_WS_CLASS}][^,]*`, "gu");
+const LIST_VALUE = new RegExp(`^-(?:[${PY_WS_CLASS}]|$)`, "u");
+const FIELD = /(?<![^\n])(\w+):([^\n]*(?:\n(?:(?:[ \t\]]|-(?=[ \t]|\n|$))[^\n]*)?)*)/g;
+const FRONT_END = new RegExp(`^(?:---|[.]{3})[${PY_WS_CLASS}]*$`, "u");
 const EXPORT =
   /^---\nid: ("[^\n]+")\ntype: "([^\n]+)"\n(?:aliases: \[[^\n]*\]\n)?---\n# ([^\n]+)\n(?:\n## (?:Properties|Links|Decisions)\n(?:- [^\n]*\n)+)*$/;
 
 /** Read scalars in a field. @param raw (string): value. @param key (string): field. @return (string[]): items. */
 function values(raw: string, key: string): string[] {
   const value = pyStrip(raw);
-  if (key === "type" || key === "id") return /^-(?:\s|$)/.test(value) ? [""] : [value];
+  if (key === "type" || key === "id") return LIST_VALUE.test(value) ? [""] : [value];
   if (value.startsWith("[")) return value.endsWith("]") ? (value.slice(1, -1).match(VALUE) ?? []) : [""];
-  return value.split(/^[ \t]*-(?=[ \t]|$)/m).filter((v, i) => i > 0 || v);
+  return value.split(/(?<![^\n])[ \t]*-(?=[ \t]|\n|$)/).filter((v, i) => i > 0 || v);
 }
 
 /** Read note metadata. @param front (string): front matter. @param schema (ParsedSchema | null): names. @param source (string): path. @return (object): fields and warnings. */
@@ -374,7 +376,7 @@ export function noteFacts(note: Note, source: string, prose?: m.ParsedExtraction
 function parseNote(text: string, path: string, schema: ParsedSchema | null, source: string): [Note, boolean] {
   const metadata = text.startsWith("---") ? text.replaceAll("\r\n", "\n") : text;
   const [stem, rows] = [path.split("/").at(-1)!, metadata.split("\n")];
-  const end = rows[0] === "---" ? rows.findIndex((r, i) => i > 0 && /^(?:---|\.\.\.)\s*$/.test(r)) : 0;
+  const end = rows[0] === "---" ? rows.findIndex((r, i) => i > 0 && FRONT_END.test(r)) : 0;
   const history = loads(/^---\nid: ("decision:[^\n]+")\nstatus: "[^\n]+"\n---\n# [^\n]+/.exec(metadata)?.[1], "");
   if (history && source.split("/").at(-2) === "decisions")
     return [{ id: history, name: stem, type: "Note", aliases: [], tags: [], refs: [], warnings: [] }, false];
@@ -426,13 +428,16 @@ export function notes(sources: Map<string, string>, folder: string | null, schem
       const [note, derived] = parseNote(text, path, schema, source);
       const owner = claimed.get(note.id);
       if (owner && (derived || owner.derived))
-        throw new ValidationError(`conflicting note IDs with ${maskUri(owner.source)}`, { field: "links" });
+        throw new ValidationError(
+          `conflicting note ID ${maskUri(note.id)} with ${maskUri(owner.source)}. Set a unique id: in the front matter of one file.`,
+          { field: "links" },
+        );
       claimed.set(note.id, { source, derived });
       result.set(source, note);
       const key = casefold(normalizeText(path));
-      add(exact, key, note.id);
-      add(files, key.split("/").at(-1)!, note.id);
-      for (const name of [note.name, ...note.aliases]) add(names, casefold(normalizeText(name)), note.id);
+      add(exact, key, source);
+      add(files, key.split("/").at(-1)!, source);
+      for (const name of [note.name, ...note.aliases]) add(names, casefold(normalizeText(name)), source);
     } catch (err) {
       if (err instanceof ValidationError) throw new ValidationError(`${maskUri(source)}: ${err.message}`, err);
       throw err;
@@ -441,15 +446,21 @@ export function notes(sources: Map<string, string>, folder: string | null, schem
   /** Find a note. @param target (string): link. @param source (string): path. @param note (Note): owner. @return (tuple): ID and unresolved key. */
   function resolve(target: string, source: string, note: Note): [string, string] {
     const relative = target.startsWith("./") || target.startsWith("../");
-    if (relative) target = posix.join(posix.dirname(relativePath(source)), target).replace(/\/$/, "");
-    const key = casefold(normalizeText(target));
+    const lookup = relative ? posix.join(posix.dirname(relativePath(source)), target).replace(/\/$/, "") : target;
+    const key = casefold(normalizeText(lookup));
     const stem = key.replace(/\.md$/, "") || key;
     for (const index of relative ? [exact] : [exact, files, names]) {
       const matches = index.get(key) ?? index.get(stem);
       if (!matches) continue;
-      if (matches.size > 1)
-        throw new ValidationError(`ambiguous wiki link in ${maskUri(source)}, use a path`, { field: "links" });
-      return [matches.values().next().value!, ""];
+      const id = result.get(matches.values().next().value!)!.id;
+      if (matches.size > 1 && [...matches].some((file) => result.get(file)!.id !== id)) {
+        const paths = [...matches].sort(comparePy).map(maskUri).join(", ");
+        throw new ValidationError(
+          `ambiguous wiki link [[${maskUri(target)}]] in ${maskUri(source)} (matches ${paths}), use a path`,
+          { field: "links" },
+        );
+      }
+      return [id, ""];
     }
     if (isBlank(stem) || hasControl(stem)) {
       note.warnings.push({ ...m.insertWarning("wiki_link_ignored", "invalid link"), source_id: source });
