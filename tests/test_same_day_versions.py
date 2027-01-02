@@ -44,10 +44,10 @@ def job(company):
 
 
 def save(g, company, event_time=None, **options):
-    name = company.rstrip("*")
+    name = company.rstrip("*+")
     text = f"Ann works {'again ' * company.count('*')}at {name}."
-    given = {"source_id": "note", "replace_source": True, "facts": job(name.lower()), **options}
-    return run(g.insert.text(text, event_time=event_time, **given))
+    given = {"source_id": "note", "replace_source": True, "facts": "later" if "+" in company else job(name.lower())}
+    return run(g.insert.text(text, event_time=event_time, **given | options))
 
 
 def employers(g, **at):

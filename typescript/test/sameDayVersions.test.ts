@@ -34,11 +34,11 @@ const save = (
   eventTime: InsertOptions["event_time"] = null,
   options: Partial<InsertOptions> = {},
 ) => {
-  const name = company.replaceAll("*", "");
-  return g.insert.text(`Ann works ${"again ".repeat(company.length - name.length)}at ${name}.`, {
+  const name = company.replace(/[*+]+/, "");
+  return g.insert.text(`Ann works ${"again ".repeat(company.split("*").length - 1)}at ${name}.`, {
     source_id: "note",
     replace_source: true,
-    facts: job(name.toLowerCase()),
+    facts: company.endsWith("+") ? "later" : job(name.toLowerCase()),
     event_time: eventTime,
     ...options,
   });
