@@ -8323,9 +8323,16 @@ export function versionAsOf<T extends Relation | Preference>(versions: Iterable<
  * @param ns (string): the namespace.
  * @param edges (readonly EdgeRow[]): every version of the preferences to pick from.
  * @param asOf (AsOf): the valid time or range, and the time the graph knew it by.
+ * @param whole (boolean): false when the edges may lack an opposite stance, which is then read.
  * @return (Promise<Preference[]>): the preferences valid then, in read order.
  */
-async function stancesAsOf(runner: Runner, ns: string, edges: readonly EdgeRow[], asOf: AsOf): Promise<Preference[]> {
+async function stancesAsOf(
+  runner: Runner,
+  ns: string,
+  edges: readonly EdgeRow[],
+  asOf: AsOf,
+  whole = true,
+): Promise<Preference[]> {
   const held = new Map<string, Preference[]>();
   for (const edge of edges) {
     const group = held.get(idOf(edge.props));
@@ -8342,8 +8349,26 @@ async function stancesAsOf(runner: Runner, ns: string, edges: readonly EdgeRow[]
     for (const [id, group] of rest) held.set(id, group.map(preferenceOf));
   }
   const slotOf = (p: Preference) => JSON.stringify([p.subject_entity, p.key, p.value_entity]);
+  if (!whole) {
+    const wanted = new Map(
+      picked.map((p) => [slotOf(p), [p.subject_entity, p.key, p.value_entity] as [string, string, string]]),
+    );
+    const others = new Map<string, Preference[]>();
+    for (const edge of await loadSlotEdges(runner, ns, [...wanted.values()])) {
+      const id = idOf(edge.props);
+      if (held.has(id)) continue;
+      const group = others.get(id);
+      if (group === undefined) others.set(id, [preferenceOf(edge)]);
+      else group.push(preferenceOf(edge));
+    }
+    for (const [id, group] of others) held.set(id, group);
+  }
   const slots = new Map<string, Preference[]>();
-  for (const pref of picked) slots.set(slotOf(pref), [...(slots.get(slotOf(pref)) ?? []), pref]);
+  for (const [first] of held.values()) {
+    const group = slots.get(slotOf(first!));
+    if (group === undefined) slots.set(slotOf(first!), [first!]);
+    else group.push(first!);
+  }
   return picked.flatMap((pref) => {
     const opposed = slots.get(slotOf(pref))!.filter((p) => p.stance !== pref.stance);
     const ids = new Set([...retirers.get(pref.id)!, ...opposed.map((p) => p.id)]);
@@ -12578,7 +12603,7 @@ export async function getPreference(
   if (at !== null && (!at.scheduled || at.scheduled.has(pid))) {
     const edges = await typedEdgeVersions(runner, ns, pid, isPreferenceType);
     if (at.scheduled) return versionAsOf(edges.map(preferenceOf), at);
-    return (await stancesAsOf(runner, ns, edges, at))[0] ?? null;
+    return (await stancesAsOf(runner, ns, edges, at, false))[0] ?? null;
   }
   const edge = await runner.getCurrentEdge(ns, pid);
   return edge === null || !isPreferenceType(edge.type) ? null : preferenceOf(edge);
@@ -13728,7 +13753,8 @@ export async function listPreferences(
   }
   if (args.at) {
     const edges = (await allEdges(runner, ns, filter)).filter((e) => isPreferenceType(e.type));
-    return (await stancesAsOf(runner, ns, edges, args.at)).slice(args.skip, args.skip + args.limit);
+    const whole = args.stance == null && args.after == null;
+    return (await stancesAsOf(runner, ns, edges, args.at, whole)).slice(args.skip, args.skip + args.limit);
   }
   return (await runner.matchEdges(ns, { ...filter, skip: args.skip, limit: args.limit })).map(preferenceOf);
 }

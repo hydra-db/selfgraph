@@ -8,7 +8,7 @@ import {
   type SelfGraph,
   ValidationError,
 } from "../src/index.js";
-import { recheckValueChanges } from "../src/ops.js";
+import { listPreferences, recheckValueChanges } from "../src/ops.js";
 import { forEachStore, freshGraphs, type StoreSpec, storeCalls } from "./helpers.js";
 
 const codes = (pref: { warnings: { code: string }[] }) => pref.warnings.map((w) => w.code);
@@ -640,14 +640,25 @@ function suite(spec: StoreSpec) {
   ])("gives one stance at a past time after its source is replaced ($saves)", async ({ saves, shown }) => {
     const g = open();
     await seed(g);
+    const at = { valid: new Date("2024-07-01"), known: null };
+    const stances = new Map<string, "preference" | "disinterest">();
     const found: string[] = [];
     for (const [i, save] of saves.split(" ").entries()) {
       const [, source_id, sign, month] = /^(\w+)([+-])(\d\d)$/.exec(save)!;
       const stance: "preference" | "disinterest" = sign === "+" ? "preference" : "disinterest";
       const facts = { preferences: [{ ...pref, stance, event_time: `2024-${month}-01` }] };
-      await g.insert.text(`${source_id} ${i}`, { source_id: source_id!, facts, replace_source: true });
-      const read = (await g.retrieve("Soham", { as_of: "2024-07-01" })).subgraph.preferences;
-      found.push(read.map((p) => (p.stance === "preference" ? "+" : "-")).join(""));
+      const written = await g.insert.text(`${source_id} ${i}`, { source_id: source_id!, facts, replace_source: true });
+      for (const p of written.preferences) stances.set(p.id, p.stance);
+      const read = (await g.retrieve("Soham", { as_of: "2024-07-01" })).subgraph.preferences.map((p) => p.id);
+      const page = async (filter: { stance?: "preference" | "disinterest"; after?: string }) =>
+        (await listPreferences(g.store, g.namespace, { ...filter, skip: 0, limit: 9, at })).map((p) => p.id);
+      for (const [id, held] of stances) {
+        const got = await g.preferences.get(id, { as_of: "2024-07-01" });
+        expect(got !== null).toBe(read.includes(id));
+        expect(await page({ stance: held })).toEqual(read.filter((other) => other === id));
+        expect(await page({ after: id })).toEqual(read.filter((other) => other > id));
+      }
+      found.push(read.map((id) => (stances.get(id) === "preference" ? "+" : "-")).join(""));
     }
     expect(found.join(" ")).toBe(shown);
   });

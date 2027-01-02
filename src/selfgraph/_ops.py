@@ -7957,7 +7957,9 @@ def _pick_as_of(edges: list[dict], decode: Callable[[dict], Any], as_of: AsOf, r
     return picked
 
 
-async def _stances_as_of(runner: GraphPrimitives, ns: str, edges: list[dict], as_of: AsOf) -> list[Preference]:
+async def _stances_as_of(
+    runner: GraphPrimitives, ns: str, edges: list[dict], as_of: AsOf, whole: bool = True
+) -> list[Preference]:
     """Pick the preferences valid at a point in time or in a range, leaving out the times an opposite stance holds.
 
     A later statement can move the start of a stance back past the end it gave the opposite one, which keeps that end.
@@ -7967,6 +7969,7 @@ async def _stances_as_of(runner: GraphPrimitives, ns: str, edges: list[dict], as
     @param ns (str): namespace.
     @param edges (list[dict]): every version of the preferences to pick from.
     @param as_of (AsOf): the valid time or range, and the time the graph knew it by.
+    @param whole (bool): False when the edges may lack an opposite stance, which is then read.
     @return (list[Preference]): the preferences valid then, in read order.
     """
     versions: dict[str, list[Preference]] = {}
@@ -7977,9 +7980,15 @@ async def _stances_as_of(runner: GraphPrimitives, ns: str, edges: list[dict], as
     unread = sorted(set().union(*retirers.values()) - versions.keys())
     found = await _relation_versions(runner, ns, unread, "preference") if unread else {}
     held = versions | {pid: [_preference_of(edge) for edge in group] for pid, group in found.items()}
+    if not whole:
+        wanted = list(dict.fromkeys((p.subject_entity, p.key, p.value_entity) for p in picked))
+        others: dict[str, list[Preference]] = {}
+        for edge in await _load_slot_edges(runner, ns, wanted):
+            others.setdefault(edge["props"]["id"], []).append(_preference_of(edge))
+        held = others | held
     slots: dict[tuple[str, str, str], list[Preference]] = {}
-    for pref in picked:
-        slots.setdefault((pref.subject_entity, pref.key, pref.value_entity), []).append(pref)
+    for group in held.values():
+        slots.setdefault((group[0].subject_entity, group[0].key, group[0].value_entity), []).append(group[0])
     kept = []
     for pref in picked:
         opposed = retirers[pref.id] | {
@@ -11240,7 +11249,7 @@ async def get_preference(runner: GraphPrimitives, ns: str, pid: str, at: AsOf | 
         edges = await _typed_edge_versions(runner, ns, pid, _is_preference_type)
         if at.scheduled is not None:
             return version_as_of(map(_preference_of, edges), at)
-        return next(iter(await _stances_as_of(runner, ns, edges, at)), None)
+        return next(iter(await _stances_as_of(runner, ns, edges, at, whole=False)), None)
     edge = await runner.get_current_edge(ns, pid)
     if edge is None or not _is_preference_type(edge["type"]):
         return None
@@ -12347,7 +12356,8 @@ async def list_preferences(
         return await _scheduled_page(fetch, _preference_of, at, Preference, keep, skip=skip, limit=limit, after=after)
     if at is not None:
         edges = [e for e in await _paged(fetch, page=_BATCH) if _is_preference_type(e["type"])]
-        return (await _stances_as_of(runner, ns, edges, at))[skip : skip + limit]
+        whole = stance is None and after is None
+        return (await _stances_as_of(runner, ns, edges, at, whole))[skip : skip + limit]
     return [_preference_of(r) for r in await fetch(skip=skip, limit=limit)]
 
 

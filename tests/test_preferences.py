@@ -1,4 +1,5 @@
 import re
+from datetime import datetime, timezone
 from functools import partial
 
 import pytest
@@ -813,14 +814,23 @@ def test_a_read_of_a_past_time_gives_one_stance_after_its_source_is_replaced(sav
     g = new_graph()
     seed(g)
     pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    at = _ops.AsOf(datetime(2024, 7, 1, tzinfo=timezone.utc))
+    ids = {}
     found = []
     for i, save in enumerate(saves.split()):
         source, sign, month = re.fullmatch(r"(\w+)([+-])(\d\d)", save).groups()
         stance = "preference" if sign == "+" else "disinterest"
         facts = {"preferences": [{**pref, "stance": stance, "event_time": f"2024-{month}-01"}]}
-        run(g.insert.text(f"{source} {i}", source_id=source, facts=facts, replace_source=True))
-        read = run(g.retrieve("Soham", as_of="2024-07-01")).subgraph.preferences
-        found.append("".join("+" if p.stance == "preference" else "-" for p in read))
+        written = run(g.insert.text(f"{source} {i}", source_id=source, facts=facts, replace_source=True))
+        ids.update({p.id: p.stance for p in written.preferences})
+        read = [p.id for p in run(g.retrieve("Soham", as_of="2024-07-01")).subgraph.preferences]
+        assert [pid for pid in ids if run(g.preferences.get(pid, as_of="2024-07-01"))] == read
+        every = {"subject_entity": None, "key": None, "skip": 0, "limit": 9, "at": at}
+        page = partial(_ops.list_preferences, g.store, g.namespace, **every)
+        for pid, stance in ids.items():
+            assert [p.id for p in run(page(stance=stance))] == [other for other in read if other == pid]
+            assert [p.id for p in run(page(stance=None, after=pid))] == [other for other in read if other > pid]
+        found.append("".join("+" if ids[pid] == "preference" else "-" for pid in read))
     assert " ".join(found) == shown
 
 
