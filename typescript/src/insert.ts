@@ -57,6 +57,7 @@ import {
   linkVersion,
   moveSource,
   recordSource,
+  storeDigests,
   versionFields,
 } from "./provenance.js";
 import { type Redact, type Redactor, redactedWarning, redactor } from "./redact.js";
@@ -1765,6 +1766,7 @@ export class Insert {
       });
     const blank = given.filter((sourceId) => !pyStrip(ids.normalizeSourceText(sources[sourceId]!)));
     const held = blank.length ? await this.graph.read((store, ns) => heldSources(store, ns, blank)) : new Set();
+    const undigested = new Map<string, string>();
     let digests = new Map<string, string>();
     let single = new Map<string, Props>();
     for (const [index, sourceId] of given.entries()) {
@@ -1802,6 +1804,7 @@ export class Insert {
       const kept = old === null && same && !force && unchanged(sourceId, stored);
       if (kept && (await this.isWhole(sourceId, stored === only))) {
         entry(sourceId, "unchanged", version);
+        if (!stored?.text_digest) undigested.set(sourceId, digest);
         continue;
       }
       if (dryRun && old === null) {
@@ -1860,11 +1863,10 @@ export class Insert {
     }
     if (changed.length) warnings.push(settingsChanged(changed, tier, chunking, sizes));
     const key = folder ?? "";
-    const kept = synced.filter((s) => s.status !== "removed").map((s) => s.source_id);
-    let stale = await this.graph.read((store, ns) => ops.unsyncedSources(store, ns, kept, key, path));
-    if (!stale.length && (await this.graph.read((store) => this.graph.schemaPending(store)))) stale = kept.slice(0, 1);
-    for (const batch of dryRun ? [] : ops.batches(stale))
-      await this.graph.write((tx, ns) => ops.markSynced(tx, ns, batch, key, path));
+    if (!dryRun) {
+      const kept = synced.filter((s) => s.status !== "removed").map((s) => s.source_id);
+      await this.markSynced(kept, undigested, key, path);
+    }
     if (stop !== null) throw stop;
     if (removeMissing && !synced.some((s) => s.status === "failed")) {
       const stored = await this.graph.read((store, ns) => ops.syncedSources(store, ns, key));
@@ -1884,6 +1886,29 @@ export class Insert {
       }
     }
     return { sources: synced.sort((a, b) => comparePy(a.source_id, b.source_id)), warnings };
+  }
+
+  /**
+   * Store what the next sync of a folder looks up, on the sources that do not hold it yet.
+   *
+   * @param kept (string[]): the source ids of the sync that were not removed.
+   * @param undigested (ReadonlyMap<string, string>): the textDigest of each unchanged source stored without one.
+   * @param folder (string): the folder key.
+   * @param path (string | null): the directory the sync read the sources from.
+   * @return (Promise<void>): nothing.
+   */
+  private async markSynced(
+    kept: string[],
+    undigested: ReadonlyMap<string, string>,
+    folder: string,
+    path: string | null,
+  ): Promise<void> {
+    let stale = await this.graph.read((store, ns) => ops.unsyncedSources(store, ns, kept, folder, path));
+    if (!stale.length && (await this.graph.read((store) => this.graph.schemaPending(store)))) stale = kept.slice(0, 1);
+    for (const batch of ops.batches(stale))
+      await this.graph.write((tx, ns) => ops.markSynced(tx, ns, batch, folder, path));
+    for (const batch of ops.batches([...undigested]))
+      await this.graph.write((tx, ns) => storeDigests(tx, ns, new Map(batch)));
   }
 
   /**

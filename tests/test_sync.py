@@ -15,7 +15,17 @@ from helpers import (
     store_calls,
 )
 
-from selfgraph import EntityInput, Extraction, ExtractionError, RelationInput, ValidationError, _ops, client, provenance
+from selfgraph import (
+    EntityInput,
+    Extraction,
+    ExtractionError,
+    RelationInput,
+    ValidationError,
+    _ops,
+    client,
+    ids,
+    provenance,
+)
 from selfgraph._serde import from_iso
 
 
@@ -976,6 +986,63 @@ def test_a_renamed_source_keeps_its_facts_without_an_extraction():
     gone = run(g.insert.sync({"a.md": "Ann runs Acme."}, remove_missing=True))
     assert statuses(gone) == {"a.md": "unchanged", "b.md": "removed"}
     assert run(g.relations.get(rid)).source_count == 1
+
+
+def digests(g):
+    rows = run(g.store.match_nodes(g.namespace, "SourceVersion"))
+    return {row["source_id"]: row.get("text_digest") for row in rows if not row.get("replaced_by")}
+
+
+def strip_digests(g):
+    for row in run(g.store.match_nodes(g.namespace, "SourceVersion")):
+        run(g.store.upsert_node(g.namespace, "SourceVersion", row["id"], {**row, "text_digest": None}))
+
+
+@pytest.mark.parametrize("earlier", ["same release", "older, synced since", "older"])
+def test_a_renamed_folder_is_matched_by_the_stored_digests(monkeypatch, earlier):
+    g = fresh_graph("sync-rename", extractor=CountingExtractor())
+    files = {f"{i:02}.md": f"ann KNOWS bob{i}" for i in range(20)}
+    run(g.insert.sync(files, remove_missing=True))
+    stored = digests(g)
+    assert len(stored) == 20 and None not in stored.values()
+    if earlier != "same release":
+        strip_digests(g)
+    if earlier == "older, synced since":
+        assert set(statuses(run(g.insert.sync(files, remove_missing=True, dry_run=True))).values()) == {"unchanged"}
+        assert set(digests(g).values()) == {None}
+        assert set(statuses(run(g.insert.sync(files, remove_missing=True))).values()) == {"unchanged"}
+        assert digests(g) == stored
+    hashed, version_id = [], ids.source_version_id
+    monkeypatch.setattr(ids, "source_version_id", lambda *args: hashed.append(args) or version_id(*args))
+    renamed = {f"new/{name}": text for name, text in files.items()}
+    plan = run(g.insert.sync(renamed, remove_missing=True, dry_run=True))
+    assert {s.source_id: s.moved_from for s in plan.sources} == {f"new/{name}": name for name in files}
+    assert (len(hashed) >= 400) is (earlier == "older")
+    moved = run(g.insert.sync(renamed, remove_missing=True))
+    assert [(s.source_id, s.status, s.moved_from) for s in moved.sources] == [
+        (s.source_id, "moved", s.moved_from) for s in plan.sources
+    ]
+    assert digests(g) == {f"new/{name}": digest for name, digest in stored.items()}
+
+
+def test_a_source_version_keeps_the_digest_of_its_masked_text_until_it_is_erased():
+    g = fresh_graph("sync-digest")
+    text = "\ufeffcaf\u00e9 KNOWS \U0001f600\r\nann LIKES tea"
+    facts = {"entities": [], "relations": []}
+    run(g.insert.text(text, source_id="a", facts=facts))
+    run(g.insert.text(text, source_id="b", facts=facts, chunk_size=64, chunk_overlap=8))
+    run(g.insert.text("open <private>door code 4711</private> now", source_id="c", facts=facts, redact=True))
+    masked = run(g.store.match_nodes(g.namespace, "Chunk", equals={"index": 0}))
+    (masked,) = (row["text"] for row in masked if row["text"].startswith("open"))
+    assert "4711" not in masked
+    assert digests(g) == {
+        "a": "289d39882f134e8acacc6495",
+        "b": "e24c1e41026c88040fa4eee5",
+        "c": ids.text_digest(masked),
+    }
+    for source_id in ("a", "b", "c"):
+        run(g.sources.erase(source_id))
+    assert run(g.store.match_nodes(g.namespace, "SourceVersion")) == []
 
 
 def test_a_moved_source_still_retires_what_an_edit_drops():

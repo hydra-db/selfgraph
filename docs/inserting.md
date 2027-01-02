@@ -293,6 +293,10 @@ Each source gets one status:
     given an `event_time` or `metadata` its old id did not have, any source with
     `force`, and one whose old id is cited by evidence recorded by
     hand.
+  - Each source version stores a digest of its text, which finds the old source
+    without comparing every pair. A file from an earlier release gets its digests
+    from the first sync that finds its sources unchanged. Renaming every source
+    before that sync works too, but takes longer.
   - A move that stops partway leaves the old source current, and the next sync
     with `remove_missing` finishes it.
 - `dry_run=True` returns the status each source would get, with no extraction

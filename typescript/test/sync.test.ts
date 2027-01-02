@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-
+import { textDigest } from "../src/ids.js";
 import {
   ExtractionError,
   type Extractor,
@@ -13,6 +13,18 @@ import * as provenance from "../src/provenance.js";
 import { countStoreWrites, forEachStore, freshGraphs, type StoreSpec, storeCalls } from "./helpers.js";
 
 const failing = vi.hoisted(() => ({ op: null as string | null }));
+const hashed = vi.hoisted(() => ({ count: 0 }));
+
+vi.mock("../src/ids.js", async (original) => {
+  const ids = await original<typeof import("../src/ids.js")>();
+  return {
+    ...ids,
+    sourceVersionId: (...args: Parameters<typeof ids.sourceVersionId>) => {
+      hashed.count += 1;
+      return ids.sourceVersionId(...args);
+    },
+  };
+});
 
 vi.mock("../src/ops.js", async (original) => {
   const ops = await original<typeof import("../src/ops.js")>();
@@ -117,6 +129,11 @@ function extractingLlm(): LLMClient & { calls: number } {
   return llm;
 }
 
+const versionsOf = (g: SelfGraph) => g.store.matchNodes(g.namespace, "SourceVersion");
+const digestsOf = async (g: SelfGraph): Promise<Record<string, unknown>> =>
+  Object.fromEntries(
+    (await versionsOf(g)).filter((row) => !row.replaced_by).map((row) => [row.source_id, row.text_digest ?? null]),
+  );
 const statuses = (result: SyncResult) => Object.fromEntries(result.sources.map((s) => [s.source_id, s.status]));
 
 function suite(spec: StoreSpec): void {
@@ -1196,6 +1213,57 @@ function suite(spec: StoreSpec): void {
     const back = await g.insert.sync({ "a.md": other, "b.md": text }, { remove_missing: true });
     expect(moved(back)[1]).toEqual(["b.md", "moved", "moved.md"]);
     expect([(await g.relations.get(rid))!.source_count, llm.calls]).toEqual([2, calls]);
+  });
+
+  it.each(["same release", "older, synced since", "older"])(
+    "matches a renamed folder by the stored digests (%s)",
+    async (earlier) => {
+      const g = open({ extractor: countingExtractor() });
+      const files = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`${i}.md`, `ann KNOWS bob${i}`]));
+      await g.insert.sync(files, { remove_missing: true });
+      const stored = await digestsOf(g);
+      expect(Object.values(stored).filter((digest) => typeof digest === "string")).toHaveLength(20);
+      if (earlier !== "same release") {
+        for (const row of await versionsOf(g)) {
+          await g.store.upsertNode(g.namespace, "SourceVersion", row.id as string, { ...row, text_digest: null });
+        }
+      }
+      if (earlier === "older, synced since") {
+        await g.insert.sync(files, { remove_missing: true, dry_run: true });
+        expect(new Set(Object.values(await digestsOf(g)))).toEqual(new Set([null]));
+        const again = statuses(await g.insert.sync(files, { remove_missing: true }));
+        expect(new Set(Object.values(again))).toEqual(new Set(["unchanged"]));
+        expect(await digestsOf(g)).toEqual(stored);
+      }
+      const renamed = Object.fromEntries(Object.entries(files).map(([name, text]) => [`new/${name}`, text]));
+      const froms = (result: SyncResult) => new Map(result.sources.map((s) => [s.source_id, [s.status, s.moved_from]]));
+      const expected = new Map(Object.keys(files).map((name) => [`new/${name}`, ["moved", name]]));
+      hashed.count = 0;
+      expect(froms(await g.insert.sync(renamed, { remove_missing: true, dry_run: true }))).toEqual(expected);
+      expect(hashed.count >= 400).toBe(earlier === "older");
+      expect(froms(await g.insert.sync(renamed, { remove_missing: true }))).toEqual(expected);
+      const kept = Object.entries(stored).map(([name, digest]) => [`new/${name}`, digest]);
+      expect(await digestsOf(g)).toEqual(Object.fromEntries(kept));
+    },
+  );
+
+  it("keeps the digest of a version's masked text until it is erased", async () => {
+    const g = open();
+    const text = "\ufeffcaf\u00e9 KNOWS \u{1f600}\r\nann LIKES tea";
+    const facts = { entities: [], relations: [] };
+    await g.insert.text(text, { source_id: "a", facts });
+    await g.insert.text(text, { source_id: "b", facts, chunk_size: 64, chunk_overlap: 8 });
+    await g.insert.text("open <private>door code 4711</private> now", { source_id: "c", facts, redact: true });
+    const chunks = await g.store.matchNodes(g.namespace, "Chunk", { equals: { index: 0 } });
+    const masked = chunks.map((row) => row.text as string).find((found) => found.startsWith("open"))!;
+    expect(masked).not.toContain("4711");
+    expect(await digestsOf(g)).toEqual({
+      a: "289d39882f134e8acacc6495",
+      b: "e24c1e41026c88040fa4eee5",
+      c: textDigest(masked),
+    });
+    for (const source of ["a", "b", "c"]) await g.sources.erase(source);
+    expect(await versionsOf(g)).toEqual([]);
   });
 
   it("moves a renamed source only with the event time and metadata it has", async () => {

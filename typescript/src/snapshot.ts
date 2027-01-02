@@ -77,7 +77,7 @@ const FIELD_CHECKS = new Map(
         "type name text section title summary rationale status key kind cause reason note actor quote alignment " +
           "media_type source_id source_version chunk_id target_id merge_id merge_to retype_to survivor_id absorbed_id " +
           "relation_id subject_entity about_entity actor_entity outcome_entity from_entity to_entity replaced_by " +
-          "invalidated_by certified_by sync_folder sync_path",
+          "invalidated_by certified_by sync_folder sync_path text_digest",
       ],
       ["a whole number", pyInt, "index DecisionStep.order seq revision"],
       ["a whole number", count, "source_count"],

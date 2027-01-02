@@ -138,7 +138,8 @@ async def record_source(
         None), and the version row as written.
     """
     _ids._require_id_size("source", source_id)
-    sv = version or _ids.text_version_id(source_id, parsed_text, sizes)
+    digest = _ids.text_digest(parsed_text, sizes)
+    sv = version or _ids.source_version_id(source_id, digest)
     source_node = _ids.source_node_id(source_id)
 
     await runner.upsert_node(ns, L_SOURCE, source_node, {"id": source_node, "ns": ns, "source_id": source_id})
@@ -165,6 +166,7 @@ async def record_source(
                 "source_id": source_id,
                 "media_type": media_type,
                 "created_at": to_iso(created_at),
+                **({"text_digest": digest} if parsed_text else {}),
                 **version_fields(metadata, event_time),
                 **marks,
                 **waiting,
@@ -323,6 +325,22 @@ def _can_move(old: list[dict], new: list[dict], source: str, target: str) -> boo
     return all((r["by"], r["known_at"]) != (target, history[-1]["until"]) for r in marks)
 
 
+async def store_digests(runner: GraphPrimitives, ns: str, digests: Mapping[str, str]) -> None:
+    """Store the text_digest of versions an earlier release wrote without one, so find_moves can look them up.
+
+    @param runner (GraphPrimitives): the graph runner.
+    @param ns (str): the namespace.
+    @param digests (Mapping[str, str]): by source id, the text_digest of its current text.
+    @return (None): nothing.
+    """
+    await _ops.lock_keys(runner, ns, [_ids.source_node_id(source_id) for source_id in digests])
+    wanted = {_ids.source_version_id(source_id, digest): digest for source_id, digest in digests.items()}
+    nodes = await _ops._nodes_by_id(runner, ns, L_SOURCE_VERSION, list(wanted))
+    rows = [(k, {**node, "text_digest": wanted[k]}) for k, node in nodes.items()]
+    if rows:
+        await runner.upsert_nodes(ns, L_SOURCE_VERSION, rows)
+
+
 async def find_moves(
     runner: GraphPrimitives,
     ns: str,
@@ -352,11 +370,22 @@ async def find_moves(
     new = await _versions_by_source(runner, ns, list(digests))
     given = Counter(digests.values())
     moves: dict[str, str] = {}
+    by_digest: dict[str, list[str]] = {}
+    undigested = []
+    for source_id, live in held.items():
+        stored = [row.get("text_digest") for row in old[source_id] if row["id"] in live]
+        kept = {digest for digest in stored if isinstance(digest, str)}
+        if len(kept) < len(live):
+            undigested.append(source_id)
+            continue
+        for digest in kept:
+            by_digest.setdefault(digest, []).append(source_id)
     for source_id, digest in digests.items():
         rows = new.get(source_id, [])
         if given[digest] > 1 or any(not r.get("replaced_by") and not r.get("replacements_json") for r in rows):
             continue
-        found = [s for s, live in held.items() if _ids.source_version_id(s, digest) in live]
+        near = [*by_digest.get(digest, ()), *undigested]
+        found = [s for s in near if _ids.source_version_id(s, digest) in held[s]]
         if len(found) == 1:
             source, target = (_ids.source_version_id(s, digest) for s in (found[0], source_id))
             stored = next(r for r in old[found[0]] if r["id"] == source)
@@ -454,7 +483,8 @@ async def move_source(runner: GraphPrimitives, ns: str, old: str, new: str, dige
         return False
     if await _holds_more(runner, ns, old, source_id, target):
         return False
-    source, target = _ops.finished(source), None if target is None else _ops.finished(target)
+    source = {**_ops.finished(source), "text_digest": digest}
+    target = None if target is None else {**_ops.finished(target), "text_digest": digest}
     evidence = await _version_evidence(runner, ns, old, source_id)
     targets = _ops._dedup_list(row["target_id"] for row in evidence)
     await _ops.lock_hubs(runner, ns, targets)
