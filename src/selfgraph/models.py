@@ -102,6 +102,7 @@ __all__ = [
     "RelationConflict",
     "CitationReport",
     "UnsupportedSentence",
+    "OutdatedSentence",
     "SearchLink",
     "SearchPassage",
     "SearchHit",
@@ -2025,11 +2026,18 @@ class UnsupportedSentence(BaseModel):
     closest: int | None = None
 
 
+class OutdatedSentence(BaseModel):
+    sentence: str
+    cited: list[int]
+    outdated: list[int]
+
+
 class CitationReport(BaseModel):
     ok: bool
     unknown: list[int] = Field(default_factory=list)
     uncited: list[str] = Field(default_factory=list)
     unsupported: list[UnsupportedSentence] = Field(default_factory=list)
+    outdated: list[OutdatedSentence] = Field(default_factory=list)
 
 
 class SearchPassage(BaseModel):

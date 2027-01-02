@@ -463,10 +463,11 @@ report = await graph.check_citations(answer, result)  # or check_citations(answe
 
 | Field | Holds |
 |-------|-------|
-| `ok` | True when the answer has words and the other three lists are empty. |
+| `ok` | True when the answer has words and `unknown`, `uncited`, and `unsupported` are empty. |
 | `unknown` | Cited numbers that are not in the evidence, sorted. |
 | `uncited` | Sentences with no citation. A sentence with a negation and no other words than common ones and words such as `graph`, `context`, `information`, or `say`, as in "I don't know." or "The graph does not say.", declines to answer and is not listed. |
 | `unsupported` | Sentences citing a record in the evidence with a term that none of their cited records hold, as `{sentence, cited, missing, closest}`, where `closest` is the cited record holding the most of the sentence's terms (the first on a tie), or `None` when none holds any. A sentence whose cited numbers are all unknown is left out. |
+| `outdated` | Supported sentences that would not be without the cited records [labeled](#context-format) `superseded` or `reversed`, as `{sentence, cited, outdated}`, where `outdated` holds the numbers of those records. It does not change `ok`. |
 
 - Evidence with no numbered records, such as the result of a retrieve without
   `numbered`, raises a `ValidationError` on `evidence`, and so does evidence
@@ -505,6 +506,11 @@ report = await graph.check_citations(answer, result)  # or check_citations(answe
   the sentence, whatever the citation order, so `Ann is in Acme [1, 2]` citing
   the `Ann` and `Acme` entity records reports `Acme` missing. Cite the relation
   or passage that links them.
+- A sentence in `outdated` may still be right, as in `Ann worked at Acme until 2024 [3]`
+  citing a superseded passage that says so, so check that it does not state the past as
+  current. A record has the labels it was retrieved with: one that a later write
+  superseded counts as outdated once it is retrieved again. Evidence without `labels`
+  is never outdated.
 - It checks words, not meaning: `Ann is not the CEO of Acme [1]` passes
   against `Ann -[CEO_OF]-> Acme`. Abbreviations such as `Dr.` end a sentence.
 

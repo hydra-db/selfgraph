@@ -46,6 +46,7 @@ from ..llm.base import summarize_error
 from ..models import (
     ContextEvidence,
     ContextKind,
+    ContextLabel,
     InsertResult,
     Stance,
     Status,
@@ -57,7 +58,7 @@ from ..models import (
 from ..resolution import ResolverMode
 from ..resources._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from ..resources.maintenance import check_prune
-from ..retrieval import MAX_DEPTH, MAX_TERM_CHARS, MAX_TERMS
+from ..retrieval import _LATE, MAX_DEPTH, MAX_TERM_CHARS, MAX_TERMS
 from ..runtime import (
     DECISION_CLEARABLE,
     PREFERENCE_CLEARABLE,
@@ -109,13 +110,14 @@ _log = logging.getLogger("selfgraph.mcp")
 __all__ = ["configure", "close", "build_server", "run_stdio", "run_http", "TOOLS"]
 
 
-_HeldRecord = tuple[ContextKind, str, str]
+_HeldRecord = tuple[ContextKind, str, str, tuple[ContextLabel, ...]]
 
 
 class _Evidence(list[_HeldRecord]):
     def __init__(self) -> None:
-        """A session's numbered evidence as (kind, id, text) in number order, the one copy kept of each record, the
-        graph it last switched to, and the lock that runs its numbered retrieves one at a time."""
+        """A session's numbered evidence as (kind, id, text, labels) in number order, with the labels check_citations
+        reads, the one copy kept of each record, the graph it last switched to, and the lock that runs its numbered
+        retrieves one at a time."""
         super().__init__()
         self.kept: dict[_HeldRecord, _HeldRecord] = {}
         self.lock = asyncio.Lock()
@@ -128,7 +130,7 @@ class _Evidence(list[_HeldRecord]):
         @return (None): nothing.
         """
         for r in evidence:
-            record = (r.kind, r.id, r.text)
+            record: _HeldRecord = (r.kind, r.id, r.text, tuple(label for label in _LATE if label in r.labels))
             self.append(self.kept.setdefault(record, record))
 
     def clear(self) -> None:
@@ -1854,14 +1856,19 @@ async def retrieve(
 
 async def check_citations(answer: str) -> dict[str, Any]:
     """Check an answer's [n] citations against every numbered retrieve of this session, without an LLM. Returns ok,
-    unknown (cited numbers no retrieve returned), uncited (sentences with no [n]), and unsupported (cited sentences
-    with words none of their cited records hold, with the missing terms)."""
+    unknown (cited numbers no retrieve returned), uncited (sentences with no [n]), unsupported (cited sentences
+    with words none of their cited records hold, with the missing terms), and outdated (sentences supported only with
+    superseded or reversed records, with those numbers; it does not change ok)."""
     held = _session_evidence.get(_state.evidence)
     if not held:
         raise ValidationError("no numbered retrieve in this session; call retrieve with numbered true first")
     return to_jsonable(
         _check_citations(
-            answer, [{"n": n, "kind": kind, "id": id, "text": text} for n, (kind, id, text) in enumerate(held, 1)]
+            answer,
+            [
+                {"n": n, "kind": kind, "id": id, "text": text, "labels": labels}
+                for n, (kind, id, text, labels) in enumerate(held, 1)
+            ],
         )
     )
 

@@ -4405,14 +4405,15 @@ async function rerankScores(graph: GraphAccess, tier: string, query: string, tex
   return scores;
 }
 
+export const LATE: readonly ContextLabel[] = ["reversed", "superseded"];
+
 /**
  * Report whether a record states something no longer current: a superseded passage or a reversed decision.
  *
  * @param record (ContextRecord): the record.
  * @return (boolean): true when it is marked superseded or reversed.
  */
-const isLate = (record: ContextRecord): boolean =>
-  record.labels.includes("superseded") || record.labels.includes("reversed");
+const isLate = (record: ContextRecord): boolean => LATE.some((label) => record.labels.includes(label));
 
 /**
  * Move superseded passages behind the other passages, and reversed decisions behind the others equally near.

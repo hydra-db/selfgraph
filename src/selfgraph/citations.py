@@ -11,7 +11,14 @@ from ._marks import MARK_CLASS
 from ._unicode import DECIMAL_CLASS, LETTER_CLASS, WORD_CLASS, LazyPattern
 from .errors import ValidationError
 from .ids import _FORMAT, _word_runs, normalize_text, type_name
-from .models import CitationReport, ContextEvidence, RetrievalResult, UnsupportedSentence
+from .models import (
+    CitationReport,
+    ContextEvidence,
+    ContextLabel,
+    OutdatedSentence,
+    RetrievalResult,
+    UnsupportedSentence,
+)
 from .retrieval import (
     _CLITIC,
     _DASHES,
@@ -21,6 +28,7 @@ from .retrieval import (
     _FOREIGN_WORDS,
     _FUNCTION,
     _IRREGULAR,
+    _LATE,
     _STOPWORDS,
     _UNSPACED,
     _digit_groups,
@@ -78,16 +86,18 @@ class _CitationRecord(TypedDict):
     text: str
     kind: NotRequired[str]
     id: NotRequired[str]
+    labels: NotRequired[Sequence[ContextLabel]]
 
 
 CitationEvidence = RetrievalResult | Mapping[str, object] | Sequence[ContextEvidence | _CitationRecord] | None
 
 
-def _evidence_texts(evidence: object) -> dict[int, tuple[bool, str]]:
+def _evidence_texts(evidence: object) -> dict[int, tuple[bool, str, bool]]:
     """Read numbered evidence from a retrieve result, its JSON, or its evidence list.
 
     @param evidence (object): a RetrievalResult, a result as a mapping, or a list of evidence records.
-    @return (dict[int, tuple[bool, str]]): whether each record is an entity record, and its text, by its number.
+    @return (dict[int, tuple[bool, str, bool]]): by its number, whether each record is an entity record, its text, and
+        whether it is labeled superseded or reversed.
     """
     if isinstance(evidence, RetrievalResult | Mapping):
         evidence = evidence.evidence if isinstance(evidence, RetrievalResult) else evidence.get("evidence")
@@ -95,7 +105,7 @@ def _evidence_texts(evidence: object) -> dict[int, tuple[bool, str]]:
         raise ValidationError(_NO_EVIDENCE, field="evidence")
     if not isinstance(evidence, list | tuple):
         raise ValidationError(_BAD_EVIDENCE, field="evidence")
-    texts: dict[int, tuple[bool, str]] = {}
+    texts: dict[int, tuple[bool, str, bool]] = {}
     for record in evidence:
         if isinstance(record, ContextEvidence):
             record = record.model_dump()
@@ -110,7 +120,9 @@ def _evidence_texts(evidence: object) -> dict[int, tuple[bool, str]]:
                 "as a numbered retrieve does",
                 field="evidence",
             )
-        texts[n] = (record.get("kind") == "entity", text)
+        labels = record.get("labels")
+        late = isinstance(labels, list | tuple) and any(label in labels for label in _LATE)
+        texts[n] = (record.get("kind") == "entity", text, late)
     return texts
 
 
@@ -327,6 +339,24 @@ def _missing(
     ]
 
 
+def _lacking(
+    terms: Sequence[tuple[str, str | tuple[str, str, str, bool]]],
+    records: Sequence[tuple[bool, set[str], str, list]],
+) -> tuple[list[tuple[str, str | tuple[str, str, str, bool]]], int | None]:
+    """List the terms that the records a sentence cites do not support. Entity records do not add up: when all are one,
+    only the one holding the most terms supports the sentence.
+
+    @param terms (Sequence[tuple[str, str | tuple[str, str, str, bool]]]): the sentence's terms, as _terms gives them.
+    @param records (Sequence[tuple[bool, set[str], str, list]]): at least one cited record, as _missing takes them.
+    @return (tuple[list[tuple[str, str | tuple[str, str, str, bool]]], int | None]): the terms with their keys, and the
+        index of the record holding the most terms, the first on a tie, or None when none holds any.
+    """
+    held = [len(terms) - len(_missing(terms, [record])) for record in records]
+    best = held.index(max(held))
+    pool = [records[best]] if all(record[0] for record in records) else records
+    return _missing(terms, pool), best if held[best] else None
+
+
 def _cited(sentence: str, texts: Mapping[int, object]) -> list[int]:
     """Read the numbers a sentence cites, from each [n], [^n], or 【n】, and from a range [n-m] its ends and the numbers
     between them that the evidence holds.
@@ -356,7 +386,8 @@ def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
         the cited record holding the most of its words (the first on a tie), or None when none holds any. When
         every cited record is an entity record, only that one supports it. An uncited sentence with a negation and
         no word beyond common words and words such as graph, context, and say, as in "I don't know.", is a refusal
-        and passes.
+        and passes. outdated lists the supported sentences that would not be without the cited records labeled
+        superseded or reversed; it does not change ok.
     """
     if not isinstance(answer, str):
         raise ValidationError(f"answer must be a string, got {type_name(answer)}", field="answer")
@@ -364,6 +395,7 @@ def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
     unknown: set[int] = set()
     uncited: list[str] = []
     unsupported: list[UnsupportedSentence] = []
+    outdated: list[OutdatedSentence] = []
     answered = False
     for sentence in _sentences(answer):
         cited = _cited(sentence, texts)
@@ -378,6 +410,7 @@ def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
             continue
         if all(n not in texts for n in cited):
             continue
+        known = [n for n in cited if n in texts]
         records = [
             (
                 texts[n][0],
@@ -385,24 +418,26 @@ def check_citations(answer: str, evidence: CitationEvidence) -> CitationReport:
                 _fold_evidence(texts[n][1]).translate(_PLAIN),
                 _numbers(_fold_evidence(texts[n][1])),
             )
-            for n in cited
-            if n in texts
+            for n in known
         ]
         terms = _terms(sentence)
-        held = [len(terms) - len(_missing(terms, [record])) for record in records]
-        best = held.index(max(held))
-        pool = [records[best]] if all(record[0] for record in records) else records
-        lacking = _missing(terms, pool)
+        lacking, best = _lacking(terms, records)
         words_missing = [key for _, key in lacking if isinstance(key, str)]
         missing = list(
             dict.fromkeys(term for term, key in lacking if isinstance(key, str) or key[2] not in words_missing)
         )
         if missing:
-            closest = [n for n in cited if n in texts][best] if held[best] else None
+            closest = None if best is None else known[best]
             unsupported.append(UnsupportedSentence(sentence=sentence, cited=cited, missing=missing, closest=closest))
+            continue
+        late = [n for n in known if texts[n][2]]
+        current = [record for n, record in zip(known, records, strict=True) if not texts[n][2]]
+        if late and (not current or _lacking(terms, current)[0]):
+            outdated.append(OutdatedSentence(sentence=sentence, cited=cited, outdated=late))
     return CitationReport(
         ok=answered and not (unknown or uncited or unsupported),
         unknown=sorted(unknown),
         uncited=uncited,
         unsupported=unsupported,
+        outdated=outdated,
     )
