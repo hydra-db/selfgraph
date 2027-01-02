@@ -8,7 +8,7 @@ import {
   type SelfGraph,
   ValidationError,
 } from "../src/index.js";
-import { recheckValueChanges } from "../src/ops.js";
+import { listPreferences, recheckValueChanges } from "../src/ops.js";
 import { forEachStore, freshGraphs, type StoreSpec, storeCalls } from "./helpers.js";
 
 const codes = (pref: { warnings: { code: string }[] }) => pref.warnings.map((w) => w.code);
@@ -562,6 +562,105 @@ function suite(spec: StoreSpec) {
     for (const p of result.preferences) expect(await g.preferences.versions(p.id)).toHaveLength(1);
     await g.preferences.delete(result.preferences[0]!.id);
     expect(await currentIds(g)).toEqual([old.preferences[0]!.id]);
+  });
+
+  it.each([
+    { call: "text", held: false },
+    { call: "text", held: true },
+    { call: "facts", held: false },
+    { call: "facts", held: true },
+  ])(
+    "keeps the date of an earlier opposite stance a replaced source states ($call, held $held)",
+    async ({ call, held }) => {
+      const g = open();
+      await seed(g);
+      const liked = { ...pref, stance: "preference" as const, event_time: "2024-06-01" };
+      const avoided = { ...pref, stance: "disinterest" as const, event_time: "2024-01-01" };
+      const state = (source_id: string, ...given: (typeof liked | typeof avoided)[]) => {
+        const facts = { preferences: given };
+        if (call === "facts") return g.insert.facts(facts, { source_id, replace_source: true });
+        return g.insert.text(`${source_id} ${given[0]!.stance}`, { source_id, facts, replace_source: true });
+      };
+      const current = async () =>
+        (await g.preferences.list("person:soham", { key: "database" })).items.map((p) => [
+          p.stance,
+          p.event_time?.toISOString().slice(0, 10),
+        ]);
+      const dropped = { key: "editor" };
+      await state("other", { ...avoided, ...dropped }, ...(held ? [avoided] : []));
+      await state("x", liked, { ...liked, ...dropped });
+      const replaced = await state("x", avoided);
+      const [back] = (await g.preferences.list("person:soham", dropped)).items;
+      expect([back!.stance, back!.event_time]).toEqual(["disinterest", replaced.created_at]);
+      expect(await current()).toEqual([["disinterest", "2024-01-01"]]);
+      expect((await state("x", avoided)).warnings).toEqual([]);
+      expect(await current()).toEqual([["disinterest", "2024-01-01"]]);
+      const shown: string[][] = [];
+      for (const as_of of ["2024-03-01", "2024-08-01"])
+        shown.push(
+          (await g.retrieve("Soham", { as_of })).subgraph.preferences
+            .filter((p) => p.key === "database")
+            .map((p) => p.stance),
+        );
+      expect(shown).toEqual([["disinterest"], ["preference"]]);
+      await state("y", liked);
+      expect(await current()).toEqual([["preference", "2024-06-01"]]);
+    },
+  );
+
+  it.each([
+    { same: false, saves: "x+06 z-07 z+05 z-03", shown: "+06 -07 +05 +05" },
+    { same: false, saves: "s1-09 s1+01 s0-03 s1+06", shown: "-09 +01 -03 +06" },
+    { same: false, saves: "b+09 b-01 b-12 a-08 a+10", shown: "+09 -01 -12 -08 -12" },
+    { same: true, saves: "y-01 x+12 x-01 x+06 x z+03", shown: "-01 +12 -01 +06 -now -now" },
+    { same: true, saves: "b+12 b-07 b-11 b+06", shown: "+12 -07 -11 +06" },
+  ])("uses only the dates the saves of a replaced source state ($saves)", async ({ same, saves, shown }) => {
+    const g = open();
+    await seed(g);
+    const found: string[] = [];
+    const written = new Set<string>();
+    for (const [i, save] of saves.split(" ").entries()) {
+      const [, source_id, sign, month] = /^(\w+?)(?:([+-])(\d\d))?$/.exec(save)!;
+      const stance: "preference" | "disinterest" = sign === "+" ? "preference" : "disinterest";
+      const facts = { preferences: sign ? [{ ...pref, stance, event_time: `2024-${month}-01` }] : [] };
+      const text = same ? source_id! : `${source_id} ${i}`;
+      const stored = await g.insert.text(text, { source_id: source_id!, facts, replace_source: true });
+      written.add(stored.created_at.toISOString());
+      const [held, ...rest] = (await g.preferences.list("person:soham", { key: "database" })).items;
+      expect(rest).toEqual([]);
+      const start = held!.event_time!.toISOString();
+      found.push(`${held!.stance === "preference" ? "+" : "-"}${written.has(start) ? "now" : start.slice(5, 7)}`);
+    }
+    expect(found.join(" ")).toBe(shown);
+  });
+
+  it.each([
+    { saves: "s0-03 s1+03 s1-03 s1+03 s1-03", shown: "- + - + -" },
+    { saves: "s1-03 s1-09 s1+03", shown: "- - +" },
+  ])("gives one stance at a past time after its source is replaced ($saves)", async ({ saves, shown }) => {
+    const g = open();
+    await seed(g);
+    const at = { valid: new Date("2024-07-01"), known: null };
+    const stances = new Map<string, "preference" | "disinterest">();
+    const found: string[] = [];
+    for (const [i, save] of saves.split(" ").entries()) {
+      const [, source_id, sign, month] = /^(\w+)([+-])(\d\d)$/.exec(save)!;
+      const stance: "preference" | "disinterest" = sign === "+" ? "preference" : "disinterest";
+      const facts = { preferences: [{ ...pref, stance, event_time: `2024-${month}-01` }] };
+      const written = await g.insert.text(`${source_id} ${i}`, { source_id: source_id!, facts, replace_source: true });
+      for (const p of written.preferences) stances.set(p.id, p.stance);
+      const read = (await g.retrieve("Soham", { as_of: "2024-07-01" })).subgraph.preferences.map((p) => p.id);
+      const page = async (filter: { stance?: "preference" | "disinterest"; after?: string }) =>
+        (await listPreferences(g.store, g.namespace, { ...filter, skip: 0, limit: 9, at })).map((p) => p.id);
+      for (const [id, held] of stances) {
+        const got = await g.preferences.get(id, { as_of: "2024-07-01" });
+        expect(got !== null).toBe(read.includes(id));
+        expect(await page({ stance: held })).toEqual(read.filter((other) => other === id));
+        expect(await page({ after: id })).toEqual(read.filter((other) => other > id));
+      }
+      found.push(read.map((id) => (stances.get(id) === "preference" ? "+" : "-")).join(""));
+    }
+    expect(found.join(" ")).toBe(shown);
   });
 
   it("writes an older opposite stance that arrives late as history and keeps the newer one current", async () => {

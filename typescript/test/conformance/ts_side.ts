@@ -6194,6 +6194,37 @@ async function batchedStances(graph: SelfGraph): Promise<unknown[]> {
   return out;
 }
 
+/**
+ * Replace a source with an opposite stance of an earlier date, state the first stance from another source, and then
+ * bring each stance back with a date older than one its source withdrew.
+ *
+ * @param graph (SelfGraph): a graph that holds person:robert and tool:c.
+ * @return (unknown[]): each insert's warning codes, with the current stances and their dates after it.
+ */
+async function replacedStance(graph: SelfGraph): Promise<unknown[]> {
+  const pref = { subject_entity: "person:robert", key: "pager", value_entity: "tool:c" };
+  const out: unknown[] = [];
+  for (const [source, stance, event_time] of [
+    ["x", "preference", "2024-06-01"],
+    ["x", "disinterest", "2024-01-01"],
+    ["y", "preference", "2024-06-01"],
+    ["z", "disinterest", "2024-07-01"],
+    ["z", "preference", "2024-05-01"],
+    ["z", "disinterest", "2024-03-01"],
+    ["z", "disinterest", "2024-06-01"],
+    ["z", "preference", "2024-06-01"],
+  ] as const) {
+    const facts = { preferences: [{ ...pref, stance, event_time }] };
+    const stated = await graph.insert.facts(facts, { source_id: `pager-${source}`, replace_source: true });
+    const listed = (await graph.preferences.list("person:robert", { key: "pager" })).items;
+    out.push(stated.warnings.map((w) => w.code));
+    out.push(listed.map((p) => [p.stance, p.revision, p.event_time ? jsonIso(p.event_time) : null]));
+    const past = (await graph.retrieve("Robert", { as_of: "2024-08-01" })).subgraph.preferences;
+    out.push(past.filter((p) => p.key === "pager").map((p) => p.stance));
+  }
+  return out;
+}
+
 async function restatedStance(graph: SelfGraph): Promise<unknown[]> {
   const pref = { subject_entity: "person:robert", key: "shell", value_entity: "tool:c" };
   const out: unknown[] = [];
@@ -6764,6 +6795,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.merge_conflicts = left.warnings.map((w) => [w.code, w.message]);
   out.restated_stance = await restatedStance(joined);
   out.batched_stances = await batchedStances(joined);
+  out.replaced_stance = await replacedStance(joined);
   const keeps = new SelfGraph(graph.store, {
     namespace: `${graph.namespace}_merge_retired`,
     resolver: "exact",

@@ -5041,6 +5041,35 @@ async def restated_stance(graph):
     return [*out, [[p.id, p.revision] for p in listed]]
 
 
+async def replaced_stance(graph):
+    """Replace a source with an opposite stance of an earlier date, state the first stance from another source, and then
+    bring each stance back with a date older than one its source withdrew, and with the date of its rival.
+
+    @param graph (SelfGraph): a graph that holds person:robert and tool:c.
+    @return (list): each insert's warning codes, with the current stances and their dates, and the one at a past time.
+    """
+    pref = {"subject_entity": "person:robert", "key": "pager", "value_entity": "tool:c"}
+    out = []
+    for source, stance, start in (
+        ("x", "preference", "2024-06-01"),
+        ("x", "disinterest", "2024-01-01"),
+        ("y", "preference", "2024-06-01"),
+        ("z", "disinterest", "2024-07-01"),
+        ("z", "preference", "2024-05-01"),
+        ("z", "disinterest", "2024-03-01"),
+        ("z", "disinterest", "2024-06-01"),
+        ("z", "preference", "2024-06-01"),
+    ):
+        facts = {"preferences": [{**pref, "stance": stance, "event_time": start}]}
+        stated = await graph.insert.facts(facts, source_id=f"pager-{source}", replace_source=True)
+        listed = (await graph.preferences.list("person:robert", key="pager")).items
+        out.append([w.code for w in stated.warnings])
+        out.append([[p.stance, p.revision, json_iso(p.event_time)] for p in listed])
+        past = (await graph.retrieve("Robert", as_of="2024-08-01")).subgraph.preferences
+        out.append([p.stance for p in past if p.key == "pager"])
+    return out
+
+
 async def sync_moved(g):
     """Rename a synced source, as a dry run and then for real, and list the evidence each relation then has.
 
@@ -5555,6 +5584,7 @@ async def write(graph):
     out["merge_conflicts"] = [[w.code, w.message] for w in left.warnings]
     out["restated_stance"] = await restated_stance(joined)
     out["batched_stances"] = await batched_stances(joined)
+    out["replaced_stance"] = await replaced_stance(joined)
     keeps = SelfGraph(
         store=graph.store,
         namespace=f"{graph.namespace}_merge_retired",

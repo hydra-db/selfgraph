@@ -1,3 +1,5 @@
+import re
+from datetime import datetime, timezone
 from functools import partial
 
 import pytest
@@ -735,6 +737,101 @@ def test_one_insert_replacing_a_source_keeps_the_older_stance_for_delete():
     assert all(len(run(g.preferences.versions(p.id))) == 1 for p in result.preferences)
     run(g.preferences.delete(result.preferences[0].id))
     assert [p.id for p in run(g.preferences.list("person:soham")).items] == [old.id]
+
+
+@pytest.mark.parametrize("call", ["text", "facts"])
+@pytest.mark.parametrize("held", [False, True])
+def test_a_replaced_source_that_states_an_earlier_opposite_stance_keeps_its_date(call, held):
+    g = new_graph()
+    seed(g)
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    liked = {**pref, "event_time": "2024-06-01"}
+    avoided = {**pref, "stance": "disinterest", "event_time": "2024-01-01"}
+
+    def state(source, *given):
+        facts = {"preferences": list(given)}
+        if call == "facts":
+            return run(g.insert.facts(facts, source_id=source, replace_source=True))
+        text = f"{source} {given[0].get('stance', 'preference')}"
+        return run(g.insert.text(text, source_id=source, facts=facts, replace_source=True))
+
+    def current():
+        listed = run(g.preferences.list("person:soham", key="database")).items
+        return [(p.stance, str(p.event_time.date())) for p in listed]
+
+    dropped = {"key": "editor"}
+    state("other", {**avoided, **dropped}, *([avoided] if held else []))
+    state("x", liked, {**liked, **dropped})
+    replaced = state("x", avoided)
+    [back] = run(g.preferences.list("person:soham", key="editor")).items
+    assert (back.stance, back.event_time) == ("disinterest", replaced.created_at)
+    assert current() == [("disinterest", "2024-01-01")]
+    assert state("x", avoided).warnings == []
+    assert current() == [("disinterest", "2024-01-01")]
+    shown = {day: run(g.retrieve("Soham", as_of=day)).subgraph.preferences for day in ("2024-03-01", "2024-08-01")}
+    held_then = [[p.stance for p in found if p.key == "database"] for found in shown.values()]
+    assert held_then == [["disinterest"], ["preference"]]
+    state("y", liked)
+    assert current() == [("preference", "2024-06-01")]
+
+
+@pytest.mark.parametrize(
+    ("same_text", "saves", "shown"),
+    [
+        (False, "x+06 z-07 z+05 z-03", "+06 -07 +05 +05"),
+        (False, "s1-09 s1+01 s0-03 s1+06", "-09 +01 -03 +06"),
+        (False, "b+09 b-01 b-12 a-08 a+10", "+09 -01 -12 -08 -12"),
+        (True, "y-01 x+12 x-01 x+06 x z+03", "-01 +12 -01 +06 -now -now"),
+        (True, "b+12 b-07 b-11 b+06", "+12 -07 -11 +06"),
+    ],
+)
+def test_a_replaced_source_uses_only_the_dates_its_saves_state(same_text, saves, shown):
+    g = new_graph()
+    seed(g)
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    found = []
+    written = set()
+    for i, save in enumerate(saves.split()):
+        source, sign, month = re.fullmatch(r"(\w+?)(?:([+-])(\d\d))?", save).groups()
+        stance = {"+": "preference", "-": "disinterest"}.get(sign)
+        facts = {"preferences": [{**pref, "stance": stance, "event_time": f"2024-{month}-01"}] if stance else []}
+        text = source if same_text else f"{source} {i}"
+        written.add(run(g.insert.text(text, source_id=source, facts=facts, replace_source=True)).created_at)
+        [held] = run(g.preferences.list("person:soham", key="database")).items
+        when = "now" if held.event_time in written else f"{held.event_time:%m}"
+        found.append(f"{'+' if held.stance == 'preference' else '-'}{when}")
+    assert " ".join(found) == shown
+
+
+@pytest.mark.parametrize(
+    ("saves", "shown"),
+    [
+        ("s0-03 s1+03 s1-03 s1+03 s1-03", "- + - + -"),
+        ("s1-03 s1-09 s1+03", "- - +"),
+    ],
+)
+def test_a_read_of_a_past_time_gives_one_stance_after_its_source_is_replaced(saves, shown):
+    g = new_graph()
+    seed(g)
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    at = _ops.AsOf(datetime(2024, 7, 1, tzinfo=timezone.utc))
+    ids = {}
+    found = []
+    for i, save in enumerate(saves.split()):
+        source, sign, month = re.fullmatch(r"(\w+)([+-])(\d\d)", save).groups()
+        stance = "preference" if sign == "+" else "disinterest"
+        facts = {"preferences": [{**pref, "stance": stance, "event_time": f"2024-{month}-01"}]}
+        written = run(g.insert.text(f"{source} {i}", source_id=source, facts=facts, replace_source=True))
+        ids.update({p.id: p.stance for p in written.preferences})
+        read = [p.id for p in run(g.retrieve("Soham", as_of="2024-07-01")).subgraph.preferences]
+        assert [pid for pid in ids if run(g.preferences.get(pid, as_of="2024-07-01"))] == read
+        every = {"subject_entity": None, "key": None, "skip": 0, "limit": 9, "at": at}
+        page = partial(_ops.list_preferences, g.store, g.namespace, **every)
+        for pid, stance in ids.items():
+            assert [p.id for p in run(page(stance=stance))] == [other for other in read if other == pid]
+            assert [p.id for p in run(page(stance=None, after=pid))] == [other for other in read if other > pid]
+        found.append("".join("+" if ids[pid] == "preference" else "-" for pid in read))
+    assert " ".join(found) == shown
 
 
 def test_an_older_opposite_stance_arriving_late_is_written_as_history_and_keeps_the_newer_one_current():

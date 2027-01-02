@@ -669,6 +669,7 @@ async function finishSourceReplacement(
     fresh: boolean;
     stored: boolean;
     was_current: boolean;
+    starts: ReadonlyMap<string, Date>;
     conflicts: string;
     completes: boolean;
     caps: Parameters<typeof ops.restoreStated>[5];
@@ -701,6 +702,7 @@ async function finishSourceReplacement(
           args.created_at,
           args.restates,
           args.was_current,
+          args.starts,
         );
   let written = args.entities;
   let relations =
@@ -1172,6 +1174,7 @@ export class Insert {
           fresh,
           stored,
           was_current: had.includes(sourceVersion),
+          starts: ops.stanceStarts(resolved.preferences, start),
           conflicts,
           caps,
           completes,
