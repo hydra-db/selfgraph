@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { KuzuStore, preferenceId, relationId, SelfGraph, SQLiteStore, ValidationError } from "../src/index.js";
 import { deepEqual } from "../src/internal/py.js";
+import { DECISION_CLEARABLE, PREFERENCE_CLEARABLE } from "../src/ops.js";
 
 const SQLITE = Boolean(process.getBuiltinModule?.("node:sqlite"));
 type Case = { texts: Record<string, string[]>; supersede?: boolean; steps: string[] };
@@ -268,32 +269,175 @@ const VALUES: { texts: Record<string, object>; steps: string[] } = JSON.parse(
   readFileSync(new URL("../../tests/fixtures/facts_later_values.json", import.meta.url), "utf8"),
 );
 
-/** Run the steps, build what waits, and list the values. */
-async function valuesAfter(steps: string, late: boolean): Promise<unknown[]> {
+/** Change one value by hand. */
+async function edit(graph: SelfGraph, what: string): Promise<unknown> {
+  const knows = relationId("team:core", "KNOWS", "city:oslo");
+  const likes = preferenceId("person:ann", "preference", "city", "city:oslo");
+  if (what === "size") return graph.entities.update("team:core", { properties: { size: 7 } });
+  if (what === "unset") return graph.entities.update("team:core", { remove_properties: ["size"] });
+  if (what === "strength") return graph.preferences.update(likes, { strength: 0.5 });
+  if (what === "status") return graph.decisions.update("decision:go", { status: "reversed" });
+  if (what === "rationale") return graph.decisions.update("decision:go", { rationale: "reversed" });
+  if (what === "rome") return graph.relations.create("team:core", "LEADS_TO", "city:rome");
+  if (what === "correct") return graph.relations.correct(knows, { event_time: "2024-02-01" });
+  if (what === "decision") return graph.insert.facts(structuredClone(VALUES.texts.Done) as never);
+  return graph.relations.update(knows, { set_properties: { desk: 7 } });
+}
+
+it
+  .skipIf(!SQLITE)
+  .each([
+    ...PREFERENCE_CLEARABLE.map((field) => ["preferences", field] as const),
+    ...DECISION_CLEARABLE.map((field) => ["decisions", field] as const),
+  ])("a value cleared by hand stays cleared when a late text has a date: %s %s", async (kind, field) => {
+  const { Likes, Done } = structuredClone(VALUES.texts) as Record<string, Record<string, object[]>>;
+  const more = { actor_entity: "team:core", summary: "s", alternative_entities: ["city:oslo"] };
+  const preferences = [{ ...Likes!.preferences![0], about_entity: "team:core" }];
+  const facts = { ...Likes, preferences, decisions: [{ ...Done!.decisions![0], ...more }] };
+  const after = async (late: boolean) => {
+    const extract = async () => structuredClone(facts) as never;
+    const graph = new SelfGraph(new SQLiteStore(":memory:"), { extractor: { extract } });
+    await graph.insert.text("first", { source_id: "x", event_time: "2024-03-01" });
+    const options = { source_id: "y", event_time: "2024-05-01" };
+    await graph.insert.text("second", { ...options, facts: late ? "later" : null });
+    const likes = preferenceId("person:ann", "preference", "city", "city:oslo");
+    if (kind === "preferences") await graph.preferences.update(likes, { clear: [field] });
+    else await graph.decisions.update("decision:go", { clear: [field] });
+    if (late) await graph.insert.text("second", options);
+    const [row] = (await graph[kind].list()).items as unknown as Record<string, unknown>[];
+    await graph.close();
+    const { created_at, updated_at, revision, status_history, corrections, ...values } = row!;
+    expect([values[field]].flat().filter((value) => value !== null)).toEqual([]);
+    return values;
+  };
+  expect(await after(true)).toEqual(await after(false));
+});
+
+/** Run the steps, build what waits, and list the values. With stop set, that write of a step marked "stopped" fails, or of the build when there is none. */
+async function valuesAfter(steps: string, late: boolean, store?: KuzuStore, stop = 0): Promise<[unknown[], number]> {
   const extract = async (document: { text: string }) => structuredClone(VALUES.texts[document.text]) as never;
   const options = { extractor: { extract }, schema: ONE_CITY, contradiction: "supersede" as const };
-  const graph = new SelfGraph(new SQLiteStore(":memory:"), options);
+  const graph = new SelfGraph(store ?? new SQLiteStore(":memory:"), options);
   const tick = () => new Promise((resolve) => setTimeout(resolve, 2));
+  let done = 0;
+  const target = graph.store as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const failing = async (work: () => Promise<unknown>) => {
+    const writes = ["upsertNode", "upsertNodes", "createEdges", "updateCurrentEdge"];
+    for (const name of writes) {
+      const write = target[name]!.bind(target);
+      target[name] = async (...args) => {
+        done++;
+        if (done === stop) throw new Error("stopped");
+        return write(...args);
+      };
+    }
+    await work().catch(() => {});
+    for (const name of writes) Reflect.deleteProperty(target, name);
+  };
   try {
     for (const step of steps.split(" > ")) {
       const [source = "", what = "", ...how] = step.split(" ");
       await tick();
-      const facts = late && how.includes("later") ? "later" : null;
-      const options = { source_id: source, replace_source: true, facts, force: how.includes("force") } as const;
-      await graph.insert.text(what, options);
+      if (source === "hand") await edit(graph, what);
+      else if (source === "retire") await graph.sources.retire(what);
+      else {
+        const facts = late && how.includes("later") ? "later" : null;
+        const options = { source_id: source, replace_source: true, facts, force: how.includes("force") } as const;
+        const insert = () => graph.insert.text(what, options);
+        await (how.includes("stopped") ? failing(insert) : insert());
+      }
     }
     await tick();
+    if (!steps.includes("stopped")) await failing(() => finish(graph, null));
+    if (stop) vi.useFakeTimers({ now: Date.now() + 11 * 60_000, toFake: ["Date"] });
     await finish(graph, null);
     const day = (time: Date | null) => (time && time.getFullYear() < 2025 ? time.toISOString() : null);
     const found: unknown[] = (await graph.entities.list()).items.map((e) => [e.id, e.properties, e.source_count]);
     for (const r of (await graph.relations.list()).items)
       found.push([r.id, r.properties, r.source_count, day(r.event_time)]);
-    return [...found, ...(await graph.preferences.list("person:ann")).items.map((p) => [p.id, p.strength])];
+    found.push(...(await graph.preferences.list("person:ann")).items.map((p) => [p.id, p.strength, day(p.event_time)]));
+    const decisions = (await graph.decisions.list()).items;
+    const given = (d: (typeof decisions)[number]) => [d.title, d.status, d.outcome_entity, d.rationale, d.actor_entity];
+    return [[...found, ...decisions.map((d) => [d.id, ...given(d), day(d.event_time)])], done];
   } finally {
+    vi.useRealTimers();
     await graph.close();
   }
 }
 
 it.skipIf(!SQLITE).each(VALUES.steps)("a late text keeps every value given since its save: %s", async (steps) => {
-  expect(await valuesAfter(steps, true)).toEqual(await valuesAfter(steps, false));
+  expect((await valuesAfter(steps, true))[0]).toEqual((await valuesAfter(steps, false))[0]);
+});
+
+const STOPPED = [
+  "x One later > y Two later > z Active later > w Done later",
+  "x Likes > x Dislikes stopped > x Likes later",
+];
+it.each(STOPPED)(
+  "a write that stops between a value and its evidence is not taken for a hand edit: %s",
+  async (steps) => {
+    const [want, writes] = await valuesAfter(steps, true, new KuzuStore(":memory:"));
+    for (let stop = 1; stop <= writes; stop++)
+      expect((await valuesAfter(steps, true, new KuzuStore(":memory:"), stop))[0], `stop ${stop}`).toEqual(want);
+  },
+  120_000,
+);
+
+it.each(["edit", "erase"])(
+  "an %s after a stopped build leaves no alias and the right counts",
+  async (then) => {
+    const texts: Record<string, string[]> = {
+      one: ["person:ann USES tool:saw", "alias Annie"],
+      two: ["person:ann USES tool:saw"],
+    };
+    const after = async (stop: number): Promise<[unknown[], number]> => {
+      const extract = async (document: { text: string }) => stated(texts[document.text]!);
+      const graph = new SelfGraph(new KuzuStore(":memory:"), { extractor: { extract } });
+      const target = graph.store as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+      let done = 0;
+      try {
+        await graph.insert.text("two", { source_id: "y" });
+        await graph.insert.text("one", { source_id: "x", facts: "later" });
+        const writes = ["upsertNode", "upsertNodes", "createEdges", "updateCurrentEdge"];
+        const real = writes.map((name) => target[name]!.bind(target));
+        for (const [i, name] of writes.entries()) {
+          target[name] = async (...args) => {
+            if (++done === stop) throw new Error("stopped");
+            return real[i]!(...args);
+          };
+        }
+        await finish(graph, null).catch(() => {});
+        for (const [i, name] of writes.entries()) target[name] = real[i]!;
+        if (then === "edit") await graph.insert.text("two", { source_id: "x", replace_source: true });
+        else await graph.sources.erase("x");
+        const ann = await graph.entities.get("person:ann");
+        const counts = (await graph.relations.list()).items.map((r) => r.source_count);
+        return [[ann!.aliases, ann!.source_count, ...counts], done];
+      } finally {
+        await graph.close();
+      }
+    };
+    const want = then === "edit" ? [[], 2, 2] : [[], 1, 1];
+    const [found, writes] = await after(0);
+    expect([found, writes > 10]).toEqual([want, true]);
+    for (let stop = 1; stop <= writes; stop++) expect((await after(stop))[0], `stop ${stop}`).toEqual(want);
+  },
+  120_000,
+);
+
+it.skipIf(!SQLITE)("erase locks its source before it reads evidence that a build may add", async () => {
+  const graph = new SelfGraph(new SQLiteStore(":memory:"), { extractor: { extract: city } });
+  await graph.insert.text("Oslo", { source_id: "x" });
+  const calls: string[] = [];
+  const store = graph.store as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  const read = store.matchNodes!.bind(store);
+  store.matchNodes = (ns, label, ...rest) => {
+    calls.push(label as string);
+    return read(ns, label, ...rest);
+  };
+  store.lockKeys = async () => calls.push("lock");
+  await graph.sources.erase("x");
+  await graph.close();
+  expect(calls).toContain("Evidence");
+  expect(calls.slice(0, calls.indexOf("Evidence"))).toContain("lock");
 });

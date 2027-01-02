@@ -83,6 +83,7 @@ from .models import (
     DecisionTrace,
     DecisionTraceInput,
     DropNamespaceResult,
+    Evidence,
     ExportFacts,
     Extraction,
     ExtractionInstructions,
@@ -362,6 +363,31 @@ def _drop_chosen(
     )
 
 
+async def _record_early(
+    tx: GraphPrimitives,
+    ns: str,
+    first: bool,
+    by_hand: list[tuple[str, dict[str, Any]]],
+    evidence: list[Evidence],
+    created_at: datetime,
+    targets: Collection[str],
+) -> None:
+    """Store the sources of preferences or decisions before their write, so one that stops leaves none without them.
+
+    @param tx (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param first (bool): whether this insert does so; otherwise they are stored after the write only.
+    @param by_hand (list[tuple[str, dict[str, Any]]]): the facts written by hand, from hand_facts.
+    @param evidence (list[Evidence]): the insert's evidence.
+    @param created_at (datetime): the insert's timestamp.
+    @param targets (Collection[str]): the preference or decision ids.
+    @return (None): nothing.
+    """
+    if first:
+        await _ops.write_hand_facts(tx, ns, by_hand, targets)
+        await _ops.record_evidence(tx, ns, targets, evidence, created_at)
+
+
 async def _over_stored(
     tx: GraphPrimitives,
     ns: str,
@@ -375,6 +401,7 @@ async def _over_stored(
     adds_only: bool,
     before: dict[str, tuple[DecisionTrace | None, bool]],
     refused: set[str],
+    said_at: datetime | None,
 ) -> tuple[DecisionTraceInput, list[InsertWarning]]:
     """Merge an inserted decision over the stored one, keeping the stored values the insert may not replace: those of
     one written by hand that a source states, and those keep_decision keeps.
@@ -393,6 +420,7 @@ async def _over_stored(
     @param before (dict[str, tuple[DecisionTrace | None, bool]]): each decision of this insert as stored before it, and
         whether only its sources reversed it; added to, so a repeated id is judged by what was stored.
     @param refused (set[str]): receives the id of a decision written by hand, which keeps every value.
+    @param said_at (datetime | None): when the text was saved, for a decision written only now.
     @return (tuple[DecisionTraceInput, list[InsertWarning]]): the decision to write, and its warnings.
     """
     stored = await _ops.get_trace(tx, ns, tid)
@@ -401,10 +429,17 @@ async def _over_stored(
         if kept is not None:
             refused.add(tid)
             return kept
-    revived = stored is not None and await _ops.reversed_by_source(tx, ns, stored)
+    last = stored
+    if said_at is not None and stored is not None and stored.status_history:
+        last = stored.model_copy(update={"updated_at": stored.status_history[-1].at})
+    revived = last is not None and await _ops.reversed_by_source(tx, ns, last, said_at is not None)
     held, was_revived = before.setdefault(tid, (stored, revived))
     dec = _restated(dec, stored, default_event_time, revived)
-    kept, notes = _ops.keep_decision(dec, held, was_revived, exported_at, adds_only)
+    late = set() if said_at is None or held is None else await _ops.decision_since(tx, ns, held, said_at)
+    if was_revived and "status" in late and held is not None:
+        dec = dec.model_copy(update={"status": held.status_history[-1].status})
+    late -= {"status"} if was_revived else set()
+    kept, notes = _ops.keep_decision(dec, held, was_revived, exported_at, adds_only, late)
     same = (kept.outcome_entity, kept.alternative_entities) == (dec.outcome_entity, dec.alternative_entities)
     kept, dropped = _drop_chosen(kept, tid, stored, original if same else None)
     return kept, [*notes, *dropped]
@@ -2391,6 +2426,7 @@ class SelfGraph:
             await _ops.require_preference_identities(tx, ns, resolved.preferences)
             again = source_id if replaced or said_at is not None else None
             known = () if left or said_at else prior
+            await _ops.recount_sources(tx, ns, await _ops.left_by_build(tx, ns, source_id, had))
             returned = set() if fresh else await _ops.returned_targets(tx, ns, again, known, resolved, said_at)
             stored = replaced is not None and not fresh and await tx.node_exists(ns, L_SOURCE, source_node_id(replaced))
             added_to = None if replace_source else source_id
@@ -2480,8 +2516,9 @@ class SelfGraph:
                 marks=await candidate_marks(tx, ns, resolution) if resolution and source_id is not None else None,
                 sourced=source_id is not None,
                 first=fresh and generated,
-                evidence_first=tracked,
+                evidence_first=tracked or said_at is not None,
                 exported_at=facts.exported_at,
+                said_at=said_at,
             )
             report(0)
             if missing:
@@ -2509,7 +2546,7 @@ class SelfGraph:
                 returned=returned,
                 unfinished=prior,
                 first=fresh and generated,
-                evidence_first=tracked,
+                evidence_first=tracked or said_at is not None,
                 said_at=said_at,
             )
             if judgment is not None:
@@ -2518,6 +2555,8 @@ class SelfGraph:
 
             values = _ops.stated_facts(resolved.preferences, resolved.decisions)
             by_hand = await _ops.hand_facts(tx, ns, values, base_evidence)
+            early = partial(_record_early, tx, ns, tracked or said_at is not None, by_hand, base_evidence, created_at)
+            await early(_ops.stated_facts(resolved.preferences, ()))
             preferences = await _ops.upsert_preferences(
                 tx,
                 ns,
@@ -2535,6 +2574,7 @@ class SelfGraph:
             decisions = []
             originals = _before_merges(resolution)
             earlier: dict[str, tuple[DecisionTrace | None, bool]] = {}
+            decided = None if replace_source and had != [version] else said_at
             taken: dict[str, dict[str, Any]] = {}
             refused: set[str] = set()
             for given_dec in resolved.decisions:
@@ -2553,9 +2593,16 @@ class SelfGraph:
                     self._adds_only,
                     earlier,
                     refused,
+                    decided,
                 )
-                taken.setdefault(tid, {}).update(_ops.taken_values(given_dec, dec))
+                if said_at is None:
+                    taken.setdefault(tid, {}).update(_ops.taken_values(given_dec, dec))
+                else:
+                    before_it = earlier.get(tid)
+                    changed = _ops.built_fields(before_it[0], dec) if before_it else {}
+                    values[tid] = {**changed, **values.get(tid, {})}
                 found.extend(notes)
+                await early([tid])
                 decisions.append(
                     await _ops.upsert_trace(
                         tx,

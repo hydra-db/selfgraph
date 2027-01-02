@@ -163,7 +163,7 @@ export const WARNING_HINTS: Readonly<Record<string, string>> = {
   merge_self_loop:
     "A merge would have joined both ends of a relation, so the relation was dropped. Unmerging restores it.",
   stored_kept:
-    "An insert gave a stored record other values and the stored ones stayed, because a decision was written by hand and a source states others, the record changed after the facts were exported, or the `core` tool profile cannot change a stored decision. Ask the user which hold, and update the record if the insert was right.",
+    "An insert gave a stored record other values and the stored ones stayed, because a decision was written by hand and a source states others, the record changed after the facts were exported or after the text was saved whose facts are written only now, or the `core` tool profile cannot change a stored decision. Ask the user which hold, and update the record if the insert was right.",
   certified_kept:
     "A certified relation stayed current where a contradiction or a replaced source would have retired it. Ask the user whether the certification still holds.",
   certified_dropped:
