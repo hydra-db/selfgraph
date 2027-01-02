@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from helpers import (
     AUTO_COMMIT,
+    KUZU,
     WORKS_AT_SPEC,
     cut_store_write,
     employment_graph,
@@ -1062,10 +1063,9 @@ def test_2128_sources_erase_takes_back_a_merged_value_a_later_write_changed_befo
     run(g.insert.facts(_person("Ann"), source_id="wiki"))
     annie = _person("Annie", aliases=["Ann"], properties={"ssn": SSN})
     merge = run(g.insert.facts(annie, source_id="crm")).merges[0].id
-    if by_hand:
-        run(g.entities.update("person:ann", properties={"ssn": "none"}))
-    else:
-        run(g.insert.facts(_person("Ann", properties={"ssn": "none"}), source_id="wiki"))
+    none = {"ssn": "none"}
+    later = g.insert.facts(_person("Ann", properties=none), source_id="wiki") if not by_hand else None
+    run(later or g.entities.update("person:ann", properties=none))
     run(g.entities.unmerge(merge))
     run(g.sources.erase("crm"))
     assert run(g.entities.get("person:ann")).properties == {"ssn": "none"}
@@ -1084,25 +1084,31 @@ def test_2128_sources_erase_takes_back_a_value_an_undone_merge_left_with_a_resto
     assert [row for row in run(g.export_snapshot(allow_inconsistent=True)) if SSN in row.model_dump_json()] == []
 
 
-@pytest.mark.parametrize(("key", "edit"), [("pin", "before"), ("pin", "after"), ("x", None)])
-def test_2128_sources_erase_takes_what_an_undone_merge_left_on_a_relation_but_not_what_was_set_by_hand(key, edit):
-    g = fresh_graph(f"sources-erase-undone-edit-{edit}")
-    run(g.insert.facts(_stated(), source_id="wiki"))
-    knows = {**KNOWS, "from_entity": "person:annie", "properties": {"pin": SSN}}
-    for source in ("crm", "hr"):
+@pytest.mark.parametrize("merged", [False, True])
+@pytest.mark.parametrize("how", ["before", "after", "other key", "retire", "replace"])
+def test_2128_sources_erase_takes_what_an_undone_merge_left_on_a_relation_but_not_what_was_set_by_hand(how, merged):
+    g = fresh_graph(f"sources-erase-undone-edit-{how[:5]}-{merged}")
+    for facts in (_stated(), _person("Annie")):
+        run(g.insert.facts(facts, source_id="wiki"))
+    merge = run(g.entities.merge("person:ann", "person:annie")).merges[0].id if merged else ""
+    for source, pin in (("crm", "1"), ("crm", SSN), ("hr", SSN)):
+        knows = {**KNOWS, "from_entity": "person:annie", "properties": {"pin": pin}}
         run(g.insert.text("Annie", source_id=source, facts={**_person("Annie"), "relations": [knows]}))
-    merge = run(g.entities.merge("person:ann", "person:annie")).merges[0].id
-    said = {"relations": [{**KNOWS, "properties": {key: "left"}}]}
-    run(g.insert.text("Ann", source_id="hr", facts=said, replace_source=True))
+    merge = merge or run(g.entities.merge("person:ann", "person:annie")).merges[0].id
+    said = {"relations": [{**KNOWS, "properties": {"x" if how == "other key" else "pin": "left"}}]}
+    for facts in (said, _person("Ann")) if how == "replace" else (said,):
+        run(g.insert.text(f"Ann {[*facts]}", source_id="hr", facts=facts, replace_source=True))
+    if how == "retire":
+        run(g.sources.retire("hr"))
     for step in ("before", "unmerge", "after"):
         if step == "unmerge":
             run(g.entities.unmerge(merge))
-        elif step == edit:
+        elif step == how:
             run(g.relations.update(KNOWS_ID, set_properties={"pin": SSN}))
     for source in ("crm", "hr"):
         run(g.sources.erase(source))
         pins = [version.properties.get("pin") for version in run(g.relations.versions(KNOWS_ID))]
-        assert pins[0] == (SSN if edit else None)
+        assert pins[0] == (SSN if how in ("before", "after") else None)
     assert SSN not in pins[1:]
 
 
@@ -1110,8 +1116,7 @@ def test_2128_sources_erase_does_not_bring_back_the_record_of_an_undone_merge_wh
     g = fresh_graph("sources-erase-undone-gone")
     run(g.insert.facts(_stated(), source_id="wiki"))
     run(g.insert.facts(_person("Zed", properties={"ssn": SSN}), source_id="crm"))
-    knows = {**KNOWS, "from_entity": "person:zed", "properties": {"pin": "1"}}
-    run(g.insert.facts({"relations": [knows]}, source_id="hr"))
+    run(g.insert.facts({"relations": [{**KNOWS, "from_entity": "person:zed"}]}, source_id="hr"))
     run(g.entities.unmerge(run(g.entities.merge("person:ann", "person:zed")).merges[0].id))
     for relation in run(g.relations.list(from_entity="person:zed")).items:
         run(g.relations.delete(relation.id))
@@ -1125,9 +1130,7 @@ def test_2128_sources_erase_does_not_bring_back_the_record_of_an_undone_merge_wh
 def test_2128_sources_erase_takes_back_what_an_unmerge_left_on_what_a_new_type_moved(kind):
     g = fresh_graph(f"sources-erase-undone-{kind}-type")
     run(g.insert.facts(_stated(), source_id="wiki"))
-    knows = {**KNOWS, "from_entity": "person:annie", "properties": {"pin": SSN}}
-    run(g.insert.facts({**_person("Annie", properties={"ssn": SSN}), "relations": [knows]}, source_id="crm"))
-    run(g.entities.unmerge(run(g.entities.merge("person:ann", "person:annie")).merges[0].id))
+    run(_unmerge(g))
     if kind == "entity":
         run(g.entities.retype("person:ann", "Human"))
     else:
@@ -3128,3 +3131,135 @@ def test_1976_erase_drops_the_merge_that_keeps_a_summary_of_a_decision():
     with pytest.raises(NotFoundError):
         run(g.entities.unmerge(merge.id))
     assert [(d.actor_entity, d.summary) for d in run(g.decisions.list()).items] == [("person:ann", None)]
+
+
+def test_2310_erase_drops_property_restored_by_resaving_earlier_text():
+    e = {"name": "Ada", "type": "Person"}
+    g = fresh_graph("src")
+    run(g.insert.text("kept", source_id="b", facts={"entities": [e]}))
+    run(g.insert.text("first", source_id="a", facts={"entities": [{**e, "properties": {"role": "first"}}]}))
+    run(
+        g.insert.text(
+            "second",
+            source_id="a",
+            replace_source=True,
+            facts={"entities": [{**e, "properties": {"role": "second"}}]},
+        )
+    )
+    run(g.insert.text("first", source_id="a", replace_source=True))
+    run(g.sources.erase("a"))
+
+    ent = run(g.entities.get("person:ada"))
+    facts = run(g.export_facts()).model_dump()
+    snap = run(g.export_snapshot(allow_inconsistent=True))
+    assert ent.properties == {}
+    assert "first" not in str(facts) and "second" not in str(facts)
+    assert "first" not in str(snap) and "second" not in str(snap)
+
+    g2 = fresh_graph("src")
+    run(g2.insert.text("kept", source_id="b", facts={"entities": [{**e, "properties": {"role": "first"}}]}))
+    run(g2.insert.text("first", source_id="a", facts={"entities": [{**e, "properties": {"role": "first"}}]}))
+    run(
+        g2.insert.text(
+            "second",
+            source_id="a",
+            replace_source=True,
+            facts={"entities": [{**e, "properties": {"role": "second"}}]},
+        )
+    )
+    run(g2.insert.text("first", source_id="a", replace_source=True))
+    run(g2.sources.erase("a"))
+    assert run(g2.entities.get("person:ada")).properties == {"role": "first"}
+
+
+@pytest.mark.skipif(not KUZU, reason="checks Kuzu entity key lookup rows directly")
+def test_2310_kuzu_erase_drops_orphan_alias_key_row():
+    g = fresh_graph("src")
+    run(g.insert.facts({"entities": [{"name": "Ada", "type": "Person"}]}, source_id="b"))
+    run(g.insert.facts({"entities": [{"name": "Ada", "type": "Person", "aliases": ["Ada L."]}]}, source_id="a"))
+    run(g.sources.erase("a"))
+
+    ent = run(g.entities.get("person:ada"))
+    assert "Ada L." not in ent.aliases
+    assert run(g.entities.list(name="Ada L.")).items == []
+    assert "Ada L." not in run(g.retrieve("Ada L.")).context
+    rows = run(
+        g.store._run(
+            "MATCH (k:K) WHERE k.ns = $ns AND k.eid = $eid RETURN k.pk AS pk, k.key AS key",
+            {"ns": g.namespace, "eid": "person:ada"},
+        )
+    ).rows
+    assert all("ada l" not in r["key"].lower() for r in rows), rows
+
+
+def test_2310_erase_drops_restored_value_under_future_revision():
+    e_a = {"name": "Ada", "type": "Person"}
+    e_b = {"name": "Acme", "type": "Company"}
+    rel = {"from_entity": "person:ada", "to_entity": "company:acme", "type": "WORKS_AT"}
+    g = fresh_graph("src")
+    run(g.insert.text("kept", source_id="b", facts={"entities": [e_a, e_b], "relations": [rel]}))
+    res = run(
+        g.insert.text(
+            "first",
+            source_id="a",
+            facts={"entities": [e_a, e_b], "relations": [{**rel, "properties": {"role": "first"}}]},
+        )
+    )
+    rid = res.relations[0].id
+    run(
+        g.insert.text(
+            "second",
+            source_id="a",
+            replace_source=True,
+            facts={"entities": [e_a, e_b], "relations": [{**rel, "properties": {"role": "second"}}]},
+        )
+    )
+    run(g.relations.update(rid, set_properties={"role": "third"}, event_time="2099-01-01"))
+    run(g.insert.text("first", source_id="a", replace_source=True))
+    run(g.sources.erase("a"))
+
+    current = run(g.relations.get(rid))
+    facts = run(g.export_facts()).model_dump()
+    snap = run(g.export_snapshot(allow_inconsistent=True))
+    assert "first" not in str(current.model_dump()) and "second" not in str(current.model_dump())
+    assert "first" not in str(facts) and "second" not in str(facts)
+    assert "first" not in str(snap) and "second" not in str(snap)
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="the store rolls a cut-off replace back")
+def test_2310_replace_retry_after_evidence_write_failure(monkeypatch):
+    e = {"name": "Ada", "type": "Person"}
+    g = fresh_graph("src")
+    run(g.insert.text("kept", source_id="b", facts={"entities": [e]}))
+    run(g.insert.text("first", source_id="a", facts={"entities": [{**e, "properties": {"role": "first"}}]}))
+    run(
+        g.insert.text(
+            "second",
+            source_id="a",
+            replace_source=True,
+            facts={"entities": [{**e, "properties": {"role": "second"}}]},
+        )
+    )
+
+    real_upsert = g.store.upsert_nodes
+    failed = False
+
+    async def fail_once(ns, label, rows, **kwargs):
+        nonlocal failed
+        if not failed and label == _ops.L_EVIDENCE and any('"again"' in str(p.get("values_json", "")) for _, p in rows):
+            failed = True
+            raise RuntimeError("injected evidence write failure")
+        return await real_upsert(ns, label, rows, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(g.store, "upsert_nodes", fail_once)
+        with pytest.raises(RuntimeError, match="injected evidence write failure"):
+            run(g.insert.text("first", source_id="a", replace_source=True))
+    assert failed
+    assert run(g.entities.get("person:ada")).properties == {"role": "second"}
+
+    run(g.insert.text("first", source_id="a", replace_source=True))
+    run(g.sources.erase("a"))
+    assert run(g.entities.get("person:ada")).properties == {}
+    assert "first" not in str(run(g.export_facts()).model_dump())
+    assert "first" not in str(run(g.export_snapshot(allow_inconsistent=True)))

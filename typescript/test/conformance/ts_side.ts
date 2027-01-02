@@ -28,7 +28,7 @@ import { LANGUAGES, languageFor, tables } from "../../src/code/languages.js";
 import { available, parseFile } from "../../src/code/parse.js";
 import { checkedSource, remoteName } from "../../src/code/remote.js";
 import { resolve } from "../../src/code/resolve.js";
-import { subgraphDot, subgraphMermaid } from "../../src/diagram.js";
+import { graphHtml, subgraphDot, subgraphGraphml, subgraphMermaid } from "../../src/diagram.js";
 import { diffTimeline } from "../../src/diff.js";
 import {
   connectionReason,
@@ -52,6 +52,7 @@ import {
   RelationOut,
   StepOut,
 } from "../../src/extraction/extractor.js";
+import { notes } from "../../src/extraction/links.js";
 import { DEFAULT_PROMPTS, render as renderPrompt } from "../../src/extraction/prompts.js";
 import type {
   DuplicateEntitiesOptions,
@@ -88,6 +89,7 @@ import {
   Neo4jStore,
   NotFoundError,
   neighborsDot,
+  neighborsGraphml,
   neighborsMermaid,
   PgHydraDBStore,
   SelfGraph,
@@ -3329,6 +3331,7 @@ export const CLI_USAGE_ARGV: string[][] = [
   ["--store", "sqlite", "--uri", ":memory:", "export", "mermaid", "--max-nodes", "0"],
   ["--store", "sqlite", "--uri", ":memory:", "export", "dot", "--query", ""],
   ["--store", "sqlite", "--uri", ":memory:", "view", "--query", ""],
+  ["--store", "sqlite", "--uri", ":memory:", "sync", "/__selfgraph_conformance_missing_sync_dir__"],
 ];
 
 /**
@@ -3515,7 +3518,12 @@ export function sqliteRows(path: string): Record<string, unknown[]> {
 }
 
 /** One step of a file two SDKs take turns on: what to do, the source, its text, and the queries to answer after it. */
-export type Turn = [op: "write" | "retire" | "erase" | "read", source: string, text: string, queries: string[]];
+export type Turn = [
+  op: "write" | "retire" | "erase" | "read" | "waits",
+  source: string,
+  text: string,
+  queries: string[],
+];
 
 /**
  * Apply one step to a graph as the Python side's sqlite_turns does, then answer.
@@ -3525,6 +3533,7 @@ export type Turn = [op: "write" | "retire" | "erase" | "read", source: string, t
  * @return (Promise<unknown[]>): the hits and contexts of each query.
  */
 export async function sqliteTurn(g: SelfGraph, [op, source, text, queries]: Turn): Promise<unknown[]> {
+  if (op === "waits") return sqliteWaiting(text);
   if (op === "write") await g.insert.text(text, { source_id: source, replace_source: true });
   else if (op !== "read") await g.sources[op](source);
   const out: unknown[] = [];
@@ -3537,6 +3546,20 @@ export async function sqliteTurn(g: SelfGraph, [op, source, text, queries]: Turn
 }
 
 /**
+ * Read the chunks of a SQLite file that its word index does not hold yet.
+ *
+ * @param path (string): the database file.
+ * @return (unknown[]): each chunk's namespace and id.
+ */
+function sqliteWaiting(path: string): unknown[] {
+  const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
+  const db = new sqlite.DatabaseSync(path);
+  const rows = db.prepare("SELECT ns, id FROM passage_chunks_v4_dirty ORDER BY ns, id").all();
+  db.close();
+  return rows.map((r) => [r.ns, r.id]);
+}
+
+/**
  * Dump the word index of a SQLite file, each chunk by its id.
  *
  * @param path (string): the database file.
@@ -3546,9 +3569,9 @@ export function sqliteIndex(path: string): unknown[] {
   const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
   const db = new sqlite.DatabaseSync(path);
   const out = [
-    "SELECT c.*, o.words, o.stems FROM passage_chunks_v2 c JOIN passage_orders_v2 o ON o.chunk = c.no ORDER BY c.no",
-    "SELECT * FROM passage_words_v2 ORDER BY word, chunk",
-    "SELECT * FROM passage_vocabulary_v2 ORDER BY no",
+    "SELECT c.*, o.words, o.stems FROM passage_chunks_v4 c JOIN passage_orders_v4 o ON o.chunk = c.no ORDER BY c.no",
+    "SELECT * FROM passage_words_v4 ORDER BY part, word, chunk",
+    "SELECT * FROM passage_vocabulary_v4 ORDER BY no",
   ].map((sql) => db.prepare(sql).all());
   db.close();
   return out;
@@ -5022,10 +5045,8 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   await past.insert.facts(plain, { source_id: "wiki" });
   for (const pin of ["1", "2"]) {
     const said = [people[0]!, annie].map((person) => ({ ...person, properties: { pin, a: 1 } }));
-    const relations = [works, { ...knows, from_entity: "person:annie" }].map((rel) => ({
-      ...rel,
-      properties: { pin },
-    }));
+    const rels = [works, { ...knows, from_entity: "person:annie" }];
+    const relations = rels.map((rel) => ({ ...rel, properties: { pin } }));
     await past.insert.facts({ entities: [...said, ...people.slice(1)], relations }, { source_id: "crm" });
   }
   const merged = await past.entities.merge("person:ann", "person:annie");
@@ -6218,6 +6239,17 @@ async function syncMoved(g: SelfGraph): Promise<unknown[]> {
   return out;
 }
 
+/** Resolve invalid notes. @param files (Record): notes by path. @return (string): the validation message. */
+function wikiError(files: Record<string, string>): string {
+  try {
+    notes(new Map(Object.entries(files)), null, null);
+    return "accepted";
+  } catch (err) {
+    if (!(err instanceof ValidationError)) throw err;
+    return err.message;
+  }
+}
+
 export async function write(graph: SelfGraph): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   const storedErrors: unknown[] = [];
@@ -7149,6 +7181,21 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   }
   out.retrieval_named_type = namedContexts;
   out.vault_names = await vaultNames(graph);
+  const vault = JSON.parse(readFileSync(new URL("../../../tests/fixtures/wiki_links.json", import.meta.url), "utf8"));
+  vault["Prefixes.md"] = `${"> ".repeat(50_000)}\n\n${"- ".repeat(50_000)}item\n\nSee [[A1]].`;
+  vault["Oversize.md"] = `[[Cart]] [[${"x".repeat(1100)}]] [[A2]]`;
+  const parsedNotes = notes(new Map(Object.entries<string>(vault)), null, null);
+  out.wiki_metadata = Object.fromEntries(
+    Array.from(parsedNotes, ([path, n]) => [path, [n.id, n.type, n.aliases, n.tags]]),
+  );
+  out.wiki_errors = [
+    wikiError({ "two/a.md": "# Two", "one/a.md": "# One", "c.md": "[[b]] [[a]]" }),
+    wikiError({ "sub-a.md": "# First", "sub/a.md": "# Second" }),
+  ];
+  out.wiki_refs = Object.fromEntries(Array.from(parsedNotes, ([path, note]) => [path, note.refs]));
+  out.wiki_warnings = Array.from(parsedNotes.values()).flatMap((note) =>
+    note.warnings.map((w) => [w.code, w.source_id]),
+  );
   out.export_facts = await exportRoundTrip(graph);
   out.snapshot = await snapshotCase(graph);
   out.source_evidence = sourceEvidenceCase();
@@ -8453,6 +8500,18 @@ async function citations(graph: SelfGraph): Promise<unknown> {
     "Soft\u00adly, Sales™ rose １０² ㎏ and ½ ｶﾞ５％ [1].",
     "Sales rose １０²⁰ and 1½ to 10⁻³ [1].",
   ];
+  const dated = [
+    { n: 1, kind: "passage", text: "Zoë works at Acme in Oslo.", labels: ["superseded"] },
+    { n: 2, kind: "relation", text: "Zoë -[WORKS_AT]-> Globex", labels: ["certified"] },
+    { n: 3, kind: "entity", text: "Zoë [Person]", labels: "superseded" },
+    { n: 4, kind: "entity", text: "Acme [Company]", labels: null },
+    { n: 5, kind: "decision", text: "Zoë leaves Acme", labels: ["unsourced", "reversed"] },
+  ];
+  const datedAnswers = [
+    "Zoë works at Acme [1]. Zoë works at Globex [1-2]. Zoë works in Paris [1].",
+    "Zoë works at Acme [1, 2]. Zoë Acme [1, 3, 4]. Zoë works and leaves [2, 5, 9].",
+    "Zoë leaves Oslo [1, 5]. Zoë [3, 5]. Acme [4]. It is [5]. Zoë works at Acme.",
+  ];
   return toJsonable({
     numbered: [first, later].map((r) => [r.context, r.evidence]),
     reports: answers.map((a) => checkCitations(a, first)),
@@ -8479,6 +8538,7 @@ async function citations(graph: SelfGraph): Promise<unknown> {
       await g.checkCitations("a [1].", [{ n: 1.0, text: "a" }]),
     ],
     unspaced: unspacedAnswers.map((a) => checkCitations(a, unspaced)),
+    outdated: datedAnswers.map((a) => checkCitations(a, dated)),
   });
 }
 
@@ -9084,7 +9144,7 @@ async function diagrams(graph: SelfGraph): Promise<string[][]> {
   const lost = await g.findPath(bmp, "thing:bob", { direction: "out" });
   const path = await g.findPath("thing:bob", astral);
   path.start.name += String.fromCodePoint(10, 13, 0x2028);
-  return [near, path, lost].map((r) => [neighborsMermaid(r), neighborsDot(r)]);
+  return [near, path, lost].map((r) => [neighborsMermaid(r), neighborsDot(r), neighborsGraphml(r)]);
 }
 
 /**
@@ -10055,6 +10115,41 @@ export const SUPERSEDE_SCHEMA: Schema = {
 };
 
 /**
+ * Edit and retire sources of an entity 18 sources state, and read its count and witness after each write.
+ *
+ * @param graph (SelfGraph): an open graph.
+ * @return (Promise<unknown[]>): the stored count, and the count and evidence of each witness, after each write.
+ */
+export async function sourceEdits(graph: SelfGraph): Promise<unknown[]> {
+  const save = (i: number, text = "about Acme.", name = "Acme", options: object = {}) => {
+    const facts = { entities: [{ type: "Company", name }] };
+    return graph.insert.text(`T${i} ${text}`, { source_id: `n${i}`, facts, replace_source: true, ...options });
+  };
+  for (let i = 0; i < 19; i++) await save(i);
+  const out: unknown[] = [];
+  for (const work of [
+    () => graph.sources.erase("n18"),
+    () => save(1, "edited."),
+    () => save(1),
+    () => save(2, "alone.", "Globex"),
+    () => save(2, "long ago.", "Acme", { event_time: "2001-01-01" }),
+    () => graph.sources.retire("n5"),
+    () => save(5),
+    () => save(8, "long ago.", "Acme", { replace_source: false, event_time: "2001-01-01" }),
+    () => save(8, "older.", "Globex", { event_time: "2001-01-01" }),
+    () => save(2, "alone."),
+    () => graph.sources.retire("n6"),
+    () => graph.sources.retire("n7"),
+  ]) {
+    await work();
+    const hub = await graph.entities.get("company:acme");
+    const marks = await graph.store.matchNodes(graph.namespace, "SourceCountWitness");
+    out.push([hub!.source_count, marks.map((m) => [m.target_id, m.count, m.evidence])]);
+  }
+  return out;
+}
+
+/**
  * Unmerge a merge with no source while another merge with a source shares the survivor's relation.
  *
  * @param graph (SelfGraph): a graph with the default resolver.
@@ -10993,6 +11088,8 @@ export async function determinism(): Promise<object> {
     context,
     subgraph_mermaid: subgraphMermaid(retrieved.subgraph),
     subgraph_dot: subgraphDot(retrieved.subgraph),
+    subgraph_graphml: subgraphGraphml(retrieved.subgraph),
+    graph_html: graphHtml({ entities: [], relations: [], preferences: [], decisions: [] }),
     embedding_seeds: scores.map((seed) => [seed.id, seed.score]),
     embedding_texts,
     provider: await providerCapabilities(graph.store),

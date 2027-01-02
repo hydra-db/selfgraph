@@ -989,14 +989,14 @@ function suite(spec: StoreSpec): void {
   });
 
   it("takes back what an unmerge left for each source in turn (#2128)", async () => {
-    const clean = open();
-    const id = await mergeAnnie(clean);
-    const writes = await countStoreWrites(clean, null, async () => void (await clean.entities.unmerge(id)));
-    await eraseBoth(clean);
-    const again = open();
-    await again.entities.unmerge(await mergeAnnie(again));
-    await again.entities.merge("person:ann", "person:annie");
-    await eraseBoth(again);
+    let writes: string[] = [];
+    for (const again of [false, true]) {
+      const g = open();
+      const id = await mergeAnnie(g);
+      writes = await countStoreWrites(g, null, async () => void (await g.entities.unmerge(id)));
+      if (again) await g.entities.merge("person:ann", "person:annie");
+      await eraseBoth(g);
+    }
     for (let cut = 0; cut < (spec.transactional ? 0 : writes.length); cut++) {
       const g = open();
       const merge = await mergeAnnie(g);
@@ -1017,10 +1017,8 @@ function suite(spec: StoreSpec): void {
       const knows = { ...KNOWS, from_entity: `person:${name.toLowerCase()}`, properties: { pin: SSN } };
       await g.insert.facts({ ...person(name, { properties: { pin: SSN } }), relations: [knows] }, { source_id });
     }
-    const merges: string[] = [];
-    for (const id of ["person:annie", "person:abe"]) {
-      merges.push((await g.entities.merge("person:ann", id)).merges[0]!.id);
-    }
+    const annie = (await g.entities.merge("person:ann", "person:annie")).merges[0]!.id;
+    const merges = [annie, (await g.entities.merge("person:ann", "person:abe")).merges[0]!.id];
     for (const id of first === "newest" ? merges.reverse() : merges) await g.entities.unmerge(id);
     for (const [at, source] of sources.entries()) {
       await g.sources.erase(source);
@@ -1044,39 +1042,44 @@ function suite(spec: StoreSpec): void {
     expect(JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }))).not.toContain(SSN);
   });
 
-  it.each([
-    ["pin", "before"],
-    ["pin", "after"],
-    ["x", null],
-  ])("takes what an undone merge left on a relation, not a value set by hand, %s %s (#2128)", async (key, edit) => {
-    const g = open();
-    await g.insert.facts(stated(), { source_id: "wiki" });
-    const relations = [{ ...KNOWS, from_entity: "person:annie", properties: { pin: SSN } }];
-    for (const source_id of ["crm", "hr"]) {
-      await g.insert.text("Annie", { source_id, facts: { ...person("Annie"), relations } });
-    }
-    const { merges } = await g.entities.merge("person:ann", "person:annie");
-    const facts = { relations: [{ ...KNOWS, properties: { [key]: "left" } }] };
-    await g.insert.text("Ann", { source_id: "hr", facts, replace_source: true });
-    const setByHand = () => g.relations.update(knowsId, { set_properties: { pin: SSN } });
-    if (edit === "before") await setByHand();
-    await g.entities.unmerge(merges[0]!.id);
-    if (edit === "after") await setByHand();
-    let pins: unknown[] = [];
-    for (const source of ["crm", "hr"]) {
-      await g.sources.erase(source);
-      pins = (await g.relations.versions(knowsId)).map((version) => version.properties.pin);
-      expect(pins[0]).toBe(edit ? SSN : undefined);
-    }
-    expect(pins.slice(1)).not.toContain(SSN);
-  });
+  const LEFT = ["before", "after", "other key", "retire", "replace"];
+  it.each(LEFT.flatMap((how) => [false, true].map((merged) => [how, merged] as const)))(
+    "takes what an undone merge left on a relation, not a value set by hand, %s, merged first: %s (#2128)",
+    async (how, merged) => {
+      const g = open();
+      for (const facts of [stated(), person("Annie")]) await g.insert.facts(facts, { source_id: "wiki" });
+      const join = async () => (await g.entities.merge("person:ann", "person:annie")).merges[0]!.id;
+      const first = merged ? await join() : "";
+      for (const pins of [{ crm: "1" }, { crm: SSN }, { hr: SSN }]) {
+        const [source_id, pin] = Object.entries(pins)[0]!;
+        const relations = [{ ...KNOWS, from_entity: "person:annie", properties: { pin } }];
+        await g.insert.text("Annie", { source_id, facts: { ...person("Annie"), relations } });
+      }
+      const merge = first || (await join());
+      const said = { relations: [{ ...KNOWS, properties: { [how === "other key" ? "x" : "pin"]: "left" } }] };
+      for (const facts of how === "replace" ? [said, person("Ann")] : [said]) {
+        await g.insert.text(`Ann ${Object.keys(facts)}`, { source_id: "hr", facts, replace_source: true });
+      }
+      if (how === "retire") await g.sources.retire("hr");
+      const setByHand = () => g.relations.update(knowsId, { set_properties: { pin: SSN } });
+      if (how === "before") await setByHand();
+      await g.entities.unmerge(merge);
+      if (how === "after") await setByHand();
+      let pins: unknown[] = [];
+      for (const source of ["crm", "hr"]) {
+        await g.sources.erase(source);
+        pins = (await g.relations.versions(knowsId)).map((version) => version.properties.pin);
+        expect(pins[0]).toBe(["before", "after"].includes(how) ? SSN : undefined);
+      }
+      expect(pins.slice(1)).not.toContain(SSN);
+    },
+  );
 
   it("does not bring back the record of an undone merge whose entity it deleted (#2128)", async () => {
     const g = open();
     await g.insert.facts(stated(), { source_id: "wiki" });
     await g.insert.facts(person("Zed", { properties: { ssn: SSN } }), { source_id: "crm" });
-    const relations = [{ ...KNOWS, from_entity: "person:zed", properties: { pin: "1" } }];
-    await g.insert.facts({ relations }, { source_id: "hr" });
+    await g.insert.facts({ relations: [{ ...KNOWS, from_entity: "person:zed" }] }, { source_id: "hr" });
     await g.entities.unmerge((await g.entities.merge("person:ann", "person:zed")).merges[0]!.id);
     for (const { id } of (await g.relations.list({ from_entity: "person:zed" })).items) await g.relations.delete(id);
     await g.sources.erase("crm");
@@ -1088,9 +1091,7 @@ function suite(spec: StoreSpec): void {
   it.each(["entity", "relation"])("takes back what an unmerge left before a new %s type (#2128)", async (kind) => {
     const g = open();
     await g.insert.facts(stated(), { source_id: "wiki" });
-    const relations = [{ ...KNOWS, from_entity: "person:annie", properties: { pin: SSN } }];
-    await g.insert.facts({ ...person("Annie", { properties: { ssn: SSN } }), relations }, { source_id: "crm" });
-    await g.entities.unmerge((await g.entities.merge("person:ann", "person:annie")).merges[0]!.id);
+    await hidden.unmerge!(g);
     if (kind === "entity") await g.entities.retype("person:ann", "Human");
     else await g.maintenance.renameType("KNOWS", "MET", { kind: "relation", dry_run: false });
     await g.sources.erase("crm");
@@ -2369,6 +2370,57 @@ function suite(spec: StoreSpec): void {
       ValidationError,
     );
     expect((await g.relations.list()).items.map((r) => r.to_entity)).toEqual(["company:globex"]);
+  });
+
+  it("erases a property value restored by resaving an earlier source text", async () => {
+    const e = { name: "Ada", type: "Person" };
+    const g = open();
+    await g.insert.text("kept", { source_id: "b", facts: { entities: [e] } });
+    await g.insert.text("first", { source_id: "a", facts: { entities: [{ ...e, properties: { role: "first" } }] } });
+    await g.insert.text("second", {
+      source_id: "a",
+      replace_source: true,
+      facts: { entities: [{ ...e, properties: { role: "second" } }] },
+    });
+    await g.insert.text("first", { source_id: "a", replace_source: true });
+    await g.sources.erase("a");
+
+    const ent = await g.entities.get("person:ada");
+    const facts = JSON.stringify(await g.exportFacts());
+    const snap = JSON.stringify(await g.exportSnapshot({ allow_inconsistent: true }));
+    expect(ent?.properties).toEqual({});
+    expect(facts).not.toContain("first");
+    expect(facts).not.toContain("second");
+    expect(snap).not.toContain("first");
+    expect(snap).not.toContain("second");
+
+    const g2 = open();
+    await g2.insert.text("kept", { source_id: "b", facts: { entities: [{ ...e, properties: { role: "first" } }] } });
+    await g2.insert.text("first", { source_id: "a", facts: { entities: [{ ...e, properties: { role: "first" } }] } });
+    await g2.insert.text("second", {
+      source_id: "a",
+      replace_source: true,
+      facts: { entities: [{ ...e, properties: { role: "second" } }] },
+    });
+    await g2.insert.text("first", { source_id: "a", replace_source: true });
+    await g2.sources.erase("a");
+    expect((await g2.entities.get("person:ada"))?.properties).toEqual({ role: "first" });
+  });
+
+  it.runIf(spec.name === "kuzu")("drops orphan alias key rows when erasing a source", async () => {
+    const g = open();
+    await g.insert.facts({ entities: [{ name: "Ada", type: "Person" }] }, { source_id: "b" });
+    await g.insert.facts({ entities: [{ name: "Ada", type: "Person", aliases: ["Ada L."] }] }, { source_id: "a" });
+    await g.sources.erase("a");
+
+    const ent = await g.entities.get("person:ada");
+    expect(ent?.aliases).not.toContain("Ada L.");
+    expect((await g.entities.list({ name: "Ada L." })).items).toEqual([]);
+    const res = await g.runCypher("MATCH (k:K) WHERE k.ns = $ns AND k.eid = $eid RETURN k.pk AS pk, k.key AS key", {
+      ns: g.namespace,
+      eid: "person:ada",
+    } as never);
+    expect(res.rows.every((r) => !String(r.key).toLowerCase().includes("ada l"))).toBe(true);
   });
 }
 

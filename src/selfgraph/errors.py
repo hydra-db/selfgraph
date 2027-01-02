@@ -303,7 +303,8 @@ HINTS: dict[ErrorCode, str] = {
         "No HydraDB node is running for this project, or another project's node holds its port. Stop the node the "
         "message names, if any. Then install Docker or HydraDB's `graph-node` on PATH so SelfGraph starts the node "
         "(`start_local` is on unless `--no-start-local` or `SELFGRAPH_START_LOCAL=0` turns it off), or run the start "
-        "command in the message, then reconnect. Do not switch the store to `sqlite` unless the user asks."
+        "command in the message, then reconnect. For a project you want to keep in an embedded file, pass "
+        "`--store sqlite` (or `SELFGRAPH_STORE=sqlite`)."
     ),
     "store_auth_failed": (
         "The backend credentials are missing or were rejected. Supply valid credentials with `auth`, "
@@ -391,6 +392,9 @@ WarningCode = Literal[
     "rows_folded",
     "extraction_partial_failure",
     "dropped_reserved_relation",
+    "front_matter_ignored",
+    "heading_ignored",
+    "wiki_link_ignored",
     "prompts_ignored",
     "basic_extraction",
     "ner_extraction",
@@ -521,6 +525,9 @@ WARNING_HINTS: dict[str, str] = {
     "dropped_reserved_relation": (
         "A relation or decision step used a reserved type, so it was dropped. Use another relation type."
     ),
+    "front_matter_ignored": "Use one type, a matching `type:name` ID and nonempty aliases and tags.",
+    "heading_ignored": "Use a visible heading without control characters to set the note name.",
+    "wiki_link_ignored": "Use a visible wiki link target without control characters.",
     "prompts_ignored": (
         "`instructions` and `prompts` were ignored, because extraction ran without an LLM. Configure an LLM "
         "for them to apply."

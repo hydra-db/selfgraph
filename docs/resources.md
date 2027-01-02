@@ -410,6 +410,23 @@ Page through evidence with `entities.evidence(id, cursor=None, limit=50)` or
   missing or the count changed since, the write reads all the evidence and
   counts again. So an insert that names a much-mentioned entity costs the same
   as any other insert.
+- An edit, a retirement, and a text saved again work the same way for an entity
+  with 16 or more sources: the write reads only the evidence of the source that
+  changes, and stores the `SourceCountWitness` again as its last step. These
+  writes lock the entity first, so two of them that change it at once both
+  count.
+- These still read more with every source that states the same thing:
+  - an edit or a retirement of a source that gave the entity a property value,
+    and one of any source of an entity that holds an alias a source added;
+  - an edit or a retirement that touches a relation, preference, or decision
+    that many sources state, and a sync that moves a renamed source;
+  - `sources.erase` of a source that may be the only one that stated a value or
+    alias the entity holds. Erase first reads the evidence of a few other
+    sources, and reads all of it when those do not settle the question. It also
+    reads all the evidence of a relation, preference, or decision it stated;
+  - the first write after the witness is missing or no longer matches, and one
+    that goes back to an earlier text that now names the entity for the first
+    time, which read all the evidence once.
 - Evidence from a [replaced or removed](inserting.md#replacing-a-source) source
   version stays listed but no longer counts in `source_count`, so a source that
   is removed, or replaced by text that no longer states the fact, stops
@@ -836,16 +853,15 @@ await graph.sources.erase("crm-export-2024");
   `rationale`, and `outcome_entity`. Each evidence record keeps the
   values its source stated, which is how erase tells them apart. A value a source
   changed counts as its own only until then. Erase also cleans the relation
-  versions a tombstone keeps after a delete or a prune, and what an undone merge left on its
-  survivor, also when that unmerge was cut off; the record of that merge keeps
-  only what other sources stated, until they are erased too. Five values after
-  an unmerge are not found: one on a relation the unmerge restored that another
-  source states too, one a source added while the entities were merged that the
-  unmerge copied to a restored relation, one a merge left on a fact that
-  was then deleted or merged again, one left on the survivor when the
-  absorbed entity was deleted since, which deletes the record of the merge, and
-  one the survivor or its relation went back to when another source was erased,
-  replaced, or retired. Tombstones, undone merges, and changed
+  versions a tombstone keeps after a delete or a prune, and what an undone merge
+  left on its survivor, also when that unmerge was cut off; the record of that
+  merge keeps only what other sources stated, until they are erased too. Five
+  values after an unmerge are not found: one on a relation the unmerge restored
+  that another source states too, one a source added while the entities were
+  merged that the unmerge copied to a restored relation, one a merge left on a
+  fact that was then deleted or merged again, one left on the survivor when the
+  absorbed entity was deleted since, and one the survivor went back to when
+  another source was erased, replaced, or retired. Tombstones, undone merges, and changed
   values stored by an earlier release stay as they are. Then it deletes
   the source's evidence, passages, versions, and the source itself, so `as_of`
   and `search` no longer see them. The

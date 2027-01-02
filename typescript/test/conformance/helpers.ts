@@ -19,6 +19,7 @@ export function py(
     | "schema"
     | "supersede"
     | "unmerge"
+    | "source_edits"
     | "kuzu_isolation"
     | "exit_codes"
     | "cli_usage_errors"
@@ -139,6 +140,11 @@ const MASKED: Record<string, string> = {
   moved_in: "<move>",
 };
 
+const maskValuesJson = (text: string): string =>
+  text
+    .replace(/, "\d{4}-\d\d-\d\dT[^"]*"(?=[,\]])/g, ', "<ts>"')
+    .replace(/"again": \{[^}]*\}/g, (part) => part.replace(/: "\d{4}-\d\d-\d\dT[^"]*"/g, ': "<ts>"'));
+
 /** Mask what legitimately differs between two runs: wall-clock timestamps, the namespace, random move ids, and timestamp-hashed source version ids. */
 export function mask(value: unknown): unknown {
   if (typeof value === "string") return value.replace(/sv:[0-9a-f]{24}/g, "sv:<sv>");
@@ -150,8 +156,9 @@ export function mask(value: unknown): unknown {
           return [k, "<ts>"];
         if (Object.hasOwn(MASKED, k)) return [k, MASKED[k]];
         if (k === "evidence_json" && typeof v === "string") return [k, mask(v)];
-        if (k === "values_json" && typeof v === "string")
-          return [k, mask(v.replace(/, "\d{4}-\d\d-\d\dT[^"]*"(?=[,\]])/g, ', "<ts>"'))];
+        if (k === "values_json" && typeof v === "string") return [k, mask(maskValuesJson(v))];
+        if (k === "stated" && Array.isArray(v))
+          return [k, v.map((s) => (typeof s === "string" ? mask(maskValuesJson(s)) : mask(s)))];
         if (k === "history_json" && typeof v === "string") return [k, mask(JSON.parse(v))];
         return [mask(k) as string, mask(v)];
       }),

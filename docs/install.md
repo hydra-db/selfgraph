@@ -5,8 +5,10 @@ SelfGraph needs Python 3.10 or newer. The core gives you the library and the
 It includes the HydraDB store, which is the default, and the embedded SQLite,
 Neo4j, and Memgraph stores. Other stores need an extra. The default store runs a
 [local HydraDB node per project](backends.md#the-local-hydradb-node). SelfGraph
-starts it with HydraDB's `graph-node` or Docker from `PATH`; with neither, run
-`selfgraph --store sqlite install` for embedded SQLite.
+starts it with HydraDB's `graph-node` or Docker from `PATH`. If neither is
+available and this project has no graph yet, a first `selfgraph sync` uses an
+embedded SQLite file. To select SQLite for other commands or an existing graph,
+pass `--store sqlite`.
 
 In a virtual environment:
 

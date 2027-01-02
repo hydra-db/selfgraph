@@ -809,7 +809,8 @@ server session the numbers continue: a second numbered `retrieve` starts after t
 last number the first returned, so every number names one record. Numbered
 `retrieve` calls a client sends in parallel run one at a time, so they still
 get distinct numbers. A record returned again gets a new number and its earlier
-numbers stay valid, but the server keeps one copy of it.
+numbers stay valid, but the server keeps one copy of it, or two when it became
+`superseded` or `reversed` in between.
 `check_citations` checks an answer against all the evidence numbered
 `retrieve` calls returned in the session. Each client session, over stdio or
 [HTTP](#over-http), keeps its own. `use_namespace` and `configure()` clear it.

@@ -17,9 +17,12 @@ under Unreleased here.
 - `readiness` and `check_readiness` report the graph's `tiers`, and the memory block that `selfgraph install` writes tells agents to check them before the first save (#1774).
 - A store can offer `hold_writes` (`holdWrites`) to commit a whole write group at once, as `KuzuStore` and `LadybugStore` do, and `upsert_typed_nodes` (`upsertTypedNodes`) to take the nodes of several types in one call, as they and `SQLiteStore` do (#2136).
 - `insert.text` takes `facts="later"` to save a text that `search` and `retrieve` find at once, and `insert.waiting` lists the sources without facts (#2184).
+- `check_citations` lists in `outdated` the sentences that only `superseded` or `reversed` records support. `ok` does not change (#2366).
 
 ### Changed
 
+- A first `sync` validates its chunk sizes and log level before selecting the SQLite fallback, so invalid settings do not print a fallback note or leave a SQLite file (#2177).
+- `retrieve` lists facts that rank the same in a fixed order: by the walk, then outgoing relations first, then by id. So two such facts can swap places in the context, and where `budget_tokens` ends between them, the context can hold the other one. `subgraph.relations` has this order too (#2331).
 - `export_snapshot` reads every row from one committed state. SQLite, Kuzu, LadybugDB, HydraDB, and FalkorDB can; on Neo4j, Memgraph, a custom store without `read_snapshot`, and inside a write on the same store it raises `inconsistent_snapshot` unless `allow_inconsistent` (`--allow-inconsistent` in the CLI) is set. `selfgraph export snapshot FILE` replaces an old file only once the new one is complete. A raw Cypher write on a store that runs one write at a time waits for its turn, and so does a write inside a write on another store, which raises `write_conflict` after 5 seconds (#1681).
 - `search` with `kinds=["passage"]` raises passages that share a rare name with one of the best three. Such a hit has `via`, its `matched` can be empty, and `explain` splits its score with a new `link` part ([linked passages](docs/retrieval.md#linked-passages)) (#2249).
 - A graph that extracts with an LLM and disables all four extraction passes in `llm_tasks` fails with `invalid_setting`. `decisions.create` and `decisions.update` refuse an outcome that is also an alternative. `entity_merged` warns only for a new merge. `selfgraph diff` prints times with `Z`, and `--timeline` adds a relation's endpoints and type (#1997).
@@ -61,11 +64,13 @@ under Unreleased here.
 - The first `code.index` of a folder takes about half the time on SQLite and Kuzu, and stores the same graph (#2136).
 - `search -`, `retrieve -`, and `query -` read the query from stdin instead of using `-` as the query (#2014).
 - `install claude` in a project fails with `invalid_argument` when a skill file is a symlink to another file, instead of writing through it and overwriting that file (#2146).
-- A new SQLite file uses 16 KB pages and a node table with row ids; existing files keep their layout (#2136).
+- A new SQLite file uses 4 KB pages and a node table with row ids; existing files keep their layout (#2136).
 - `CodeIndexState` is a reserved label, so it cannot be used as an entity type (#2137).
 
 ### Fixed
 
+- An edit or a retirement of a source no longer reads all the evidence of an entity that many sources state, and neither does the next insert that names it ([what still grows](docs/resources.md#evidence)). Text backfilled with an earlier `event_time` no longer counts in the `source_count` of an entity that the source's current text does not name, a backfill no longer miscounts a source with more than one current text, a sync stopped while it moved a renamed source no longer leaves a wrong `source_count`, and `InsertResult.entities` carries the stored `source_count` when an earlier or backfilled text is saved (#2154).
+- `sources.erase` no longer reads all the evidence and relations of an entity that many sources state, unless the source may be the only one that stated a value or alias the entity holds. The next write that names the entity no longer counts its sources again ([what still grows](docs/resources.md#evidence)) (#2352).
 - `code.index` indexes a file again after its `File` entity was deleted, with the edges of the files that import it, and retires its source once the file is gone. Before, every later run skipped the file as `source_taken`, or left its facts current when the file was gone. A graph an earlier release indexed is covered after its next run; a file already skipped this way needs `sources.retire` once. A file whose own text another insert added facts to is now skipped as `source_taken` when it changes or is gone, where the run used to retire those facts (#2282).
 - `insert.sync`, and `insert.text` with `replace_source`, no longer report a source as unchanged while an edit that was stopped part way is still stored, also when it stops during the sync. Putting the earlier text or facts back, with `insert.facts` too, now removes the stopped edit's text from `search` and retires its relations. The source is extracted once more (#2238).
 - A text that only names the `<private>` tag in inline code keeps what comes after it. Before, everything after the tag was masked. The `redacted` warning also says how much of the text the private blocks hide (#2237).

@@ -1375,6 +1375,47 @@ function suite(spec: StoreSpec): void {
     const chunks = await g.store.childNodes(g.namespace, "SourceVersion", first.source_version!, "HAS_CHUNK", "Chunk");
     expect(chunks.map((c) => [c.text, lf.slice(c.start_offset as number, c.end_offset as number)])).toEqual([[lf, lf]]);
   });
+
+  it("reads all evidence to drop an alias only for a stored source", async () => {
+    const ann = (...aliases: string[]) => ({ entities: [{ type: "Person", name: "Ann", aliases }] });
+    if (!spec.transactional) {
+      const left = open();
+      const save = (text: string, facts: ReturnType<typeof ann>) =>
+        left.insert.text(text, { source_id: "a", facts, replace_source: true });
+      await save("one", ann());
+      const real = left.store.upsertNodes.bind(left.store);
+      left.store.upsertNodes = async (ns, label, ...rest) => {
+        if (label === "Evidence") throw new Error("stopped");
+        return real(ns, label, ...rest);
+      };
+      await expect(save("two", ann("Annie"))).rejects.toThrow("stopped");
+      left.store.upsertNodes = real;
+      await save("three", ann());
+      expect((await left.entities.get("person:ann"))?.aliases).toEqual([]);
+    }
+
+    const read: number[] = [];
+    for (const size of [40, 80]) {
+      const g = open({ extraction: "regex" });
+      const texts = Array.from({ length: size }, (_, i) => [
+        `${i}.md`,
+        `Yesterday Alice Smith met ${i % 2 ? "Acme-Corp" : "Acme Corp"}.`,
+      ]);
+      await g.insert.sync(Object.fromEntries(texts));
+      expect((await g.entities.get("thing:acme-corp"))?.aliases).toEqual(["Acme-Corp"]);
+      const real = g.store.matchNodes.bind(g.store);
+      let rows = 0;
+      g.store.matchNodes = async (ns, label, options) => {
+        const found = await real(ns, label, options);
+        if (label === "Evidence") rows += found.length;
+        return found;
+      };
+      const added = await g.insert.sync({ "new.md": "Today Alice Smith met Acme Corp and Bob Jones." });
+      expect(statuses(added)).toEqual({ "new.md": "added" });
+      read.push(rows);
+    }
+    expect(read[0]).toBe(read[1]);
+  });
 }
 
 await forEachStore("sync", suite);

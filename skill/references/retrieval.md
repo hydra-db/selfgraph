@@ -17,9 +17,10 @@ query or `entity_ids`, not both. CLI: `selfgraph retrieve --entity ID` (repeatab
 
 To cite, pass `numbered=True`: each context record gets `#n` in its header (`GRAPH #3 | ...`) and
 `result.evidence` lists `{n, kind, id, text}`. Have the model cite `[n]`, then `await
-graph.check_citations(answer, result)` returns `ok`, `unknown` numbers, `uncited` sentences, and `unsupported`
-cited sentences with the words their records lack. A fact marked `[unsourced]` in its header has no evidence;
-say it is not yet supported. No LLM. CLI: `retrieve --numbered`,
+graph.check_citations(answer, result)` returns `ok`, `unknown` numbers, `uncited` sentences, `unsupported`
+cited sentences with the words their records lack, and `outdated` sentences supported only with `superseded` or
+`reversed` records. `outdated` does not change `ok`: say those held in the past, or cite a current record. A fact
+marked `[unsourced]` in its header has no evidence; say it is not yet supported. No LLM. CLI: `retrieve --numbered`,
 `check-citations ANSWER_FILE --evidence FILE`; MCP: `retrieve` `numbered`.
 
 `strategy` is `"bfs"`, `"dfs"`, or `"ppr"` (personalized PageRank). `depth` is hops from each seed, `k` the

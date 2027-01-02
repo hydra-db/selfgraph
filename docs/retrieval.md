@@ -463,10 +463,11 @@ report = await graph.check_citations(answer, result)  # or check_citations(answe
 
 | Field | Holds |
 |-------|-------|
-| `ok` | True when the answer has words and the other three lists are empty. |
+| `ok` | True when the answer has words and `unknown`, `uncited`, and `unsupported` are empty. |
 | `unknown` | Cited numbers that are not in the evidence, sorted. |
 | `uncited` | Sentences with no citation. A sentence with a negation and no other words than common ones and words such as `graph`, `context`, `information`, or `say`, as in "I don't know." or "The graph does not say.", declines to answer and is not listed. |
 | `unsupported` | Sentences citing a record in the evidence with a term that none of their cited records hold, as `{sentence, cited, missing, closest}`, where `closest` is the cited record holding the most of the sentence's terms (the first on a tie), or `None` when none holds any. A sentence whose cited numbers are all unknown is left out. |
+| `outdated` | Supported sentences that would not be without the cited records [labeled](#context-format) `superseded` or `reversed`, as `{sentence, cited, outdated}`, where `outdated` holds the numbers of those records. It does not change `ok`. |
 
 - Evidence with no numbered records, such as the result of a retrieve without
   `numbered`, raises a `ValidationError` on `evidence`, and so does evidence
@@ -505,6 +506,11 @@ report = await graph.check_citations(answer, result)  # or check_citations(answe
   the sentence, whatever the citation order, so `Ann is in Acme [1, 2]` citing
   the `Ann` and `Acme` entity records reports `Acme` missing. Cite the relation
   or passage that links them.
+- A sentence in `outdated` may still be right, as in `Ann worked at Acme until 2024 [3]`
+  citing a superseded passage that says so, so check that it does not state the past as
+  current. A record has the labels it was retrieved with: one that a later write
+  superseded counts as outdated once it is retrieved again. Evidence without `labels`
+  is never outdated.
 - It checks words, not meaning: `Ann is not the CEO of Acme [1]` passes
   against `Ann -[CEO_OF]-> Acme`. Abbreviations such as `Dr.` end a sentence.
 
@@ -722,9 +728,9 @@ found.hits[0].id  # "function:src/billing.py:charge_card"
   unknown kind, or a `k` below 1 raises `ValidationError`.
 
 **Cost.** Entities cost what seeding costs. On `SQLiteStore`, passages come from
-a [word index](backends.md#sqlite) in the file. On other stores, and with
-`as_of`, they read every chunk of the quotable source versions once, a page of
-versions at a time, and keep only the chunks that share a word with the query.
+a [word index](backends.md#sqlite) in the file, also with `as_of` or `known_at`.
+On other stores they read every chunk of the quotable source versions once, a page
+of versions at a time, and keep only the chunks that share a word with the query.
 Each chunk's words are then counted once per process and kept in memory by its
 section and text, up to 40,000 chunks, so later `search` and `retrieve` calls
 reuse them instead of splitting every chunk again. An edited chunk has new text
@@ -1057,20 +1063,22 @@ stops once it has reached more than `limit` entities. `find_path` searches from
 both ends at once, a whole level per query, and grows the smaller side, so a
 path of four hops reads at most four levels.
 
-To draw a walk, `neighbors_mermaid(result)` and `neighbors_dot(result)`
-(TypeScript `neighborsMermaid`, `neighborsDot`) render a neighbors or a path
-result as Mermaid or Graphviz DOT text, the same in both SDKs. Any other value,
-such as a `retrieve` result, raises `ValidationError`:
+To draw a walk, `neighbors_mermaid(result)`, `neighbors_dot(result)`, and
+`neighbors_graphml(result)` (TypeScript `neighborsMermaid`, `neighborsDot`,
+`neighborsGraphml`) render a neighbors or a path result as Mermaid, Graphviz DOT,
+or GraphML text, the same in both SDKs. Any other value, such as a `retrieve`
+result, raises `ValidationError`:
 
 ```python
-from selfgraph import neighbors_dot, neighbors_mermaid
+from selfgraph import neighbors_dot, neighbors_graphml, neighbors_mermaid
 
 print(neighbors_mermaid(await graph.neighbors("company:acme", depth=2)))
 print(neighbors_dot(await graph.find_path("person:ann", "company:globex")))
+print(neighbors_graphml(await graph.neighbors("company:acme", depth=2)))
 ```
 
 From the CLI, run `selfgraph neighbors ID` and `selfgraph path FROM TO`, with
-`--format mermaid` or `--format dot` for a diagram (see
+`--format mermaid`, `--format dot`, or `--format graphml` for a diagram (see
 [CLI](cli.md#neighbors-and-path)). The MCP tools are `neighbors` and
 `find_path`.
 

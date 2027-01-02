@@ -16,6 +16,7 @@ import signal
 import socket
 import sys
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -40,10 +41,13 @@ from ..client import SelfGraph, release_store
 from ..errors import SelfGraphError, ValidationError, install_command, internal_error, mcp_warning_hints, surface_hint
 from ..extraction.chunking import Chunking
 from ..ids import MAX_SAFE_INTEGER, _has_control, _has_surrogate, _require_namespace, type_name
+from ..insert import BRIEF
 from ..llm.base import summarize_error
 from ..models import (
     ContextEvidence,
     ContextKind,
+    ContextLabel,
+    InsertResult,
     Stance,
     Status,
     check_options,
@@ -54,7 +58,7 @@ from ..models import (
 from ..resolution import ResolverMode
 from ..resources._common import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from ..resources.maintenance import check_prune
-from ..retrieval import MAX_DEPTH, MAX_TERM_CHARS, MAX_TERMS
+from ..retrieval import _LATE, MAX_DEPTH, MAX_TERM_CHARS, MAX_TERMS
 from ..runtime import (
     DECISION_CLEARABLE,
     PREFERENCE_CLEARABLE,
@@ -106,13 +110,14 @@ _log = logging.getLogger("selfgraph.mcp")
 __all__ = ["configure", "close", "build_server", "run_stdio", "run_http", "TOOLS"]
 
 
-_HeldRecord = tuple[ContextKind, str, str]
+_HeldRecord = tuple[ContextKind, str, str, tuple[ContextLabel, ...]]
 
 
 class _Evidence(list[_HeldRecord]):
     def __init__(self) -> None:
-        """A session's numbered evidence as (kind, id, text) in number order, the one copy kept of each record, the
-        graph it last switched to, and the lock that runs its numbered retrieves one at a time."""
+        """A session's numbered evidence as (kind, id, text, labels) in number order, with the labels check_citations
+        reads, the one copy kept of each record, the graph it last switched to, and the lock that runs its numbered
+        retrieves one at a time."""
         super().__init__()
         self.kept: dict[_HeldRecord, _HeldRecord] = {}
         self.lock = asyncio.Lock()
@@ -125,7 +130,7 @@ class _Evidence(list[_HeldRecord]):
         @return (None): nothing.
         """
         for r in evidence:
-            record = (r.kind, r.id, r.text)
+            record: _HeldRecord = (r.kind, r.id, r.text, tuple(label for label in _LATE if label in r.labels))
             self.append(self.kept.setdefault(record, record))
 
     def clear(self) -> None:
@@ -731,6 +736,50 @@ def _cut_diff(diff: dict[str, Any]) -> dict[str, int]:
     return counts
 
 
+class BriefResults:
+    def __init__(self) -> None:
+        """Take the records out of each insert result of a sync when it comes, keeping what bounded_sync shows of them,
+        so a sync of many files does not hold the records of all."""
+        self._noted: dict[str, dict[str, tuple[int, list[str]]]] = {}
+
+    @contextmanager
+    def taking(self) -> Iterator[None]:
+        """Take the records out of the results of each sync inside.
+
+        @return (Iterator[None]): a context.
+        """
+        token = BRIEF.set(self._take)
+        try:
+            yield
+        finally:
+            BRIEF.reset(token)
+
+    def _take(self, source_id: str, result: InsertResult) -> InsertResult:
+        """Note the number of records of each kind in a result and the ids of the first ones.
+
+        @param source_id (str): the source.
+        @param result (InsertResult): its insert result.
+        @return (InsertResult): the result without its records.
+        """
+        lists = {key: getattr(result, key) for key in _INSERT_RECORDS}
+        noted = {k: (len(v), [record.id for record in v[:DEFAULT_PAGE_LIMIT]]) for k, v in lists.items()}
+        self._noted[source_id] = noted
+        return result.model_copy(update={key: [] for key in _INSERT_RECORDS})
+
+    def fill(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Put the ids and counts of the taken records into a sync result that bounded_sync cut.
+
+        @param data (dict[str, Any]): the bounded sync result, changed in place.
+        @return (dict[str, Any]): the same result, as bounded_sync gives it with the records.
+        """
+        for source in data["sources"]:
+            for key, (count, ids) in self._noted.get(source["source_id"], {}).items():
+                source["result"][key], source["result"]["counts"][key] = ids, count
+                if len(ids) < count:
+                    source["result"]["truncated"] = data["truncated"] = True
+        return data
+
+
 def bounded_insert(data: dict[str, Any], full_result: bool = False) -> dict[str, Any]:
     """Reduce each insert record to its id for an MCP reply, cut each list to one page, and count every list.
 
@@ -1080,8 +1129,10 @@ async def sync_folder(
         "force": force,
         "dry_run": dry_run,
     }
-    result = await sync_files(g, folder, scan, scan.found.keys(), inside=os.path.realpath(os.getcwd()), **options)
-    return bounded_sync(to_jsonable(surfaced(result)), full_result)
+    brief = BriefResults()
+    with nullcontext() if full_result else brief.taking():
+        result = await sync_files(g, folder, scan, scan.found.keys(), inside=os.path.realpath(os.getcwd()), **options)
+    return brief.fill(bounded_sync(to_jsonable(surfaced(result)), full_result))
 
 
 async def code_impact(
@@ -1805,14 +1856,19 @@ async def retrieve(
 
 async def check_citations(answer: str) -> dict[str, Any]:
     """Check an answer's [n] citations against every numbered retrieve of this session, without an LLM. Returns ok,
-    unknown (cited numbers no retrieve returned), uncited (sentences with no [n]), and unsupported (cited sentences
-    with words none of their cited records hold, with the missing terms)."""
+    unknown (cited numbers no retrieve returned), uncited (sentences with no [n]), unsupported (cited sentences
+    with words none of their cited records hold, with the missing terms), and outdated (sentences supported only with
+    superseded or reversed records, with those numbers; it does not change ok)."""
     held = _session_evidence.get(_state.evidence)
     if not held:
         raise ValidationError("no numbered retrieve in this session; call retrieve with numbered true first")
     return to_jsonable(
         _check_citations(
-            answer, [{"n": n, "kind": kind, "id": id, "text": text} for n, (kind, id, text) in enumerate(held, 1)]
+            answer,
+            [
+                {"n": n, "kind": kind, "id": id, "text": text, "labels": labels}
+                for n, (kind, id, text, labels) in enumerate(held, 1)
+            ],
         )
     )
 

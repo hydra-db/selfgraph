@@ -215,7 +215,7 @@ last line break.
 | `namespaces` | Prints `active`, the `--namespace` in use, and `namespaces`: each namespace in the store that holds entities, sources, or decisions, with its counts of entities, current relations and preferences, their retired versions (`relation_history`, `preference_history`), decisions, sources, and passages. The MCP `list_namespaces` tool prints the same ([several graphs](mcp.md#several-graphs)). |
 | `check-answerable` | Judges whether the graph holds what a question asks about. Unquoted words join into one question; `--term` (repeatable) checks given phrases instead, and then the question may be left out, with `--as-of`, `--known-at`, and `--depth` ([check_answerable](trust.md#check_answerable)). |
 | `export obsidian DIR` | Writes the namespace into `DIR` as an Obsidian vault and prints the directory, the number of notes written, the number of stale notes removed, and the edited stale notes kept ([Export to Obsidian](exports.md#export-to-obsidian)). It refuses a non-empty `DIR` unless `--force` is given. |
-| `export mermaid [FILE]`, `export dot [FILE]` | Writes a bounded namespace diagram, or a subgraph selected by `--type` and `--depth` or `--query`, to `FILE` or stdout. `--max-nodes` caps graph size (default 200). |
+| `export mermaid [FILE]`, `export dot [FILE]`, `export graphml [FILE]` | Writes a bounded namespace diagram, or a subgraph selected by `--type` and `--depth` or `--query`, to `FILE` or stdout. `--max-nodes` caps graph size (default 200). |
 | `view --out FILE` | Writes a self-contained HTML graph view that runs offline. `--query` or `--entity` selects a subgraph; `--as-of` and `--known-at` select a historical read. Click a record to inspect its properties, marks, evidence quotes, source ids, and timestamps. `--max-nodes` caps graph size (default 200). |
 | `export facts [FILE]` | Writes the namespace's current state as facts that `insert facts` reads back, to `FILE`, or to stdout without one or for `-` ([Export as facts](exports.md#export-as-facts)). With `FILE`, it prints the file and the count of each list. |
 | `export snapshot [FILE]` | Writes every stored row of the namespace, history and timestamps included, as JSONL to `FILE`, or to stdout without one or for `-`, so `export snapshot - \| gzip > backup.gz` works ([Snapshot backup and restore](exports.md#snapshot-backup-and-restore)). With `FILE`, it prints the file and the node and edge counts, and replaces an old file only once the new one is complete. `--allow-inconsistent` exports from a store that refuses with [`inconsistent_snapshot`](errors.md#inconsistent_snapshot). |
@@ -229,7 +229,7 @@ last line break.
 | `neighbors`, `path` | List the entities near an entity, or find how two connect. See [`neighbors` and `path`](#neighbors-and-path). |
 | `upsert text` | Extracts from text, or `-` for stdin, with the configured LLM, else spaCy or the regex fallback ([inserting](inserting.md#from-text)). `--metadata` takes a JSON object or `KEY=VALUE` pairs, repeatable and merged in order. `--replace-source` makes the text [replace](inserting.md#replacing-a-source) the earlier versions of `--source-id`. `--chunking markdown` splits it on [headings](inserting.md#markdown), and `--chunk-size` and `--chunk-overlap` set the [chunk size](inserting.md#chunk-size). `--facts FILE` stores the facts in that JSON file with the text instead of extracting ([facts with their text](inserting.md#facts-with-their-text)); `--no-restate` with `--replace-source` finishes a version written over several calls. `--force` extracts text that `--source-id` already holds [again](inserting.md#inserting-the-same-text-again). |
 | `upsert facts` | Inserts facts from a JSON file, or `-` for stdin. `--placeholders` stores a [placeholder](inserting.md#references-to-entities-not-yet-inserted) for an entity reference not yet in the graph instead of failing. `--replace-source` makes the facts [replace](inserting.md#from-facts) what `--source-id` stated before. `--jsonl` reads one facts object per line and writes `--batch-size` lines per call, 100 by default ([batch size](inserting.md#batch-size)). `insert text` and `insert facts` still work as compatibility aliases. |
-| `sync DIR` | Syncs the text files under `DIR`, extracting only those that changed, once or with `--watch` until interrupted. Without `--watch`, exits 1 when a source failed. See [`sync`](#sync). |
+| `sync DIR` | Syncs the text files under `DIR`, extracting only those that changed, once or with `--watch` until interrupted. For a first sync, if no local HydraDB launcher is available, no store was chosen, and SQLite is available, it uses this project’s SQLite file; later commands in the project, including `retrieve`, reuse that graph. Without `--watch`, exits 1 when a source failed. See [`sync`](#sync). |
 | `code index DIR...` | Indexes source code into the graph, writing only the files that changed, once or with `--watch` until interrupted. See [`code index`](#code-index). |
 | `code commits [DIR...]` | Records the commits of git folders as sources linked to the code they change. See [`code commits`](#code-commits). |
 | `code hook install [DIR...]` | Writes git hooks that index the code again after each commit, merge, and checkout. See [`code hook install`](#code-hook-install). |
@@ -551,6 +551,12 @@ Syncs the files under `DIR` with
 the name of `DIR` as it is on disk, in its stored letter case, a slash, and its path inside `DIR` with forward slashes, such
 as `notes/meetings/jan.md` for `meetings/jan.md` inside a `DIR` named `notes`. Two folders that each hold a `README.md` keep two sources, and moving
 `DIR` elsewhere keeps its source ids.
+
+With no store or URI set, a first sync uses the SQLite file when this project
+has no graph yet and neither Docker nor `graph-node` with `openssl` is on
+`PATH`. SelfGraph prints the selected file on stderr. Existing project graphs,
+explicit store settings, and `--start-local` choices keep their configured
+behavior.
 
 | Flag | Default | Meaning |
 |------|---------|---------|

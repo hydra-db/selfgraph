@@ -1,12 +1,15 @@
 import json
+import os
 import random
 import sqlite3
 import unicodedata
 
+import pytest
 from answerable_graphs import answer_reports, fill_graph
 from helpers import run
 
 from selfgraph import SelfGraph, SQLiteStore
+from selfgraph.stores import sqlite
 
 
 def _graph(rng, path):
@@ -23,7 +26,7 @@ def test_sqlite_check_answerable_reads_the_index_for_the_full_scan_report(tmp_pa
         del g.store.answer_candidates
         run(g.close())
         with sqlite3.connect(str(tmp_path / f"{trial}.sqlite")) as conn:
-            conn.execute("DROP TABLE entity_terms_v5")
+            conn.execute("DROP TABLE entity_terms_v6")
         reopened = SelfGraph(store=SQLiteStore(str(tmp_path / f"{trial}.sqlite")), namespace="ans", schema=g.schema)
         assert answer_reports(reopened, random.Random(trial)) == indexed
         run(reopened.close())
@@ -100,12 +103,12 @@ def test_sqlite_check_answerable_sees_entities_an_older_sdk_wrote(tmp_path):
     assert _same_as_full_scan(path, read_only=True)[:3] == ["answerable"] * 3
     assert _same_as_full_scan(path)[:3] == ["answerable"] * 3
     with sqlite3.connect(path) as conn:
-        assert conn.execute("SELECT count(*) FROM entity_terms_v5_dirty").fetchone() == (0,)
-        assert conn.execute("SELECT count(*) FROM entity_terms_v5 WHERE id = 'person:zorblax'").fetchone()[0] > 0
+        assert conn.execute("SELECT count(*) FROM entity_terms_v6_dirty").fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM entity_terms_v6 WHERE id = 'person:zorblax'").fetchone()[0] > 0
     _old_writer(
         path,
         "Plimby",
-        drop=("entity_terms_v5_insert", "entity_terms_v5_update", "entity_terms_v5_delete", "entity_terms_v5_dirty"),
+        drop=("entity_terms_v6_insert", "entity_terms_v6_update", "entity_terms_v6_delete", "entity_terms_v6_dirty"),
     )
     assert _same_as_full_scan(path)[3:] == ["answerable", "answerable", "not_answerable", "not_answerable"]
 
@@ -137,15 +140,15 @@ def test_sqlite_check_answerable_splits_unspaced_questions_at_names_like_a_full_
         assert [t["term"] for t in report["terms"]] == [unicodedata.normalize("NFKC", t) for t in terms]
         assert report["verdict"] == "partial"
     with sqlite3.connect(path) as conn:
-        conn.execute("DELETE FROM entity_terms_v5 WHERE key LIKE 'head:%'")
-        conn.execute("ALTER TABLE entity_terms_v5 RENAME TO entity_terms")
-        conn.execute("ALTER TABLE entity_terms_v5_dirty RENAME TO entity_terms_dirty")
+        conn.execute("DELETE FROM entity_terms_v6 WHERE key LIKE 'head:%'")
+        conn.execute("ALTER TABLE entity_terms_v6 RENAME TO entity_terms")
+        conn.execute("ALTER TABLE entity_terms_v6_dirty RENAME TO entity_terms_dirty")
     assert [[t["term"] for t in r["terms"]] for r in _unspaced_reports(path)] == [
         [unicodedata.normalize("NFKC", t) for t in c[2]] for c in _UNSPACED_CASES
     ]
     with sqlite3.connect(path) as conn:
         names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE name LIKE 'entity_terms%'")}
-    assert names == {f"entity_terms_v5{part}" for part in ("", "_id", "_dirty", "_insert", "_update", "_delete")}
+    assert names == {f"entity_terms_v6{part}" for part in ("", "_id", "_dirty", "_insert", "_update", "_delete")}
 
 
 def test_sqlite_upgrade_rebuilds_answer_keys_written_with_the_old_stems(tmp_path):
@@ -154,8 +157,8 @@ def test_sqlite_upgrade_rebuilds_answer_keys_written_with_the_old_stems(tmp_path
     run(g.insert.facts({"entities": [{"name": "Virus", "type": "Pathogen"}]}))
     run(g.close())
     with sqlite3.connect(path) as conn:
-        conn.execute("UPDATE entity_terms_v5 SET key = REPLACE(key, 'virus', 'viru')")
-        conn.execute("ALTER TABLE entity_terms_v5 RENAME TO entity_terms_v2")
+        conn.execute("UPDATE entity_terms_v6 SET key = REPLACE(key, 'virus', 'viru')")
+        conn.execute("ALTER TABLE entity_terms_v6 RENAME TO entity_terms_v2")
     g = SelfGraph(store=SQLiteStore(path), namespace="ans")
     report = run(g.check_answerable("Which viruses are known?")).model_dump()
     run(g.close())
@@ -171,15 +174,107 @@ def test_sqlite_upgrade_rebuilds_answer_keys_written_before_irregular_plurals(tm
     assert run(g.check_answerable("x", terms=asked)).missing == []
     run(g.close())
     with sqlite3.connect(path) as conn:
-        conn.execute("UPDATE entity_terms_v5 SET key = REPLACE(key, 'word:child', 'word:children')")
-        conn.execute("UPDATE entity_terms_v5 SET key = REPLACE(key, 'word:matrix', 'word:matrice')")
-        conn.execute("ALTER TABLE entity_terms_v5 RENAME TO entity_terms_v4")
+        conn.execute("UPDATE entity_terms_v6 SET key = REPLACE(key, 'word:child', 'word:children')")
+        conn.execute("UPDATE entity_terms_v6 SET key = REPLACE(key, 'word:matrix', 'word:matrice')")
+        conn.execute("ALTER TABLE entity_terms_v6 RENAME TO entity_terms_v4")
     g = SelfGraph(store=SQLiteStore(path), namespace="ans")
     assert run(g.check_answerable("x", terms=asked)).missing == []
     run(g.close())
     with sqlite3.connect(path) as conn:
         old = conn.execute("SELECT count(*) FROM sqlite_master WHERE name LIKE 'entity_terms_v4%'").fetchone()
     assert old == (0,)
+
+
+def test_sqlite_upgrade_rebuilds_answer_keys_written_before_ch_plurals(tmp_path):
+    path = str(tmp_path / "coaches.sqlite")
+    g = SelfGraph(store=SQLiteStore(path), namespace="ans")
+    run(g.insert.facts({"entities": [{"name": "Coaches Guild", "type": "Program"}]}))
+    run(g.close())
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE entity_terms_v6 SET key = REPLACE(key, 'word:coach', 'word:coache')")
+        conn.execute("ALTER TABLE entity_terms_v6 RENAME TO entity_terms_v5")
+    g = SelfGraph(store=SQLiteStore(path), namespace="ans")
+    assert run(g.check_answerable("x", terms=["Coaches Guild", "coach guild"])).missing == []
+    run(g.close())
+
+
+class ReleasedStore(SQLiteStore):
+    """The store of release 0.4.0, whose answer keys are in entity_terms_v4."""
+
+    async def initialize(self):
+        with pytest.MonkeyPatch.context() as patch:
+            names = frozenset(name.replace("_v6", "_v4") for name in sqlite._TERM_NAMES)
+            patch.setattr(sqlite, "_TERM_NAMES", names)
+            await super().initialize()
+
+    def _released_unkept(self, names):
+        return False
+
+    def _execute(self, sql, params=()):
+        return super()._execute(sql.replace("entity_terms_v6", "entity_terms_v4"), params)
+
+
+def _released_rows(path):
+    with sqlite3.connect(path) as conn:
+        keys = {r[0] for r in conn.execute("SELECT id FROM entity_terms_v4")}
+        return keys, {r[0] for r in conn.execute("SELECT id FROM entity_terms_v4_dirty")}
+
+
+def test_sqlite_graph_of_the_last_release_works_after_a_newer_one_opened_its_file(tmp_path):
+    path = str(tmp_path / "shared.sqlite")
+    old = SelfGraph(store=ReleasedStore(path), namespace="ans")
+    for name in ("Ann", "Bob"):
+        run(old.insert.facts({"entities": [{"name": name, "type": "Person"}]}, source_id=name))
+    new = SelfGraph(store=SQLiteStore(path), namespace="ans")
+    assert run(new.check_answerable("x", terms=["Ann", "Bob"])).missing == []
+    run(old.insert.facts({"entities": [{"name": "Cid", "type": "Person"}]}))
+    run(new.insert.facts({"entities": [{"name": "Dee", "type": "Person"}]}))
+    for g in (old, new):
+        assert run(g.check_answerable("x", terms=["Ann", "Bob", "Cid", "Dee"])).missing == []
+    run(new.sources.erase("Ann"))
+    assert _released_rows(path) == ({"person:bob", "person:cid", "person:dee"}, set())
+    run(new.insert.facts({"entities": [{"name": "Bob", "type": "Person", "aliases": ["Robert"]}]}))
+    assert _released_rows(path) == ({"person:cid", "person:dee"}, {"person:bob"})
+    assert run(old.check_answerable("x", terms=["Ann", "Robert"])).missing == ["Ann"]
+    run(old.close())
+    run(new.close())
+
+
+def test_sqlite_erased_names_leave_a_table_the_last_release_added_to_a_newer_file(tmp_path):
+    path = str(tmp_path / "added.sqlite")
+    for store in (SQLiteStore(path), ReleasedStore(path)):
+        g = SelfGraph(store=store, namespace="ans")
+        for name in ("Ann", "Bob", "Cid"):
+            run(g.insert.facts({"entities": [{"name": name, "type": "Person"}]}, source_id=name))
+        if isinstance(store, ReleasedStore):
+            run(g.sources.erase("Ann"))
+        run(g.close())
+    with sqlite3.connect(path) as conn:
+        conn.execute("INSERT INTO entity_terms_v4 VALUES ('ans', 'name:ann', 'person:ann')")
+        conn.execute("INSERT INTO entity_terms_v4_dirty VALUES ('ans', 'person:ann')")
+    read_only = SelfGraph(store=SQLiteStore(path, read_only=True), namespace="ans")
+    assert run(read_only.check_answerable("x", terms=["Bob"])).missing == []
+    run(read_only.close())
+    g = SelfGraph(store=SQLiteStore(path), namespace="ans")
+    run(g.initialize())
+    assert _released_rows(path) == ({"person:bob", "person:cid"}, set())
+    run(g.sources.erase("Bob"))
+    assert _released_rows(path) == ({"person:cid"}, set())
+    run(g.close())
+
+
+def test_sqlite_opens_a_read_only_040_file_without_read_only_flag(tmp_path):
+    path = str(tmp_path / "ro040.sqlite")
+    old = SelfGraph(store=ReleasedStore(path), namespace="ans")
+    run(old.insert.facts({"entities": [{"name": "Ann", "type": "Person"}]}))
+    run(old.close())
+    os.chmod(path, 0o400)
+    try:
+        g = SelfGraph(store=SQLiteStore(path), namespace="ans")
+        assert run(g.check_answerable("x", terms=["Ann"])).missing == []
+        run(g.close())
+    finally:
+        os.chmod(path, 0o600)
 
 
 def test_sqlite_search_retrieve_and_answerable_fold_full_width_letters_like_ids(tmp_path):
@@ -203,9 +298,9 @@ def test_sqlite_search_retrieve_and_answerable_fold_full_width_letters_like_ids(
     run(g.close())
     with sqlite3.connect(path) as conn:
         conn.execute(
-            "UPDATE entity_terms_v5 SET key = REPLACE(REPLACE(key, 'hydra', 'ｈｙｄｒａ'), 'labs', 'ｌａｂｓ')"
+            "UPDATE entity_terms_v6 SET key = REPLACE(REPLACE(key, 'hydra', 'ｈｙｄｒａ'), 'labs', 'ｌａｂｓ')"
         )
-        conn.execute("ALTER TABLE entity_terms_v5 RENAME TO entity_terms_v3")
+        conn.execute("ALTER TABLE entity_terms_v6 RENAME TO entity_terms_v3")
     g = SelfGraph(store=SQLiteStore(path), namespace="ans")
     report = run(g.check_answerable("who works at Hydra Labs", terms=["Hydra Labs"]))
     run(g.close())

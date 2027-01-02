@@ -92,7 +92,10 @@ covers every read, the whole of `insert.text`, `insert.facts`, `insert.sync`,
 `code.index` and `code.commits`, extraction included, every maintenance call, the
 first-use setup of the store, and the transaction of every other write. A read or
 write still running after that fails with `graph_closed` and did not finish, so
-run it again on a new graph. Calls made
+run it again on a new graph. A `close()` that starts while another `close()` is
+shutting the graph down waits for that shutdown and receives its error if the
+shutdown fails; a `close()` from inside the shutdown, or from a write that
+shutdown still waits for, returns at once. Calls made
 after `close()` starts fail with `graph_closed`, and so does any other write
 that was still in its first-use setup when `close()` started; it did not run. In
 TypeScript, an unclosed graph on a server store keeps the Node process alive
@@ -265,8 +268,8 @@ same ids and records as every other store.
   could match instead of every entity. Opening a file made before the table
   existed fills it once; a read-only file without it reads every entity. An
   entity another writer changed is re-keyed by the same notes as
-  `entity_terms_v5` below before the next lookup.
-- An `entity_terms_v5` table holds the folded names, word stems, and multi-word
+  `entity_terms_v6` below before the next lookup.
+- An `entity_terms_v6` table holds the folded names, word stems, and multi-word
   phrases of each entity's name and aliases, and the first two characters of a
   name in Chinese, Japanese, Thai, Lao, Khmer, or Burmese, so a question word
   that runs a name into other words still finds it. `check_answerable` without
@@ -280,17 +283,32 @@ same ids and records as every other store.
   node table note each entity any writer adds, changes, or deletes, older
   releases included, and the next `check_answerable` updates their rows first.
   A read-only file with such notes pending reads every entity.
-- A word index (`passage_chunks_v2`, `passage_words_v2`, `passage_orders_v2`,
-  `passage_vocabulary_v2`) holds the word stems of each chunk, so `search` and
-  `retrieve` without `as_of` read only the words a question uses instead of
-  every chunk. The ranking is the same as a full read. Each stem is kept as a
+  A file from release 0.4.0 also keeps that release's `entity_terms_v4` table,
+  so a 0.4.0 graph that has the file open goes on working (a file with 10,000
+  entities grows by about 11% while the old table stays). The rows of an
+  entity leave that table when the entity changes or is deleted. When 0.4.0
+  adds the table to a newer file, this starts the next time a newer release
+  opens the file.
+- A word index (`passage_chunks_v4`, `passage_words_v4`, `passage_orders_v4`,
+  `passage_vocabulary_v4`, `passage_parts_v4`) holds the word stems of each chunk, so `search` and
+  `retrieve` read only the words a question uses instead of every chunk. With
+  `as_of` or `known_at` they also read the source versions, to leave out the
+  chunks of those not quotable then. The ranking is the same as a full read. Each stem is kept as a
   salted number, not as a readable word. Triggers note each chunk any writer
-  adds, changes, or deletes, and the next `search` or `retrieve` indexes those
-  first, 500 chunks per transaction. Writes of the same process run between the
-  batches of the chunks that waited when the read began. They then wait for one
-  last turn, which adds the chunks written meanwhile. Another process can write
-  between any two batches. The first read after a large load, or on a file made
-  before the index existed, takes longer: about a minute for 25,000 chunks. A
+  adds, changes, or deletes. For every 125 chunks an open store has written, the
+  insert that completes them indexes 125 after its own commit, so it takes
+  longer than the others. A document of 1,000 chunks indexes its own, 125 per
+  transaction. If another process holds the file, each of these waits at most
+  250 ms, or the busy timeout if that is shorter. If one fails, the insert is
+  still saved and leaves the rest to the next read; a cancel or a timeout
+  during it reaches the caller although the insert is saved. The index keeps
+  the words in parts of 1,024 consecutive chunks, so a load writes at the end
+  of it and not all over it. The next `search` or `retrieve` indexes
+  the chunks still waiting, 500 per transaction. Writes of the same process run
+  between the batches of the chunks that waited when the read began. They then
+  wait for one last turn, which adds the chunks written meanwhile. Another
+  process can write between any two batches. The first read of a file made
+  before the index existed takes longer: about a minute for 25,000 chunks. A
   read-only file without the index, or with such notes pending, reads every
   chunk. An open store keeps the list of a namespace's current chunks (their
   ids and digests, no text, for at most 40,000 chunks) and reads it again after

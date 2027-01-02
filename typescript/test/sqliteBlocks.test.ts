@@ -20,9 +20,16 @@ it.skipIf(!sqlite)("writes and keys many entities in blocks", async () => {
   await g.insert.facts({ entities });
   expect(execute.mock.calls.filter(([sql]) => /^(INSERT|DELETE)/.test(sql)).length).toBeLessThan(60);
   const count = (table: string) => internal.execute(`SELECT count(DISTINCT id) AS n FROM ${table}`) as { n: number }[];
-  const counts = ["entity_keys", "entity_terms_v5", "entity_terms_v5_dirty"].map((table) => count(table)[0]!.n);
+  const counts = ["entity_keys", "entity_terms_v6", "entity_terms_v6_dirty"].map((table) => count(table)[0]!.n);
   expect(counts).toEqual([600, 600, 0]);
   expect((await g.entities.find("Company 299", { limit: 1 })).map((m) => m.entity.id)).toEqual(["company:company-299"]);
+});
+
+it.skipIf(!sqlite)("gives a new file small pages, so a change rewrites little", async () => {
+  const store = new SQLiteStore(freshFile());
+  const internal = store as unknown as { execute(sql: string): Record<string, number>[] };
+  expect(internal.execute("PRAGMA page_size")[0]!.page_size).toBe(4096);
+  await store.close();
 });
 
 it.skipIf(!sqlite).each([4096, 16384])("copies the log at the same size with %i byte pages", async (pageSize) => {
