@@ -181,6 +181,10 @@ _JSON_VALUE = (
     "text"
 )
 _ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d"
+_SOURCE_METADATA = (
+    "keep only what sources with this metadata support: a JSON object, or KEY=VALUE pairs, a JSON list accepting any "
+    f"of its values (repeatable){_JSON_VALUE}"
+)
 _EXPLAIN = "give each score its parts: word match, substring, phrase, embedding, and rerank"
 _AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor"
 _MERMAID_EDGES = 500
@@ -734,6 +738,7 @@ async def _retrieve(graph, args):
         types=args.type,
         relation_types=args.relation_type,
         source_ids=args.source_id,
+        source_metadata=_metadata(args.source_metadata, "source_metadata"),
     )
     if result.reason is not None:
         _note(args, f"retrieve found no context: {result.reason} ({_location(graph, args)})")
@@ -935,20 +940,22 @@ async def _maintenance_run(graph, args) -> None:
         print(line, flush=True)
 
 
-def _metadata(items: list[str] | None) -> dict[str, Any] | None:
-    """Parse repeated --metadata values: each a JSON object, or a KEY=VALUE pair, merged in order.
+def _metadata(items: list[str] | None, name: str = "metadata") -> dict[str, Any] | None:
+    """Parse repeated --metadata or --source-metadata values: each a JSON object, or a KEY=VALUE pair, merged in order.
 
     @param items (list[str] | None): the flag values.
+    @param name (str): the option the values are for.
     @return (dict[str, Any] | None): the metadata, or None when none was given.
     """
     if not items:
         return None
+    flag = f"--{name.replace('_', '-')}"
     out: dict[str, Any] = {}
     for item in items:
         if item.lstrip().startswith("{"):
-            out.update(cast(dict[str, Any], parse_json(item, " in --metadata", "metadata")))
+            out.update(cast(dict[str, Any], parse_json(item, f" in {flag}", name)))
         else:
-            out.update(_kv([item], "--metadata"))
+            out.update(_kv([item], flag))
     return out
 
 
@@ -2603,6 +2610,7 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--type", action="append", help="keep only entities of this type and its subtypes (repeatable)")
     rt.add_argument("--relation-type", action="append", help="walk and keep only this relation type (repeatable)")
     rt.add_argument("--source-id", action="append", help="keep only what this source supports (repeatable)")
+    rt.add_argument("--source-metadata", action="append", metavar="JSON|KEY=VALUE", help=_SOURCE_METADATA)
     rt.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
     rt.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
     _add_window(rt)
@@ -2643,6 +2651,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     se.add_argument("--kind", choices=KINDS, default=None, help="return only entities or only passages")
     se.add_argument("--source-id", action="append", help="keep only what this source supports (repeatable)")
+    se.add_argument("--source-metadata", action="append", metavar="JSON|KEY=VALUE", help=_SOURCE_METADATA)
     se.add_argument("--k", "--limit", dest="k", type=int, default=20, help="most hits (default 20)")
     se.add_argument("--seeds", choices=LADDERS["seeds"], default=None, help="seeding tier (default: the level's)")
     se.add_argument("--rerank", choices=LADDERS["rerank"], default=None, help="reranking tier (default: the level's)")
@@ -2663,6 +2672,7 @@ def build_parser() -> argparse.ArgumentParser:
             **_window(a),
             explain=a.explain,
             source_ids=a.source_id,
+            source_metadata=_metadata(a.source_metadata, "source_metadata"),
         )
     )
 

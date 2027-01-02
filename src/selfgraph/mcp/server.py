@@ -1781,6 +1781,7 @@ async def retrieve(
     types: list[str] | None = None,
     relation_types: list[str] | None = None,
     source_ids: list[str] | None = None,
+    source_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Retrieve graph context for a query by keyword seeds and bounded BFS, DFS, or PageRank ("ppr") ranking.
     as_of (ISO 8601, no offset means UTC, or relative such as 7d) reads the graph as it stood at that time. known_at
@@ -1796,7 +1797,8 @@ async def retrieve(
     find_entities) instead of query to start from those entities as the seeds. max_passages (default 40, 0 for none)
     caps the quoted source passages. types keeps only entities of those types and the relations among them,
     relation_types walks and keeps only those relations, and source_ids keeps only the passages of those sources and
-    the facts and entities they support.
+    the facts and entities they support. source_metadata, such as {"team": "finance"}, keeps what
+    sources with that metadata support.
     context_format can be prompt (default), compact, markdown, or json.
     numbered numbers each context record in its header (GRAPH #3 | ...) and lists it in evidence as {n, kind, id,
     text, labels, source_id, source_version, source_ids, metadata, start_offset, end_offset}, continuing from the last
@@ -1838,6 +1840,7 @@ async def retrieve(
             types=types,
             relation_types=relation_types,
             source_ids=source_ids,
+            source_metadata=source_metadata,
         )
         if held.graph is None or held.graph is g:
             held.hold(result.evidence or ())
@@ -1887,12 +1890,13 @@ async def search(
     valid_mode: Literal["overlaps", "starts"] = "overlaps",
     explain: StrictBool = False,
     source_ids: list[str] | None = None,
+    source_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Rank the entities and source passages matching a query, best first, without walking the graph or building
     context. Each hit has kind (entity or passage), id, score, matched (the query words it holds), and the entity or
     passage. kinds limits the hit kinds and types the entity types, with their schema subtypes. source_ids keeps only
-    the passages of those sources and the entities with evidence from them. seeds and rerank are
-    tiers as in retrieve. Use it to find ids for neighbors, find_path, or retrieve with entity_ids. Decisions,
+    the passages of those sources and the entities with evidence from them. source_metadata, seeds, and rerank work as
+    in retrieve. Use it to find ids for neighbors, find_path, or retrieve with entity_ids. Decisions,
     preferences, and relations are not hits, so no hits does not mean the graph holds nothing on the topic: call
     retrieve for them. as_of, known_at, valid_from, valid_to, and valid_mode work as in retrieve. explain gives each
     hit parts: words (BM25), substring, phrase, link, embedding, and rerank. With kinds passage only, a rare name in
@@ -1913,6 +1917,7 @@ async def search(
             valid_mode=valid_mode,
             explain=explain,
             source_ids=source_ids,
+            source_metadata=source_metadata,
         )
     )
 

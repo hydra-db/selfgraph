@@ -31,6 +31,7 @@ from ._serde import (
     L_SOURCE_VERSION,
     L_TRACE,
     R_HAS_CHUNK,
+    _dumps,
     _loads,
     _stored_json,
     decode_entity,
@@ -363,8 +364,70 @@ class PassageSource(Protocol):
     async def passage_holders(self, ns: str, names: list[list[str]], most: int) -> list[set[int]]: ...
 
 
+class _SourceFilter:
+    def __init__(self, ids: Collection[str] | None, metadata: Mapping[str, Any] | None) -> None:
+        self._ids = None if ids is None else dict.fromkeys(ids)
+        self._wanted = {key: self._forms(value) for key, value in (metadata or {}).items()}
+
+    @staticmethod
+    def _forms(value: Any) -> set[str]:
+        """Encode a metadata value, or each item of a list, so that true and 1 differ.
+
+        @param value (Any): the JSON value.
+        @return (set[str]): the encoded values.
+        """
+        return {_dumps(item) for item in (value if isinstance(value, list) else [value])}
+
+    def allows(self, version: dict | None) -> bool:
+        """Report whether a source version passes: its source is named, and each metadata key holds a wanted value.
+
+        @param version (dict | None): the stored source version, or None when it is gone.
+        @return (bool): True when it passes; a version that is gone never does.
+        """
+        if version is None or (self._ids is not None and version["source_id"] not in self._ids):
+            return False
+        if not self._wanted:
+            return True
+        held = _passage_metadata(version) or {}
+        return all(key in held and not want.isdisjoint(self._forms(held[key])) for key, want in self._wanted.items())
+
+    async def targets(self, graph: SelfGraph, ns: str, as_of: AsOf | None) -> set[str]:
+        """Read the ids of the entities and facts with evidence that passes, as _evidence_sources counts it.
+
+        @param graph (SelfGraph): the open graph to read.
+        @param ns (str): the namespace to read.
+        @param as_of (AsOf | None): the point in time read, or None for now.
+        @return (set[str]): the target ids of that evidence.
+        """
+        versions: dict[str, dict] = {}
+        ids = self._ids
+        if ids is None:
+            async for page in _ops.scan_nodes(graph.store, ns, L_SOURCE_VERSION):
+                versions.update((v["id"], v) for v in page if self.allows(v))
+            ids = dict.fromkeys(v["source_id"] for v in versions.values())
+        rows = await _ops._nodes_where(graph.store, ns, L_EVIDENCE, "source_id", list(ids))
+        if self._ids is not None:
+            cited = _ops._dedup_list(r["source_version"] for r in rows)
+            versions = await _ops._nodes_by_id(graph.store, ns, L_SOURCE_VERSION, cited)
+        return {
+            r["target_id"]
+            for r in rows
+            if _counts(r, v := versions.get(r["source_version"]), as_of) and (not self._wanted or self.allows(v))
+        }
+
+
+def _source_filter(ids: Collection[str] | None, metadata: Mapping[str, Any] | None) -> _SourceFilter | None:
+    """Join the source options of a read into one filter.
+
+    @param ids (Collection[str] | None): source_ids.
+    @param metadata (Mapping[str, Any] | None): source_metadata.
+    @return (_SourceFilter | None): the filter, or None when neither is given.
+    """
+    return None if ids is None and metadata is None else _SourceFilter(ids, metadata)
+
+
 class _PassageScan:
-    def __init__(self, graph: SelfGraph, ns: str, as_of: AsOf | None, sources: Collection[str] | None) -> None:
+    def __init__(self, graph: SelfGraph, ns: str, as_of: AsOf | None, sources: _SourceFilter | None) -> None:
         self._graph, self._ns, self._as_of, self._sources = graph, ns, as_of, sources
         self._nos: dict[str, int] = {}
         self._docs: dict[int, tuple[int, dict[str, int], bytes]] = {}
@@ -376,7 +439,7 @@ class _PassageScan:
         @return (AsyncIterator[tuple[str, str, str, str]]): each chunk's source version id, section, text, and id.
         """
         async for page in _ops.scan_nodes(self._graph.store, self._ns, L_SOURCE_VERSION):
-            kept = [v for v in page if self._sources is None or v["source_id"] in self._sources]
+            kept = [v for v in page if self._sources is None or self._sources.allows(v)]
             versions = [v["id"] for v in kept if _quotable(v, self._as_of)]
             for sv, chunks in (await _chunk_texts(self._graph, self._ns, versions)).items():
                 for section, text, cid in chunks:
@@ -2944,7 +3007,7 @@ async def _collect_passages(
     read: tuple[dict[str, list[dict]], dict[str, dict | None]],
     texts_read: dict[str, list[tuple[str, str, str]]],
     chunks: dict[str, dict],
-    sources: Collection[str] | None,
+    sources: _SourceFilter | None,
     facts: Mapping[str, int],
 ) -> list[list[tuple[str, str]]]:
     """Rank the source passages behind the entities and facts of an entity_ids read by the entities' names.
@@ -2962,7 +3025,7 @@ async def _collect_passages(
     @param texts_read (dict[str, list[tuple[str, str, str]]]): filled with the chunk texts read by source
         version, so _superseded_passages reads them once.
     @param chunks (dict[str, dict]): filled with each chunk read, by id, so _attach_sources reads them once.
-    @param sources (Collection[str] | None): quote only the versions of these sources, or None for all.
+    @param sources (_SourceFilter | None): quote only the versions it allows, or None for all.
     @param facts (Mapping[str, int]): the closeness rank of each collected fact: the passages behind those count too,
         and those that hold no query term are kept after the ones that do.
     @return (list[list[tuple[str, str]]]): each distinct passage text with the chunk id of every copy, nearest copy
@@ -2987,7 +3050,7 @@ async def _collect_passages(
             versions = await _ops._nodes_by_id(graph.store, ns, L_SOURCE_VERSION, unseen)
             versions_of.update((sv, versions.get(sv)) for sv in unseen)
             usable.update(
-                (sv, _quotable(v, as_of) and (sources is None or (v or {}).get("source_id") in sources))
+                (sv, _quotable(v, as_of) and (sources is None or sources.allows(v)))
                 for sv, v in ((sv, versions.get(sv)) for sv in unseen)
             )
             for row in rows:
@@ -3092,7 +3155,7 @@ async def _look_again(look: Callable[[], Awaitable[_Found]]) -> _Found:
 
 
 async def _passage_source(
-    graph: SelfGraph, ns: str, terms: set[str], as_of: AsOf | None, sources: Collection[str] | None
+    graph: SelfGraph, ns: str, terms: set[str], as_of: AsOf | None, sources: _SourceFilter | None
 ) -> tuple[PassageSource, PassageIndex]:
     """Read the quotable passages and the query stems they hold, from the store's index or by reading every chunk.
 
@@ -3100,7 +3163,7 @@ async def _passage_source(
     @param ns (str): the namespace to read.
     @param terms (set[str]): the query stems.
     @param as_of (AsOf | None): the point in time read, or None for now.
-    @param sources (Collection[str] | None): read only the versions of these sources, or None for all.
+    @param sources (_SourceFilter | None): read only the versions it allows, or None for all.
     @return (tuple[PassageSource, PassageIndex]): where to read more words, and the index for the query stems.
     """
     found = await _passage_index(graph, ns, terms, as_of) if sources is None and not _lone_terms(terms) else None
@@ -3369,7 +3432,7 @@ async def _choose_passages(
     query_tokens: set[str],
     as_of: AsOf | None,
     chunks: dict[str, dict],
-    sources: Collection[str] | None,
+    sources: _SourceFilter | None,
     versions_of: dict[str, dict | None],
     pick: Callable[..., Awaitable[dict[str, str]]],
     target: list[float] | None = None,
@@ -3389,7 +3452,7 @@ async def _choose_passages(
     @param query_tokens (set[str]): the content tokens from the query.
     @param as_of (AsOf | None): the point in time read, or None for now.
     @param chunks (dict[str, dict]): filled with each chunk read, by id, so _attach_sources reads them once.
-    @param sources (Collection[str] | None): quote only the versions of these sources, or None for all.
+    @param sources (_SourceFilter | None): quote only the versions it allows, or None for all.
     @param versions_of (dict[str, dict | None]): the source versions already read by id, filled with the ones read here.
     @param pick (Callable[..., Awaitable[dict[str, str]]]): _current_first, which keeps the best passages from the
         copies of each and reads on down the ranking when too few of them are current. A passage's copies come before
@@ -4517,22 +4580,6 @@ def _kept(
     return entities, relations, preferences, decisions
 
 
-async def _sourced(graph: SelfGraph, ns: str, source_ids: list[str], as_of: AsOf | None) -> set[str]:
-    """Read the ids of the entities and facts with evidence from some sources, as _evidence_sources counts it.
-
-    @param graph (SelfGraph): the open graph to read.
-    @param ns (str): the namespace to read.
-    @param source_ids (list[str]): the source ids.
-    @param as_of (AsOf | None): the point in time read, or None for now.
-    @return (set[str]): the target ids of that evidence.
-    """
-    rows = await _ops._nodes_where(graph.store, ns, L_EVIDENCE, "source_id", source_ids)
-    versions = await _ops._nodes_by_id(
-        graph.store, ns, L_SOURCE_VERSION, _ops._dedup_list(r["source_version"] for r in rows)
-    )
-    return {r["target_id"] for r in rows if _counts(r, versions.get(r["source_version"]), as_of)}
-
-
 async def _empty_reason(store, ns: str, fallback: str) -> str:
     """Explain empty reads. @param ns (str): namespace. @param fallback (str): reason. @return (str): reason."""
     if getattr(store, "seed_candidates", None) is not None:
@@ -4598,6 +4645,7 @@ async def retrieve(
     types: list[str] | None = None,
     relation_types: frozenset[str] | None = None,
     source_ids: list[str] | None = None,
+    source_metadata: Mapping[str, Any] | None = None,
 ) -> RetrievalResult:
     """Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal.
 
@@ -4648,6 +4696,8 @@ async def retrieve(
     @param relation_types (frozenset[str] | None): the stored relation types to walk and keep, or None for all.
     @param source_ids (list[str] | None): keep only the passages of these sources, and the facts and entities with
         evidence from them or that a kept fact names. None keeps all.
+    @param source_metadata (Mapping[str, Any] | None): keep only what source versions with this metadata support, in the
+        same way; a list names several accepted values. None keeps all.
     @return (RetrievalResult): the seeds, the collected subgraph, the assembled context, and the hubs reached.
     """
     strategy = strategy.lower()
@@ -4673,7 +4723,8 @@ async def retrieve(
     seed_tokens: set[str] = set()
     held_words: set[str] = set()
     typed = _type_keep(graph, types)
-    sourced = None if source_ids is None else await _sourced(graph, ns, source_ids, as_of)
+    quoted_from = _source_filter(source_ids, source_metadata)
+    sourced = None if quoted_from is None else await quoted_from.targets(graph, ns, as_of)
     if query is None:
         seeds_scored = await _id_seeds(graph, ns, entity_ids or [], asked, valid)
         topic = " ".join(n for e, _ in seeds_scored for n in (e.name, *e.aliases))
@@ -4772,11 +4823,13 @@ async def retrieve(
             ranks = _fact_ranks(relations, preferences, decisions, dist)
             passages = await pick(
                 await _collect_passages(
-                    graph, ns, entities, dist, query_tokens, as_of, read, texts_read, chunks, source_ids, ranks
+                    graph, ns, entities, dist, query_tokens, as_of, read, texts_read, chunks, quoted_from, ranks
                 )
             )
         else:
-            choose = partial(_choose_passages, graph, ns, query, query_tokens, as_of, chunks, source_ids, read[1], pick)
+            choose = partial(
+                _choose_passages, graph, ns, query, query_tokens, as_of, chunks, quoted_from, read[1], pick
+            )
             passages = await _look_again(partial(choose, target, near, weights))
     names = {e.id: _display_name(e) for e in entities}
     mentioned = {e for p in preferences for e in (p.subject_entity, p.value_entity, p.about_entity) if e}
@@ -4971,7 +5024,7 @@ async def _passage_hits(
     as_of: AsOf | None,
     pairs: Sequence[tuple[str, str]] = (),
     explain: bool = False,
-    sources: Collection[str] | None = None,
+    sources: _SourceFilter | None = None,
     link: bool = False,
 ) -> list[SearchHit]:
     """Score every quotable chunk in the namespace by BM25 against the query, one hit per text at its lowest chunk id.
@@ -4985,7 +5038,7 @@ async def _passage_hits(
     @param as_of (AsOf | None): read only the source versions quotable at this time, as retrieve does.
     @param pairs (Sequence[tuple[str, str]]): the query's adjacent stem pairs, from _query_pairs, for the phrase bonus.
     @param explain (bool): give each hit the BM25 and phrase parts of its score.
-    @param sources (Collection[str] | None): read only the versions of these sources, or None for all.
+    @param sources (_SourceFilter | None): read only the versions it allows, or None for all.
     @param link (bool): raise the passages that names link to the best ones.
     @return (list[SearchHit]): the best k passage hits, ties by chunk id.
     """
@@ -5012,7 +5065,7 @@ async def _passage_hits(
     found: dict[str, tuple[str, SearchPassage, tuple[int, dict[str, int], bytes]]] = {}
     seen_texts: set[str] = set()
     async for page in _ops.scan_nodes(graph.store, ns, L_SOURCE_VERSION):
-        versions = {v["id"]: v for v in page if _quotable(v, as_of) and (sources is None or v["source_id"] in sources)}
+        versions = {v["id"]: v for v in page if _quotable(v, as_of) and (sources is None or sources.allows(v))}
         docs = []
         for sv, chunks in (await _chunk_texts(graph, ns, list(versions))).items():
             for section, text, cid in chunks:
@@ -5054,6 +5107,7 @@ async def search(
     as_of: AsOf | None,
     explain: bool = False,
     source_ids: list[str] | None = None,
+    source_metadata: Mapping[str, Any] | None = None,
 ) -> SearchResult:
     """Rank entities and passages for a query without walking the graph: seeding recall, then the rerank tier.
 
@@ -5069,13 +5123,16 @@ async def search(
     @param explain (bool): give each hit the parts of its score, the rerank score among them.
     @param source_ids (list[str] | None): keep only the passages of these sources and the entities with evidence from
         them, or None for all.
+    @param source_metadata (Mapping[str, Any] | None): keep only what source versions with this metadata support, in the
+        same way; a list names several accepted values. None keeps all.
     @return (SearchResult): the hits, best first, ties by id, and the tiers that ran.
     """
     ns, hits, tier = graph.namespace, [], "bm25"
+    sources = _source_filter(source_ids, source_metadata)
     if "entity" in kinds:
         asked = _ops.explicit(as_of)
         valid = None if asked is None else await _ops.preferences_as_of(graph.store, ns, asked)
-        sourced = None if source_ids is None else await _sourced(graph, ns, source_ids, as_of)
+        sourced = None if sources is None else await sources.targets(graph, ns, as_of)
         keep = _keep(_type_keep(graph, types), sourced)
         ranked: dict[str, dict[str, float]] = {}
         scored, tier, tokens = await _seed(
@@ -5091,7 +5148,7 @@ async def search(
         pairs = _query_pairs(query, _stems(words))
         alone = "entity" not in kinds
         hits += await _passage_hits(
-            graph, ns, words, k, as_of, pairs=pairs, explain=explain, sources=source_ids, link=alone
+            graph, ns, words, k, as_of, pairs=pairs, explain=explain, sources=sources, link=alone
         )
     if rerank != "off" and hits:
         texts = [_entity_text(h.entity) if h.entity else h.passage.text for h in hits]

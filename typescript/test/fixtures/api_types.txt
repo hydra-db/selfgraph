@@ -1023,6 +1023,7 @@ type src/index.ts RetrieveOptions
   .types?: readonly string[] | null | undefined
   .relation_types?: readonly string[] | null | undefined
   .source_ids?: readonly string[] | null | undefined
+  .source_metadata?: JsonObject | null | undefined
 type src/index.ts RetypeResult
   .entity: Entity
   .old_id: string
@@ -1086,6 +1087,7 @@ type src/index.ts SearchOptions
   .valid_mode?: ValidMode | undefined
   .explain?: boolean | undefined
   .source_ids?: readonly string[] | null | undefined
+  .source_metadata?: JsonObject | null | undefined
 type src/index.ts SearchPassage
   .source_id: string
   .source_version: string

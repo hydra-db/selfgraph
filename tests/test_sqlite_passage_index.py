@@ -834,7 +834,9 @@ def test_a_scan_gives_what_the_index_gives(tmp_path, monkeypatch, cached):
     indexed = read(g.store)
     assert read(retrieval._PassageScan(g, "words", None, None)) == indexed
     assert [bool(ids) for ids in indexed[1]] == [True, True, False]
-    rows, _ = run(retrieval._PassageScan(g, "words", None, ["s3"]).passage_index("words", []))
+    rows, _ = run(
+        retrieval._PassageScan(g, "words", None, retrieval._SourceFilter(["s3"], None)).passage_index("words", [])
+    )
     stored = run(g.store.match_nodes("words", "SourceVersion", equals={"source_id": "s3"}))
     assert {row.version for row in rows.values()} == {version["id"] for version in stored}
     run(g.close())

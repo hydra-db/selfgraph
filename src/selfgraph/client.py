@@ -238,6 +238,22 @@ def _require_filters(**filters: object) -> None:
                 raise ValidationError(f"{name} must name at least one {name[:-1].replace('_', ' ')}", field=name)
 
 
+def _require_source_metadata(given: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """Validate the source_metadata filter given to search or retrieve.
+
+    @param given (Mapping[str, Any] | None): the wanted value, or a list of accepted values, by metadata key.
+    @return (dict[str, Any] | None): the filter with numbers as stored; raises ValidationError when it or a list is
+        empty.
+    """
+    wanted = _ops._require_json_mapping("source_metadata", given)
+    if wanted is not None and not wanted:
+        raise ValidationError("source_metadata must name at least one key", field="source_metadata")
+    for key, value in (wanted or {}).items():
+        if value == []:
+            raise ValidationError(f"source_metadata[{key!r}] must name at least one value", field="source_metadata")
+    return wanted
+
+
 def _restated(
     dec: DecisionTraceInput, stored: DecisionTrace | None, default_event_time: datetime | None, revived: bool
 ) -> DecisionTraceInput:
@@ -502,6 +518,7 @@ class _RetrieveOptions(TypedDict, total=False):
     types: list[str] | None
     relation_types: list[str] | None
     source_ids: list[str] | None
+    source_metadata: Mapping[str, Any] | None
 
 
 def _report(progress: Callable[[int, int], object] | None, kinds: tuple[Sequence[object], ...], kind: int) -> None:
@@ -1284,6 +1301,7 @@ class SelfGraph:
         types: list[str] | None = None,
         relation_types: list[str] | None = None,
         source_ids: list[str] | None = None,
+        source_metadata: Mapping[str, Any] | None = None,
         **options: Unpack[_NoOptions],
     ) -> RetrievalResult:
         """Retrieve graph context for a query via keyword seeds, or from given entities, and bounded traversal.
@@ -1330,6 +1348,8 @@ class SelfGraph:
             relation_types: walk and keep only relations of these types; with a schema, an alias matches its type.
             source_ids: keep only the passages of these sources, and the facts and entities with evidence from them
                 or that a kept fact names.
+            source_metadata: keep only what source versions with this metadata support, in the same way, such as
+                {"team": "finance"}; a list names several accepted values.
 
         Returns:
             the seeds, the collected subgraph, the assembled context, and the hubs reached, with
@@ -1363,6 +1383,7 @@ class SelfGraph:
                 "types",
                 "relation_types",
                 "source_ids",
+                "source_metadata",
             ],
         )
         if query is None and entity_ids is None:
@@ -1396,6 +1417,7 @@ class SelfGraph:
         max_nodes = int(max_nodes)
         budget_tokens = int(budget_tokens)
         _require_filters(types=types, relation_types=relation_types, source_ids=source_ids)
+        source_metadata = _require_source_metadata(source_metadata)
         _ops._require_bool("skip_hubs", skip_hubs)
         _ops._require_bool("number_passages_only", number_passages_only)
         _ops._require_bool("explain", explain)
@@ -1427,6 +1449,7 @@ class SelfGraph:
             if relation_types is None
             else frozenset(form for t in relation_types for form in relation_type_forms(t, self.schema)),
             source_ids=source_ids,
+            source_metadata=source_metadata,
         )
 
     @counted("check_citations")
@@ -1463,6 +1486,7 @@ class SelfGraph:
         valid_mode: Literal["overlaps", "starts"] = "overlaps",
         explain: bool = False,
         source_ids: list[str] | None = None,
+        source_metadata: Mapping[str, Any] | None = None,
         **options: Unpack[_NoOptions],
     ) -> SearchResult:
         """Rank the entities and source passages that match a query, without walking the graph or building context.
@@ -1484,6 +1508,8 @@ class SelfGraph:
             explain: give each hit the parts of its score in parts: words (BM25), substring, phrase, embedding,
                 and rerank.
             source_ids: keep only the passages of these sources and the entities with evidence from them.
+            source_metadata: keep only what source versions with this metadata support, in the same way; a list
+                names several accepted values.
 
         Returns:
             the hits as {kind, id, score, matched, entity or passage}, best first, ties by id, and
@@ -1505,6 +1531,7 @@ class SelfGraph:
                 "valid_mode",
                 "explain",
                 "source_ids",
+                "source_metadata",
             ],
         )
         if not isinstance(query, str):
@@ -1512,6 +1539,7 @@ class SelfGraph:
         if not query.strip():
             raise ValidationError("query cannot be empty")
         _require_filters(types=types, kinds=kinds, source_ids=source_ids)
+        source_metadata = _require_source_metadata(source_metadata)
         wrong = next((kind for kind in kinds or () if kind not in KINDS), None)
         if wrong is not None:
             raise ValidationError(f"kinds must be entity or passage, got {wrong!r}", field="kinds")
@@ -1533,6 +1561,7 @@ class SelfGraph:
             as_of=at,
             explain=explain,
             source_ids=source_ids,
+            source_metadata=source_metadata,
         )
 
     @_store_call

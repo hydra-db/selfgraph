@@ -19,7 +19,7 @@ import {
   TRADE_MARKS,
   wordRuns,
 } from "./ids.js";
-import { loads, loadsStored } from "./internal/json.js";
+import { dumps, loads, loadsStored } from "./internal/json.js";
 import { log } from "./internal/log.js";
 import { MARK_CLASS } from "./internal/marks.js";
 import { comparePy, cpLen, NON_ASCII, pyFloatRepr, pyRepr, pyStrip } from "./internal/py.js";
@@ -96,7 +96,16 @@ import {
   stemParts,
 } from "./terms.js";
 import type { RerankTier, SeedTier } from "./tiers.js";
-import { checkOptions, keysOf, requireBool, requireInt, requireList, requireUnit, typeName } from "./validate.js";
+import {
+  checkOptions,
+  keysOf,
+  requireBool,
+  requireInt,
+  requireJsonMapping,
+  requireList,
+  requireUnit,
+  typeName,
+} from "./validate.js";
 
 const PARTIAL = new AsyncLocalStorage<boolean[]>();
 
@@ -3148,6 +3157,104 @@ async function passageIndex(
   return index && [source, index];
 }
 
+/** Which source versions a read keeps, by the source_ids and source_metadata options. */
+export class SourceFilter {
+  private readonly ids: ReadonlySet<string> | null;
+  private readonly wanted: ReadonlyArray<readonly [string, ReadonlySet<string>]>;
+
+  constructor(ids: readonly string[] | null, metadata: JsonObject | null) {
+    this.ids = ids && new Set(ids);
+    this.wanted = Object.entries(metadata ?? {}).map(([key, value]) => [key, new Set(SourceFilter.forms(value))]);
+  }
+
+  /**
+   * Encode a metadata value, or each item of a list, so that true and 1 differ.
+   *
+   * @param value (JsonValue): the JSON value.
+   * @return (string[]): the encoded values.
+   */
+  private static forms(value: JsonValue): string[] {
+    return (Array.isArray(value) ? value : [value]).map(dumps);
+  }
+
+  /**
+   * Report whether a source version passes: its source is named, and each metadata key holds a wanted value.
+   *
+   * @param version (Props | undefined): the stored source version, or undefined when it is gone.
+   * @return (boolean): true when it passes; a version that is gone never does.
+   */
+  allows(version: Props | undefined): boolean {
+    if (version === undefined || (this.ids !== null && !this.ids.has(version.source_id as string))) return false;
+    if (!this.wanted.length) return true;
+    const held = passageMetadata(version) ?? {};
+    return this.wanted.every(
+      ([key, want]) => Object.hasOwn(held, key) && SourceFilter.forms(held[key]!).some((form) => want.has(form)),
+    );
+  }
+
+  /**
+   * Read the ids of the entities and facts with evidence that passes, as evidenceSources counts it.
+   *
+   * @param store (GraphPrimitives): the graph to read.
+   * @param ns (string): the namespace to read.
+   * @param asOf (AsOf | null): the point in time read, or null for now.
+   * @return (Promise<Set<string>>): the target ids of that evidence.
+   */
+  async targets(store: GraphPrimitives, ns: string, asOf: ops.AsOf | null): Promise<Set<string>> {
+    let versions = new Map<string, Props>();
+    let ids = this.ids;
+    if (ids === null) {
+      for await (const page of ops.scanNodes(store, ns, L_SOURCE_VERSION)) {
+        for (const v of page) if (this.allows(v)) versions.set(v.id as string, v);
+      }
+      ids = new Set([...versions.values()].map((v) => v.source_id as string));
+    }
+    const rows = await ops.nodesWhere(store, ns, L_EVIDENCE, "source_id", [...ids]);
+    if (this.ids !== null) {
+      const cited = [...new Set(rows.map((row) => row.source_version as string))];
+      versions = await ops.nodesById(store, ns, L_SOURCE_VERSION, cited);
+    }
+    const passes = (row: Props): boolean => {
+      const version = versions.get(row.source_version as string);
+      return counts(row, version, asOf) && (!this.wanted.length || this.allows(version));
+    };
+    return new Set(rows.filter(passes).map((row) => row.target_id as string));
+  }
+}
+
+/**
+ * Join the source options of a read into one filter.
+ *
+ * @param ids (readonly string[] | null): source_ids.
+ * @param metadata (JsonObject | null): source_metadata.
+ * @return (SourceFilter | null): the filter, or null when neither is given.
+ */
+function sourceFilter(ids: readonly string[] | null, metadata: JsonObject | null): SourceFilter | null {
+  return ids === null && metadata === null ? null : new SourceFilter(ids, metadata);
+}
+
+/**
+ * Validate the source_metadata filter given to search or retrieve.
+ *
+ * @param given (JsonObject | null | undefined): the wanted value, or a list of accepted values, by metadata key.
+ * @return (JsonObject | null): the filter; throws ValidationError when it or a list is empty.
+ */
+function requireSourceMetadata(given: JsonObject | null | undefined): JsonObject | null {
+  requireJsonMapping("source_metadata", given);
+  if (given == null) return null;
+  if (!Object.keys(given).length) {
+    throw new ValidationError("source_metadata must name at least one key", { field: "source_metadata" });
+  }
+  for (const [key, value] of Object.entries(given)) {
+    if (Array.isArray(value) && !value.length) {
+      throw new ValidationError(`source_metadata[${pyRepr(key)}] must name at least one value`, {
+        field: "source_metadata",
+      });
+    }
+  }
+  return given;
+}
+
 /** The quotable passages of a store that keeps no word index, read and counted for one retrieve. */
 export class PassageScan implements PassageSource {
   private readonly nos = new Map<string, number>();
@@ -3158,7 +3265,7 @@ export class PassageScan implements PassageSource {
     private readonly store: GraphPrimitives,
     private readonly ns: string,
     private readonly asOf: ops.AsOf | null,
-    private readonly sources: ReadonlySet<string> | null,
+    private readonly sources: SourceFilter | null,
   ) {}
 
   /**
@@ -3180,7 +3287,7 @@ export class PassageScan implements PassageSource {
    * @return (AsyncGenerator<string[]>): each page of source version ids.
    */
   private async *pages(): AsyncGenerator<string[]> {
-    const wanted = (v: Props): boolean => this.sources === null || this.sources.has(v.source_id as string);
+    const wanted = (v: Props): boolean => this.sources === null || this.sources.allows(v);
     for await (const page of ops.scanNodes(this.store, this.ns, L_SOURCE_VERSION)) {
       yield page.filter((v) => quotable(v, this.asOf) && wanted(v)).map((v) => v.id as string);
     }
@@ -3264,7 +3371,7 @@ async function lookAgain<T>(look: () => Promise<T>): Promise<T> {
  * @param ns (string): the namespace to read.
  * @param terms (Set<string>): the query stems.
  * @param asOf (ops.AsOf | null): the point in time read, or null for now.
- * @param sources (ReadonlySet<string> | null): read just the versions of these sources, or null for all.
+ * @param sources (SourceFilter | null): read just the versions it allows, or null for all.
  * @return ([PassageSource, PassageIndex]): where to read more words, and the index for the query stems.
  */
 async function passageSource(
@@ -3272,7 +3379,7 @@ async function passageSource(
   ns: string,
   terms: Set<string>,
   asOf: ops.AsOf | null,
-  sources: ReadonlySet<string> | null,
+  sources: SourceFilter | null,
 ): Promise<[PassageSource, PassageIndex]> {
   const found = sources === null && !loneTerms(terms).length ? await passageIndex(store, ns, terms, asOf) : null;
   if (found !== null) return found;
@@ -3705,7 +3812,7 @@ async function spreadSources(
  * @param query (string): the query.
  * @param queryTokens (Set<string>): the content tokens from the query.
  * @param asOf (ops.AsOf | null): the point in time read, or null for now.
- * @param sources (ReadonlySet<string> | null): quote only the versions of these sources, or null for all.
+ * @param sources (SourceFilter | null): quote only the versions it allows, or null for all.
  * @param read (EvidenceRead): filled with the source versions and the chunks read, by id, so supersededPassages and attachSources read them once.
  * @param pick ((found: Copies[], more: () => Promise<Copies[]>) => Promise<Map<string, string>>): currentFirst, which keeps the best passages from the copies of each and reads on down the ranking when too few of them are current. A passage's copies come before those of the same text under another section, which stand in for a superseded one.
  * @param meaning (Meaning | null): set when embeddings help to choose, filled with the query's vector when there are passages to score and with the similarity of each, else null.
@@ -3718,7 +3825,7 @@ async function choosePassages(
   query: string,
   queryTokens: Set<string>,
   asOf: ops.AsOf | null,
-  sources: ReadonlySet<string> | null,
+  sources: SourceFilter | null,
   read: EvidenceRead,
   pick: (found: Copies[], more: () => Promise<Copies[]>) => Promise<Map<string, string>>,
   meaning: Meaning | null,
@@ -4063,7 +4170,7 @@ function factRanks(
  * @param asOf (ops.AsOf | null): skip source versions that took effect after its valid time or were written after its known time.
  * @param read (EvidenceRead): filled with the evidence records read by target, the source versions read by id (null for one not stored), and the chunks read, so evidenceSources and attachSources read them once.
  * @param textsRead (Map<string, Array<[string, string, string]>>): filled with the chunk texts read by source version, so supersededPassages reads them once.
- * @param sources (ReadonlySet<string> | null): quote only the versions of these sources, or null for all.
+ * @param sources (SourceFilter | null): quote only the versions it allows, or null for all.
  * @param facts (ReadonlyMap<string, number>): the closeness rank of each collected fact: the passages behind those count too, and those that hold no query term are kept after the ones that do.
  * @return (Copies[]): each distinct passage text with the chunk id of every copy, nearest copy first, most query-relevant passage first; a version replaced by a newer one of its source (insert.text with replace_source) by then is skipped.
  */
@@ -4076,7 +4183,7 @@ async function collectPassages(
   asOf: ops.AsOf | null,
   read: EvidenceRead,
   textsRead: Map<string, Array<[string, string, string]>>,
-  sources: ReadonlySet<string> | null,
+  sources: SourceFilter | null,
   facts: ReadonlyMap<string, number>,
 ): Promise<Copies[]> {
   const distOf = distanceIn(dist);
@@ -4098,7 +4205,7 @@ async function collectPassages(
       for (const sv of unseen) {
         read.versions.set(sv, versions.get(sv) ?? null);
         const version = versions.get(sv);
-        usable.set(sv, quotable(version, asOf) && (sources === null || sources.has(version!.source_id as string)));
+        usable.set(sv, quotable(version, asOf) && (sources === null || sources.allows(version)));
       }
       for (const row of rows) {
         const target = row.target_id as string;
@@ -4913,31 +5020,6 @@ function kept(
 }
 
 /**
- * Read the ids of the entities and facts with evidence from some sources, as evidenceSources counts it.
- *
- * @param store (GraphPrimitives): the graph to read.
- * @param ns (string): the namespace to read.
- * @param sourceIds (readonly string[]): the source ids.
- * @param asOf (AsOf | null): the point in time read, or null for now.
- * @return (Promise<Set<string>>): the target ids of that evidence.
- */
-async function sourcedIds(
-  store: GraphPrimitives,
-  ns: string,
-  sourceIds: readonly string[],
-  asOf: ops.AsOf | null,
-): Promise<Set<string>> {
-  const rows = await ops.nodesWhere(store, ns, L_EVIDENCE, "source_id", [...sourceIds]);
-  const wanted = [...new Set(rows.map((row) => row.source_version as string))];
-  const versions = await ops.nodesById(store, ns, L_SOURCE_VERSION, wanted);
-  return new Set(
-    rows
-      .filter((row) => counts(row, versions.get(row.source_version as string), asOf))
-      .map((r) => r.target_id as string),
-  );
-}
-
-/**
  * Set each record's sources: a passage's source, version, its metadata, and the chunk's offsets in the source text, else the sources of its evidence.
  *
  * @param store (GraphPrimitives): the graph to read.
@@ -5072,6 +5154,8 @@ export interface RetrieveOptions {
   relation_types?: readonly string[] | null | undefined;
   /** Keep only the passages of these sources, and the facts and entities with evidence from them or that a kept fact names. */
   source_ids?: readonly string[] | null | undefined;
+  /** Keep only what source versions with this metadata support, in the same way; a list names several accepted values. */
+  source_metadata?: JsonObject | null | undefined;
 }
 
 const RETRIEVE_KEYS = keysOf<RetrieveOptions>({
@@ -5099,6 +5183,7 @@ const RETRIEVE_KEYS = keysOf<RetrieveOptions>({
   types: true,
   relation_types: true,
   source_ids: true,
+  source_metadata: true,
 });
 
 /**
@@ -5193,7 +5278,7 @@ export async function retrieve(
     explain,
     maxPassages,
     types: filters.types,
-    sourceIds: filters.source_ids,
+    quotedFrom: sourceFilter(filters.source_ids, requireSourceMetadata(options.source_metadata)),
   };
   const follow =
     filters.relation_types && new Set(filters.relation_types.flatMap((t) => [...relationTypeForms(t, graph.schema)]));
@@ -5230,7 +5315,7 @@ interface RunOptions {
   maxPassages: number;
   types: readonly string[] | null;
   follow: Set<string> | null;
-  sourceIds: readonly string[] | null;
+  quotedFrom: SourceFilter | null;
 }
 
 /**
@@ -5309,12 +5394,12 @@ async function run(
   opts: RunOptions,
 ): Promise<RetrievalResult> {
   const { entityIds, strategy, depth, k, maxNodes, budgetTokens, asOf, seeds, skipHubs } = opts;
-  const { numbered, numberPassagesOnly, rerank, diversity, explain, format, maxPassages, follow, sourceIds } = opts;
+  const { numbered, numberPassagesOnly, rerank, diversity, explain, format, maxPassages, follow, quotedFrom } = opts;
   const { contextTokens: countTokens } = await loadTokenizer();
   const asked = ops.explicit(asOf);
   const valid = asked === null ? null : await ops.preferencesAsOf(store, ns, asked);
   const typed = typeFilter(graph, opts.types);
-  const sourced = sourceIds === null ? null : await sourcedIds(store, ns, sourceIds, asOf);
+  const sourced = quotedFrom && (await quotedFrom.targets(store, ns, asOf));
   let seedsScored: [Entity, number][];
   let matched: DecisionTrace[] = [];
   let weak = new Set<string>();
@@ -5438,7 +5523,6 @@ async function run(
   const shown = new Map(entities.map((e) => [e.id, e]));
   const read = newEvidenceRead();
   const textsRead = new Map<string, Array<[string, string, string]>>();
-  const quotedFrom = sourceIds && new Set(sourceIds);
   let meaning: Meaning | null = null;
   if (rerank === "embeddings" && query !== null) {
     meaning = { embedder: graph.tiers.rerank_embedder!, target: [], near: new Map() };
@@ -5611,6 +5695,8 @@ export interface SearchOptions {
   /** Give each hit the parts of its score: words (BM25), substring, phrase, embedding, and rerank. */
   explain?: boolean | undefined;
   source_ids?: readonly string[] | null | undefined;
+  /** Keep only what source versions with this metadata support, in the same way; a list names several accepted values. */
+  source_metadata?: JsonObject | null | undefined;
 }
 
 const SEARCH_KEYS = keysOf<SearchOptions>({
@@ -5626,6 +5712,7 @@ const SEARCH_KEYS = keysOf<SearchOptions>({
   valid_mode: true,
   explain: true,
   source_ids: true,
+  source_metadata: true,
 });
 
 /**
@@ -5704,7 +5791,7 @@ function loneDoc(lone: string[], section: string, text: string): PassageDoc {
  * @param asOf (AsOf | null): read only the source versions quotable at this time, as retrieve does.
  * @param pairs (Array<[string, string]>): the query's adjacent stem pairs, from queryPairs, for the phrase bonus.
  * @param explain (boolean): give each hit the BM25 and phrase parts of its score.
- * @param sources (ReadonlySet<string> | null): read only the versions of these sources, or null for all.
+ * @param sources (SourceFilter | null): read only the versions it allows, or null for all.
  * @param link (boolean): raise the passages that names link to the best ones.
  * @return (SearchHit[]): the best k passage hits, ties by chunk id.
  */
@@ -5716,7 +5803,7 @@ async function passageHits(
   asOf: ops.AsOf | null,
   pairs: Array<[string, string]> = [],
   explain = false,
-  sources: ReadonlySet<string> | null = null,
+  sources: SourceFilter | null = null,
   link = false,
 ): Promise<SearchHit[]> {
   const terms = stemSet(queryTokens);
@@ -5736,7 +5823,7 @@ async function passageHits(
   const found = new Map<string, [string, SearchPassage, PassageDoc]>();
   const seenTexts = new Set<string>();
   for await (const page of ops.scanNodes(store, ns, L_SOURCE_VERSION)) {
-    const kept = page.filter((v) => quotable(v, asOf) && (sources === null || sources.has(v.source_id as string)));
+    const kept = page.filter((v) => quotable(v, asOf) && (sources === null || sources.allows(v)));
     const versions = new Map(kept.map((v) => [v.id as string, v]));
     const docs: PassageDoc[] = [];
     for (const [sv, chunks] of await chunkTexts(store, ns, [...versions.keys()])) {
@@ -5791,6 +5878,7 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
   const kinds = options.kinds ?? null;
   const sourceIds = options.source_ids ?? null;
   requireFilters({ types, kinds, source_ids: sourceIds });
+  const quotedFrom = sourceFilter(sourceIds, requireSourceMetadata(options.source_metadata));
   const wrong = (kinds ?? []).find((kind) => !(KINDS as readonly string[]).includes(kind));
   if (wrong !== undefined) {
     throw new ValidationError(`kinds must be entity or passage, got ${pyRepr(wrong)}`, { field: "kinds" });
@@ -5822,7 +5910,7 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
     if (wanted.includes("entity")) {
       const asked = ops.explicit(asOf);
       const valid = asked === null ? null : await ops.preferencesAsOf(store, ns, asked);
-      const sourced = sourceIds === null ? null : await sourcedIds(store, ns, sourceIds, asOf);
+      const sourced = quotedFrom && (await quotedFrom.targets(store, ns, asOf));
       const keep = joinKeep(typeFilter(graph, types), sourced);
       const ranked = new Map<string, Map<string, number>>();
       const [scored, ran, found] = await seed(graph, store, ns, query, k, seeds, asked, valid, keep, true, ranked);
@@ -5844,7 +5932,6 @@ export async function search(graph: GraphAccess, query: string, options: SearchO
     if (wanted.includes("passage")) {
       const words = searchTokens(codeWords(query));
       const pairs = queryPairs(query, stemSet(words));
-      const quotedFrom = sourceIds && new Set(sourceIds);
       const alone = !wanted.includes("entity");
       hits.push(...(await passageHits(store, ns, words, k, asOf, pairs, explain, quotedFrom, alone)));
     }

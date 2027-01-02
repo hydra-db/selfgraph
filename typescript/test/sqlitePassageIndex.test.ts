@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SelfGraph, SQLiteStore, TransientError } from "../src/index.js";
 import type { PassageCorpus, PassageRows, PassageSource, PassageStems } from "../src/protocols.js";
-import { PassageScan, passageDocs, passageWords } from "../src/retrieval.js";
+import { PassageScan, passageDocs, passageWords, SourceFilter } from "../src/retrieval.js";
 import { narrow, WORD_INDEX, widen } from "../src/stores/sqlite.js";
 import { runCli } from "./helpers.js";
 
@@ -295,7 +295,10 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     expect((indexed[1] as Array<Set<string>>).map((ids) => ids.size > 0)).toEqual([true, true, false]);
     const version = [...(indexed[0] as Map<string, unknown>).keys()][0]!.split(":chunk:")[0]!;
     const source = (await store.getNode("words", "SourceVersion", version))!.source_id as string;
-    const [only] = await new PassageScan(store, "words", null, new Set([source])).passageIndex("words", []);
+    const [only] = await new PassageScan(store, "words", null, new SourceFilter([source], null)).passageIndex(
+      "words",
+      [],
+    );
     expect(only.size).toBeGreaterThan(0);
     expect(new Set([...only.values()].map((row) => row.version))).toEqual(new Set([version]));
     await g.close();

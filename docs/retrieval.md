@@ -290,6 +290,7 @@ await graph.retrieve(
     types=None,          # keep only entities of these types
     relation_types=None, # walk and keep only these relation types
     source_ids=None,     # keep only what these sources support
+    source_metadata=None, # keep only what sources with this metadata support
 )
 ```
 
@@ -311,7 +312,7 @@ Pick `strategy` by the shape of the question:
 Passing both or neither raises `ValidationError`, as does an empty `query`
 (`query cannot be empty`), a negative `depth` or `max_passages`, a `k`, `max_nodes`,
 or `budget_tokens` below 1, a whole-number `numbered` below 1 (`numbered=0`), a
-`diversity` outside 0 to 1, or an empty `types`, `relation_types`, or `source_ids`.
+`diversity` outside 0 to 1, or an empty `types`, `relation_types`, `source_ids`, or `source_metadata`.
 
 "Default by level" is the value in [what each level picks](tiers.md#what-each-level-picks)
 for the graph's level.
@@ -336,9 +337,43 @@ counter. Python has no such call: it always uses `cl100k_base` or the estimate.
   preferences, decisions, and entities whose evidence comes from one of them,
   with the entities those relations, preferences, and decisions name. A fact with no
   evidence, such as one written with `relations.create`, is left out.
+- `source_metadata` keeps the same records for the sources with that
+  [metadata](#by-source-metadata).
 
-CLI: `--max-passages`, `--type`, `--relation-type`, `--source-id` (the last
-three repeatable). MCP: `retrieve` with the same names.
+CLI: `--max-passages`, `--type`, `--relation-type`, `--source-id`,
+`--source-metadata` (the last four repeatable). MCP: `retrieve` with the same names.
+
+### By source metadata
+
+Give each text `metadata` when you insert it, then read only from the sources
+whose metadata match, without listing their ids:
+
+```python
+await graph.insert.text("Acme renewed for a year.", source_id="crm/42", metadata={"team": "sales", "region": "eu"})
+
+await graph.retrieve("What did Acme do?", source_metadata={"team": "sales"})
+await graph.search("Acme", source_metadata={"team": ["sales", "support"], "region": "eu"})
+```
+
+- Every key must match. A list accepts any of its values. When the stored value
+  is a list, one of its items is enough, so `{"tags": "launch"}` finds
+  `{"tags": ["launch", "q3"]}`.
+- Values compare as JSON, so `1`, `"1"`, and `true` differ. A source without the key
+  does not match, also when you ask for `None`.
+- The metadata is read from each version of a source, so two texts saved under
+  one `source_id` with different metadata are kept apart. The version
+  in force at `as_of` and `known_at` counts. Inserting the same text again with new metadata
+  [keeps the first](inserting.md#inserting-the-same-text-again).
+- A fact that several sources state is kept when one of them matches. With `source_ids`, the source
+  must pass both.
+- This narrows a read; it is not access control. An entity that is kept shows the
+  properties every source gave it, `source_ids` in the result lists all the
+  sources of a fact, and `seeds` can name entities that are left out of the context. Keep
+  data that a caller must not see in [its own namespace](production.md).
+- It reads every source version once to compare the metadata.
+
+CLI: `--source-metadata team=sales`, or a JSON object:
+`--source-metadata '{"team": ["sales", "support"]}'`.
 
 ## Choosing the settings
 
@@ -690,7 +725,8 @@ found.hits[0].id  # "function:src/billing.py:charge_card"
   case, a schema alias matching its type. `types` does not filter passages, so
   pass `kinds=["entity"]` (`--kind entity`) for entities only. `kinds` takes `entity`, `passage`, or both (the default).
   `source_ids` keeps only the passages of those sources and the entities with
-  evidence from one of them.
+  evidence from one of them, and [`source_metadata`](#by-source-metadata) those of
+  the sources with that metadata.
 - Passages are the chunks of every source version `retrieve` could quote,
   scored by BM25 against the chunk text. A passage that holds two query words
   next to each other, in the query's order, gets a bonus for each such pair, so
@@ -724,7 +760,7 @@ found.hits[0].id  # "function:src/billing.py:charge_card"
   are kept. With `rerank` off, entity and passage scores are on their own
   scales; a [rerank](#reranking) tier rescores every hit on one.
 - Placeholders are found like any entity, a deleted entity never. `as_of` and
-  `known_at` read as in `retrieve`. An empty `query`, `types`, `kinds`, or `source_ids`, an
+  `known_at` read as in `retrieve`. An empty `query`, `types`, `kinds`, `source_ids`, or `source_metadata`, an
   unknown kind, or a `k` below 1 raises `ValidationError`.
 
 **Cost.** Entities cost what seeding costs. On `SQLiteStore`, passages come from

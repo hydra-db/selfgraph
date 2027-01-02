@@ -463,6 +463,7 @@ without credentials, such as
 | `--type` | | Keep only entities of this type and its subtypes, and the relations among them (repeatable). |
 | `--relation-type` | | Walk and keep only relations of this type (repeatable). |
 | `--source-id` | | Keep only the passages of this source and the facts it supports (repeatable). See [parameters](retrieval.md#parameters). |
+| `--source-metadata` | | Keep only what sources with this metadata support: `KEY=VALUE` pairs or a JSON object, where a list accepts any of its values (repeatable). See [by source metadata](retrieval.md#by-source-metadata). |
 | `--as-of` | | Read the graph at this time. |
 | `--known-at` | | Read only what the graph held at this time. See [As the graph knew it](retrieval.md#as-the-graph-knew-it). |
 | `--valid-from`, `--valid-to`, `--valid-mode` | `overlaps` | Read over a range of event time instead. See [Over a range of event time](retrieval.md#over-a-range-of-event-time). |
@@ -485,6 +486,7 @@ the hits as JSON, best first, with no walk and no context. See
 | `--type` | | Keep only entities of this type and its subtypes (repeatable). Passages are kept; add `--kind entity` for entities only. |
 | `--kind` | both | `entity` or `passage`. |
 | `--source-id` | | Keep only the passages of this source and the entities with evidence from it (repeatable). |
+| `--source-metadata` | | Keep only what sources with this metadata support: `KEY=VALUE` pairs or a JSON object, where a list accepts any of its values (repeatable). See [by source metadata](retrieval.md#by-source-metadata). |
 | `--k`, `--limit` | 20 | Most hits. |
 | `--seeds` | by level | `bm25`, `synonyms`, or `embeddings` (SDK only, see [`retrieve`](#retrieve)). |
 | `--rerank` | by level | `off`, `lexical`, or `embeddings` (SDK only). |

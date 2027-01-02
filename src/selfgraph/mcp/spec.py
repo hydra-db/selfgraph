@@ -134,6 +134,7 @@ OPTIONS: dict[str, str] = {
     "skip_hubs": "Do not walk through entities with 50 or more relations.",
     "source_id": "Id of the source, such as a path or URL.",
     "source_ids": "Keep only the passages of these sources and what they support; default all.",
+    "source_metadata": "Keep only what sources with this metadata support; a list accepts any of its values.",
     "stance": "Whether the subject prefers the value or is not interested in it.",
     "status": "State of the decision.",
     "steps": "Ids of existing relations that led to the outcome, in order.",

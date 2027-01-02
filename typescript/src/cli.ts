@@ -239,6 +239,7 @@ const Argument = CommanderArgument as typeof import("@commander-js/extra-typings
 const JSON_VALUE =
   "; KEY=VALUE, VALUE parsed as JSON when valid (so 12345 is a number and zip='\"12345\"' keeps text), else kept as text";
 const ISO = "ISO 8601 such as 2021, 2021-06, or 2021-06-01T09:00, no offset means UTC, or relative such as 7d";
+const SOURCE_METADATA = `keep only what sources with this metadata support: a JSON object, or KEY=VALUE pairs, a JSON list accepting any of its values (repeatable)${JSON_VALUE}`;
 const EXPLAIN = "give each score its parts: word match, substring, phrase, embedding, and rerank";
 const AT_COMMIT = "read the code graph as indexed at this git commit, or at its nearest indexed ancestor";
 const MERMAID_EDGES = 500;
@@ -891,16 +892,17 @@ export function kv(pairs: string[], flag: string, text = false): JsonObject {
 const kvOrNull = (pairs: string[]): JsonObject | null => (pairs.length ? kv(pairs, "--prop") : null);
 
 /**
- * Parse repeated --metadata values: each a JSON object, or a KEY=VALUE pair, merged in order.
+ * Parse repeated --metadata or --source-metadata values: each a JSON object, or a KEY=VALUE pair, merged in order.
  *
  * @param items (string[]): the flag values.
+ * @param name (string): the option the values are for.
  * @return (JsonObject | null): the metadata, or null when none was given.
  */
-function metadataOf(items: string[]): JsonObject | null {
+function metadataOf(items: string[], name = "metadata"): JsonObject | null {
   if (!items.length) return null;
   const out: JsonObject = Object.create(null);
   for (const item of items) {
-    Object.assign(out, item.trimStart().startsWith("{") ? parseJson(item, " in --metadata") : kv([item], "--metadata"));
+    Object.assign(out, item.trimStart().startsWith("{") ? parseJson(item, ` in --${name}`) : kv([item], `--${name}`));
   }
   return out;
 }
@@ -3792,6 +3794,7 @@ export function buildParser(): Command<[], GlobalOptions> {
     .option("--type <type>", "keep only entities of this type and its subtypes (repeatable)", collect, [])
     .option("--relation-type <type>", "walk and keep only this relation type (repeatable)", collect, [])
     .option("--source-id <id>", "keep only what this source supports (repeatable)", collect, [])
+    .option("--source-metadata <JSON|KEY=VALUE>", SOURCE_METADATA, collect, [])
     .option("--as-of <iso>", `read the graph as of this time (${ISO})`, timeArg("as_of"))
     .option("--known-at <iso>", `read only what the graph held at this time (${ISO})`, timeArg("known_at"))
     .option("--valid-from <iso>", `inclusive start of an event-time range (${ISO})`, timeArg("valid_from"))
@@ -3836,6 +3839,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           types: listOrNull(o.type),
           relation_types: listOrNull(o.relationType),
           source_ids: listOrNull(o.sourceId),
+          source_metadata: metadataOf(o.sourceMetadata, "source-metadata"),
         });
         if (result.reason != null) note(cmd, `retrieve found no context: ${result.reason} (${location(cmd, g)})`);
         if (!o.contextOnly) return result;
@@ -3871,6 +3875,7 @@ export function buildParser(): Command<[], GlobalOptions> {
         .argParser(choiceArg("--kind", KINDS)),
     )
     .option("--source-id <id>", "keep only what this source supports (repeatable)", collect, [])
+    .option("--source-metadata <JSON|KEY=VALUE>", SOURCE_METADATA, collect, [])
     .option("--k <n>", "most hits", intArg("--k"), RETRIEVE_DEFAULTS.k)
     .option("--limit <n>", "alias of --k", intArg("--limit"))
     .addOption(
@@ -3904,6 +3909,7 @@ export function buildParser(): Command<[], GlobalOptions> {
           valid_mode: o.validMode,
           explain: o.explain === true,
           source_ids: listOrNull(o.sourceId),
+          source_metadata: metadataOf(o.sourceMetadata, "source-metadata"),
         }),
       ),
     );

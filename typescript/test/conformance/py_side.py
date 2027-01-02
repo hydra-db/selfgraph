@@ -7610,8 +7610,9 @@ async def early_drop(graph):
         out[query] = [best, best == full[:6], (await g.retrieve(query, budget_tokens=900)).context]
     pets = ["The quota film 🎬 was shot by Zoë O'Hara.", "Zoë O'Hara moved to Bergen.", "O'Hara, Zoë: 会議 notes."]
     for i, text in enumerate([*pets, "Bergen has a refund office.", "The quota rose."]):
-        await g.insert.text(text, source_id=f"z{i}")
-    for options in ({}, {"as_of": "2100-01-01"}, {"source_ids": ["z0", "z1", "z2", "d1"]}, {"rerank": "lexical"}):
+        await g.insert.text(text, source_id=f"z{i}", metadata={"n": i % 2, "tags": ["film", i], "on": i > 2})
+    filters = ({"source_ids": ["z0", "z1", "z2", "d1"]}, {"source_metadata": {"tags": [0, 1, "ñ"], "on": False}})
+    for options in ({}, {"as_of": "2100-01-01"}, *filters, {"rerank": "lexical"}):
         for query in ("who shot the quota film", "ledger plan", "税 film"):
             found = await g.search(query, kinds=["passage"], explain=True, **options)
             out[f"linked {query} {sorted(options)}"] = found.model_dump(mode="json")["hits"]

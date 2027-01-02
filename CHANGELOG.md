@@ -18,6 +18,7 @@ under Unreleased here.
 - A store can offer `hold_writes` (`holdWrites`) to commit a whole write group at once, as `KuzuStore` and `LadybugStore` do, and `upsert_typed_nodes` (`upsertTypedNodes`) to take the nodes of several types in one call, as they and `SQLiteStore` do (#2136).
 - `insert.text` takes `facts="later"` to save a text that `search` and `retrieve` find at once, and `insert.waiting` lists the sources without facts (#2184).
 - `check_citations` lists in `outdated` the sentences that only `superseded` or `reversed` records support. `ok` does not change (#2366).
+- `retrieve` and `search` take `source_metadata` (`--source-metadata`) to keep only what sources with that metadata support ([by source metadata](docs/retrieval.md#by-source-metadata)).
 
 ### Changed
 

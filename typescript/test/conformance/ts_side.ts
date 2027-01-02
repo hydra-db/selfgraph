@@ -8047,12 +8047,13 @@ async function earlyDrop(graph: SelfGraph): Promise<Record<string, unknown[]>> {
   }
   const pets = ["The quota film 🎬 was shot by Zoë O'Hara.", "Zoë O'Hara moved to Bergen.", "O'Hara, Zoë: 会議 notes."];
   for (const [i, text] of [...pets, "Bergen has a refund office.", "The quota rose."].entries()) {
-    await g.insert.text(text, { source_id: `z${i}` });
+    await g.insert.text(text, { source_id: `z${i}`, metadata: { n: i % 2, tags: ["film", i], on: i > 2 } });
   }
   const cases: SearchOptions[] = [
     {},
     { as_of: "2100-01-01" },
     { source_ids: ["z0", "z1", "z2", "d1"] },
+    { source_metadata: { tags: [0, 1, "ñ"], on: false } },
     { rerank: "lexical" },
   ];
   for (const options of cases) {
