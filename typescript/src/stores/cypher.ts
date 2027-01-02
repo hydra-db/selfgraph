@@ -35,10 +35,19 @@ import {
 const INIT_ATTEMPTS = 5;
 const INIT_BASE_DELAY_MS = 50;
 const SHOW_CONSTRAINTS = ["SHOW CONSTRAINTS", "SHOW CONSTRAINT INFO"];
-const NEO4J_INDEXES = [
-  "CREATE RANGE INDEX selfgraph_evidence_ns_target_id IF NOT EXISTS FOR (n:Evidence) ON (n.ns, n.target_id)",
-  "CREATE RANGE INDEX selfgraph_entitykey_ns_key IF NOT EXISTS FOR (n:EntityKey) ON (n.ns, n.key)",
-  "CREATE RANGE INDEX selfgraph_entitykey_ns_eid IF NOT EXISTS FOR (n:EntityKey) ON (n.ns, n.eid)",
+const NEO4J_INDEXES: ReadonlyArray<readonly [string, string]> = [
+  [
+    "selfgraph_evidence_ns_target_id",
+    "CREATE RANGE INDEX selfgraph_evidence_ns_target_id IF NOT EXISTS FOR (n:Evidence) ON (n.ns, n.target_id)",
+  ],
+  [
+    "selfgraph_entitykey_ns_key",
+    "CREATE RANGE INDEX selfgraph_entitykey_ns_key IF NOT EXISTS FOR (n:EntityKey) ON (n.ns, n.key)",
+  ],
+  [
+    "selfgraph_entitykey_ns_eid",
+    "CREATE RANGE INDEX selfgraph_entitykey_ns_eid IF NOT EXISTS FOR (n:EntityKey) ON (n.ns, n.eid)",
+  ],
 ];
 
 const SYNTAX_MARKERS = ["syntaxerror", "parsing error"];
@@ -422,7 +431,7 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
       }
     }
     if (this.memgraph) await this.initializeIndexes();
-    else for (const query of NEO4J_INDEXES) await this.initializeIndex(query);
+    else for (const query of await this.missingIndexes()) await this.initializeIndex(query);
     for (let attempt = 0; ; attempt++) {
       try {
         await this.backfillEdgeKeys();
@@ -433,6 +442,36 @@ export class CypherStore extends CypherPrimitives implements GraphStore {
         await sleep(INIT_BASE_DELAY_MS * 2 ** attempt);
       }
     }
+  }
+
+  /**
+   * Return the Neo4j lookup index statements whose indexes do not exist yet.
+   *
+   * @return (Promise<string[]>): missing CREATE RANGE INDEX statements, or all of them if SHOW INDEXES is unsupported.
+   */
+  private async missingIndexes(): Promise<string[]> {
+    for (let attempt = 0; attempt < INIT_ATTEMPTS; attempt++) {
+      try {
+        const rows = (await this._run("SHOW INDEXES YIELD name")).rows;
+        const present = new Set(rows.map((row) => row.name).filter((name): name is string => typeof name === "string"));
+        return NEO4J_INDEXES.filter(([name]) => !present.has(name)).map(([, query]) => query);
+      } catch (exc) {
+        if (exc instanceof TransientError) {
+          if (attempt < INIT_ATTEMPTS - 1) {
+            await sleep(INIT_BASE_DELAY_MS * 2 ** attempt);
+            continue;
+          }
+          throw exc;
+        }
+        if (!(exc instanceof StoreError)) throw exc;
+        const cause = exc.cause ?? exc;
+        if (boltError(cause, this.uri.getSecretValue(), this.database) !== null || syntaxDetail(cause) === null) {
+          throw exc;
+        }
+        return NEO4J_INDEXES.map(([, query]) => query);
+      }
+    }
+    return NEO4J_INDEXES.map(([, query]) => query);
   }
 
   /**

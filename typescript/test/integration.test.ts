@@ -3019,6 +3019,47 @@ describe("store setup errors", () => {
     expect(uniqueLabels(neo4jRows.slice(1))).toEqual(new Set(LABELS.slice(1)));
   });
 
+  it("skips existing Neo4j lookup indexes in initialize and creates only missing ones", async () => {
+    const names = ["selfgraph_evidence_ns_target_id", "selfgraph_entitykey_ns_key", "selfgraph_entitykey_ns_eid"];
+    const constraints = LABELS.map((label) => ({
+      type: "UNIQUENESS",
+      labelsOrTypes: [label],
+      properties: ["id", "ns"],
+    }));
+    const runCase = async (indexRows: Array<{ name: string }> | null): Promise<string[]> => {
+      const ddl: string[] = [];
+      const store = new CypherStore("bolt://127.0.0.1:1");
+      Object.assign(store, {
+        _run: async (query: string) => {
+          if (query === "SHOW CONSTRAINTS") {
+            return { columns: ["type", "labelsOrTypes", "properties"], rows: constraints, counters: {} };
+          }
+          if (query === "SHOW INDEXES YIELD name") {
+            if (indexRows === null) {
+              throw new StoreError("Cypher query failed", {
+                cause: Object.assign(new Error("parsing error at SHOW"), { code: "x" }),
+              });
+            }
+            return { columns: ["name"], rows: indexRows, counters: {} };
+          }
+          if (query.startsWith("CREATE RANGE INDEX")) ddl.push(query);
+          return { columns: [], rows: [], counters: {} };
+        },
+      });
+      try {
+        await store.initialize();
+      } finally {
+        await store.close();
+      }
+      return ddl;
+    };
+    expect(await runCase(names.map((name) => ({ name })))).toEqual([]);
+    const onlyMissing = await runCase(names.slice(1).map((name) => ({ name })));
+    expect(onlyMissing).toHaveLength(1);
+    expect(onlyMissing[0]).toContain(names[0]!);
+    expect(await runCase(null)).toHaveLength(names.length);
+  });
+
   it("skips Bolt schema setup and backfill when read_only is set and only checks the server answers", async () => {
     const queries: string[] = [];
     const seenDatabases: Array<string | undefined> = [];

@@ -822,6 +822,38 @@ def test_bolt_initialize_skips_existing_constraints():
     run(store.close())
 
 
+def test_bolt_initialize_skips_existing_neo4j_indexes():
+    names = [name for name, _ in cypher._NEO4J_INDEXES]
+    constraints = [{"type": "UNIQUENESS", "labelsOrTypes": [label], "properties": ["id", "ns"]} for label in LABELS]
+
+    async def run_case(index_rows: list[dict] | None) -> list[str]:
+        ddl: list[str] = []
+
+        async def fake(query, params=None):
+            if query == "SHOW CONSTRAINTS":
+                return CypherResult(columns=["type", "labelsOrTypes", "properties"], rows=constraints)
+            if query == "SHOW INDEXES YIELD name":
+                if index_rows is None:
+                    raise cypher._translate_cypher_error(DriverError("x", "parsing error at SHOW"), "bolt://h:1", None)
+                return CypherResult(columns=["name"], rows=index_rows)
+            if query.startswith("CREATE RANGE INDEX"):
+                ddl.append(query)
+            return CypherResult(columns=[], rows=[])
+
+        store = CypherStore("bolt://127.0.0.1:1")
+        store._run = fake
+        try:
+            await store.initialize()
+        finally:
+            await store.close()
+        return ddl
+
+    assert run(run_case([{"name": name} for name in names])) == []
+    only_missing = run(run_case([{"name": name} for name in names[1:]]))
+    assert len(only_missing) == 1 and names[0] in only_missing[0]
+    assert len(run(run_case(None))) == len(names)
+
+
 def test_bolt_initialize_with_read_only_only_checks_server_and_writes_nothing():
     queries: list[str] = []
     seen_databases: list[str | None] = []

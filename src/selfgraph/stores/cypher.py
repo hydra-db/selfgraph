@@ -37,9 +37,18 @@ _INIT_BASE_DELAY = 0.05
 _SHOW_CONSTRAINTS = ("SHOW CONSTRAINTS", "SHOW CONSTRAINT INFO")
 _KEY = ["id", "ns"]
 _NEO4J_INDEXES = (
-    "CREATE RANGE INDEX selfgraph_evidence_ns_target_id IF NOT EXISTS FOR (n:Evidence) ON (n.ns, n.target_id)",
-    "CREATE RANGE INDEX selfgraph_entitykey_ns_key IF NOT EXISTS FOR (n:EntityKey) ON (n.ns, n.key)",
-    "CREATE RANGE INDEX selfgraph_entitykey_ns_eid IF NOT EXISTS FOR (n:EntityKey) ON (n.ns, n.eid)",
+    (
+        "selfgraph_evidence_ns_target_id",
+        "CREATE RANGE INDEX selfgraph_evidence_ns_target_id IF NOT EXISTS FOR (n:Evidence) ON (n.ns, n.target_id)",
+    ),
+    (
+        "selfgraph_entitykey_ns_key",
+        "CREATE RANGE INDEX selfgraph_entitykey_ns_key IF NOT EXISTS FOR (n:EntityKey) ON (n.ns, n.key)",
+    ),
+    (
+        "selfgraph_entitykey_ns_eid",
+        "CREATE RANGE INDEX selfgraph_entitykey_ns_eid IF NOT EXISTS FOR (n:EntityKey) ON (n.ns, n.eid)",
+    ),
 )
 
 _log = logging.getLogger(__name__)
@@ -381,6 +390,28 @@ class CypherStore(CypherPrimitives):
         _log.debug("skipping constraint setup: the store is busy with another client")
         return None
 
+    async def _missing_indexes(self) -> list[str]:
+        """Return the Neo4j lookup index statements whose indexes do not exist yet.
+
+        @return (list[str]): missing CREATE RANGE INDEX statements, or all of them if SHOW INDEXES is unsupported.
+        """
+        for attempt in range(_INIT_RETRIES):
+            try:
+                rows = (await self._run("SHOW INDEXES YIELD name")).rows
+                present = {row["name"] for row in rows if isinstance(row.get("name"), str)}
+                return [query for name, query in _NEO4J_INDEXES if name not in present]
+            except TransientError:
+                if attempt < _INIT_RETRIES - 1:
+                    await asyncio.sleep(_INIT_BASE_DELAY * 2**attempt)
+                    continue
+                raise
+            except StoreError as exc:
+                cause = exc.__cause__ or exc
+                if bolt_error(cause, self._uri, self._database) is not None or syntax_detail(cause) is None:
+                    raise
+                return [query for _, query in _NEO4J_INDEXES]
+        return [query for _, query in _NEO4J_INDEXES]
+
     async def initialize(self) -> None:
         """Create constraints, indexes, and missing edge and entity keys; a read-only store only pings the server."""
         self._require_open()
@@ -419,7 +450,7 @@ class CypherStore(CypherPrimitives):
         if getattr(self, "_memgraph", False):
             await self._initialize_indexes()
         else:
-            for query in _NEO4J_INDEXES:
+            for query in await self._missing_indexes():
                 for attempt in range(_INIT_RETRIES):
                     try:
                         await self._run(query)
