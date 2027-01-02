@@ -20,9 +20,9 @@ const QUOTE = /^ {0,3}> ?/;
 const ITEM = new RegExp(`${QUOTE.source}|${LIST.source}(?: {1,4}(?=[^ ])|[ \\t]|$)|^ {0,3}\\[\\^[^\\]]+\\]: *`);
 const LINK = /(?<![\\!])\[\[([^[\]\n\0]+)\]\]/g;
 const SPAN =
-  /(?<!\\)\||`+|<!--|--!?>|%%|<\/(pre|code|script)[ \t\n\v\f\r]*>|<(?:pre|code|script)(?=[ \t\n\v\f\r/>]|$)/gi;
+  /(?<!\\)\||`+|<!---?>|<!--|--!?>|%%|<\/(pre|code|script|style|textarea)[ \t\n\v\f\r]*>|<(?:pre|code|script|style|textarea)(?=[ \t\n\v\f\r/>]|$)/gi;
 const MARKER = new RegExp(
-  LINK.source + /|(?<![\\`])`+|(?<!\\)(?:<!--|%%|<(?:pre|code|script)(?=[ \t\n\v\f\r/>]|$))/.source,
+  LINK.source + /|(?<![\\`])`+|(?<!\\)(?:<!--|%%|<(?:pre|code|script|style|textarea)(?=[ \t\n\v\f\r/>]|$))/.source,
   "gi",
 );
 const ESCAPED_PAIRS = /(?<!\\)(?:\\\\)+(?=\[\[|`|<!--|%%|<)/g;
@@ -125,13 +125,14 @@ function spanEnds(rows: string[]): Map<number, number> {
     const at = offset + token.index,
       after = at + token[0].length;
     let key = token[0].toLowerCase();
-    if (token[1] || key.startsWith("--")) {
+    if (key.endsWith(">")) {
+      if (key.startsWith("<!")) ends.set(at, after);
       key = token[1] ? `<${token[1].toLowerCase()}` : "<!--";
       block.set(key, after);
       document.set(key, after);
       return;
     }
-    const startsBlock = token.index === lead && ["<!--", "%%", "<pre", "<script"].includes(key);
+    const startsBlock = token.index === lead && ["<!--", "%%", "<pre", "<script", "<style", "<textarea"].includes(key);
     const close = startsBlock ? (document.get(key) ?? size) : block.get(key);
     if (close !== undefined) ends.set(at, close);
     if (key.startsWith("`") || key === "%%") block.set(key, after);
@@ -147,6 +148,7 @@ function spanEnds(rows: string[]): Map<number, number> {
     const table = tables.has(i) || line.startsWith("|");
     const separate = boundary || table;
     if (separate || deeper > depth) block.clear();
+    block.delete("%%");
     const lead = row.replace(TRAIL, "").length - line.length;
     if (!line) blank = offset;
     else if (line.toLowerCase() === "<code>") {
@@ -209,6 +211,15 @@ function continuationIndent(prefix: string) {
   return " ".repeat(prefix.length + Number(!prefix.endsWith(" ")));
 }
 
+/** Only a trailing run of list markers can be a thematic break. @param line (string): row. @return (number): possible break length. */
+function thematicTail(line: string) {
+  const marker = line.trimEnd().slice(-1);
+  if (marker !== "-" && marker !== "*") return 0;
+  let i = line.length;
+  while (i && (line[i - 1] === " " || line[i - 1] === marker)) i--;
+  return BREAK.test(line.slice(i).trimStart()) ? line.length - i : 0;
+}
+
 type FenceState = [marker: string, code: boolean, paragraph: boolean, hidden: number];
 type Block = [offset: number, text: string, outgoing: boolean];
 /** Match outer lists and quotes before opening new ones. @param row (string): line. @param stack (string[]): list padding or empty for quotes. @param next (string): next line. @param open (string): marker. @param prose (boolean): prose open. @param end (number): hidden until. @return (tuple): fence, skip flag, prose and masking state. */
@@ -229,7 +240,8 @@ function scanLine(row: string, next: string, stack: string[], open: string, pros
   if (end) line = "";
   let level = depth;
   const underline = prose && depth === stack.length && /^ {0,3}(?:=+|-+) *$/.test(line);
-  while (!underline && !BREAK.test(line)) {
+  const tail = thematicTail(line);
+  while (!underline && line.length > tail) {
     const prefix = ITEM.exec(line);
     if (!prefix) break;
     prose = false;

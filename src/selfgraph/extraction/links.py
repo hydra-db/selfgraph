@@ -27,8 +27,13 @@ _DEEP = re.compile(r" {4,}" + _FENCE.pattern)
 _QUOTE = re.compile(r" {0,3}> ?")
 _ITEM = re.compile(_QUOTE.pattern + "|" + _LIST.pattern + r"(?: {1,4}(?=[^ ])|[ \t]|$)| {0,3}\[\^[^\]]+\]: *")
 _LINK = re.compile(r"(?<![\\!])\[\[([^\[\]\n\x00]+)\]\]")
-_SPAN = re.compile(r"(?<!\\)\||`+|<!--|--!?>|%%|</(pre|code|script)\s*>|<(?:pre|code|script)(?=[\s/>]|$)", re.I | re.A)
-_MARKER = re.compile(_LINK.pattern + r"|(?<![\\`])`+|(?<!\\)(?:<!--|%%|<(?:pre|code|script)(?=[\s/>]|$))", re.I | re.A)
+_SPAN = re.compile(
+    r"(?<!\\)\||`+|<!---?>|<!--|--!?>|%%|</(pre|code|script|style|textarea)\s*>|<(?:pre|code|script|style|textarea)(?=[\s/>]|$)",
+    re.I | re.A,
+)
+_MARKER = re.compile(
+    _LINK.pattern + r"|(?<![\\`])`+|(?<!\\)(?:<!--|%%|<(?:pre|code|script|style|textarea)(?=[\s/>]|$))", re.I | re.A
+)
 _ESCAPED_PAIRS = re.compile(r"(?<!\\)(?:\\\\)+(?=\[\[|`|<!--|%%|<)")
 _BOUNDARY = LazyPattern(
     rf"(?<=[.!?])(?<!(?<![{WORD_CLASS}])(?ai:Dr|Mr|Ms)\.)(?<!(?<![{WORD_CLASS}])(?ai:Mrs)\.)(?<!(?<![{WORD_CLASS}])(?ai:Prof)\.)\s+"
@@ -46,12 +51,16 @@ _EXPORT = re.compile(
 def _container(row: str) -> tuple[str, int, bool, bool]:
     """Read prefixes. @param row (str): source line. @return (tuple): content, depth, list and block boundaries."""
     line, depth, item = row.strip(), 0, False
-    while prefix := _ITEM.match(line):
+    pos = 0
+    while prefix := _ITEM.match(line, pos):
         if prefix[0].startswith(">"):
             depth += 1
         else:
             item = True
-        line = line[prefix.end() :].lstrip()
+        pos = prefix.end()
+        while pos < len(line) and line[pos].isspace():
+            pos += 1
+    line = line[pos:]
     separate = not line or bool(_HEADING.fullmatch(line) or _FENCE.match(line) or re.fullmatch("=+", line))
     return line, depth, item, separate
 
@@ -81,6 +90,7 @@ def _span_ends(rows: list[str]) -> dict[int, int]:
         separate = boundary or table
         if separate or deeper > depth:
             block.clear()
+        block.pop("%%", None)
         lead = len(row.rstrip()) - len(line)
         if not line:
             blank = offset
@@ -94,14 +104,16 @@ def _span_ends(rows: list[str]) -> dict[int, int]:
             if table and key == "|":
                 block.clear()
                 continue
-            if token[1] or key.startswith("--"):
+            if key.endswith(">"):
+                if key.startswith("<!"):
+                    ends[at] = offset + token.end()
                 key = "<" + token[1].lower() if token[1] else "<!--"
                 block[key] = document[key] = offset + token.end()
                 continue
             close = block.get(key)
             if key.startswith("`"):
                 block[key] = offset + token.end()
-            elif token.start() == lead and key in ("<!--", "%%", "<pre", "<script"):
+            elif token.start() == lead and key in ("<!--", "%%", "<pre", "<script", "<style", "<textarea"):
                 close = document.get(key, size)
             if close is not None:
                 ends[at] = close
@@ -166,9 +178,10 @@ def _body(rows: list[str], first: int, exported: bool) -> list[tuple[int, str, b
         comment = hidden > here
         if not comment or not paragraph or not row.rstrip().strip(" >\t"):
             line, depth, pos = row.removesuffix("\r").expandtabs(4), 0, 0
+            trimmed = line.rstrip()
             for indent in parents:
                 prefix = indent or ((quote := _QUOTE.match(line, pos)) and quote[0])
-                if not prefix or line.rstrip()[pos : pos + len(prefix)].ljust(len(prefix)) != prefix:
+                if not prefix or trimmed[pos : pos + len(prefix)].ljust(len(prefix)) != prefix:
                     break
                 pos += len(prefix)
                 depth += 1
@@ -181,11 +194,16 @@ def _body(rows: list[str], first: int, exported: bool) -> list[tuple[int, str, b
                 continue
             matched, line = parents[:depth], "" if comment else line[pos:]
             underline = paragraph and depth == len(parents) and re.fullmatch(r" {0,3}(?:=+|-+) *", line)
-            while not underline and not _BREAK.fullmatch(line) and (prefix := _ITEM.match(line)):
+            thematic_start = min(len(line.rstrip(" -")), len(line.rstrip(" *")))
+            pos = 0
+            while not underline and (prefix := _ITEM.match(line, pos)):
+                if pos >= thematic_start and _BREAK.fullmatch(line, pos):
+                    break
                 paragraph = False
                 padding = 4 if "[^" in prefix[0] else len(prefix[0]) + (not prefix[0].endswith(" "))
                 matched.append("" if prefix[0].lstrip().startswith(">") else " " * padding)
-                line = line[prefix.end() :]
+                pos = prefix.end()
+            line = line[pos:]
             if len(matched) > depth and not line.strip() and re.sub(r"[ \t]", "", following) == ">" * row.count(">"):
                 matched.pop()
             deep = _DEEP.match(line) if paragraph else re.match(r" {4}", line.rstrip())

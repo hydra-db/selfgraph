@@ -110,6 +110,10 @@ function expectSharedResults(ops: unknown, store: string): void {
   const targets = (file: string) => refs[file]!.map(([, target]) => target);
   expect(targets("a/Meeting.md")).toEqual(["note:ai", "note:ux"]);
   expect(refs["a/Meeting.md"]!.map(([, , , start]) => start)).toEqual([0, 134]);
+  expect(targets("Raw.md")).toEqual(["note:a1", "note:a2", "note:a3"]);
+  expect(targets("Percent.md")).toEqual(["note:a1"]);
+  expect(targets("PercentBlock.md")).toEqual(["note:a1", "note:a2"]);
+  expect(refs["Prefixes.md"]).toEqual([["LINKS_TO", "note:a1", "See [[A1]].", 200_008]]);
   expect(refs["Span.md"]).toEqual([["LINKS_TO", "note:t", "See `one\ntwo\nthree` and [[T]].", 0]]);
   expect(targets("Comments.md")).toEqual(["note:a1", "note:a2", "note:a3"]);
   expect(targets("Nested.md")).toEqual(["note:a1", "note:a2", "note:a3"]);

@@ -5916,6 +5916,7 @@ async def write(graph):
     ]
     out["vault_names"] = await vault_names(graph)
     vault = json.loads((Path(__file__).parents[3] / "tests/fixtures/wiki_links.json").read_text(encoding="utf-8"))
+    vault["Prefixes.md"] = "> " * 50_000 + "\n\n" + "- " * 50_000 + "item\n\nSee [[A1]]."
     parsed_notes = notes(vault)
     out["wiki_refs"] = {path: note.refs for path, note in parsed_notes.items()}
     out["wiki_warnings"] = [[w.code, w.source_id] for note in parsed_notes.values() for w in note.warnings]

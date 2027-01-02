@@ -7165,6 +7165,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   out.retrieval_named_type = namedContexts;
   out.vault_names = await vaultNames(graph);
   const vault = JSON.parse(readFileSync(new URL("../../../tests/fixtures/wiki_links.json", import.meta.url), "utf8"));
+  vault["Prefixes.md"] = `${"> ".repeat(50_000)}\n\n${"- ".repeat(50_000)}item\n\nSee [[A1]].`;
   const parsedNotes = notes(new Map(Object.entries<string>(vault)), null, null);
   out.wiki_refs = Object.fromEntries(Array.from(parsedNotes, ([path, note]) => [path, note.refs]));
   out.wiki_warnings = Array.from(parsedNotes.values()).flatMap((note) =>
