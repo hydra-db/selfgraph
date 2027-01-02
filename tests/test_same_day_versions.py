@@ -100,11 +100,8 @@ def test_facts_and_synced_texts_follow_the_same_rule(clock):
 def test_preferences_and_decisions_follow_the_same_rule(clock):
     g = fresh_graph("sameday-pref")
     likes = {"subject_entity": "person:ann", "key": "employer", "value_entity": "company:acme"}
-    stated = {
-        "entities": PEOPLE,
-        "preferences": [{**likes, "stance": "preference"}],
-        "decisions": [{"title": "Join Acme", "actor_entity": "person:ann"}],
-    }
+    join = {"title": "Join Acme", "actor_entity": "person:ann"}
+    stated = {"entities": PEOPLE, "preferences": [{**likes, "stance": "preference"}], "decisions": [join]}
     avoided = {"entities": PEOPLE, "preferences": [{**likes, "stance": "disinterest"}]}
     save(g, "Acme", facts=stated)
     clock("17T15:00")

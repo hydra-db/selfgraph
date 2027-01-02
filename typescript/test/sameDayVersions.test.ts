@@ -11,35 +11,26 @@ const CASES: Array<[string, ...Array<string | Reads>]> = JSON.parse(
   readFileSync(new URL("../../tests/fixtures/same_day_cases.json", import.meta.url), "utf8"),
 );
 const DAY = "2026-06-17";
-const PEOPLE = [
-  { type: "Person", name: "Ann" },
-  ...["Acme", "Globex", "Initech", "Umbrella"].map((name) => ({ type: "Company", name })),
-];
+const COMPANIES = ["Acme", "Globex", "Initech", "Umbrella"].map((name) => ({ type: "Company", name }));
+const PEOPLE = [{ type: "Person", name: "Ann" }, ...COMPANIES];
 const SUPERSEDE: SelfGraphOptions = { schema: SINGLE_EMPLOYER, contradiction: "supersede" };
 const MODES = Object.entries<SelfGraphOptions>({ warn: {}, supersede: SUPERSEDE });
-type InsertOptions = NonNullable<Parameters<SelfGraph["insert"]["text"]>[1]>;
+type Options = NonNullable<Parameters<SelfGraph["insert"]["text"]>[1]>;
 
 const moment = (text: string): string => `2026-06-${text}:00Z`;
 const read = (key: string): { as_of?: string; known_at?: string } => {
   const [as_of, known] = key.split(" @ ") as [string, string?];
   return key === "now" ? {} : { as_of: moment(as_of), ...(known && { known_at: moment(known) }) };
 };
-const turn = (text: string, hours = 0): void => {
-  vi.setSystemTime(Date.parse(moment(text)) + hours * 3_600_000);
-};
+const turn = (text: string, hours = 0) => vi.setSystemTime(Date.parse(moment(text)) + hours * 3_600_000);
 const job = (company: string) => ({ entities: [...PEOPLE], relations: [worksAt("person:ann", `company:${company}`)] });
-const save = (
-  g: SelfGraph,
-  company: string,
-  eventTime: InsertOptions["event_time"] = null,
-  options: Partial<InsertOptions> = {},
-) => {
+const save = (g: SelfGraph, company: string, at: Options["event_time"] = null, options: Partial<Options> = {}) => {
   const name = company.replace(/[*+]+/, "");
   return g.insert.text(`Ann works ${"again ".repeat(company.split("*").length - 1)}at ${name}.`, {
     source_id: "note",
     replace_source: true,
     facts: company.endsWith("+") ? "later" : job(name.toLowerCase()),
-    event_time: eventTime,
+    event_time: at,
     ...options,
   });
 };
@@ -113,11 +104,8 @@ function suite(spec: StoreSpec) {
   it("preferences and decisions follow the same rule", async () => {
     const g = open();
     const likes = { subject_entity: "person:ann", key: "employer", value_entity: "company:acme" };
-    const stated = {
-      entities: PEOPLE,
-      preferences: [{ ...likes, stance: "preference" as const }],
-      decisions: [{ title: "Join Acme", actor_entity: "person:ann" }],
-    };
+    const decisions = [{ title: "Join Acme", actor_entity: "person:ann" }];
+    const stated = { entities: PEOPLE, preferences: [{ ...likes, stance: "preference" as const }], decisions };
     const avoided = { entities: PEOPLE, preferences: [{ ...likes, stance: "disinterest" as const }] };
     await save(g, "Acme", null, { facts: stated });
     turn("17T15:00");
