@@ -38,6 +38,7 @@ import {
   type ParsedDecisionTraceInput,
   type ParsedDocument,
   type ParsedExtraction,
+  type Preference,
   parseOrThrow,
   type Relation,
   type SourceDiff,
@@ -643,8 +644,8 @@ export interface Provenance {
  *
  * @param tx (GraphPrimitives): the active write runner.
  * @param ns (string): the namespace.
- * @param args (object): source, version, whether it replaces the other versions, whether the graph may finish an incomplete version, prior targets, entities, relations, stated ids, flags, caps, timestamps, and whether the insert completes a version stored incomplete.
- * @return (Promise<[Entity[], Relation[], SourceDiff, InsertWarning[], boolean]>): the updated entities and relations, source diff, warnings, and whether stale facts were kept because the graph may not finish the version.
+ * @param args (object): source, version, whether it replaces the other versions, whether the graph may finish an incomplete version, prior targets, entities, relations, preferences, stated ids, the start stated for each preference, flags, caps, timestamps, and whether the insert completes a version stored incomplete.
+ * @return (Promise<[Entity[], Relation[], SourceDiff, InsertWarning[], boolean, Preference[]]>): the updated entities and relations, source diff, warnings, and whether stale facts were kept because the graph may not finish the version, and the written preferences as stored.
  */
 async function finishSourceReplacement(
   tx: GraphPrimitives,
@@ -657,7 +658,9 @@ async function finishSourceReplacement(
     prior: ReadonlySet<string>;
     entities: Entity[];
     relations: Relation[];
+    preferences: readonly Preference[];
     stated: ReadonlySet<string>;
+    starts: ReadonlyMap<string, Date | null>;
     base_evidence: readonly Evidence[];
     default_event_time: Date | null | undefined;
     created_at: Date;
@@ -667,13 +670,15 @@ async function finishSourceReplacement(
     held_facts: readonly HeldFact[];
     restates: boolean;
     fresh: boolean;
+    /** The facts are read now and no later write came between, so this write settles the stances. */
+    ordered: boolean;
     stored: boolean;
     was_current: boolean;
     conflicts: string;
     completes: boolean;
     caps: Parameters<typeof ops.restoreStated>[5];
   },
-): Promise<[Entity[], Relation[], SourceDiff, InsertWarning[], boolean]> {
+): Promise<[Entity[], Relation[], SourceDiff, InsertWarning[], boolean, Preference[]]> {
   const produced = new Set(args.relations.map((r) => r.id));
   const at = args.default_event_time ?? args.created_at;
   const stale = [...args.prior].filter((id) => !produced.has(id) && !args.stated.has(id));
@@ -701,6 +706,7 @@ async function finishSourceReplacement(
           args.created_at,
           args.restates,
           args.was_current,
+          args.starts,
         );
   let written = args.entities;
   let relations =
@@ -737,6 +743,17 @@ async function finishSourceReplacement(
     await ops.keepWitnesses(tx, ns, counted, marks);
     await ops.refreshRevivedCounts(tx, ns, new Map(marks).get(source_version), relations, written);
   }
+  const preferences = await ops.currentStances(
+    tx,
+    ns,
+    args.preferences,
+    args.starts,
+    created_at,
+    args.replace && args.ordered && !(args.fresh || withheld || (args.incomplete && args.held === null))
+      ? [args.source_id, source_version]
+      : null,
+    kept,
+  );
   const sorted = (keep: (id: string) => boolean) => [...produced].filter(keep).sort(comparePy);
   return [
     written,
@@ -744,6 +761,7 @@ async function finishSourceReplacement(
     { kept: sorted((id) => args.prior.has(id)), added: sorted((id) => !args.prior.has(id)), retired },
     notes,
     withheld,
+    preferences,
   ];
 }
 
@@ -1152,7 +1170,8 @@ export class Insert {
       if ((source.replace_source || completes) && source.source_id !== null && sourceVersion !== null) {
         let notes: InsertWarning[];
         let restatedDiff: SourceDiff;
-        [entities, relations, restatedDiff, notes, withheld] = await finishSourceReplacement(tx, ns, {
+        let current: Preference[];
+        [entities, relations, restatedDiff, notes, withheld, current] = await finishSourceReplacement(tx, ns, {
           source_id: source.source_id,
           source_version: sourceVersion,
           replace: source.replace_source === true,
@@ -1160,7 +1179,9 @@ export class Insert {
           prior: source.replace_source ? prior : await ops.sourceTargets(tx, ns, source.source_id, sourceVersion),
           entities,
           relations,
+          preferences,
           stated,
+          starts: ops.stanceStarts(resolved.preferences, start ?? null),
           base_evidence: baseEvidence,
           default_event_time: source.default_event_time,
           created_at: createdAt,
@@ -1171,12 +1192,14 @@ export class Insert {
           restates: restates || completes,
           fresh,
           stored,
+          ordered: !source.waits && saidAt === null,
           was_current: had.includes(sourceVersion),
           conflicts,
           caps,
           completes,
         });
         if (source.replace_source) diff = restatedDiff;
+        preferences.splice(0, preferences.length, ...current);
         found.splice(0, found.length, ...(await ops.recheckValueChanges(tx, ns, preferences, found)), ...notes);
       }
       await reviveResaved(tx, ns, source, sourceVersion, createdAt);

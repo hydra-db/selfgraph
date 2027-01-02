@@ -2712,6 +2712,39 @@ def test_saving_a_retired_dated_source_again_brings_its_relation_back():
     assert [r.id for r in run(g.relations.list()).items] == [relation_id(**WORKS)]
 
 
+def test_changing_a_source_back_on_the_same_date_keeps_the_preference():
+    g = fresh_graph("src")
+
+    def save(text, stance, tool="vim", when="2026-12-01", source="note"):
+        value = f"tool:{tool}"
+        pref = {"subject_entity": "person:ann", "key": "editor", "value_entity": value, "stance": stance}
+        facts = {"entities": [{"type": "Person", "name": "Ann"}, {"type": "Tool", "name": tool}], "preferences": [pref]}
+        return run(g.insert.text(text, source_id=source, facts=facts, event_time=when, replace_source=True))
+
+    def stances():
+        return sorted((p.value_entity, p.stance) for p in run(g.preferences.list()).items)
+
+    save("Ann likes Vim.", "preference")
+    save("Ann dislikes Vim.", "disinterest")
+    again = save("Ann likes Vim.", "preference")
+
+    assert [(p.stance, p.is_current) for p in again.preferences] == [("preference", True)]
+    assert stances() == [("tool:vim", "preference")]
+
+    save("T2 other.", "preference", "emacs", "2026-12-15", "other")
+    save("T2 other.", "disinterest", "emacs", "2026-12-01", "other")
+    save("T0 likes.", "preference", "nano", "2026-11-01", "other")
+
+    assert stances() == [("tool:nano", "preference"), ("tool:vim", "preference")]
+
+    save("Ann likes Helix.", "preference", "helix", "2026-11-01", "third")
+    save("Ann dislikes Helix.", "disinterest", "helix", "2026-12-01", "third")
+    later = save("Ann likes Helix.", "preference", "helix", "2026-12-01", "third")
+
+    assert [(p.stance, p.is_current) for p in later.preferences] == [("preference", True)]
+    assert stances() == [("tool:helix", "preference"), ("tool:nano", "preference"), ("tool:vim", "preference")]
+
+
 def test_reinserting_new_text_for_a_retired_source_brings_back_dated_and_undated_relations():
     for dated in ({}, {"event_time": "2025-01-01T00:00:00Z"}):
         g = fresh_graph("sources")
@@ -2972,6 +3005,59 @@ def test_1976_erase_drops_the_merge_that_keeps_a_summary_of_a_decision():
     with pytest.raises(NotFoundError):
         run(g.entities.unmerge(merge.id))
     assert [(d.actor_entity, d.summary) for d in run(g.decisions.list()).items] == [("person:ann", None)]
+
+
+def test_a_stance_its_source_withdrew_no_longer_holds_back_the_opposite_one():
+    likes, dislikes = "preference", "disinterest"
+
+    def stances_after(saves):
+        g = fresh_graph("src")
+        for text, stance, when in saves:
+            pref = {"subject_entity": "person:ann", "key": "editor", "value_entity": "tool:vim", "stance": stance}
+            facts = {"entities": [{"type": "Person", "name": "Ann"}, {"type": "Tool", "name": "vim"}]}
+            facts["preferences"] = [pref]
+            run(g.insert.text(text, source_id="note", facts=facts, event_time=f"2026-{when}", replace_source=True))
+        return [p.stance for p in run(g.preferences.list()).items]
+
+    for a, b in ((likes, dislikes), (dislikes, likes)):
+        six = [("t1", a, "11-01"), ("t2", b, "11-01"), ("t1", a, "11-01")]
+        six += [("t4", b, "12-15"), ("t1", a, "11-01"), ("t6", a, "12-15")]
+        four = [("same", a, "12-15"), ("same", b, "12-15"), ("same", a, "11-01"), ("same", b, "11-01")]
+
+        assert stances_after(six[:3]) == [a]
+        assert stances_after(six) == [a]
+        assert stances_after(four) == [b]
+
+
+def test_a_source_replaced_by_earlier_text_leaves_the_stance_it_states():
+    likes, dislikes = "preference", "disinterest"
+
+    def saved(saves):
+        g = fresh_graph("src")
+        for text, stance, when, dated, options in saves:
+            pref = {"subject_entity": "person:ann", "key": "editor", "value_entity": "tool:vim", "stance": stance}
+            if dated:
+                pref["event_time"] = f"2026-{dated}"
+            facts = {"entities": [{"type": "Person", "name": "Ann"}, {"type": "Tool", "name": "vim"}]}
+            facts["preferences"] = [pref] * options.get("times", 1)
+            args = {"source_id": "note", "facts": facts, "event_time": f"2026-{when}"}
+            args["replace_source"] = options.get("replace", True)
+            result = run(g.insert.text(text, **args))
+        stored = [p.stance for p in run(g.preferences.list()).items]
+        return [(p.stance, p.is_current) for p in result.preferences], stored
+
+    five = [("preference", likes, "12-15", None, {}), ("disinterest", dislikes, "12-15", None, {})]
+    five += [("c", likes, "11-01", None, {}), ("preference", likes, "12-15", None, {})]
+    five += [("a", dislikes, "12-01", None, {})]
+    four = [("t", likes, "12-15", None, {}), ("t", dislikes, "11-01", None, {})]
+    four += [("t", dislikes, "12-15", None, {}), ("t", likes, "11-01", None, {})]
+    returned = [("t4", dislikes, "12-15", None, {"times": 2}), ("t1", likes, "12-15", None, {"replace": False})]
+    returned += [("t3", likes, "11-01", "11-01", {}), ("t4", dislikes, "11-01", None, {})]
+    returned += [("same", dislikes, "12-01", "11-01", {})]
+
+    assert saved(five) == ([(dislikes, True)], [dislikes])
+    assert saved(four) == ([(likes, True)], [likes])
+    assert saved(returned) == ([(dislikes, True)], [dislikes])
 
 
 def test_2310_erase_drops_property_restored_by_resaving_earlier_text():

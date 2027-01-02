@@ -1384,6 +1384,25 @@ export function statedFacts(
 }
 
 /**
+ * The start an insert states for each preference, a later input that gives one replacing an earlier one.
+ *
+ * @param preferences (readonly ParsedPreferenceInput[]): the preferences to write.
+ * @param fallback (Date | null): the insert's own event time.
+ * @return (Map<string, Date | null>): the start by preference id, null for an undated statement.
+ */
+export function stanceStarts(
+  preferences: readonly ParsedPreferenceInput[],
+  fallback: Date | null,
+): Map<string, Date | null> {
+  const starts = new Map<string, Date | null>();
+  for (const p of preferences) {
+    const pid = p.id || ids.preferenceId(p.subject_entity, p.stance, p.key, p.value_entity);
+    starts.set(pid, p.event_time ?? starts.get(pid) ?? fallback);
+  }
+  return starts;
+}
+
+/**
  * The values an insert states for a decision that its write takes, without those a stored one keeps its own over.
  *
  * @param given (object): the decision as inserted.
@@ -10213,6 +10232,7 @@ async function restoredCounts(
  *   at the insert's effective time even when its evidence is from the version just recorded, as when the text is
  *   unchanged but what it yields is not.
  * @param wasCurrent (boolean): the kept version was linked and current before recording it again.
+ * @param stated (ReadonlyMap<string, Date | null>): the preferences the write states, which count as stated even when restated, and the start it gives each (see stanceStarts).
  * @return ([string[], InsertWarning[], NodeRow[], SourceCounts]): the retired relation ids, one warning per decision,
  *   the version marks still to write last, and the counts to pass to keepWitnesses once they are written.
  */
@@ -10226,6 +10246,7 @@ export async function replaceSource(
   known: Date,
   restated = false,
   wasCurrent = false,
+  stated: ReadonlyMap<string, Date | null> = new Map(),
 ): Promise<[string[], InsertWarning[], NodeRow[], SourceCounts]> {
   const stored = restated ? null : await runner.getNode(ns, L_SOURCE_VERSION, version);
   if (stored !== null && (stored.replaced_by ?? null) === null) {
@@ -10234,7 +10255,20 @@ export async function replaceSource(
       loadsStored<Array<Record<string, string | null>>>(stored, "replacements_json", [], "array"),
     );
   }
-  return supersedeSource(runner, ns, sourceId, version, version, stale, at, known, restated, wasCurrent);
+  return supersedeSource(
+    runner,
+    ns,
+    sourceId,
+    version,
+    version,
+    stale,
+    at,
+    known,
+    restated,
+    wasCurrent,
+    new Set(),
+    stated,
+  );
 }
 
 /**
@@ -12149,6 +12183,142 @@ function sourceBackfillMarks(
 }
 
 /**
+ * Settle the stances of a write that replaced a source, and read the written preferences as they are stored now.
+ *
+ * A preference only the replaced versions stated is retired. A written one left retired while no opposite stance is
+ * current comes back as a new revision.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param prefs (readonly Preference[]): the written preferences.
+ * @param stated (ReadonlyMap<string, Date | null>): the start the write gives each preference (see stanceStarts).
+ * @param known (Date): the timestamp of the write.
+ * @param replaced (readonly [string, string] | null): the source id and the version that now replaces its others, or
+ *     null when the write replaced none.
+ * @param kept (ReadonlySet<string>): ids that stay though this write does not state them.
+ * @return (Promise<Preference[]>): the same preferences in order, each in its newest stored version.
+ */
+export async function currentStances(
+  runner: Runner,
+  ns: string,
+  prefs: readonly Preference[],
+  stated: ReadonlyMap<string, Date | null>,
+  known: Date,
+  replaced: readonly [string, string] | null,
+  kept: ReadonlySet<string>,
+): Promise<Preference[]> {
+  if (replaced !== null) await retireDroppedStances(runner, ns, stated, known, replaced, kept);
+  const ids = [...new Set(prefs.map((p) => p.id))].sort(comparePy);
+  const versions = await relationVersions(runner, ns, ids, "preference");
+  const newest = new Map([...versions].map(([pid, edges]) => [pid, newestEdge(edges)!] as const));
+  for (const [pid, edge] of replaced === null ? [] : [...newest]) {
+    const pref = preferenceOf(edge);
+    if (pref.is_current) continue;
+    const rivals = (await keyRivals(runner, ns, [pref])).get(slotOf(pref))!;
+    if ([...rivals.values()].some((old) => opposes(old, pref))) continue;
+    const props: Props = {
+      ...edge.props,
+      revision: revisionOf(edge) + 1,
+      event_time: toIso(stated.get(pid) ?? effectiveTime(pref)),
+      created_at: toIso(known),
+      is_current: true,
+      invalidated_at: null,
+      invalidated_by: null,
+      invalidated_known_at: null,
+    };
+    const rows: EdgeWrite[] = [[edge.type, edge.from_id, edge.to_id, props]];
+    precheckEdges(runner, ns, L_PROFILE, L_ENTITY, rows);
+    await schedule(runner, ns, [props]);
+    await runner.createEdges(ns, L_PROFILE, L_ENTITY, rows);
+    newest.set(pid, { ...edge, props });
+  }
+  return prefs.map((p) => {
+    const edge = newest.get(p.id);
+    return edge ? preferenceOf(edge) : p;
+  });
+}
+
+/**
+ * Retire the current preferences only the replaced versions of a source stated.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param stated (ReadonlyMap<string, Date | null>): the preferences this write states.
+ * @param known (Date): the timestamp of the write.
+ * @param replaced (readonly [string, string]): the source id and the version that now replaces its others.
+ * @param kept (ReadonlySet<string>): ids that stay though this write does not state them.
+ */
+async function retireDroppedStances(
+  runner: Runner,
+  ns: string,
+  stated: ReadonlyMap<string, Date | null>,
+  known: Date,
+  [sourceId, version]: readonly [string, string],
+  kept: ReadonlySet<string>,
+): Promise<void> {
+  const rows = await scan(nodeListing(runner, ns, L_EVIDENCE, { equals: { source_id: sourceId } }), BATCH);
+  const gone = [...new Set(rows.map((row) => row.target_id as string))]
+    .filter((id) => id.startsWith("preference:") && !stated.has(id) && !kept.has(id))
+    .sort(comparePy);
+  const elsewhere = await statedElsewhere(runner, ns, sourceId, gone);
+  for (const rid of gone) {
+    const edge = elsewhere.has(rid) ? null : await runner.getCurrentEdge(ns, rid);
+    if (edge === null || !isPreferenceType(edge.type) || !edge.props.is_current) continue;
+    const ended = {
+      invalidated_at: toIso(effectiveTime(preferenceOf(edge))),
+      invalidated_by: version,
+      invalidated_known_at: toIso(known),
+    };
+    await schedule(runner, ns, [{ id: rid, ...ended }]);
+    await runner.updateCurrentEdge(ns, rid, { is_current: false, ...ended });
+  }
+}
+
+/**
+ * Read the evidence of some preferences as sourceSupport does, counting the kept version for the ones the write states
+ * with a time no older than the one that retired them.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the source id.
+ * @param keep (string | null): the version of the source that stays current, or null when none does.
+ * @param restated (boolean): evidence from this source no longer counts for a preference the write does not state.
+ * @param stated (ReadonlyMap<string, Date | null>): the preferences the write states, and the start it gives each.
+ * @param ids (readonly string[]): the preference ids.
+ * @return ([Map<string, Props[]>, (r: Props) => boolean]): the evidence rows by id, and whether a row counts.
+ */
+async function stanceSupport(
+  runner: Runner,
+  ns: string,
+  sourceId: string,
+  keep: string | null,
+  restated: boolean,
+  stated: ReadonlyMap<string, Date | null>,
+  ids: readonly string[],
+): Promise<[Map<string, Props[]>, (r: Props) => boolean]> {
+  const [rows, active] = await sourceSupport(runner, ns, sourceId, keep, ids, restated);
+  const versions = await relationVersions(
+    runner,
+    ns,
+    ids.filter((id) => stated.has(id)),
+    "preference",
+  );
+  const held = new Set<unknown>();
+  for (const [pid, edges] of versions) {
+    const newest = preferenceOf(newestEdge(edges)!);
+    const named = stated.get(pid) ?? null;
+    let start = epochMicros(effectiveTime(newest));
+    if (named !== null && !correctedAway(named, edges.map(preferenceOf))) start = Math.max(start, epochMicros(named));
+    if (newest.invalidated_at == null || start >= epochMicros(newest.invalidated_at)) {
+      for (const row of rows.get(pid) ?? []) held.add(row.id);
+    }
+  }
+  const counts = (r: Props): boolean =>
+    active(r) || (held.has(r.id) && r.source_id === sourceId && r.source_version === keep);
+  return [rows, counts];
+}
+
+/**
  * Note on the records a source version keeps of some relations that it no longer states them.
  *
  * Its text is the same, so neither the version nor the record tells it apart from one that still does.
@@ -12213,6 +12383,7 @@ async function supersedeSource(
   restated = false,
   wasCurrent = false,
   erased: ReadonlySet<string> = new Set(),
+  stated: ReadonlyMap<string, Date | null> = new Map(),
 ): Promise<[string[], InsertWarning[], NodeRow[], SourceCounts]> {
   const rows = await versionNodes(runner, ns, sourceId);
   const histories = new Map(
@@ -12323,7 +12494,7 @@ async function supersedeSource(
     runner,
     ns,
     stances,
-    (ids) => sourceSupport(runner, ns, sourceId, head, ids, restated),
+    (ids) => stanceSupport(runner, ns, sourceId, head, restated, stated, ids),
     at,
     known,
     erased,
@@ -12801,14 +12972,22 @@ export async function requirePreferenceIdentities(
  * @param ns (string): the namespace.
  * @param pref (Preference): the retired preference.
  * @param sourceId (string | null): the source of an undated statement written after the retirement, or null.
- * @return (boolean): true when the source never stated it before, or the preference that retired it was deleted.
+ * @return (boolean): true when the source never stated it before, or the preference that retired it was deleted or was withdrawn by its source from no later than that retirement.
  */
 async function standsAgain(runner: Runner, ns: string, pref: Preference, sourceId: string | null): Promise<boolean> {
   if (sourceId !== null) {
     const equals = { target_id: pref.id, source_id: sourceId };
     if (!(await runner.matchNodes(ns, L_EVIDENCE, { equals, limit: 1 })).length) return true;
   }
-  return pref.invalidated_by != null && !(await preferenceExists(runner, ns, pref.invalidated_by));
+  const by = pref.invalidated_by;
+  if (by == null) return false;
+  const edges = (await relationVersions(runner, ns, [by], "preference")).get(by);
+  if (!edges) return true;
+  const rival = preferenceOf(newestEdge(edges)!);
+  if (rival.is_current || !bySource(rival.invalidated_by)) return false;
+  const { invalidated_at: withdrawn } = rival;
+  const { invalidated_at: ended } = pref;
+  return withdrawn != null && ended != null && epochMicros(withdrawn) <= epochMicros(ended);
 }
 
 /**

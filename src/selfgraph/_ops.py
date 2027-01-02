@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache, partial
+from types import MappingProxyType
 from typing import Any, NamedTuple, TypeGuard, TypeVar, cast, get_args
 
 from pydantic import BaseModel
@@ -1447,6 +1448,20 @@ def stated_facts(
         tid = d.id or _ids.decision_id(d.actor_entity, d.title)
         given.setdefault(tid, {}).update(_fact_values("decision", d.model_dump()))
     return given
+
+
+def stance_starts(preferences: Iterable[PreferenceInput], default: datetime | None) -> dict[str, datetime | None]:
+    """The start an insert states for each preference, a later input that gives one replacing an earlier one.
+
+    @param preferences (Iterable[PreferenceInput]): the preferences to write.
+    @param default (datetime | None): the insert's own event time.
+    @return (dict[str, datetime | None]): the start by preference id, None for an undated statement.
+    """
+    starts: dict[str, datetime | None] = {}
+    for p in preferences:
+        pid = p.id or _ids.preference_id(p.subject_entity, p.stance, p.key, p.value_entity)
+        starts[pid] = p.event_time if p.event_time is not None else starts.get(pid, default)
+    return starts
 
 
 def taken_values(given: DecisionTraceInput, dec: DecisionTraceInput) -> dict[str, Any]:
@@ -9230,6 +9245,7 @@ async def replace_source(
     known: datetime,
     restated: bool = False,
     was_current: bool = False,
+    stated: Mapping[str, datetime | None] = MappingProxyType({}),
 ) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]:
     """Make one version of a source replace its others: mark them replaced_at and replaced_by, so retrieval stops
     quoting them, and retire the current relations and preferences among some candidates whose every evidence record
@@ -9252,6 +9268,8 @@ async def replace_source(
         at the insert's effective time even when its evidence is from the version just recorded, as when the text is
         unchanged but what it yields is not.
     @param was_current (bool): the kept version was linked and current before recording it again.
+    @param stated (Mapping[str, datetime | None]): the preferences the write states, which count as stated even when
+        restated, and the start it gives each (see stance_starts).
     @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]): the retired relation ids,
         one warning per decision, the version marks still to write last, and the counts to pass to keep_witnesses once
         they are written.
@@ -9259,7 +9277,9 @@ async def replace_source(
     stored = None if restated else await runner.get_node(ns, L_SOURCE_VERSION, version)
     if stored is not None and stored.get("replaced_by") is None:
         at = _source_version_start(stored, _stored_json(stored, "replacements_json", [], list))
-    return await _supersede_source(runner, ns, source_id, version, version, stale, at, known, restated, was_current)
+    return await _supersede_source(
+        runner, ns, source_id, version, version, stale, at, known, restated, was_current, stated=stated
+    )
 
 
 async def revive_version(
@@ -10919,6 +10939,110 @@ def _source_backfill_marks(
     return marks
 
 
+async def current_stances(
+    runner: GraphPrimitives,
+    ns: str,
+    prefs: Sequence[Preference],
+    stated: Mapping[str, datetime | None],
+    known: datetime,
+    replaced: tuple[str, str] | None,
+    kept: Collection[str],
+) -> list[Preference]:
+    """Settle the stances of a write that replaced a source, and read the written preferences as they are stored now.
+
+    A preference only the replaced versions stated is retired. A written one left retired comes back as a new
+    revision while no opposite one is current.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param prefs (Sequence[Preference]): the written preferences.
+    @param stated (Mapping[str, datetime | None]): the start the write gives each preference (see stance_starts).
+    @param known (datetime): the timestamp of the write.
+    @param replaced (tuple[str, str] | None): the source id and the version that now replaces its others, or None when
+        the write replaced none.
+    @param kept (Collection[str]): ids that stay though this write does not state them.
+    @return (list[Preference]): the same preferences in order, each in its newest stored version.
+    """
+    if replaced is not None:
+        source_id, version = replaced
+        fetch = partial(runner.match_nodes, ns, L_EVIDENCE, equals={"source_id": source_id})
+        targets = {row["target_id"] for row in await _paged(fetch, page=_BATCH)}
+        gone = sorted(rid for rid in targets - set(stated) - set(kept) if rid.startswith("preference:"))
+        elsewhere = await _stated_elsewhere(runner, ns, source_id, gone)
+        for rid in gone:
+            edge = None if rid in elsewhere else await runner.get_current_edge(ns, rid)
+            if edge is None or not _is_preference_type(edge["type"]) or not edge["props"]["is_current"]:
+                continue
+            ended = {"invalidated_at": to_iso(effective_time(_preference_of(edge))), "invalidated_by": version}
+            ended["invalidated_known_at"] = to_iso(known)
+            await schedule(runner, ns, [{"id": rid, **ended}])
+            await runner.update_current_edge(ns, rid, {"is_current": False, **ended})
+    versions = await _relation_versions(runner, ns, sorted({p.id for p in prefs}), "preference")
+    newest = {pid: max(edges, key=_revision) for pid, edges in versions.items()}
+    for pid, edge in list(newest.items()) if replaced is not None else ():
+        pref = _preference_of(edge)
+        if pref.is_current:
+            continue
+        rivals = (await _key_rivals(runner, ns, [pref]))[_slot(pref)]
+        if any(_opposes(old, pref) for old in rivals.values()):
+            continue
+        props = {
+            **edge["props"],
+            "revision": _revision(edge) + 1,
+            "event_time": to_iso(stated.get(pid) or effective_time(pref)),
+            "created_at": to_iso(known),
+            "is_current": True,
+            "invalidated_at": None,
+            "invalidated_by": None,
+            "invalidated_known_at": None,
+        }
+        row = (edge["type"], edge["from_id"], edge["to_id"], props)
+        await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, [row])
+        await schedule(runner, ns, [props])
+        await runner.create_edges(ns, L_PROFILE, L_ENTITY, [row])
+        newest[pid] = {**edge, "props": props}
+    return [_preference_of(newest[p.id]) if p.id in newest else p for p in prefs]
+
+
+async def _stance_support(
+    runner: GraphPrimitives,
+    ns: str,
+    source_id: str,
+    keep: str | None,
+    restated: bool,
+    stated: Mapping[str, datetime | None],
+    ids: Iterable[str],
+) -> tuple[dict[str, list[dict]], Callable[[dict], bool]]:
+    """Read the evidence of some preferences as _source_support does, counting the kept version for the ones the write
+    states with a time no older than the one that retired them.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_id (str): the source id.
+    @param keep (str | None): the version of the source that stays current, or None when none does.
+    @param restated (bool): evidence from this source no longer counts for a preference the write does not state.
+    @param stated (Mapping[str, datetime | None]): the preferences the write states, and the start it gives each.
+    @param ids (Iterable[str]): the preference ids.
+    @return (tuple[dict[str, list[dict]], Callable[[dict], bool]]): the evidence rows by id, and whether a row counts.
+    """
+    ids = list(ids)
+    rows, active = await _source_support(runner, ns, source_id, keep, ids, restated)
+    versions = await _relation_versions(runner, ns, [pid for pid in ids if pid in stated], "preference")
+    held = set()
+    for pid, edges in versions.items():
+        newest, named = _preference_of(max(edges, key=_revision)), stated[pid]
+        start = effective_time(newest)
+        if named is not None and not _corrected_away(named, map(_preference_of, edges)):
+            start = max(start, aware(named))
+        if newest.invalidated_at is None or start >= newest.invalidated_at:
+            held.update(row["id"] for row in rows.get(pid, []))
+
+    def counts(row: dict) -> bool:
+        return active(row) or (row["id"] in held and row["source_id"] == source_id and row["source_version"] == keep)
+
+    return rows, counts
+
+
 async def _drop_statements(
     runner: GraphPrimitives, ns: str, rows: Iterable[dict[str, Any]], version: str, at: datetime
 ) -> None:
@@ -10952,6 +11076,7 @@ async def _supersede_source(
     restated: bool = False,
     was_current: bool = False,
     erased: Collection[str] = (),
+    stated: Mapping[str, datetime | None] = MappingProxyType({}),
 ) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]:
     """Retire the candidates no current evidence supports, mark every version of the source but one replaced, and
     recount the sources of each candidate and, when the kept version was replaced before or is backfilled, of each of
@@ -10973,6 +11098,8 @@ async def _supersede_source(
     @param was_current (bool): the kept version was linked and current before recording it again.
     @param erased (Collection[str]): the ids of the preferences about to be deleted for good, which no longer count as
         having held until they were retired.
+    @param stated (Mapping[str, datetime | None]): the preferences the write states, whose evidence from the kept
+        version counts, and the start it gives each.
     @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]): the retired relation ids,
         one warning per decision, the version marks still to write last, and the counts to pass to keep_witnesses once
         they are written.
@@ -11076,7 +11203,7 @@ async def _supersede_source(
     if keep is not None and historical_marks is not None:
         await _end_backfill(runner, ns, source_id, keep, head, rows, histories, at, known, revived, whole.counts.keys())
     await _restore_stances(
-        runner, ns, stances, partial(_source_support, runner, ns, source_id, head, restated=restated), at, known, erased
+        runner, ns, stances, partial(_stance_support, runner, ns, source_id, head, restated, stated), at, known, erased
     )
     marks = historical_marks or []
     for row in rows if historical_marks is None else []:
@@ -11451,13 +11578,26 @@ async def _stands_again(runner: GraphPrimitives, ns: str, pref: Preference, sour
     @param ns (str): namespace.
     @param pref (Preference): the retired preference.
     @param source_id (str | None): the source of an undated statement written after the retirement, or None.
-    @return (bool): True when the source never stated it before, or the preference that retired it was deleted.
+    @return (bool): True when the source never stated it before, or the preference that retired it was deleted or was
+        withdrawn by its source from no later than that retirement.
     """
     if source_id is not None:
         stated = {"target_id": pref.id, "source_id": source_id}
         if not await runner.match_nodes(ns, L_EVIDENCE, equals=stated, limit=1):
             return True
-    return pref.invalidated_by is not None and not await preference_exists(runner, ns, pref.invalidated_by)
+    if pref.invalidated_by is None:
+        return False
+    edges = (await _relation_versions(runner, ns, [pref.invalidated_by], "preference")).get(pref.invalidated_by)
+    if not edges:
+        return True
+    rival = _preference_of(max(edges, key=_revision))
+    if rival.is_current or not _by_source(rival.invalidated_by):
+        return False
+    return (
+        rival.invalidated_at is not None
+        and pref.invalidated_at is not None
+        and rival.invalidated_at <= pref.invalidated_at
+    )
 
 
 async def _next_preference(
