@@ -4919,6 +4919,25 @@ def _reasserts(prev: Relation, effective: datetime, retired_with_source: Collect
     )
 
 
+async def _kept_hand_end(
+    runner: GraphPrimitives, ns: str, prev: Relation, effective: datetime, reopens: bool
+) -> Relation | None:
+    """Find a hand-set end that a displacement wrote over and that a write reopening the relation must keep.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param prev (Relation): the stored version.
+    @param effective (datetime): the write's effective time.
+    @param reopens (bool): whether the write would otherwise reopen the relation in supersede mode.
+    @return (Relation | None): the version ended by hand after the effective time, or None without one.
+    """
+    if not reopens or not prev.invalidated_by or _by_source(prev.invalidated_by):
+        return None
+    history = await _typed_edge_versions(runner, ns, prev.id, _is_relation_type)
+    hand = _scheduled_explicit_end(map(_relation_of, history))
+    return hand if hand is not None and effective < cast(datetime, hand.invalidated_at) else None
+
+
 def _inherited_start(prev: Relation, contradiction: str, returns: bool, created_at: datetime) -> datetime | None:
     """The event time an undated write of a stored relation keeps from it.
 
@@ -5034,7 +5053,7 @@ def _scheduled_explicit_end(versions: Iterable[Relation]) -> Relation | None:
             and effective_time(ordered[index - 1]) != effective_time(version)
         ):
             break
-        if version.invalidated_by is None and known is not None and end > known:
+        if version.invalidated_by is None and known is not None:
             if explicit is not None and explicit.invalidated_at != end:
                 break
             explicit = version
@@ -5136,14 +5155,21 @@ class Contradictions:
         """
         found = [v for v in self._versions.get(version.id, ()) if v.revision < version.revision] + [version]
         self._versions[version.id] = found
-        explicit = _scheduled_explicit_end(found)
-        stretch = found if explicit is None else [v for v in found if v.revision <= explicit.revision]
-        self._starts[version.id] = _run_start(stretch)
-        written = version.is_current or restored
+        self._starts[version.id] = _run_start(found)
+        written = version.is_current or restored or version.invalidated_by is None
         when = min(aware(v.created_at) for v in found) if restored else aware(version.created_at)
-        if version.is_current:
+        if written:
             self._ended.pop(version.id, None)
         return (effective_time(version), when if written else _NEVER)
+
+    def _ended_by_hand(self, rid: str) -> bool:
+        """Check whether a relation's newest revision has an end nothing displaced it with.
+
+        @param rid (str): the relation id.
+        @return (bool): whether it was ended by hand.
+        """
+        versions = self._versions.get(rid)
+        return bool(versions) and versions[-1].invalidated_at is not None and versions[-1].invalidated_by is None
 
     def share_slot(self, one: dict, other: dict) -> bool:
         """Tell whether a max_count limits two edges together.
@@ -5423,6 +5449,21 @@ class Contradictions:
             self._seat(key, rid, (*rank, 0 if restored else order))
         return warnings
 
+    def restate(self, version: Relation) -> None:
+        """Check again the limits at the endpoints of a relation ended by hand and stated with an earlier start.
+
+        @param version (Relation): the new version, which stays retired.
+        @return (None): nothing.
+        """
+        if version.invalidated_by is not None:
+            return
+        rank = (*self.rank(version), _micros(version.created_at))
+        for key, limit in _cap_slots(self._caps, version.type, version.from_entity, version.to_entity):
+            held = self._past.get(key, {})
+            if self._mode == "supersede" and version.id in held:
+                held[version.id] = rank
+                self._dirty[key] = limit
+
     def settle(self) -> tuple[dict[str, tuple[str, datetime]], list[InsertWarning]]:
         """Retire the oldest current relations beyond max_count at every endpoint a supersede-mode write touched.
 
@@ -5450,6 +5491,15 @@ class Contradictions:
                 newer = self._newer(facts, old)
                 if len(newer) < limit:
                     continue
+                found = None
+                if len(newer) - sum(self._ended_by_hand(o) for _, o in newer) < limit:
+                    open_ended: dict[str, list[tuple[datetime, datetime | None]]] = {
+                        o: [(self._starts[o], None)] for _, o in newer if o in group and o not in retired
+                    }
+                    last = datetime.max.replace(tzinfo=timezone.utc)
+                    found = self._overlap_before(newer, limit, old, {**windows, **open_ended}, last)
+                    if found is None:
+                        continue
                 if old in self._certified:
                     slots.append(
                         InsertWarning(
@@ -5459,7 +5509,7 @@ class Contradictions:
                         )
                     )
                     continue
-                by, at = self._displaced_at(newer, limit, old, windows)
+                by, at = found or self._displaced_at(newer, limit, old, windows)
                 if old not in retired:
                     slots.append(old)
                 if old not in retired or at < retired[old][1]:
@@ -5477,8 +5527,8 @@ class Contradictions:
                     if not versions:
                         continue
                     last = versions[-1]
-                    until, known = last.invalidated_at, last.invalidated_known_at
-                    if until is None or known is None or until <= known:
+                    until = last.invalidated_at
+                    if until is None or last.invalidated_known_at is None:
                         continue
                     displaced = self._overlap_before(newer, limit, rid, windows, until)
                     if displaced is None:
@@ -6633,6 +6683,10 @@ async def upsert_relations(
                 and (named is None or effective == prev.invalidated_at)
             ):
                 reassert = False
+            hand = await _kept_hand_end(runner, ns, prev, effective, reassert and contradiction == "supersede")
+            if hand is not None:
+                reassert = False
+                moved[rid] = None
             if (
                 event_time is not None
                 and to_iso(prev.event_time) != to_iso(event_time)
@@ -6643,6 +6697,7 @@ async def upsert_relations(
                 )
             ):
                 moved[rid] = None
+            ended = hand or prev
             if unchanged and not reassert:
                 write = sources != prev.source_count
                 props = {**edge["props"], "source_count": sources}
@@ -6664,10 +6719,10 @@ async def upsert_relations(
                     created_at=created_at,
                     is_current=prev.is_current or reassert,
                     source_count=sources,
-                    invalidated_at=None if prev.is_current or reassert else prev.invalidated_at,
-                    invalidated_by=None if prev.is_current or reassert else prev.invalidated_by,
-                    invalidated_known_at=None if prev.is_current or reassert else prev.invalidated_known_at,
-                    invalidated_reason=None if prev.is_current or reassert else prev.invalidated_reason,
+                    invalidated_at=None if prev.is_current or reassert else ended.invalidated_at,
+                    invalidated_by=None if prev.is_current or reassert else ended.invalidated_by,
+                    invalidated_known_at=None if prev.is_current or reassert else ended.invalidated_known_at,
+                    invalidated_reason=None if prev.is_current or reassert else ended.invalidated_reason,
                 )
             edge = {**edge, "props": props}
         if tracker is not None and props["is_current"]:
@@ -6685,6 +6740,8 @@ async def upsert_relations(
             )
             if warnings is not None:
                 warnings.extend(found)
+        elif tracker is not None and edge is not current.get(rid) and rid in moved:
+            tracker.restate(_relation_of(edge))
         if write:
             writes[(rid, props["revision"])] = props
         current[rid] = edge

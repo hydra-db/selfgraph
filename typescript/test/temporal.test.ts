@@ -97,6 +97,28 @@ async function restatesEarlier(g: SelfGraph): Promise<void> {
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "temporal");
 
+  const limitedJobs = async () => {
+    const schema = { relations: [{ type: "WORKS_AT", from: { max_count: 1 } }] };
+    const g = open({ schema, contradiction: "supersede" });
+    await g.entities.create("Ann", "Person");
+    await g.entities.create("Acme", "Company");
+    await g.entities.create("Globex", "Company");
+    const worksAt = async (company: string, year: number, source_id?: string) => {
+      const to_entity = `company:${company}`;
+      const job = { from_entity: "person:ann", type: "WORKS_AT", to_entity, event_time: `${year}-01-01` };
+      return (await g.insert.facts({ relations: [job] }, { source_id })).relations[0]!.id;
+    };
+    const employers = async (...years: number[]) => {
+      const seen = [];
+      for (const year of years) {
+        const { items } = await g.relations.list({ as_of: `${year}-06-01` });
+        seen.push(items.map((r) => r.to_entity.replace("company:", "")));
+      }
+      return seen;
+    };
+    return { g, worksAt, employers };
+  };
+
   const cappedGraph = async (fromMax: number, toMax: number) => {
     const spec: Schema = {
       entities: [{ name: "Person" }, { name: "Company" }],
@@ -2722,6 +2744,92 @@ function suite(spec: StoreSpec): void {
       await g.relations.create("t:1", "KNOWS", "t:2", { id: "relation:r99", event_time: "2020-01-01" });
     }
     expect(seen).toEqual([...ids.filter((id) => id !== ids[3] && id !== ids[9]), "relation:r99"]);
+  });
+
+  it("keeps max_count when an ended relation restarts earlier", async () => {
+    for (const end of ["2020-01-01", "2095-01-01"]) {
+      const { g, worksAt, employers } = await limitedJobs();
+      await worksAt("acme", 2010);
+      const globex = await worksAt("globex", 2015);
+      await g.relations.end(globex, { at: end });
+      await worksAt("globex", 2005);
+
+      expect(await employers(2007, 2012, 2022)).toEqual([["globex"], ["acme"], ["acme"]]);
+    }
+  });
+
+  it("keeps an end set by hand that a displacement wrote over", async () => {
+    for (const [end, later] of [
+      ["2024-01-01", []],
+      ["2095-01-01", ["globex"]],
+    ] as const) {
+      const { g, worksAt, employers } = await limitedJobs();
+      const globex = await worksAt("globex", 2005);
+      await g.relations.end(globex, { at: end });
+      const acme = await worksAt("acme", 2012);
+      await worksAt("globex", 2015);
+
+      expect(await employers(2007, 2013, 2017, 2040, 2100)).toEqual([["globex"], ["acme"], ["globex"], later, []]);
+      const stored = await g.relations.versions(acme);
+      expect(stored.map((v) => [v.event_time?.getUTCFullYear(), v.invalidated_at?.getUTCFullYear()])).toEqual([
+        [2012, 2015],
+      ]);
+    }
+  });
+
+  it("lets a relation ended by hand win over a rival stated again on the same day", async () => {
+    const { g, worksAt, employers } = await limitedJobs();
+    const globex = await worksAt("globex", 2005);
+    await g.relations.end(globex, { at: "2095-01-01" });
+    const acme = await worksAt("acme", 2008);
+    await worksAt("globex", 2008);
+
+    expect(await employers(2006, 2009, 2040, 2100)).toEqual([["globex"], ["globex"], ["globex"], []]);
+    expect((await g.relations.versions(acme)).map((v) => v.invalidated_at?.getUTCFullYear())).toEqual([2008]);
+  });
+
+  it("keeps an end set by hand past its rival and stops two ended jobs overlapping", async () => {
+    const first = await limitedJobs();
+    const acme = await first.worksAt("acme", 2010);
+    await first.g.relations.end(acme, { at: "2012-01-01" });
+    const globex = await first.worksAt("globex", 2015);
+    await first.g.relations.end(globex, { at: "2020-01-01" });
+    await first.worksAt("globex", 2005);
+
+    expect(await first.employers(2007, 2011, 2013)).toEqual([["globex"], ["acme"], []]);
+
+    for (const remove of ["delete", "erase"]) {
+      for (const end of ["2020-01-01", undefined]) {
+        const { g, worksAt, employers } = await limitedJobs();
+        const held = await worksAt("acme", 2010);
+        await g.relations.end(held, end ? { at: end } : {});
+        const rival = await worksAt("globex", 2015, "rival");
+        if (remove === "delete") await g.relations.delete(rival);
+        else await g.sources.erase("rival");
+
+        expect((await g.relations.list()).items).toEqual([]);
+        expect(await employers(2012, 2040)).toEqual([["acme"], []]);
+      }
+    }
+  });
+
+  it("counts an ended job only while it overlaps the others", async () => {
+    const schema: Schema = { relations: [{ type: "WORKS_AT", from: { max_count: 2 } }] };
+    const currentAfter = async (first: number) => {
+      const g = open({ schema, contradiction: "supersede" });
+      const job = async (company: string, year: number) =>
+        (await g.insert.facts({ entities: PEOPLE, relations: [annAt(company, year)] })).relations[0]!;
+
+      await job("acme", first);
+      const ended = await job("globex", 2008);
+      await g.relations.end(ended.id, { at: at(2012) });
+      await job("initech", 2015);
+      return (await g.relations.list()).items.map((r) => r.to_entity).sort();
+    };
+
+    for (const first of [2007, 2008]) {
+      expect(await currentAfter(first)).toEqual(["company:acme", "company:initech"]);
+    }
   });
 
   it("correct refuses a start at or after the next revision or the end", async () => {

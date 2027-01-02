@@ -5111,6 +5111,31 @@ export const effectiveTime = (version: Relation | Preference | DecisionTrace): D
   version.event_time ?? version.created_at;
 
 /**
+ * Find a hand-set end that a displacement wrote over and that a write reopening the relation must keep.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param prev (Relation): the stored version.
+ * @param effective (Date): the write's effective time.
+ * @param reassert (boolean): whether the write would otherwise bring the relation back as current.
+ * @param contradiction (string | undefined): the contradiction mode; only supersede mode reopens.
+ * @return (Promise<Relation | null>): the version ended by hand after the effective time, or null without one.
+ */
+async function keptHandEnd(
+  runner: Runner,
+  ns: string,
+  prev: Relation,
+  effective: Date,
+  reassert: boolean,
+  contradiction: string | undefined,
+): Promise<Relation | null> {
+  if (!reassert || contradiction !== "supersede" || !prev.invalidated_by || bySource(prev.invalidated_by)) return null;
+  const history = await typedEdgeVersions(runner, ns, prev.id, isRelationType);
+  const hand = scheduledExplicitEnd(history.map(relationOf));
+  return hand !== null && epochMicros(effective) < epochMicros(hand.invalidated_at!) ? hand : null;
+}
+
+/**
  * Tell whether a write at an effective time brings a retired relation back as current.
  *
  * @param prev (Relation): the stored version.
@@ -5187,7 +5212,7 @@ type Rank = readonly number[];
  */
 const rankOf = (rel: Relation, restored: boolean, written: Date): Rank => [
   epochMicros(effectiveTime(rel)),
-  rel.is_current || restored ? epochMicros(written) : Number.NEGATIVE_INFINITY,
+  rel.is_current || restored || rel.invalidated_by === null ? epochMicros(written) : Number.NEGATIVE_INFINITY,
 ];
 
 /**
@@ -5226,7 +5251,7 @@ function scheduledExplicitEnd(versions: readonly Relation[]): Relation | null {
       const newer = epochMicros(effectiveTime(ordered[index - 1]!));
       if (newer >= epochMicros(end) && newer !== epochMicros(effectiveTime(version))) break;
     }
-    if (version.invalidated_by === null && known !== null && epochMicros(end) > epochMicros(known)) {
+    if (version.invalidated_by === null && known !== null) {
       if (explicit !== null && epochMicros(explicit.invalidated_at!) !== epochMicros(end)) break;
       explicit = version;
     }
@@ -5267,6 +5292,9 @@ export function capSlots(
   if (cap === undefined) return [];
   return cap.limits.map(([side, limit]) => [[cap.canonical, side, side === "from" ? fromEntity : toEntity], limit]);
 }
+
+/** The latest time a Date holds, for a search with no end. */
+const LAST_DATE = new Date(8.64e15);
 
 /**
  * The entity ids to lock before a relation write: every source, and every endpoint a max_count constrains.
@@ -5352,16 +5380,14 @@ export class Contradictions {
   rank(version: Relation, restored = false): Rank {
     const found = [...(this.versions.get(version.id) ?? []).filter((v) => v.revision < version.revision), version];
     this.versions.set(version.id, found);
-    const explicit = scheduledExplicitEnd(found);
-    const stretch = explicit === null ? found : found.filter((v) => v.revision <= explicit.revision);
-    this.starts.set(version.id, runStart(stretch));
+    this.starts.set(version.id, runStart(found));
     const written = restored
       ? found.reduce(
           (min, v) => (epochMicros(v.created_at) < epochMicros(min) ? v.created_at : min),
           version.created_at,
         )
       : version.created_at;
-    if (version.is_current) this.ended.delete(version.id);
+    if (version.is_current || restored || version.invalidated_by === null) this.ended.delete(version.id);
     return rankOf(version, restored, written);
   }
 
@@ -5385,6 +5411,35 @@ export class Contradictions {
    * @param retired (ReadonlyMap<string, [string, Date]> | undefined): pending retirements from the current settle run.
    * @return (Array<[Date, Date | null]>): list of [start, end] intervals where the relation was valid.
    */
+  /** Whether a relation's newest revision has an end nothing displaced it with, so it was ended by hand. */
+  private endedByHand(rid: string): boolean {
+    const last = this.versions.get(rid)?.at(-1);
+    return last !== undefined && last.invalidated_at !== null && last.invalidated_by === null;
+  }
+
+  /**
+   * Find when newer relations took a relation's place, which they must be seen to do when some ended by hand.
+   *
+   * @return ([string, Date] | null): the displacing relation and time, or null when the places were never all taken.
+   */
+  private placedAt(
+    newer: Array<[Rank, string]>,
+    limit: number,
+    old: string,
+    windows: ReadonlyMap<string, Array<[Date, Date | null]>>,
+    current: ReadonlyMap<string, unknown>,
+    retired: ReadonlyMap<string, unknown>,
+  ): [string, Date] | null {
+    if (newer.length - newer.filter(([, o]) => this.endedByHand(o)).length >= limit) {
+      return this.displacedAt(newer, limit, old, windows);
+    }
+    const spans = new Map(windows);
+    for (const [, o] of newer) {
+      if (current.has(o) && !retired.has(o)) spans.set(o, [[this.starts.get(o)!, null]]);
+    }
+    return this.overlapBefore(newer, limit, old, spans, LAST_DATE);
+  }
+
   private factWindows(rid: string, retired?: ReadonlyMap<string, [string, Date]>): Array<[Date, Date | null]> {
     const versions = this.versions.get(rid);
     if (!versions || versions.length === 0) {
@@ -5717,6 +5772,26 @@ export class Contradictions {
   }
 
   /**
+   * Check again the limits at the endpoints of a relation ended by hand and stated with an earlier start.
+   *
+   * @param version (Relation): the written version.
+   * @param moved (ReadonlySet<string>): the ids this write gave another start.
+   */
+  restate(version: Relation, moved: ReadonlySet<string>): void {
+    if (version.is_current || version.invalidated_by !== null || !moved.has(version.id)) return;
+    const rank: Rank = [...this.rank(version), epochMicros(version.created_at)];
+    this.times.set(version.id, effectiveTime(version));
+    for (const [slot, limit] of capSlots(this.caps, version.type, version.from_entity, version.to_entity)) {
+      const key = JSON.stringify(slot);
+      const held = this.past.get(key);
+      if (this.mode === "supersede" && held?.has(version.id)) {
+        held.set(version.id, rank);
+        this.dirty.set(key, limit);
+      }
+    }
+  }
+
+  /**
    * Retire the oldest current relations beyond max_count at every endpoint a supersede-mode write touched.
    *
    * The current relations at an endpoint, the ones just written included, rank as rank orders them, then by their
@@ -5744,6 +5819,8 @@ export class Contradictions {
       for (const old of ranked) {
         const newer = this.newer(facts, old);
         if (newer.length < limit) continue;
+        const placed = this.placedAt(newer, limit, old, windows, group, retired);
+        if (placed === null) continue;
         if (this.certified.has(old)) {
           slots.push(
             insertWarning(
@@ -5754,7 +5831,7 @@ export class Contradictions {
           );
           continue;
         }
-        const [by, at] = this.displacedAt(newer, limit, old, windows);
+        const [by, at] = placed;
         if (!retired.has(old)) slots.push(old);
         if (!retired.has(old) || epochMicros(at) < epochMicros(retired.get(old)![1])) {
           retired.set(old, [by, at]);
@@ -5772,7 +5849,7 @@ export class Contradictions {
           const last = this.versions.get(rid)?.at(-1);
           if (last === undefined) continue;
           const { invalidated_at: until, invalidated_known_at: known } = last;
-          if (until === null || known === null || epochMicros(until) <= epochMicros(known)) continue;
+          if (until === null || known === null) continue;
           displaced = this.overlapBefore(newer, limit, rid, windows, until);
           if (displaced === null) continue;
           if (this.certified.has(rid)) {
@@ -6999,6 +7076,7 @@ async function standsLate(
  * @param effective (Date): when the new version takes effect.
  * @param reassert (boolean): a retired relation becomes current again.
  * @param stands (boolean | null): it does so for a text whose facts are written only now (see standsLate).
+ * @param hand (Relation | null): the hand-set end the write keeps, which settles the endpoints too.
  * @return (boolean): true when it does.
  */
 function startMoves(
@@ -7007,7 +7085,9 @@ function startMoves(
   effective: Date,
   reassert: boolean,
   stands: boolean | null,
+  hand: Relation | null,
 ): boolean {
+  if (hand !== null) return true;
   if (start === null || toIso(prev.event_time) === toIso(start)) return false;
   if (prev.is_current || toIso(effective) === toIso(prev.invalidated_at)) return true;
   return (stands || !reassert) && epochMicros(effective) < epochMicros(effectiveTime(prev));
@@ -7152,7 +7232,10 @@ export async function upsertRelations(
         (named === null || toIso(effective) === toIso(prev.invalidated_at))
       )
         reassert = false;
-      if (startMoves(prev, eventTime, effective, reassert, stands)) moved.add(rid);
+      const hand = await keptHandEnd(runner, ns, prev, effective, reassert, options.contradiction);
+      reassert = reassert && hand === null;
+      if (startMoves(prev, eventTime, effective, reassert, stands, hand)) moved.add(rid);
+      const ended = hand ?? prev;
       if (unchanged && !reassert) {
         write = sources !== prev.source_count;
         props = { ...edge.props, source_count: sources };
@@ -7174,10 +7257,10 @@ export async function upsertRelations(
           created_at: createdAt,
           is_current: live,
           source_count: sources,
-          invalidated_at: live ? null : prev.invalidated_at,
-          invalidated_by: live ? null : prev.invalidated_by,
-          invalidated_known_at: live ? null : prev.invalidated_known_at,
-          invalidated_reason: live ? null : prev.invalidated_reason,
+          invalidated_at: live ? null : ended.invalidated_at,
+          invalidated_by: live ? null : ended.invalidated_by,
+          invalidated_known_at: live ? null : ended.invalidated_known_at,
+          invalidated_reason: live ? null : ended.invalidated_reason,
         });
       }
       edge = { ...edge, props };
@@ -7200,6 +7283,7 @@ export async function upsertRelations(
         ),
       );
     }
+    tracker?.restate(relationOf(edge), moved);
     if (write) writes.set(JSON.stringify([rid, props.revision]), [rid, props]);
     current.set(rid, edge);
     out.push([rid, props.revision as number, relationOf(edge)]);
