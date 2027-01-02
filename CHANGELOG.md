@@ -12,6 +12,7 @@ under Unreleased here.
 
 ### Added
 
+- **Python** `selfgraph status`, `show`, `add`, `conflicts`, `settle`, and `help`, a short `retrieve`, and `--json`, `--text`, and `--fields` on every command, which answer in one form with the next command to run.
 - `Schema.from_ogs` and `schema.to_ogs` read and write Ontology Graph Specification documents, and the CLI and MCP `get_schema` accept the `ogs` format (#2267).
 - `extraction="off"` on the graph stores texts with their passages and extracts nothing, to load many documents fast (#2085).
 - `readiness` and `check_readiness` report the graph's `tiers`, and the memory block that `selfgraph install` writes tells agents to check them before the first save (#1774).
@@ -20,6 +21,7 @@ under Unreleased here.
 
 ### Changed
 
+- **Python** On a terminal, a command that deletes asks before it runs, an error prints its code, message, field, hint, and a fix unless `-v` is given, and `retrieve` prints ranked facts unless `--full` is given. `selfgraph` with no command runs `status`. Piped output of existing commands is unchanged.
 - A first `sync` validates its chunk sizes and log level before selecting the SQLite fallback, so invalid settings do not print a fallback note or leave a SQLite file (#2177).
 - `retrieve` lists facts that rank the same in a fixed order: by the walk, then outgoing relations first, then by id. So two such facts can swap places in the context, and where `budget_tokens` ends between them, the context can hold the other one. `subgraph.relations` has this order too (#2331).
 - `export_snapshot` reads every row from one committed state. SQLite, Kuzu, LadybugDB, HydraDB, and FalkorDB can; on Neo4j, Memgraph, a custom store without `read_snapshot`, and inside a write on the same store it raises `inconsistent_snapshot` unless `allow_inconsistent` (`--allow-inconsistent` in the CLI) is set. `selfgraph export snapshot FILE` replaces an old file only once the new one is complete. A raw Cypher write on a store that runs one write at a time waits for its turn, and so does a write inside a write on another store, which raises `write_conflict` after 5 seconds (#1681).
@@ -112,6 +114,8 @@ under Unreleased here.
 - `diff` reports deletes, prunes, dedupes, and retired preferences (#879, #1177).
 - Inserted text has secrets and private blocks redacted (#1193).
 - `insert.extract` runs the graph's extraction on a text and writes nothing, so its facts can be stored later with `insert.text(facts=...)` (#1655).
+- `selfgraph tui` browses, asks, and repairs a graph in the terminal, and `--strip` watches it in six lines, with the `tui` extra. **Python**
+- `retrieve`, `path`, `neighbors`, `readiness`, `upsert facts`, `relation list --type`, `sync`, `code impact`, and `install` draw their result on a terminal at least 72 columns wide. Pipes, `--output text`, and `--output json` print what they did before. **Python**
 - `make dev`, `make test`, `make test-store`, and `make ci`, a store contract suite (`selfgraph.testing` and `@hydradb/selfgraph/testing`), and guides for adding a store or a code index language.
 
 ### Changed

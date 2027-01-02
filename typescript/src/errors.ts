@@ -37,6 +37,10 @@ export const HINTS = {
     "The relation was invalidated (superseded or retired). Act on its current version. Create it again only when the facts say it holds again.",
   preference_invalidated:
     "The preference was superseded by its opposite stance. Act on the current preference. Create it again only when the facts say it holds again.",
+  confirmation_required:
+    "The command changes or deletes stored facts and was not confirmed, so nothing changed. Show the user what `preview` lists, and run the `confirm` command only when they agree.",
+  newer_fact_exists:
+    "A fact that disagrees with the one to keep began at the same time or later, so it cannot be retired, only deleted. Check which fact is true: keep the newer one, or pass `--delete-newer` only when the newer one was never true.",
   merge_reverted: "The merge was already reverted. There is nothing left to undo.",
   merge_order:
     "A later merge moved what this merge wrote. Unmerge the later merge named in the message first, then this one.",

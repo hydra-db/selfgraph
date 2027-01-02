@@ -262,6 +262,8 @@ const USAGE_CODES: ReadonlySet<string> = new Set([
   "relation_certified",
   "relation_invalidated",
   "preference_invalidated",
+  "confirmation_required",
+  "newer_fact_exists",
   "merge_reverted",
   "merge_order",
   "unfinished_move",

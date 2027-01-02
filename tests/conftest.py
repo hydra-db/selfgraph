@@ -5,6 +5,8 @@ import os
 import pytest
 from helpers import OPEN_STORES, run
 
+from selfgraph._answer import AGENTS
+
 os.environ["DO_NOT_TRACK"] = "1"
 
 
@@ -17,6 +19,17 @@ def close_stores():
     yield
     while OPEN_STORES:
         run(OPEN_STORES.pop().close())
+
+
+@pytest.fixture(autouse=True)
+def plain_output(monkeypatch):
+    """Clear what changes how the CLI prints, so a test gives the same result in any shell; one that needs it sets it.
+
+    @param monkeypatch (MonkeyPatch): pytest's monkeypatch.
+    @return (None): nothing.
+    """
+    for name in (*AGENTS, "SELFGRAPH_OUTPUT", "SELFGRAPH_MOTION", "NO_COLOR", "FORCE_COLOR", "COLORTERM"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)

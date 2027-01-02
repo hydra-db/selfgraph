@@ -7,6 +7,7 @@ import dataclasses
 import errno
 import functools
 import hashlib
+import io
 import json
 import logging
 import math
@@ -27,7 +28,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NoReturn, TextIO, TypeVar, cast, get_args
 
-from . import _ops
+from . import _front, _ops
+from ._answer import Answer, Fail, Voice, one_line, person
 from ._context import CONTEXT_FORMATS
 from ._diagram import (
     DIAGRAM_FORMATS,
@@ -59,6 +61,7 @@ from ._install import (
     SHARED_NAMESPACE,
     Change,
     _can_start_node,
+    _has_package,
     _node_holds_data,
     _secret,
     apply_changes,
@@ -78,6 +81,7 @@ from ._install import (
     server_command,
 )
 from ._serde import _dumps, json_iso
+from ._shell import drawable, drawn, installed, settle_now, watch_line, watching
 from ._telemetry import set_entrypoint
 from ._tracing import span
 from .citations import CitationEvidence, check_citations
@@ -89,8 +93,10 @@ from .errors import (
     WARNING_HINTS,
     NotFoundError,
     SelfGraphError,
+    SetupError,
     StoreError,
     ValidationError,
+    install_command,
     internal_error,
     mask_uri,
     redact_uris,
@@ -213,6 +219,7 @@ _MAINTENANCE_PRUNE_HELP = (
     "maintenance_prune arguments for each background run, as a JSON object (default $SELFGRAPH_MAINTENANCE_PRUNE; with "
     "no criterion, orphans and history retired over 30d ago); plans only unless dry_run is false"
 )
+_JSON_HELP = "print one JSON object: ok, command, data, more, warnings, and next; failures are JSON on stderr"
 _TOOLS_HELP = "tool profile to serve: core, write, admin, or all (default $SELFGRAPH_TOOLS, else core)"
 _INSTALL_TOOLS_HELP = "tool profile the server serves: core, write, admin, or all (default: a global entry's or core)"
 _INSTALL_READ_ONLY_HELP = "serve only the read tools; a global entry that already is stays read-only"
@@ -264,6 +271,8 @@ _USAGE_CODES = frozenset(
         "relation_certified",
         "relation_invalidated",
         "preference_invalidated",
+        "confirmation_required",
+        "newer_fact_exists",
         "merge_reverted",
         "merge_order",
         "unfinished_move",
@@ -410,6 +419,18 @@ class _Parser(argparse.ArgumentParser):
         field = flag.removeprefix("--").replace("-", "_") if flag else None
         code = "invalid_setting" if flag in _SETTING_FLAGS else "invalid_argument"
         raise ValidationError(text, code=code, field=field)
+
+    def print_help(self, file: Any = None) -> None:
+        """Print the help: short and aligned for someone at a terminal, else the full argparse text.
+
+        @param file (Any): where to print, or None for stdout.
+        @return (None): nothing.
+        """
+        if file is None and person():
+            color = color_on(None, os.environ, True)
+            Voice(False, False, color, color).show("help", _front.guide(build_parser(), self.prog.split()[1:]))
+        else:
+            super().print_help(file)
 
     def _check_value(self, action: argparse.Action, value: object) -> None:
         """Name an unknown subcommand and the ones that exist, the same way on every Python version.
@@ -608,7 +629,15 @@ def _note(args: argparse.Namespace, text: str) -> None:
     @param text (str): the note.
     @return (None): nothing.
     """
-    if not args.quiet:
+    if not args.quiet or getattr(args, "collects", False):
+        _tell(args, text)
+
+
+def _tell(args: argparse.Namespace, text: str) -> None:
+    """Print a note on stderr, or keep it for a result that carries its warnings."""
+    if getattr(args, "collects", False):
+        args.warned.append(text)
+    else:
         write_note(text)
 
 
@@ -668,7 +697,7 @@ async def _schema(graph, args):
     if graph.schema is None:
         await graph.initialize()
     if graph.schema is None:
-        write_note(_NO_SCHEMA)
+        _tell(args, _NO_SCHEMA)
     return graph.schema
 
 
@@ -710,14 +739,26 @@ async def _readiness(graph, args):
 
 
 async def _retrieve(graph, args):
+    """Retrieve for a query: the whole result, or ranked facts for a reader who asked for no more.
+
+    @param graph (SelfGraph): the open graph.
+    @param args (argparse.Namespace): the parsed command.
+    @return (RetrievalResult | _Text | Answer): the result, its context, or the short answer.
+    """
+    if getattr(args, "short", False):
+        return await _front.answer(graph, args)
+    if args.limit is not None:
+        raise ValidationError(
+            "--limit is for ranked facts and does not go with a flag of the whole result", field="limit"
+        )
     result = await graph.retrieve(
         _query_text(" ".join(args.query)) if args.query else None,
         entity_ids=args.entity,
         strategy=args.strategy,
-        depth=args.depth,
-        k=args.k,
-        max_nodes=args.max_nodes,
-        budget_tokens=args.budget_tokens,
+        depth=3 if args.depth is None else args.depth,
+        k=20 if args.k is None else args.k,
+        max_nodes=200 if args.max_nodes is None else args.max_nodes,
+        budget_tokens=3000 if args.budget_tokens is None else args.budget_tokens,
         as_of=args.as_of,
         known_at=args.known_at,
         **_window(args),
@@ -727,10 +768,10 @@ async def _retrieve(graph, args):
         numbered=args.numbered,
         number_passages_only=args.number_passages_only,
         rerank=args.rerank,
-        diversity=args.diversity,
+        diversity=0 if args.diversity is None else args.diversity,
         context_format=args.context_format,
         explain=args.explain,
-        max_passages=args.max_passages,
+        max_passages=40 if args.max_passages is None else args.max_passages,
         types=args.type,
         relation_types=args.relation_type,
         source_ids=args.source_id,
@@ -931,6 +972,7 @@ async def _maintenance_run(graph, args) -> None:
     @param args (argparse.Namespace): the parsed maintenance run command.
     @return (None): nothing.
     """
+    _check_lines(args, "maintenance run")
     async for line in _maintenance_loop(graph, args):
         print(line, flush=True)
 
@@ -1710,6 +1752,17 @@ def _changed_line(status: str, name: str, diff: SourceDiff | None) -> str:
     return f"{status} {name}{counts}"
 
 
+def _check_lines(args: argparse.Namespace, what: str) -> None:
+    """Refuse --json and --fields for a command that prints until it is stopped.
+
+    @param args (argparse.Namespace): the parsed command.
+    @param what (str): the flag or command that keeps printing.
+    @return (None): nothing; raises ValidationError.
+    """
+    if getattr(args, "form", None) == "json":
+        raise ValidationError(f"{what} prints a line per change, which --json and --fields cannot give", field="json")
+
+
 def _check_watch(args) -> None:
     """Refuse --watch-interval without --watch.
 
@@ -1718,6 +1771,8 @@ def _check_watch(args) -> None:
     """
     if args.watch_interval is not None and not args.watch:
         raise ValidationError("--watch-interval needs --watch", field="watch_interval")
+    if args.watch:
+        _check_lines(args, "--watch")
 
 
 async def _watch(graph, args) -> AsyncIterator[str]:
@@ -1780,7 +1835,7 @@ async def _sync(graph, args):
         await _still_current(graph, args, folder, scan)
         return brief.fill(bounded_sync(to_jsonable(result), args.full_result))
     async for line in _watch(graph, args):
-        print(line, flush=True)
+        print(watch_line(line, args), flush=True)
 
 
 def _synced(result: dict[str, Any] | None) -> bool:
@@ -1891,7 +1946,7 @@ async def _code_impact(graph, args):
         "tests": args.tests,
     }
     if args.id is not None:
-        result = await graph.code.impact(args.id, **options)
+        result = args.impact = await graph.code.impact(args.id, **options)
         for notice in result.notices:
             _note(args, notice.message)
         return bounded_impact(to_jsonable(result), args.full_result)
@@ -1935,8 +1990,10 @@ async def _code_index(graph, args):
             _note(args, "code index found no file it can index")
         full = args.full_result or getattr(args, "output", "json") == "text"
         return bounded_code_index(to_jsonable(result), full)
+    if started := watching(", ".join(args.directories), args):
+        print(started, flush=True)
     async for line in _code_watch(graph, args):
-        print(line, flush=True)
+        print(watch_line(line, args), flush=True)
 
 
 def _add_list_paging(p: argparse.ArgumentParser) -> None:
@@ -1966,6 +2023,9 @@ def _id_command(
     p.add_argument("id", help="the merge id" if action == "unmerge" else f"the {_NOUNS[resource]} id")
     if paged:
         _add_list_paging(p)
+    if action == "delete":
+        _front.add_dry_run(p)
+        _front.add_yes(p)
     if action == "get":
         p.add_argument("--as-of", type=_time("as_of"), help=f"read it as of this time ({_ISO})")
         p.add_argument(
@@ -2002,6 +2062,8 @@ def _bulk_commands(sub: argparse._SubParsersAction, resource: str) -> None:
     um.set_defaults(func=lambda g, a: getattr(g, resource).update_many(read_json(a.path, "path")))
     dm = sub.add_parser("delete-many", help=f"delete many {resource} in one write; ids not stored are skipped")
     dm.add_argument("ids", nargs="+", metavar="ID", help="the ids to delete")
+    _front.add_dry_run(dm)
+    _front.add_yes(dm)
     dm.set_defaults(func=lambda g, a: getattr(g, resource).delete_many(a.ids))
 
 
@@ -2229,6 +2291,9 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
             "--color",
             {"choices": COLORS, "help": "color text and errors (default auto, honouring NO_COLOR, FORCE_COLOR)"},
         ),
+        ("--json", {"action": "store_const", "const": "json", "dest": "form", "help": _JSON_HELP}),
+        ("--text", {"action": "store_const", "const": "text", "dest": "form", "help": "print text, even in a pipe"}),
+        ("--fields", {"metavar": "A,B", "help": "keep only these fields of each row, as JSON"}),
         ("--quiet", {"action": "store_true", "help": "print only ids, or nothing, on success; keep errors"}),
         ("--verbose", {"action": "count", "help": "add warnings, tiers, and timings to text; -vv adds debug logs"}),
         (
@@ -2252,7 +2317,7 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
             p.add_argument(*names, default=None, **options)
         elif flag not in p._option_string_actions:
             shown = options.get("help") if listed else argparse.SUPPRESS
-            kinds = {key: options[key] for key in ("choices", "action") if key in options}
+            kinds = {key: options[key] for key in ("choices", "action", "const", "dest", "metavar") if key in options}
             p.add_argument(*names, default=argparse.SUPPRESS, help=shown, **kinds)
 
 
@@ -2285,6 +2350,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_globals(parser)
 
     sub = parser.add_subparsers(dest="command", required=True, parser_class=_Parser)
+    _front.add_commands(sub, _time("since"))
 
     sub.add_parser(
         "init", help="check the connection and create the store's indexes or constraints where the backend has them"
@@ -2332,6 +2398,11 @@ def build_parser() -> argparse.ArgumentParser:
     studio.add_argument("--read-only", action=argparse.BooleanOptionalAction, default=None, help=_STUDIO_READ_ONLY_HELP)
     _add_globals(studio, nested=True, listed=True)
     studio.set_defaults(func=None)
+    tui = sub.add_parser("tui", help="browse, ask, and repair the graph in the terminal")
+    tui.add_argument("--strip", action="store_true", help="show six lines that watch the graph, to keep under an agent")
+    tui.add_argument("--read-only", action="store_true", default=None, help=_STUDIO_READ_ONLY_HELP)
+    _add_globals(tui, nested=True, listed=True)
+    tui.set_defaults(func=None)
     install_help = (
         "add the MCP server and memory instructions to an agent's config; the global options given here go into "
         "its env as SELFGRAPH_* variables"
@@ -2594,15 +2665,17 @@ def build_parser() -> argparse.ArgumentParser:
     rt.add_argument("--strategy", choices=STRATEGIES, default=None, help="traversal order, or ppr for PageRank ranking")
     rt.add_argument("--seeds", choices=LADDERS["seeds"], default=None, help="seeding tier (default: the level's)")
     rt.add_argument("--rerank", choices=LADDERS["rerank"], default=None, help="reranking tier (default: the level's)")
-    rt.add_argument("--diversity", type=float, default=0, help="move repeated records down, 0 to 1 (default 0)")
-    rt.add_argument("--depth", type=int, default=3, help="traversal hops (default 3)")
-    rt.add_argument("--k", type=int, default=20, help="seed count (default 20)")
-    rt.add_argument("--max-nodes", type=int, default=200, help="entity cap (default 200)")
-    rt.add_argument("--budget-tokens", type=int, default=3000, help="context budget (default 3000)")
-    rt.add_argument("--max-passages", type=int, default=40, help="most source passages, 0 for none (default 40)")
+    rt.add_argument("--diversity", type=float, help="move repeated records down, 0 to 1 (default 0)")
+    rt.add_argument("--depth", type=int, help="traversal hops (default 3, or 1 in the short answer)")
+    rt.add_argument("--k", type=int, help="seed count (default 20)")
+    rt.add_argument("--max-nodes", type=int, help="entity cap (default 200)")
+    rt.add_argument("--budget-tokens", type=int, help="context budget (default 3000, or 800 in the short answer)")
+    rt.add_argument("--max-passages", type=int, help="most source passages, 0 for none (default 40)")
     rt.add_argument("--type", action="append", help="keep only entities of this type and its subtypes (repeatable)")
     rt.add_argument("--relation-type", action="append", help="walk and keep only this relation type (repeatable)")
     rt.add_argument("--source-id", action="append", help="keep only what this source supports (repeatable)")
+    rt.add_argument("--limit", type=int, metavar="N", help="answer with this many ranked facts (default 12)")
+    rt.add_argument("--full", action="store_true", help="give the whole result where the short answer is the default")
     rt.add_argument("--as-of", type=_time("as_of"), help=f"read the graph as of this time ({_ISO})")
     rt.add_argument("--known-at", type=_time("known_at"), help=f"read only what the graph held at this time ({_ISO})")
     _add_window(rt)
@@ -2930,7 +3003,7 @@ def build_parser() -> argparse.ArgumentParser:
                     done = last
         except BaseException:
             kept = f"lines 1-{done} of {a.path!r} were written, but none after them" if done else ""
-            write_note(kept or f"no line of {a.path!r} was written")
+            _tell(a, kept or f"no line of {a.path!r} was written")
             raise
         if not results:
             raise ValidationError(f"{a.path!r} holds no facts lines", field="path")
@@ -3165,6 +3238,7 @@ def build_parser() -> argparse.ArgumentParser:
     em.add_argument("survivor", help="the entity id that stays")
     em.add_argument("absorbed", help="the entity id merged into it")
     em.add_argument("--dry-run", action="store_true", help="print what would move and write nothing")
+    _front.add_yes(em)
     em.add_argument("--note", help="why the entities are merged, kept on the merge record")
     em.add_argument("--actor", help="who merges them, kept on the merge record")
     em.set_defaults(
@@ -3299,6 +3373,8 @@ def build_parser() -> argparse.ArgumentParser:
     ren.add_argument("id", help="the relation id")
     ren.add_argument("--at", type=_time("at"), help=f"when it stopped being true (default: now; {_ISO})")
     _add_evidence(ren, "add ")
+    _front.add_dry_run(ren)
+    _front.add_yes(ren)
     ren.set_defaults(func=lambda g, a: g.relations.end(a.id, at=a.at, evidence=_evidence(a.evidence)))
     rce = rel.add_parser("certify", help="mark a current relation as verified, so nothing retires it automatically")
     rce.add_argument("id", help="the relation id")
@@ -3402,6 +3478,8 @@ def build_parser() -> argparse.ArgumentParser:
     sr = src.add_parser("retire", help="retire a source: what only it states stops counting, history is kept")
     sr.add_argument("id", help="the source id")
     sr.add_argument("--at", type=_time("at"), help=f"when the source stopped stating its facts (default now; {_ISO})")
+    _front.add_dry_run(sr)
+    _front.add_yes(sr)
     sr.set_defaults(func=lambda g, a: g.sources.retire(a.id, at=a.at))
     se = src.add_parser("erase", help="erase a source, its passages, and the facts only it wrote, for good")
     se.add_argument("id", help="the source id")
@@ -3496,14 +3574,79 @@ async def dispatch(graph, args: argparse.Namespace) -> int:
     @return (int): the process exit code, 1 when a check's result reports that it did not pass.
     """
     started = time.monotonic()
-    result = await args.func(graph, args)
-    text = _shown(result, args, time.monotonic() - started)
+    voice: Voice | None = getattr(args, "voice", None)
+    result = None
+    if voice and graph is not None:
+        result = await _front.gate(graph, args, args.spoken, args.again, args.strict)
+    result = await args.func(graph, args) if result is None else result
+    passed = getattr(args, "passed", None)
+    code = 1 if passed is not None and not isinstance(result, Answer) and not passed(result) else 0
+    if (
+        voice
+        and (isinstance(result, Answer) or args.form == "json")
+        and not (isinstance(result, _Text) and args.command == "export")
+    ):
+        answer = result if isinstance(result, Answer) else _front.wrap(result, args.again, voice.fields)
+        _show(args, answer, code)
+        return code
+    text = await _drawn_or_shown(graph, result, args, time.monotonic() - started)
     if text:
         print(text, flush=True)
     if isinstance(result, _Text) and result.sources:
         _note(args, f"Sources:\n{result.sources}")
-    passed = getattr(args, "passed", None)
-    return 1 if passed is not None and not passed(result) else 0
+    if getattr(args, "drawn", False):
+        await settle_now(graph, result, args)
+    return code
+
+
+def _show(args: argparse.Namespace, answer: Answer, code: int) -> None:
+    """Print an answer; once a command has written, a field it does not have is a warning and not a failure.
+
+    @param args (argparse.Namespace): the parsed command.
+    @param answer (Answer): what it found or did.
+    @param code (int): the exit code.
+    @return (None): nothing.
+    """
+    try:
+        args.voice.show(args.spoken, answer, code, args.warned)
+    except Fail as exc:
+        if _front.effect(args.spoken) == "read":
+            raise
+        args.voice.fields = None
+        args.voice.show(args.spoken, answer, code, [*args.warned, str(exc)])
+
+
+def _listed_lines(args: argparse.Namespace, run: Callable[[], int]) -> int:
+    """Run a command that prints lines, and give them as one JSON object with its warnings.
+
+    @param args (argparse.Namespace): the parsed command.
+    @param run (Callable[[], int]): runs it and gives its exit code.
+    @return (int): the exit code.
+    """
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = run()
+    args.warned += [re.sub("^(warning|note): ", "", line) for line in err.getvalue().splitlines()]
+    _show(args, Answer({"lines": out.getvalue().splitlines()}), code)
+    return code
+
+
+async def _drawn_or_shown(graph: Any, result: Any, args: argparse.Namespace, seconds: float) -> str:
+    """The text a command prints: a drawing on a terminal, else what _shown gives. The command has already run, so a
+    drawing that fails falls back to text rather than failing it.
+
+    @param graph (SelfGraph | None): the open graph.
+    @param result (Any): what the command returned.
+    @param args (argparse.Namespace): the parsed command.
+    @param seconds (float): how long the command ran.
+    @return (str): the text.
+    """
+    try:
+        found = await drawn(graph, result, args)
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger("selfgraph").debug("could not draw the result: %s", summarize_error(exc))
+        found = None
+    return found or _shown(result, args, seconds)
 
 
 def _shown(result: object, args: argparse.Namespace, seconds: float) -> str:
@@ -3519,13 +3662,15 @@ def _shown(result: object, args: argparse.Namespace, seconds: float) -> str:
 
 
 class _StderrHandler(logging.Handler):
-    def __init__(self, level: int) -> None:
+    def __init__(self, level: int, kept: list[str] | None = None) -> None:
         """A handler that prints library diagnostics, with a warning code's hint the first time the code appears, and
         holds back the warnings the library logs per file while a sync runs, since the sync prints them once.
 
         @param level (int): the lowest level to print.
+        @param kept (list[str] | None): where to keep the messages instead, for a result that carries its warnings.
         """
         super().__init__(level)
+        self._kept = kept
         self._hinted: set[str] = set()
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -3537,6 +3682,9 @@ class _StderrHandler(logging.Handler):
         message = record.getMessage()
         code = message.partition(": ")[0]
         if code in _LOGGED_WARNINGS and _HOLD_LOGGED.get():
+            return
+        if self._kept is not None:
+            self._kept.append(surface_hint(message))
             return
         hint = "" if code in self._hinted or code not in WARNING_HINTS else f"\nhint: {WARNING_HINTS[code]}"
         self._hinted.add(code)
@@ -3698,7 +3846,9 @@ def _apply(args: argparse.Namespace, changes: list[Change], settings: GraphSetti
     @param settings (GraphSettings): the effective settings.
     @return (None): nothing.
     """
-    print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
+    lines = apply_changes(changes, dry_run=args.dry_run)
+    drawing = installed(lines, args.color) if args.drawn and args.command == "install" else None
+    print(drawing or "\n".join(lines), flush=True)
     for note in memory_notes(changes):
         print(f"note: {note}", file=sys.stderr)
     remote = getattr(args, "url", None) or settings.auth_env
@@ -4001,7 +4151,7 @@ def _enable_llm(args: argparse.Namespace, settings: dict[str, str]) -> int:
     if not changes:
         raise ValidationError("no existing selfgraph entry; run selfgraph install AGENT first", field="agents")
     if not args.dry_run:
-        install_llm()
+        install_llm(*([subprocess.DEVNULL] if args.form == "json" else []))
     print("\n".join(apply_changes(changes, dry_run=args.dry_run, diffs=True)), flush=True)
     _warn_missing_store_packages(changes)
     return 0
@@ -4034,6 +4184,27 @@ def _code_hook(args: argparse.Namespace, given: dict[str, str], settings: GraphS
     return 0
 
 
+def _tui(settings: GraphSettings, strip: bool, given: Mapping[str, Any]) -> int:
+    """Open the terminal app, once there is a terminal and the package that draws it.
+
+    @param settings (GraphSettings): the checked settings.
+    @param strip (bool): show the six-line strip instead of the full screen.
+    @param given (Mapping[str, Any]): the settings given as flags, which an install from the app is given too.
+    @return (int): the exit code.
+    """
+    if not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
+        raise ValidationError(
+            "selfgraph tui needs a terminal, with nothing redirected; use retrieve or entity list in a script"
+        )
+    if not _has_package("textual"):
+        raise SetupError(
+            f"selfgraph tui needs the 'textual' package; run `{install_command('tui')}`", code="missing_package"
+        )
+    from .tui.app import run_tui
+
+    return run_tui(settings, strip, given)
+
+
 @contextlib.contextmanager
 def _diagnostics(args: argparse.Namespace) -> Iterator[None]:
     """Show the library's warnings and progress (such as 'extracting chunk 3/12') on stderr while the block runs.
@@ -4047,7 +4218,9 @@ def _diagnostics(args: argparse.Namespace) -> Iterator[None]:
         given = log_level(level) or logging.INFO
     shown = logging.ERROR if args.quiet else logging.DEBUG if (args.verbose or 0) > 1 else given
     logger = logging.getLogger("selfgraph")
-    handler, level = _StderrHandler(shown), logger.level
+    keeps = getattr(args, "collects", False)
+    shown = max(shown, logging.WARNING) if keeps else shown
+    handler, level = _StderrHandler(shown, args.warned if keeps else None), logger.level
     logger.addHandler(handler)
     logger.setLevel(shown)
     try:
@@ -4076,6 +4249,14 @@ async def _run_with_diagnostics(args: argparse.Namespace, settings: GraphSetting
             return await dispatch(graph, args)
         finally:
             await graph.close()
+
+
+def _warn(args: argparse.Namespace, text: str) -> None:
+    """Warn on stderr, or in the result when it is one JSON object."""
+    if args.collects:
+        args.warned.append(text)
+    else:
+        print(f"warning: {one_line(text)}", file=sys.stderr)
 
 
 def _utf8_stdio() -> None:
@@ -4174,6 +4355,225 @@ def _mute_stdout() -> None:
         os.close(null)
 
 
+def _voice(args: argparse.Namespace, own: bool) -> tuple[Voice, bool]:
+    """Decide how a command prints, and whether its failures name a fix instead of listing the error's fields.
+
+    @param args (argparse.Namespace): the parsed command, or the output flags of one that did not parse.
+    @param own (bool): the command always answers in the form --json gives.
+    @return (tuple[Voice, bool]): the printer, and whether failures go through it.
+    """
+    mode = args.output or os.environ.get("SELFGRAPH_OUTPUT") or "auto"
+    reader = person()
+    both = reader and sys.stderr.isatty()
+    voice = Voice(
+        json=args.form == "json" or (args.form is None and (mode == "json" or (mode == "auto" and not reader))),
+        json_errors=args.form == "json" or (args.form is None and (mode == "json" or (mode == "auto" and not both))),
+        color=color_on(args.color, os.environ, sys.stdout.isatty()),
+        error_color=color_on(args.color, os.environ, sys.stderr.isatty()),
+        quiet=bool(args.quiet),
+        fields=[name.strip() for name in args.fields.split(",") if name.strip()] if args.fields else None,
+        own=None if args.form == "json" and sys.stdout.isatty() else _front.OWN,
+    )
+    return voice, own or args.form is not None or (both and mode == "auto" and not args.verbose)
+
+
+def _again(argv: list[str]) -> list[str]:
+    """A command line to suggest running again: without its page, its confirmation, and its secrets.
+
+    @param argv (list[str]): the arguments.
+    @return (list[str]): the arguments to print.
+    """
+    argv = _public(argv, "--cursor")
+    cut = argv.index("--") if "--" in argv else len(argv)
+    dropped = {"--yes", "--dry-run", "--text", *(() if "diff" in argv else ("--json",))}
+    return [arg for arg in argv[:cut] if arg not in dropped] + argv[cut:]
+
+
+_SECRET_FLAGS = ["--auth", "--llm-api-key", "--token"]
+_ADDRESS_FLAGS = ["--uri", "--url", "--llm-base-url", "--telemetry-url"]
+_PLAIN_FLAGS = ["--auth-env", "--llm-api-key-env", "--api-key-env", "--token-file", "--at", "--out"]
+_PLAIN_FLAGS += ["--key", "--from-key", "--to-key", "--llm-tasks"]
+
+
+def _holds_login(value: str, address: bool = False) -> bool:
+    return (address or "://" in value) and mask_uri(value) != value
+
+
+def _holds_secret(name: str, value: str) -> bool:
+    """Whether a flag's value may hold a key or a password, also when the flag's name is mistyped.
+
+    @param name (str): the flag as typed.
+    @param value (str): its value.
+    @return (bool): True when it must not be printed.
+    """
+    flag = suggest_key(name, [*_SECRET_FLAGS, *_PLAIN_FLAGS, *_ADDRESS_FLAGS]) or name
+    inline = flag == "--llm-tasks" and value.lstrip().startswith("{")
+    named = name not in _PLAIN_FLAGS and re.search(r"(key|token|secret|pass|password|auth)$", name)
+    return flag in _SECRET_FLAGS or bool(named) or inline or _holds_login(value, flag in _ADDRESS_FLAGS)
+
+
+def _public(argv: list[str], *also: str) -> list[str]:
+    """A command line without its secrets: no key, no password, and no address with a login in it.
+
+    @param argv (list[str]): the arguments.
+    @param also (str): more flags to leave out with their values.
+    @return (list[str]): the arguments that are safe to print, a login in one that is no flag's value masked.
+    """
+    cut = argv.index("--") if "--" in argv else len(argv)
+    kept, skip = [], False
+    for arg, after in zip(argv[:cut], [*argv[1:cut], ""], strict=True):
+        if skip:
+            skip = False
+            continue
+        name, given, value = arg.partition("=")
+        if name.startswith("--") and (name in also or _holds_secret(name, value if given else after)):
+            skip = not given
+            continue
+        kept.append(mask_uri(arg) if _holds_login(arg) else arg)
+    return kept + [mask_uri(arg) if _holds_login(arg) else arg for arg in argv[cut:]]
+
+
+def _speak(parser: argparse.ArgumentParser, args: argparse.Namespace, argv: list[str]) -> None:
+    """Set on a parsed command how it prints, what to suggest after it, and whether it asks before a delete.
+
+    @param parser (argparse.ArgumentParser): the CLI parser.
+    @param args (argparse.Namespace): the parsed command, changed in place.
+    @param argv (list[str]): the command line.
+    @return (None): nothing.
+    """
+    if args.fields:
+        args.form = "json"
+    mode = args.output or os.environ.get("SELFGRAPH_OUTPUT") or "auto"
+    plain = person() and mode == "auto" and not args.quiet and not args.verbose
+    args.spoken, args.again = " ".join(_subcommand(parser, args)[1][1:]), _again(argv)
+    args.short = _front.is_short(args, args.form is not None or plain)
+    own = args.short or args.command in _front.OWN
+    args.voice, args.speaks = _voice(args, own)
+    for key in (
+        "store",
+        "uri",
+        "database",
+        "tenant",
+        "sub_tenant",
+        "namespace",
+        "namespace_from",
+        "auth_env",
+        "schema",
+    ):
+        value = getattr(args, key, None)
+        if value is not None and not _holds_login(value, key == "uri"):
+            args.voice.keep += [f"--{key.replace('_', '-')}", value]
+    args.warned = []
+    args.collects = args.voice.json and (own or args.form == "json")
+    args.strict = args.form == "json" or (person() and sys.stdin.isatty() and mode == "auto")
+    if args.command == "diff" and args.form == "json":
+        args.json = True
+
+
+def _misread(parser: argparse.ArgumentParser, exc: ValidationError, argv: list[str]) -> int:
+    """Report a command line that did not parse.
+
+    @param parser (argparse.ArgumentParser): the CLI parser.
+    @param exc (ValidationError): the error.
+    @param argv (list[str]): the command line.
+    @return (int): the exit code.
+    """
+    failed, _FAILED_COMMAND[0] = _FAILED_COMMAND[0] or parser.prog, None
+    words = failed.split()[1:]
+    flags = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+    for name in ("--output", "--fields"):
+        flags.add_argument(name, nargs="?")
+    if words[:1] != ["diff"]:
+        flags.add_argument("--json", dest="form", action="store_const", const="json")
+    flags.add_argument("--text", dest="form", action="store_const", const="text")
+    flags.add_argument("--quiet", "-q", action="store_true")
+    flags.add_argument("--verbose", "-v", action="count")
+    flags.set_defaults(form=None)
+    before = argv[: argv.index("--")] if "--" in argv else argv
+    args, _ = flags.parse_known_args(before)
+    args.form = "json" if args.fields else args.form
+    args.color = _color_flag(argv)
+    voice, speaks = _voice(args, words[:1] != [] and words[0] in _front.OWN)
+    if not speaks:
+        print(error_text(exc, _typed(parser, failed, argv), voice.error_color), file=sys.stderr)
+        return 2
+    message = str(exc)
+    if message.startswith("unknown command "):
+        typed = next(i for i, arg in enumerate(argv) if message.startswith(f"unknown command {arg!r};"))
+        return voice.fail(" ".join(words) or parser.prog, _front.unknown(parser, [*words, *_public(argv[typed:])]))
+    if message.startswith("missing command;"):
+        return voice.fail(" ".join(words), _front.unknown(parser, words))
+    return voice.fail(" ".join(words) or parser.prog, _front.translate(exc, " ".join(words), _again(argv), 2))
+
+
+def _parsed(parser: argparse.ArgumentParser, argv: list[str]) -> argparse.Namespace | int:
+    """Parse a command line, running status when it names no command.
+
+    @param parser (argparse.ArgumentParser): the CLI parser.
+    @param argv (list[str]): the command line.
+    @return (argparse.Namespace | int): the parsed command, or the exit code when it did not parse.
+    """
+    try:
+        try:
+            args = parser.parse_args(argv)
+        except ValidationError as exc:
+            if _FAILED_COMMAND[0] != parser.prog or not str(exc).startswith("missing command;"):
+                raise
+            argv = [*argv, "status"]
+            args = parser.parse_args(argv)
+    except ValidationError as exc:
+        return _misread(parser, exc, argv)
+    _speak(parser, args, argv)
+    return args
+
+
+def _failed(parser: argparse.ArgumentParser, args: argparse.Namespace, settings: GraphSettings, exc: Exception) -> int:
+    """Report a command that failed.
+
+    @param parser (argparse.ArgumentParser): the CLI parser.
+    @param args (argparse.Namespace): the parsed command.
+    @param settings (GraphSettings): the settings, whose secrets are masked.
+    @param exc (Exception): the error.
+    @return (int): the exit code.
+    """
+    voice, command, colored = args.voice, _command_path(parser, args), args.voice.error_color
+
+    def fail(error: Fail) -> int:
+        """Report a failure with what was warned about before it, such as how much was already written."""
+        error.body |= {"warnings": args.warned} if args.warned else {}
+        return voice.fail(args.spoken, error)
+
+    if isinstance(exc, Fail):
+        return fail(exc)
+    if isinstance(exc, FileNotFoundError):
+        masked = surface_hint(redact_uris(str(exc), settings.uri, settings.llm_base_url)).rstrip()
+        if args.speaks and voice.json_errors:
+            return fail(Fail("not_found", masked))
+        print(f"error: {masked}", file=sys.stderr)
+        return 2
+    known = isinstance(exc, SelfGraphError)
+    error = exc if isinstance(exc, SelfGraphError) else internal_error(exc, settings.uri, settings.llm_base_url)
+    code = 2 if _is_usage_error(error) else 1
+    if args.speaks and (known or voice.json_errors):
+        return fail(_front.translate(error, args.spoken, args.again, code))
+    print(error_text(error, command, colored), file=sys.stderr)
+    return code
+
+
+def _guide(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
+    """Print help, which needs no store and no valid settings.
+
+    @param parser (argparse.ArgumentParser): the CLI parser.
+    @param args (argparse.Namespace): the parsed help command.
+    @return (int): the exit code.
+    """
+    try:
+        args.voice.show("help", _front.guide(parser, args.words, args.all))
+    except Fail as exc:
+        return args.voice.fail("help", exc)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the CLI, ending with one line and exit code 1 when stdout refuses the output, or with 141 on a closed pipe.
 
@@ -4207,16 +4607,12 @@ def _main(argv: list[str] | None = None) -> int:
     """
     set_entrypoint("cli")
     parser = build_parser()
-    typed = sys.argv[1:] if argv is None else argv
-    try:
-        args = parser.parse_args(argv)
-    except ValidationError as exc:
-        failed = _FAILED_COMMAND[0]
-        _FAILED_COMMAND[0] = None
-        colored = color_on(_color_flag(typed), os.environ, sys.stderr.isatty())
-        print(error_text(exc, _typed(parser, failed or _command_path(parser, None), typed), colored), file=sys.stderr)
-        return 2
-    if args.command in ("mcp", "studio"):
+    args = _parsed(parser, list(sys.argv[1:] if argv is None else argv))
+    if isinstance(args, int):
+        return args
+    if args.command == "help":
+        return _guide(parser, args)
+    if args.command in ("mcp", "studio", "tui"):
         return _run(parser, args)
     with span("selfgraph.cli", {"selfgraph.command": _command_path(parser, args)}) as note:
         code = _run(parser, args)
@@ -4231,8 +4627,7 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     @param args (argparse.Namespace): the parsed command.
     @return (int): the process exit code.
     """
-    colored = color_on(args.color, os.environ, sys.stderr.isatty())
-    args.color = color_on(args.color, os.environ, sys.stdout.isatty())
+    args.color = args.voice.color
     flags = {key: getattr(args, key, None) for key in SETTING_KEYS}
     settings = settings_from_env(**flags)
     sync_settings_checked = False
@@ -4241,7 +4636,7 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         if args.func is _sync:
             misspelt = misspelt_env(settings.llm_api_key_env, auth_env=settings.auth_env)
             for name, meant in misspelt:
-                print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
+                _warn(args, misspelt_env_text(name, meant))
             settings, use_sqlite_fallback = _checked_sync_settings(settings, args)
             sync_settings_checked = True
         else:
@@ -4256,7 +4651,7 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         )
         for key in ignored:
             if getattr(args, key, None) is not None:
-                print(f"warning: --{key.replace('_', '-')} is ignored by store {args.store}", file=sys.stderr)
+                _warn(args, f"--{key.replace('_', '-')} is ignored by store {args.store}")
         if misspelt is None:
             misspelt = misspelt_env(settings.llm_api_key_env, auth_env=settings.auth_env)
         settings = dataclasses.replace(settings, **dict.fromkeys(ignored))
@@ -4270,25 +4665,22 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         flags_only = [(f"SELFGRAPH_{key.upper()}", f"--{key}") for key in ("host", "port", "transport")]
         flagged = [(name, flag) for name, flag in flags_only if args.command == "mcp" and name in os.environ]
         for name, meant in () if args.command == "doctor" or sync_settings_checked else [*misspelt, *flagged]:
-            print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
+            _warn(args, misspelt_env_text(name, meant))
         if args.command not in _UNCHECKED and not remote and not sync_settings_checked:
             settings = check_settings(settings)
             args.settings = settings
+        if args.command == "status" and args.start_local is None and not os.environ.get("SELFGRAPH_START_LOCAL"):
+            settings = dataclasses.replace(settings, start_local=False)
         output = os.environ.get("SELFGRAPH_OUTPUT")
         if args.command == "diff" and (args.output or output) == "json":
             args.json = True
+        args.drawn = drawable(os.environ, args.form or args.output, args.quiet, args.verbose or 0, sys.stdout.isatty())
         with naming_variable({"output": args.output or output}):
-            args.output = output_mode(args.output, output, sys.stdout.isatty())
+            args.output = output_mode(args.form or args.output, output, sys.stdout.isatty())
         if args.func is _sync:
-            if not Path(args.directory).is_dir():
-                raise ValidationError(f"{args.directory!r} is not a directory", field="directory")
-            _check_watch(args)
-            if use_sqlite_fallback and not args.quiet:
-                sqlite_path = _default_store_path("sqlite")
-                write_note(
-                    f"no Docker or graph-node with openssl on PATH; this sync uses the SQLite store at "
-                    f"{sqlite_path!r}; later commands in this project will reuse this graph"
-                )
+            _ready_to_sync(args, use_sqlite_fallback)
+        if args.short or args.command in _front.OWN:
+            _front.check(args)
         if args.command == "mcp":
             from .mcp.server import run_http, run_stdio
 
@@ -4320,32 +4712,44 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
 
             run_studio(settings, port=args.port, open_browser=not args.no_open)
             return 0
+        if args.command == "tui":
+            return _tui(settings, args.strip, {k: v for k, v in flags.items() if v is not None and k not in ignored})
         given: dict[str, str] = {
             key: ("1" if v else "0") if isinstance(v, bool) else v
             for key, v in flags.items()
             if v is not None and key not in ignored
         }
-        if args.command in ("llm", "install", "analyze"):
-            with _diagnostics(args):
-                if args.command == "llm":
-                    return _enable_llm(args, given)
-                return (_analyze if args.command == "analyze" else _install)(args, given, settings)
+        lines = {"install": _install, "analyze": _analyze, "llm": lambda a, g, _: _enable_llm(a, g)}.get(args.command)
         if args.command == "code" and args.action == "hook":
-            return _code_hook(args, given, settings)
+            lines = _code_hook
+        if lines is not None:
+            with _diagnostics(args) if args.command != "code" else nullcontext():
+                if args.form == "json":
+                    return _listed_lines(args, lambda: lines(args, given, settings))
+                return lines(args, given, settings)
         return asyncio.run(_run_with_diagnostics(args, settings))
     except KeyboardInterrupt:
         return 130
-    except (SelfGraphError, FileNotFoundError, RuntimeError) as exc:
-        command = _command_path(parser, args)
-        if isinstance(exc, SelfGraphError):
-            print(error_text(exc, command, colored), file=sys.stderr)
-            return 2 if _is_usage_error(exc) else 1
-        if isinstance(exc, FileNotFoundError):
-            masked = redact_uris(str(exc), settings.uri, settings.llm_base_url)
-            print(f"error: {surface_hint(masked).rstrip()}", file=sys.stderr)
-            return 2
-        print(error_text(internal_error(exc, settings.uri, settings.llm_base_url), command, colored), file=sys.stderr)
-        return 1
+    except (Fail, SelfGraphError, FileNotFoundError, RuntimeError) as exc:
+        return _failed(parser, args, settings, exc)
+
+
+def _ready_to_sync(args: argparse.Namespace, use_sqlite_fallback: bool) -> None:
+    """Check the folder and the watch flags of sync, then say when a first sync picks SQLite.
+
+    @param args (argparse.Namespace): the parsed sync command.
+    @param use_sqlite_fallback (bool): whether sync uses SQLite because no node can start.
+    @return (None): nothing; raises ValidationError for a missing folder or a wrong flag.
+    """
+    if not Path(args.directory).is_dir():
+        raise ValidationError(f"{args.directory!r} is not a directory", field="directory")
+    _check_watch(args)
+    if use_sqlite_fallback:
+        _note(
+            args,
+            "no Docker or graph-node with openssl on PATH; this sync uses the SQLite store at "
+            f"{_default_store_path('sqlite')!r}; later commands in this project will reuse this graph",
+        )
 
 
 def _checked_sync_settings(settings: GraphSettings, args: argparse.Namespace) -> tuple[GraphSettings, bool]:
@@ -4370,7 +4774,7 @@ def _checked_sync_settings(settings: GraphSettings, args: argparse.Namespace) ->
     ignored = ignored_settings(settings)
     for key in ignored:
         if getattr(args, key, None) is not None:
-            print(f"warning: --{key.replace('_', '-')} is ignored by store {args.store}", file=sys.stderr)
+            _warn(args, f"--{key.replace('_', '-')} is ignored by store {args.store}")
     settings = check_settings(dataclasses.replace(settings, **dict.fromkeys(ignored)))
     with naming_variable({"log_level": os.environ.get("SELFGRAPH_LOG_LEVEL")}):
         log_level(os.environ.get("SELFGRAPH_LOG_LEVEL"))

@@ -693,7 +693,10 @@ describe("error codes", () => {
       internal_error: () => raise(internalError(new Error("boom"))),
     };
     for (const [code, call] of Object.entries(triggers)) codes[code] = await codeOf(call);
-    expect(codes).toEqual(Object.fromEntries(Object.keys(HINTS).map((code) => [code, code])));
+    const pythonCli = ["confirmation_required", "newer_fact_exists"];
+    expect(Object.keys(HINTS)).toEqual(expect.arrayContaining(pythonCli));
+    const raised = Object.keys(HINTS).filter((code) => !pythonCli.includes(code));
+    expect(codes).toEqual(Object.fromEntries(raised.map((code) => [code, code])));
   }, 60_000);
 
   it("reports a dropped connection as retryable and a failed connect as unreachable", () => {

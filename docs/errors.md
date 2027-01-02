@@ -341,6 +341,23 @@ version. Create it again only when the facts say it holds again.
 The preference was superseded by its opposite stance. Act on the current
 preference. Create it again only when the facts say it holds again.
 
+#### `confirmation_required`
+
+The command changes or deletes stored facts and was not confirmed, so nothing changed. Show the user what `preview` lists, and run the `confirm` command only when they agree.
+
+Only the Python CLI raises it: for `settle`, and for a command that deletes
+when it runs with `--json` or someone answers no on a terminal
+([short commands](cli.md#the-short-commands)). `preview` and `confirm` are in
+the JSON form. In a pipe without `--json`, `drop-namespace` and `source erase`
+without `--yes` stay `invalid_argument`.
+
+#### `newer_fact_exists`
+
+A fact that disagrees with the one to keep began at the same time or later, so it cannot be retired, only deleted. Check which fact is true: keep the newer one, or pass `--delete-newer` only when the newer one was never true.
+
+Only the Python CLI raises it, for `settle`. The message names the newer fact,
+and `fix` previews the settlement that deletes it.
+
 #### `merge_reverted`
 
 The merge was already reverted. There is nothing left to undo.
