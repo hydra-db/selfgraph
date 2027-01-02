@@ -2389,9 +2389,12 @@ class SelfGraph:
                 await _ops.require_max_count(tx, ns, caps, resolved.relations, start, created_at, said_at)
             await _ops.require_relation_identities(tx, ns, resolved.relations)
             await _ops.require_preference_identities(tx, ns, resolved.preferences)
-            again = source_id if replaced or said_at is not None else None
-            known = () if left or said_at else prior
-            returned = set() if fresh else await _ops.returned_targets(tx, ns, again, known, resolved, said_at)
+            retry = await _ops.source_retry(tx, ns, replaced) if left and replaced else None
+            undated = version if before is not None and start is None and conflicts == "supersede" else None
+            again = replaced if said_at is None else source_id
+            returned = (
+                set() if fresh else await _ops.returned_targets(tx, ns, again, prior, resolved, retry, undated, said_at)
+            )
             stored = replaced is not None and not fresh and await tx.node_exists(ns, L_SOURCE, source_node_id(replaced))
             added_to = None if replace_source else source_id
             returned |= await _resaved_targets(tx, ns, added_to, parsed_text, sizes, facts, resolved)
@@ -2444,6 +2447,7 @@ class SelfGraph:
                     sizes=sizes,
                     version=version,
                     unfinished=tracked,
+                    retry=_ops.retry_attempt(tracked, retry, prior, version, resolved, created_at),
                     waits=waits,
                     code_index=stopped is not None,
                 )
@@ -2626,6 +2630,7 @@ class SelfGraph:
                         created_at,
                         restates or completes,
                         source_version in had,
+                        stated,
                     )
                 )
                 found[:] = [*await _ops.recheck_value_changes(tx, ns, preferences, found), *notes]
@@ -2647,6 +2652,8 @@ class SelfGraph:
                         found.extend(notes)
                         await tx.upsert_nodes(ns, L_SOURCE_VERSION, marks)
                     await _ops.keep_witnesses(tx, ns, counted, marks)
+                    if retry and (restates or completes) and not incomplete:
+                        await _ops.discard_retry_evidence(tx, ns, source_id, source_version, stale - kept, retry)
                     closed = dict(marks).get(source_version)
                     await _ops.refresh_revived_counts(tx, ns, closed, relations, entities)
                     diff = SourceDiff(kept=sorted(produced & prior), added=sorted(produced - prior), retired=retired)

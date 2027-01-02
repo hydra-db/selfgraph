@@ -9628,6 +9628,222 @@ export async function sourceTargets(
   );
 }
 
+export interface SourceRetry {
+  targets: string[];
+  attempts: Record<string, string[]>;
+}
+
+/**
+ * Recover the pre-write targets and possible invalidators of a stopped replacement.
+ *
+ * @param runner (Runner): graph runner.
+ * @param ns (string): namespace.
+ * @param sourceId (string): the replaced source.
+ * @return (SourceRetry | null): the original targets and the possible invalidators, if marked unfinished.
+ */
+export async function sourceRetry(runner: Runner, ns: string, sourceId: string): Promise<SourceRetry | null> {
+  const unfinished = (await versionNodes(runner, ns, sourceId)).filter((row) => row.unfinished);
+  if (!unfinished.length) return null;
+  const saved = unfinished.map((row) => loadsStored<Partial<SourceRetry>>(row, "retry_json", {}, "object"));
+  return {
+    targets: saved.find((entry) => entry.targets !== undefined)?.targets ?? [],
+    attempts: Object.assign({}, ...saved.map((entry) => entry.attempts)),
+  };
+}
+
+function statedEdgeIds(facts: ParsedExtraction): [string[], string[]] {
+  return [
+    facts.relations.map((r) => r.id || ids.relationId(r.from_entity, r.type, r.to_entity)),
+    facts.preferences.map((p) => p.id || ids.preferenceId(p.subject_entity, p.stance, p.key, p.value_entity)),
+  ];
+}
+
+/**
+ * Carry the original targets and record what this attempt can retire facts by.
+ *
+ * @param tracked (boolean): whether the attempt will be marked unfinished.
+ * @param retry (SourceRetry | null): the original targets and earlier attempts if retrying.
+ * @param prior (ReadonlySet<string>): the targets supported before a new replacement.
+ * @param version (string | null): the version written by this attempt.
+ * @param facts (ParsedExtraction): the resolved facts written by this attempt.
+ * @param at (Date): when the attempt writes.
+ * @return (SourceRetry | null): the next unfinished mark, if tracked.
+ */
+export function retryAttempt(
+  tracked: boolean,
+  retry: SourceRetry | null,
+  prior: ReadonlySet<string>,
+  version: string | null,
+  facts: ParsedExtraction,
+  at: Date,
+): SourceRetry | null {
+  if (!tracked || version === null) return null;
+  const possible = [...new Set([version, ...statedEdgeIds(facts).flat()])].sort(comparePy);
+  return {
+    targets: retry?.targets ?? [...prior].sort(comparePy),
+    attempts: { ...retry?.attempts, [toIso(at)!]: possible },
+  };
+}
+
+/**
+ * Recount and discard unstated evidence first written by a stopped attempt on the retained version.
+ * @param runner (Runner): the active write runner.
+ * @param ns (string): the namespace.
+ * @param sourceId (string): the source being replaced.
+ * @param version (string): the version the replacement keeps.
+ * @param stale (readonly string[]): the targets the retry did not retain.
+ * @param retry (SourceRetry): the earlier attempts of this replacement.
+ * @return (Promise<void>): nothing.
+ */
+export async function discardRetryEvidence(
+  runner: Runner,
+  ns: string,
+  sourceId: string,
+  version: string,
+  stale: readonly string[],
+  retry: SourceRetry,
+): Promise<void> {
+  const attempts = new Map(Object.entries(retry.attempts).filter(([, ids]) => ids.includes(version)));
+  const targets = new Set([...attempts.values()].flat());
+  const candidates = stale.filter((id) => targets.has(id));
+  const support = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", candidates);
+  const discarded = new Map<string, string>();
+  const retained = support.filter((r) => {
+    const target = String(r.target_id);
+    if (r.source_id !== sourceId || r.source_version !== version) return true;
+    if (!attempts.get(String(r.created_at))?.includes(target)) return true;
+    discarded.set(idOf(r), target);
+    return false;
+  });
+  if (!discarded.size) return;
+  const live = await liveSources(runner, ns, retained);
+  const counts = [...discarded.values()].map((target) => [target, live.get(target)?.size ?? 0] as const);
+  await writeSourceCounts(runner, ns, new Map(counts));
+  for (const batch of batches([...discarded.keys()])) await runner.deleteNodes(ns, L_EVIDENCE, batch);
+}
+
+/** Find restated edges retired by a stopped attempt. */
+async function retiredInRetry(
+  runner: Runner,
+  ns: string,
+  ids: readonly string[],
+  kind: "relation" | "preference",
+  attempts: SourceRetry["attempts"],
+  initial: boolean,
+): Promise<string[]> {
+  const found = await relationVersions(runner, ns, [...ids].sort(comparePy), kind);
+  const retired: string[] = [];
+  for (const [id, edges] of found) {
+    const props = newestEdge(edges)!.props;
+    if (props.is_current) continue;
+    const by = String(props.invalidated_by);
+    const ended = String(props.invalidated_known_at ?? "");
+    if (initial) {
+      const created = String(props.created_at);
+      if (by.startsWith(`${kind}:`) && ended > created && attempts[created]?.includes(id)) retired.push(id);
+      continue;
+    }
+    const attempt = attempts[ended] ?? [];
+    const backfilled = attempt.includes(id) && props.event_time && props.created_at === props.invalidated_known_at;
+    if (attempt.includes(by) || backfilled) retired.push(id);
+  }
+  return retired;
+}
+
+/** Find stances the source itself displaced, including by a write made while the replacement was stopped. */
+async function ownRetiredStances(
+  runner: Runner,
+  ns: string,
+  sourceId: string,
+  ids: string[],
+  standing: ReadonlySet<string>,
+  first: string,
+): Promise<string[]> {
+  const edges = await relationVersions(runner, ns, ids.sort(comparePy), "preference");
+  const opponents = new Map<string, Map<string, string>>();
+  for (const [id, group] of edges) {
+    const row = newestEdge(group)!.props;
+    const by = row.invalidated_by as string | null;
+    const known = row.invalidated_known_at as string | null;
+    if (row.is_current || !by || !known || !(standing.has(by) || known > first)) continue;
+    const times = opponents.get(by) ?? new Map();
+    times.set(known, id);
+    opponents.set(by, times);
+  }
+  const rows = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", [...opponents.keys()].sort(comparePy), {
+    source_id: sourceId,
+  });
+  return rows.flatMap((row) => {
+    const id = opponents.get(String(row.target_id))?.get(String(row.created_at));
+    return id === undefined ? [] : [id];
+  });
+}
+
+/** Find relations whose rival the source already withdrew while trying to replace it with them. */
+async function finishDisplacement(
+  runner: Runner,
+  ns: string,
+  ids: string[],
+  standing: ReadonlySet<string>,
+  attempts: SourceRetry["attempts"],
+): Promise<string[]> {
+  const edges = await relationVersions(runner, ns, ids.sort(comparePy));
+  const rivals = new Map<string, string[]>();
+  for (const [id, group] of edges) {
+    const row = newestEdge(group)!.props;
+    const by = String(row.invalidated_by);
+    if (!row.is_current && standing.has(by)) rivals.set(by, [...(rivals.get(by) ?? []), id]);
+  }
+  const found = await relationVersions(runner, ns, [...rivals.keys()].sort(comparePy));
+  const restored: string[] = [];
+  for (const [rival, group] of found) {
+    const row = newestEdge(group)!.props;
+    const by = row.invalidated_by;
+    const attempt = attempts[String(row.invalidated_known_at)] ?? [];
+    if (!row.is_current && bySource(by) && attempt.includes(String(by))) {
+      restored.push(...rivals.get(rival)!.filter((id) => attempt.includes(id)));
+    }
+  }
+  return restored;
+}
+
+/** Find undated statements whose latest relation revision came from a backfill ending at their version. */
+async function backfilledTargets(
+  runner: Runner,
+  ns: string,
+  sourceId: string,
+  version: string,
+  relations: string[],
+): Promise<string[]> {
+  if (!relations.length) return [];
+  const versions = await nodesWhere(runner, ns, L_SOURCE_VERSION, "replaced_by", [version], { source_id: sourceId });
+  const older = new Set(
+    versions.filter((row) => row.event_time && String(row.replaced_at) < String(row.created_at)).map(idOf),
+  );
+  if (!older.size) return [];
+  const found = await relationVersions(runner, ns, [...new Set(relations)].sort(comparePy));
+  const dated = new Map<string, Props>();
+  for (const [id, edges] of found) {
+    const row = newestEdge(edges)!.props;
+    if (row.event_time && !row.is_current && row.invalidated_known_at === row.created_at) dated.set(id, row);
+  }
+  const evidence = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", [...dated.keys()], { source_id: sourceId });
+  const restated = new Set(
+    evidence
+      .filter((row) => row.source_version === version && statedStarts(row).some(([start]) => start === null))
+      .map((row) => String(row.target_id)),
+  );
+  return evidence.flatMap((row) => {
+    const id = String(row.target_id);
+    const edge = dated.get(id)!;
+    return older.has(String(row.source_version)) &&
+      restated.has(id) &&
+      statedStarts(row).some(([start, at]) => start === edge.event_time && at === edge.created_at)
+      ? [id]
+      : [];
+  });
+}
+
 /**
  * List the relations and preferences a source states again after its current versions stopped stating them.
  *
@@ -9636,8 +9852,10 @@ export async function sourceTargets(
  * @param sourceId (string | null): the source whose text is replaced, or null for none.
  * @param prior (ReadonlySet<string>): the ids the source's current versions support, from sourceTargets.
  * @param facts (ParsedExtraction): the facts the source's new text states.
- * @param saidAt (Date | null): when a text written late was saved; later evidence is of a stopped run of it, and a version that this save did not bring back, or that it replaced, stated its facts all along.
- * @return (Set<string>): the ids whose evidence from the source is all from replaced versions.
+ * @param retry (SourceRetry | null): the pre-write targets and attempted writes of a stopped replacement.
+ * @param undatedVersion (string | null): the undated source version being restated, if any.
+ * @param saidAt (Date | null): when a text written late was originally saved.
+ * @return (Set<string>): previously stated ids that should be brought back.
  */
 export async function returnedTargets(
   runner: Runner,
@@ -9645,18 +9863,57 @@ export async function returnedTargets(
   sourceId: string | null,
   prior: ReadonlySet<string>,
   facts: ParsedExtraction,
+  retry: SourceRetry | null = null,
+  undatedVersion: string | null = null,
   saidAt: Date | null = null,
 ): Promise<Set<string>> {
   if (sourceId === null) return new Set();
-  const stated = new Set([
-    ...facts.relations.map((r) => r.id || ids.relationId(r.from_entity, r.type, r.to_entity)),
-    ...facts.preferences.map((p) => p.id || ids.preferenceId(p.subject_entity, p.stance, p.key, p.value_entity)),
-  ]);
-  const dropped = [...stated].filter((id) => !prior.has(id)).sort(comparePy);
-  const rows = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", dropped, { source_id: sourceId });
-  const said = rows.filter((row) => saidAt === null || epochMicros(fromIso(row.created_at)!) < epochMicros(saidAt));
+  const [relations, preferences] = statedEdgeIds(facts);
+  if (saidAt !== null) {
+    const targets = [...new Set([...relations, ...preferences])].sort(comparePy);
+    const rows = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", targets, { source_id: sourceId });
+    return returnedSavedTargets(runner, ns, rows, saidAt);
+  }
+  const standing = retry === null ? prior : new Set(retry.targets);
+  const dropped = new Set([...relations, ...preferences].filter((id) => !standing.has(id)));
+  const attempts = retry?.attempts ?? {};
+  const times = Object.keys(attempts).sort(comparePy);
+  const first = times[0];
+  const resumed = new Set<string>();
+  if (first !== undefined) {
+    const initial = !standing.size;
+    const held = (ids: string[]) => (initial ? ids : ids.filter((id) => standing.has(id)));
+    const retiredRelations = await retiredInRetry(runner, ns, held(relations), "relation", attempts, initial);
+    const retiredStances = await retiredInRetry(runner, ns, held(preferences), "preference", attempts, initial);
+    for (const id of [...retiredRelations, ...retiredStances]) (initial ? resumed : dropped).add(id);
+    const intended = new Set(Object.values(attempts).flat());
+    const candidates = preferences.filter((id) => standing.has(id) && intended.has(id));
+    for (const id of await ownRetiredStances(runner, ns, sourceId, candidates, standing, first)) dropped.add(id);
+  }
+  if (undatedVersion !== null) {
+    const undated = relations.filter((id, index) => standing.has(id) && facts.relations[index]!.event_time == null);
+    const restored = await backfilledTargets(runner, ns, sourceId, undatedVersion, undated);
+    for (const id of restored) dropped.add(id);
+  }
+  const rows = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", [...dropped].sort(comparePy), {
+    source_id: sourceId,
+  });
+  const returned = new Set(
+    rows
+      .filter((row) => first === undefined || String(row.created_at ?? "") < first)
+      .map((row) => String(row.target_id)),
+  );
+  if (first !== undefined) {
+    const candidates = relations.filter((id) => !standing.has(id) && !returned.has(id));
+    for (const id of await finishDisplacement(runner, ns, candidates, standing, attempts)) returned.add(id);
+  }
+  return new Set([...returned, ...resumed]);
+}
+
+/** Find what a deferred extraction stated again based on what stood when its text was saved. */
+async function returnedSavedTargets(runner: Runner, ns: string, rows: Props[], saidAt: Date): Promise<Set<string>> {
+  const said = rows.filter((row) => epochMicros(fromIso(row.created_at)!) < epochMicros(saidAt));
   const found = new Set(said.map((row) => row.target_id as string));
-  if (saidAt === null) return found;
   const kept = new Set<string>();
   const versions = await evidenceVersions(runner, ns, said);
   const unbuilt = await unbuiltTexts(runner, ns, versions.values(), saidAt);
@@ -9766,7 +10023,7 @@ export function savedAt(row: Props | null, current: readonly string[], saving = 
  * @param rows (Props[]): the version rows.
  */
 export async function clearMarks(runner: Runner, ns: string, rows: Props[]): Promise<void> {
-  const keys = ["incomplete", "unfinished", "facts_state", "facts_since", "facts_json"];
+  const keys = ["incomplete", "unfinished", "retry_json", "facts_state", "facts_since", "facts_json"];
   const write = (marked: (row: Props) => Props) =>
     runner.upsertNodes(
       ns,
@@ -9880,8 +10137,8 @@ const versionNodes = (runner: Runner, ns: string, sourceId: string): Promise<Pro
 /** Report whether a source version still has facts to retire: none replaced it, or a stopped code.index left it unfinished. */
 export const retirable = (row: Props): boolean => (row.replaced_by ?? null) === null || Boolean(row.unfinished);
 
-/** Take the mark of a stopped code.index off a version row, unchanged without the mark. */
-export const finished = (row: Props): Props => (row.unfinished ? { ...row, unfinished: null } : row);
+/** Take the mark of a stopped write off a version row, unchanged without the mark. */
+export const finished = (row: Props): Props => (row.unfinished ? { ...row, unfinished: null, retry_json: null } : row);
 
 /** Keep the version ids no other version replaced, oldest first, by creation time and then id. */
 export const unreplaced = (rows: readonly Props[]): string[] =>
@@ -10213,6 +10470,7 @@ async function restoredCounts(
  *   at the insert's effective time even when its evidence is from the version just recorded, as when the text is
  *   unchanged but what it yields is not.
  * @param wasCurrent (boolean): the kept version was linked and current before recording it again.
+ * @param stated (ReadonlySet<string>): the ids explicitly retained when restating the source.
  * @return ([string[], InsertWarning[], NodeRow[], SourceCounts]): the retired relation ids, one warning per decision,
  *   the version marks still to write last, and the counts to pass to keepWitnesses once they are written.
  */
@@ -10226,6 +10484,7 @@ export async function replaceSource(
   known: Date,
   restated = false,
   wasCurrent = false,
+  stated: ReadonlySet<string> = new Set(),
 ): Promise<[string[], InsertWarning[], NodeRow[], SourceCounts]> {
   const stored = restated ? null : await runner.getNode(ns, L_SOURCE_VERSION, version);
   if (stored !== null && (stored.replaced_by ?? null) === null) {
@@ -10234,7 +10493,20 @@ export async function replaceSource(
       loadsStored<Array<Record<string, string | null>>>(stored, "replacements_json", [], "array"),
     );
   }
-  return supersedeSource(runner, ns, sourceId, version, version, stale, at, known, restated, wasCurrent);
+  return supersedeSource(
+    runner,
+    ns,
+    sourceId,
+    version,
+    version,
+    stale,
+    at,
+    known,
+    restated,
+    wasCurrent,
+    new Set(),
+    stated,
+  );
 }
 
 /**
@@ -10664,7 +10936,7 @@ export async function removeSource(
   if (!rows.length) return null;
   const by = unreplaced(rows).at(-1) ?? idOf(rows.at(-1)!);
   if (resumes) {
-    const marked = rows.map((row): NodeRow => [idOf(row), { ...row, unfinished: true }]);
+    const marked = rows.map((row): NodeRow => [idOf(row), { ...finished(row), unfinished: true }]);
     await runner.upsertNodes(ns, L_SOURCE_VERSION, marked);
   }
   const stale = await sourceTargets(runner, ns, sourceId);
@@ -11668,6 +11940,7 @@ async function evidenceRowsOf(runner: Runner, ns: string, ids: readonly string[]
  * @param keep (string | null): the version of the source that stays current, or null when none does.
  * @param ids (readonly string[]): the target ids.
  * @param restated (boolean): evidence from this source no longer counts, whatever its version.
+ * @param stated (ReadonlySet<string>): the ids explicitly retained when restating the source.
  * @return ([Map<string, Props[]>, (r: Props) => boolean]): the evidence rows by target id, and whether a row still counts.
  */
 async function sourceSupport(
@@ -11677,6 +11950,7 @@ async function sourceSupport(
   keep: string | null,
   ids: readonly string[],
   restated = false,
+  stated: ReadonlySet<string> = new Set(),
 ): Promise<[Map<string, Props[]>, (r: Props) => boolean]> {
   const support = await evidenceRowsOf(runner, ns, ids);
   const others = dedupList(
@@ -11692,7 +11966,9 @@ async function sourceSupport(
     isHand(r)
       ? handStands(r)
       : r.source_version === `${r.source_id}:manual` ||
-        (r.source_id === sourceId ? !restated && r.source_version === keep : !replaced.has(r.source_version as string));
+        (r.source_id === sourceId
+          ? r.source_version === keep && (!restated || stated.has(String(r.target_id)))
+          : !replaced.has(r.source_version as string));
   return [support, active];
 }
 
@@ -12198,6 +12474,7 @@ async function dropStatements(
  * @param wasCurrent (boolean): the kept version was linked and current before recording it again.
  * @param erased (ReadonlySet<string>): the ids of the preferences about to be deleted for good, which no longer count
  *   as having held until they were retired.
+ * @param stated (ReadonlySet<string>): the ids explicitly retained when restating the source.
  * @return ([string[], InsertWarning[], NodeRow[], SourceCounts]): the retired relation ids, one warning per decision,
  *   the version marks still to write last, and the counts to pass to keepWitnesses once they are written.
  */
@@ -12213,6 +12490,7 @@ async function supersedeSource(
   restated = false,
   wasCurrent = false,
   erased: ReadonlySet<string> = new Set(),
+  stated: ReadonlySet<string> = new Set(),
 ): Promise<[string[], InsertWarning[], NodeRow[], SourceCounts]> {
   const rows = await versionNodes(runner, ns, sourceId);
   const histories = new Map(
@@ -12323,7 +12601,7 @@ async function supersedeSource(
     runner,
     ns,
     stances,
-    (ids) => sourceSupport(runner, ns, sourceId, head, ids, restated),
+    (ids) => sourceSupport(runner, ns, sourceId, head, ids, restated, stated),
     at,
     known,
     erased,

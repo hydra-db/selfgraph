@@ -142,8 +142,10 @@ function facts(text: string) {
  * @return (string): what git printed, trimmed.
  */
 function git(repo: string, ...args: string[]): string {
+  const date = "2020-01-01T00:00:00Z";
   return execFileSync("git", ["-c", "user.email=dev@example.com", "-c", "user.name=dev", "-C", repo, ...args], {
     encoding: "utf8",
+    env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
   }).trim();
 }
 

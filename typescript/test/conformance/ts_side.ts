@@ -9305,6 +9305,7 @@ async function restatedFacts(graph: SelfGraph): Promise<unknown> {
   return toJsonable({
     steps: steps.map((s) => [s.source_version, s.source_diff, s.warnings.map((w) => [w.code, w.message])]),
     current: await Promise.all(first.relations.map(async (r) => (await g.relations.get(r.id)) !== null)),
+    source_counts: (await g.relations.list()).items.map((r) => r.source_count),
   });
 }
 

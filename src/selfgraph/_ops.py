@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache, partial
-from typing import Any, NamedTuple, TypeGuard, TypeVar, cast, get_args
+from typing import Any, NamedTuple, TypedDict, TypeGuard, TypeVar, cast, get_args
 
 from pydantic import BaseModel
 
@@ -8816,6 +8816,29 @@ async def source_targets(runner: GraphPrimitives, ns: str, source_id: str, only:
     return {row["target_id"] for row in rows if row.get("source_version") == only} - others
 
 
+class SourceRetry(TypedDict):
+    targets: list[str]
+    attempts: dict[str, list[str]]
+
+
+async def source_retry(runner: GraphPrimitives, ns: str, source_id: str) -> SourceRetry | None:
+    """Recover the pre-write targets and possible invalidators of a stopped replacement.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param source_id (str): the replaced source.
+    @return (SourceRetry | None): the original targets and the possible invalidators, if marked unfinished.
+    """
+    unfinished = [row for row in await _version_nodes(runner, ns, source_id) if row.get("unfinished")]
+    if not unfinished:
+        return None
+    saved = [_stored_json(row, "retry_json", {}, dict) for row in unfinished]
+    snapshots = [cast(SourceRetry, entry) for entry in saved if entry]
+    targets = snapshots[0]["targets"] if snapshots else []
+    attempts = {at: ids for entry in snapshots for at, ids in entry["attempts"].items()}
+    return {"targets": targets, "attempts": attempts}
+
+
 def relation_ids(relations: Iterable[RelationInput]) -> set[str]:
     """The ids some relations are stored under. @param relations (Iterable[RelationInput]): the relations, resolved.
 
@@ -8824,12 +8847,173 @@ def relation_ids(relations: Iterable[RelationInput]) -> set[str]:
     return {r.id or _ids.relation_id(r.from_entity, r.type, r.to_entity) for r in relations}
 
 
+def _preference_ids(preferences: Iterable[PreferenceInput]) -> set[str]:
+    """List the stored ids of the resolved preferences. @return (set[str]): their ids."""
+    return {p.id or _ids.preference_id(p.subject_entity, p.stance, p.key, p.value_entity) for p in preferences}
+
+
+def retry_attempt(
+    tracked: bool, retry: SourceRetry | None, prior: set[str], version: str | None, facts: Extraction, at: datetime
+) -> SourceRetry | None:
+    """Carry the original targets and record what this attempt can retire facts by.
+
+    @param tracked (bool): whether the attempt will be marked unfinished.
+    @param retry (SourceRetry | None): the original targets and earlier attempts if retrying.
+    @param prior (set[str]): the targets supported before a new replacement.
+    @param version (str | None): the version written by this attempt.
+    @param facts (Extraction): the resolved facts written by this attempt.
+    @param at (datetime): when the attempt writes.
+    @return (SourceRetry | None): the next unfinished mark, if tracked.
+    """
+    if not tracked or version is None:
+        return None
+    targets, attempts = (sorted(prior), {}) if retry is None else (retry["targets"], retry["attempts"])
+    possible = sorted({version} | relation_ids(facts.relations) | _preference_ids(facts.preferences))
+    return {"targets": targets, "attempts": {**attempts, to_iso(at) or "": possible}}
+
+
+async def discard_retry_evidence(
+    runner: GraphPrimitives, ns: str, source_id: str, version: str, stale: set[str], retry: SourceRetry
+) -> None:
+    """Recount and discard unstated evidence first written by a stopped attempt on the retained version.
+
+    @param runner (GraphPrimitives): the active write runner.
+    @param ns (str): the namespace.
+    @param source_id (str): the source being replaced.
+    @param version (str): the version the replacement keeps.
+    @param stale (set[str]): the targets the retry did not retain.
+    @param retry (SourceRetry): the earlier attempts of this replacement.
+    @return (None): nothing.
+    """
+    attempts = {at: stale.intersection(ids) for at, ids in retry["attempts"].items() if version in ids}
+    targets = sorted(set().union(*attempts.values()))
+    support = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", targets)
+    discarded = {
+        r["id"]: r["target_id"]
+        for r in support
+        if r["source_id"] == source_id
+        and r["source_version"] == version
+        and r["target_id"] in attempts.get(r.get("created_at") or "", ())
+    }
+    if discarded:
+        live = await _live_sources(runner, ns, [r for r in support if r["id"] not in discarded])
+        await _write_source_counts(runner, ns, {target: len(live.get(target, ())) for target in discarded.values()})
+        for batch in _batches(list(discarded)):
+            await runner.delete_nodes(ns, L_EVIDENCE, batch)
+
+
+async def _retired_in_retry(
+    runner: GraphPrimitives, ns: str, ids: set[str], kind: str, attempts: dict[str, list[str]], initial: bool
+) -> set[str]:
+    """Find restated edges retired by a stopped attempt."""
+    found = await _relation_versions(runner, ns, sorted(ids), kind)
+    retired = set()
+    for rid, edges in found.items():
+        row = max(edges, key=_revision)["props"]
+        if row["is_current"]:
+            continue
+        by = row.get("invalidated_by")
+        ended = row.get("invalidated_known_at") or ""
+        if initial:
+            created = row["created_at"]
+            if (by or "").startswith(kind + ":") and ended > created and rid in attempts.get(created, ()):
+                retired.add(rid)
+            continue
+        attempt = attempts.get(ended, ())
+        backfilled = rid in attempt and row.get("event_time") and row["created_at"] == row.get("invalidated_known_at")
+        if by in attempt or backfilled:
+            retired.add(rid)
+    return retired
+
+
+async def _own_retired_stances(
+    runner: GraphPrimitives, ns: str, source_id: str, ids: set[str], standing: set[str], first: str
+) -> set[str]:
+    """Find stances the source itself displaced, including by a write made while the replacement was stopped."""
+    edges = await _relation_versions(runner, ns, sorted(ids), "preference")
+    retired = [max(group, key=_revision)["props"] for group in edges.values()]
+    opponents = {
+        (row["invalidated_by"], row["invalidated_known_at"]): row["id"]
+        for row in retired
+        if not row["is_current"]
+        and row.get("invalidated_by")
+        and row.get("invalidated_known_at")
+        and (row["invalidated_by"] in standing or row["invalidated_known_at"] > first)
+    }
+    rows = await _nodes_where(
+        runner, ns, L_EVIDENCE, "target_id", sorted({by for by, _ in opponents}), equals={"source_id": source_id}
+    )
+    return {opponents[key] for row in rows if (key := (row["target_id"], row.get("created_at"))) in opponents}
+
+
+async def _finish_displacement(
+    runner: GraphPrimitives, ns: str, ids: set[str], standing: set[str], attempts: dict[str, list[str]]
+) -> set[str]:
+    """Find relations whose rival the source already withdrew while trying to replace it with them."""
+    edges = await _relation_versions(runner, ns, sorted(ids), "relation")
+    rivals: dict[str, set[str]] = {}
+    for rid, group in edges.items():
+        row = max(group, key=_revision)["props"]
+        by = row.get("invalidated_by")
+        if not row["is_current"] and by in standing:
+            rivals.setdefault(by, set()).add(rid)
+    found = await _relation_versions(runner, ns, sorted(rivals), "relation")
+    restored = set()
+    for rival, group in found.items():
+        row = max(group, key=_revision)["props"]
+        by = row.get("invalidated_by")
+        attempt = attempts.get(row.get("invalidated_known_at"), ())
+        if not row["is_current"] and _by_source(by) and by in attempt:
+            restored.update(rivals[rival].intersection(attempt))
+    return restored
+
+
+async def _backfilled_targets(
+    runner: GraphPrimitives, ns: str, source_id: str, version: str, relations: set[str]
+) -> set[str]:
+    """Find undated statements whose latest relation revision came from a backfill ending at their version."""
+    if not relations:
+        return set()
+    versions = await _nodes_where(
+        runner, ns, L_SOURCE_VERSION, "replaced_by", [version], equals={"source_id": source_id}
+    )
+    older = {
+        row["id"]
+        for row in versions
+        if row.get("event_time") and (row.get("replaced_at") or row["created_at"]) < row["created_at"]
+    }
+    if not older:
+        return set()
+    found = await _relation_versions(runner, ns, sorted(relations))
+    latest = {rid: max(edges, key=_revision)["props"] for rid, edges in found.items()}
+    dated = {
+        rid: row
+        for rid, row in latest.items()
+        if row.get("event_time") and not row["is_current"] and row.get("invalidated_known_at") == row["created_at"]
+    }
+    evidence = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", sorted(dated), equals={"source_id": source_id})
+    restated = {
+        row["target_id"]
+        for row in evidence
+        if row["source_version"] == version and any(start is None for start, _ in stated_starts(row))
+    }
+    return {
+        row["target_id"]
+        for row in evidence
+        if row["source_version"] in older
+        and row["target_id"] in restated
+        and [dated[row["target_id"]]["event_time"], dated[row["target_id"]]["created_at"]] in stated_starts(row)
+    }
+
+
 async def returned_targets(
     runner: GraphPrimitives,
     ns: str,
     source_id: str | None,
     prior: Collection[str],
     facts: Extraction,
+    retry: SourceRetry | None = None,
+    undated_version: str | None = None,
     said_at: datetime | None = None,
 ) -> set[str]:
     """List the relations and preferences a source states again after its current versions stopped stating them.
@@ -8839,18 +9023,45 @@ async def returned_targets(
     @param source_id (str | None): the source whose text is replaced, or None for none.
     @param prior (Collection[str]): the ids the source's current versions support, from source_targets.
     @param facts (Extraction): the facts the source's new text states.
-    @param said_at (datetime | None): when a text written late was saved; later evidence is of a stopped run of it, and
-        a version that this save did not bring back, or that it replaced, stated its facts all along.
-    @return (set[str]): the ids whose evidence from the source is all from replaced versions.
+    @param retry (SourceRetry | None): the pre-write targets and attempted writes of a stopped replacement.
+    @param undated_version (str | None): the undated source version being restated, if any.
+    @param said_at (datetime | None): when a text written late was originally saved.
+    @return (set[str]): previously stated ids that should be brought back.
     """
     if not source_id:
         return set()
-    stated = relation_ids(facts.relations)
-    stated |= {p.id or _ids.preference_id(p.subject_entity, p.stance, p.key, p.value_entity) for p in facts.preferences}
-    dropped = sorted(stated.difference(prior))
-    rows = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", dropped, equals={"source_id": source_id})
-    if said_at is None:
-        return {row["target_id"] for row in rows}
+    relations, preferences = relation_ids(facts.relations), _preference_ids(facts.preferences)
+    if said_at is not None:
+        rows = await _nodes_where(
+            runner, ns, L_EVIDENCE, "target_id", sorted(relations | preferences), equals={"source_id": source_id}
+        )
+        return await _returned_saved_targets(runner, ns, rows, said_at)
+    standing = set(prior if retry is None else retry["targets"])
+    dropped = (relations | preferences).difference(standing)
+    attempts = retry["attempts"] if retry is not None else {}
+    first = min(attempts, default=None)
+    resumed: set[str] = set()
+    if first is not None:
+        initial = not standing
+        for kind, ids in (("relation", relations), ("preference", preferences)):
+            resumed |= await _retired_in_retry(runner, ns, ids if initial else ids & standing, kind, attempts, initial)
+        if not initial:
+            dropped |= resumed
+            resumed.clear()
+        intended = {rid for ids in attempts.values() for rid in ids}
+        dropped |= await _own_retired_stances(runner, ns, source_id, preferences & standing & intended, standing, first)
+    if undated_version is not None:
+        undated = relation_ids(r for r in facts.relations if r.event_time is None)
+        dropped |= await _backfilled_targets(runner, ns, source_id, undated_version, undated.intersection(standing))
+    rows = await _nodes_where(runner, ns, L_EVIDENCE, "target_id", sorted(dropped), equals={"source_id": source_id})
+    returned = {row["target_id"] for row in rows if first is None or (row.get("created_at") or "") < first}
+    if attempts:
+        returned |= await _finish_displacement(runner, ns, relations.difference(standing, returned), standing, attempts)
+    return returned | resumed
+
+
+async def _returned_saved_targets(runner: GraphPrimitives, ns: str, rows: list[dict], said_at: datetime) -> set[str]:
+    """Find what a deferred extraction stated again based on what stood when its text was saved."""
     rows = [row for row in rows if _parse_iso(row["created_at"]) < said_at]
     kept = set()
     versions = await _evidence_versions(runner, ns, rows)
@@ -8930,8 +9141,8 @@ def retirable(row: Mapping[str, Any]) -> bool:
 
 
 def finished(row: dict) -> dict:
-    """Take the mark of a stopped code.index off a version row. @return (dict): the row, unchanged without the mark."""
-    return {**row, "unfinished": None} if row.get("unfinished") else row
+    """Take the mark of a stopped write off a version row. @return (dict): the row, unchanged without the mark."""
+    return {**row, "unfinished": None, "retry_json": None} if row.get("unfinished") else row
 
 
 def _unreplaced(rows: list[dict]) -> list[str]:
@@ -9032,7 +9243,7 @@ async def clear_marks(runner: GraphPrimitives, ns: str, rows: list[dict]) -> Non
     @param rows (list[dict]): the version rows.
     @return (None): nothing.
     """
-    keys = ("incomplete", "unfinished", "facts_state", "facts_since", "facts_json")
+    keys = ("incomplete", "unfinished", "retry_json", "facts_state", "facts_since", "facts_json")
     await runner.upsert_nodes(ns, L_SOURCE_VERSION, [(row["id"], {**row, **dict.fromkeys(keys)}) for row in rows])
     bare = [(row["id"], {key: value for key, value in row.items() if key not in keys}) for row in rows]
     await runner.upsert_nodes(ns, L_SOURCE_VERSION, bare)
@@ -9230,6 +9441,7 @@ async def replace_source(
     known: datetime,
     restated: bool = False,
     was_current: bool = False,
+    stated: Collection[str] = (),
 ) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]:
     """Make one version of a source replace its others: mark them replaced_at and replaced_by, so retrieval stops
     quoting them, and retire the current relations and preferences among some candidates whose every evidence record
@@ -9252,6 +9464,7 @@ async def replace_source(
         at the insert's effective time even when its evidence is from the version just recorded, as when the text is
         unchanged but what it yields is not.
     @param was_current (bool): the kept version was linked and current before recording it again.
+    @param stated (Collection[str]): the facts written by the replacement.
     @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]): the retired relation ids,
         one warning per decision, the version marks still to write last, and the counts to pass to keep_witnesses once
         they are written.
@@ -9259,7 +9472,9 @@ async def replace_source(
     stored = None if restated else await runner.get_node(ns, L_SOURCE_VERSION, version)
     if stored is not None and stored.get("replaced_by") is None:
         at = _source_version_start(stored, _stored_json(stored, "replacements_json", [], list))
-    return await _supersede_source(runner, ns, source_id, version, version, stale, at, known, restated, was_current)
+    return await _supersede_source(
+        runner, ns, source_id, version, version, stale, at, known, restated, was_current, stated=stated
+    )
 
 
 async def revive_version(
@@ -9698,7 +9913,8 @@ async def remove_source(
         return None
     current = _unreplaced(rows) or [row["id"] for row in rows]
     if resumes:
-        await runner.upsert_nodes(ns, L_SOURCE_VERSION, [(row["id"], {**row, "unfinished": True}) for row in rows])
+        marked = [(row["id"], {**finished(row), "unfinished": True}) for row in rows]
+        await runner.upsert_nodes(ns, L_SOURCE_VERSION, marked)
     stale = await source_targets(runner, ns, source_id)
     retired, warnings, marks, counted = await _supersede_source(
         runner, ns, source_id, None, current[-1], stale, at, known, erased=erased
@@ -10496,7 +10712,13 @@ async def _evidence_of(runner: GraphPrimitives, ns: str, ids: Iterable[str]) -> 
 
 
 async def _source_support(
-    runner: GraphPrimitives, ns: str, source_id: str, keep: str | None, ids: Iterable[str], restated: bool = False
+    runner: GraphPrimitives,
+    ns: str,
+    source_id: str,
+    keep: str | None,
+    ids: Iterable[str],
+    restated: bool = False,
+    stated: Collection[str] = (),
 ) -> tuple[dict[str, list[dict]], Callable[[dict], bool]]:
     """Read the evidence of some targets, and tell which records still count once a source keeps only one version.
 
@@ -10509,6 +10731,7 @@ async def _source_support(
     @param keep (str | None): the version of the source that stays current, or None when none does.
     @param ids (Iterable[str]): the target ids.
     @param restated (bool): evidence from this source no longer counts, whatever its version.
+    @param stated (Collection[str]): the ids explicitly retained when restating the source.
     @return (tuple[dict[str, list[dict]], Callable[[dict], bool]]): the evidence rows by target id, and whether a row
         still counts.
     """
@@ -10524,7 +10747,7 @@ async def _source_support(
         if r["source_version"] == f"{r['source_id']}:manual":
             return True
         if r["source_id"] == source_id:
-            return not restated and r["source_version"] == keep
+            return r["source_version"] == keep and (not restated or r["target_id"] in stated)
         return r["source_version"] not in replaced
 
     return support, active
@@ -10952,6 +11175,7 @@ async def _supersede_source(
     restated: bool = False,
     was_current: bool = False,
     erased: Collection[str] = (),
+    stated: Collection[str] = (),
 ) -> tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]:
     """Retire the candidates no current evidence supports, mark every version of the source but one replaced, and
     recount the sources of each candidate and, when the kept version was replaced before or is backfilled, of each of
@@ -10973,6 +11197,7 @@ async def _supersede_source(
     @param was_current (bool): the kept version was linked and current before recording it again.
     @param erased (Collection[str]): the ids of the preferences about to be deleted for good, which no longer count as
         having held until they were retired.
+    @param stated (Collection[str]): the facts written by the replacement.
     @return (tuple[list[str], list[InsertWarning], list[tuple[str, dict]], SourceCounts]): the retired relation ids,
         one warning per decision, the version marks still to write last, and the counts to pass to keep_witnesses once
         they are written.
@@ -11075,9 +11300,8 @@ async def _supersede_source(
         await _drop_statements(runner, ns, [r for rid in unsure for r in support.get(rid, [])], by, known)
     if keep is not None and historical_marks is not None:
         await _end_backfill(runner, ns, source_id, keep, head, rows, histories, at, known, revived, whole.counts.keys())
-    await _restore_stances(
-        runner, ns, stances, partial(_source_support, runner, ns, source_id, head, restated=restated), at, known, erased
-    )
+    still_stated = partial(_source_support, runner, ns, source_id, head, restated=restated, stated=stated)
+    await _restore_stances(runner, ns, stances, still_stated, at, known, erased)
     marks = historical_marks or []
     for row in rows if historical_marks is None else []:
         history = histories[row["id"]]

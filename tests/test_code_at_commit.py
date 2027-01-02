@@ -33,6 +33,7 @@ def git(repo, *args):
         check=True,
         capture_output=True,
         text=True,
+        env=dict(os.environ, GIT_AUTHOR_DATE="2020-01-01T00:00:00Z", GIT_COMMITTER_DATE="2020-01-01T00:00:00Z"),
     )
     return done.stdout.strip()
 

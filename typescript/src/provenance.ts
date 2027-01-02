@@ -87,7 +87,7 @@ export async function insertVersion(
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
- * @param args ({ source_id: string; parsed_text: string | null; media_type: string; metadata: JsonObject | null; created_at: Date; event_time?: Date | null; chunking?: Chunking; incomplete?: boolean; sizes?: [number, number] | null; version?: string | null; unfinished?: boolean; waits?: boolean; code_index?: boolean }): the source id, parsed text, or null for insert.facts, media type, metadata, insert timestamp (content stored before keeps every field of its first insert), the time the content took effect, "markdown" chunking to split on headings and store each chunk's section, whether a chunk failed extraction, which marks the version incomplete until linkVersion, the chunk size and overlap from chunkSizes, or null for the defaults, the version id from insertVersion, or null for the one of the text, whether to mark the version unfinished until linkVersion, so code.index resumes a stopped write, whether the text is saved without its facts, which marks the version waiting for them, and whether code.index writes the version, which is marked its own unless another insert wrote it too; any other insert takes that mark off until the version is replaced or retired, so the index never replaces or retires what it stored.
+ * @param args ({ source_id: string; parsed_text: string | null; media_type: string; metadata: JsonObject | null; created_at: Date; event_time?: Date | null; chunking?: Chunking; incomplete?: boolean; sizes?: [number, number] | null; version?: string | null; unfinished?: boolean; retry?: ops.SourceRetry | null; waits?: boolean; code_index?: boolean }): the source id, parsed text, or null for insert.facts, media type, metadata, insert timestamp (content stored before keeps every field of its first insert), the time the content took effect, "markdown" chunking to split on headings and store each chunk's section, whether a chunk failed extraction, which marks the version incomplete until linkVersion, the chunk size and overlap from chunkSizes, or null for the defaults, the version id from insertVersion, or null for the one of the text, whether to mark the version unfinished until linkVersion, so the next write finds a stopped one, the versions current before the write, stored with that mark so the next write knows what the source stated before a stopped one, whether the text is saved without its facts, which marks the version waiting for them, and whether code.index writes the version, which is marked its own unless another insert wrote it too; any other insert takes that mark off until the version is replaced or retired, so the index never replaces or retires what it stored.
  * @return ([string, Evidence[], Props]): the source version id, the base evidence, and the version row as written.
  */
 export async function recordSource(
@@ -105,6 +105,7 @@ export async function recordSource(
     sizes?: [number, number] | null;
     version?: string | null;
     unfinished?: boolean;
+    retry?: ops.SourceRetry | null;
     waits?: boolean;
     code_index?: boolean;
   },
@@ -124,6 +125,7 @@ export async function recordSource(
   const marks = {
     ...(args.incomplete && { incomplete: true }),
     ...(args.unfinished && { unfinished: true }),
+    ...(args.retry && { retry_json: pyJsonDumps(args.retry, { sortKeys: true }) }),
     ...(args.code_index && !shared && { code_index: true }),
   };
   if (stored?.code_index && !args.code_index) {
@@ -148,7 +150,7 @@ export async function recordSource(
   } else if (args.waits) {
     stored = { ...stored, ...waiting, extraction_fingerprint: null };
     await runner.upsertNode(ns, L_SOURCE_VERSION, sv, stored);
-  } else if (Object.keys(marks).some((mark) => !stored?.[mark])) {
+  } else if (Object.entries(marks).some(([mark, value]) => stored?.[mark] !== value)) {
     stored = { ...stored, ...marks };
     await runner.upsertNode(ns, L_SOURCE_VERSION, sv, stored);
   }
@@ -265,7 +267,7 @@ export async function linkVersion(
       ? {}
       : { extraction_fingerprint: fingerprint }),
     ...(stored?.incomplete && !incomplete && !waits ? { incomplete: null } : {}),
-    ...(stored?.unfinished && !waits ? { unfinished: null } : {}),
+    ...(stored?.unfinished && !waits ? { unfinished: null, retry_json: null } : {}),
     ...(fields === null || deepEqual(fields, appliedFields(stored))
       ? {}
       : { applied_json: pyJsonDumps(fields, { sortKeys: true }) }),

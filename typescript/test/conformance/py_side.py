@@ -8903,6 +8903,7 @@ async def restated_facts(graph):
         {
             "steps": [[s.source_version, s.source_diff, [[w.code, w.message] for w in s.warnings]] for s in steps],
             "current": [await g.relations.get(r.id) is not None for r in first.relations],
+            "source_counts": [r.source_count for r in (await g.relations.list()).items],
         }
     )
 
