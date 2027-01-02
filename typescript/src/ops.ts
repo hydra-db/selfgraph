@@ -8059,8 +8059,13 @@ async function stancesAsOf(runner: Runner, ns: string, edges: readonly EdgeRow[]
     const rest = await relationVersions(runner, ns, unread.sort(comparePy), "preference");
     for (const [id, group] of rest) held.set(id, group.map(preferenceOf));
   }
+  const slotOf = (p: Preference) => JSON.stringify([p.subject_entity, p.key, p.value_entity]);
+  const slots = new Map<string, Preference[]>();
+  for (const pref of picked) slots.set(slotOf(pref), [...(slots.get(slotOf(pref)) ?? []), pref]);
   return picked.flatMap((pref) => {
-    const rivals = [...retirers.get(pref.id)!].flatMap((id) => (held.has(id) ? [held.get(id)!] : []));
+    const opposed = slots.get(slotOf(pref))!.filter((p) => p.stance !== pref.stance);
+    const ids = new Set([...retirers.get(pref.id)!, ...opposed.map((p) => p.id)]);
+    const rivals = [...ids].flatMap((id) => (held.has(id) ? [held.get(id)!] : []));
     if (asOf.window && rivals.length) return versionIn(held.get(pref.id)!, asOf, rivals) ?? [];
     return outranked(pref, rivals, asOf) ? [] : [pref];
   });
@@ -11657,7 +11662,8 @@ export async function reinstateStances(
  *
  * One comes back as a new current revision that starts when the preference that superseded it was retired, or at its
  * own start when that preference was deleted or is erased. One the write states with a date starts at that date, unless
- * a correction replaced it.
+ * a correction replaced it. The preference that superseded it then ends at that start instead, so they never hold at
+ * one time.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -11692,12 +11698,14 @@ async function restoreStances(
   const versions = dated.length
     ? await relationVersions(runner, ns, dated, "preference")
     : new Map<string, EdgeRow[]>();
+  const taken = new Map<string, Date>();
   const restored: EdgeWrite[] = [];
   for (const edge of stale) {
     const pid = idOf(edge.props);
     if (!hand.has(pid) && !stated.has(pid) && !(rows.get(pid) ?? []).some(active)) continue;
     const own = effectiveTime(preferenceOf(edge));
-    const end = ends.get(edge.props.invalidated_by as string);
+    const rival = edge.props.invalidated_by as string;
+    const end = ends.get(rival);
     const named = stated.get(pid);
     const fixed = named !== undefined && correctedAway(named, (versions.get(pid) ?? []).map(preferenceOf));
     const start = fixed ? own : (named ?? (end !== undefined && end > own ? end : own));
@@ -11712,15 +11720,22 @@ async function restoreStances(
       invalidated_known_at: null,
     };
     restored.push([edge.type, edge.from_id, edge.to_id, props]);
+    if (end !== undefined && start < (taken.get(rival) ?? end)) taken.set(rival, start);
   }
-  precheckEdges(runner, ns, L_PROFILE, L_ENTITY, restored);
+  const cut = retired.flatMap((e): EdgeWrite[] => {
+    const until = taken.get(idOf(e.props));
+    if (until === undefined || until < effectiveTime(preferenceOf(e))) return [];
+    return [[e.type, e.from_id, e.to_id, { ...e.props, invalidated_at: toIso(until) }]];
+  });
+  const writes = [...cut, ...restored];
+  precheckEdges(runner, ns, L_PROFILE, L_ENTITY, writes);
   if (restored.length) {
     await schedule(
       runner,
       ns,
-      restored.map(([, , , props]) => props),
+      writes.map(([, , , props]) => props),
     );
-    await runner.createEdges(ns, L_PROFILE, L_ENTITY, restored);
+    await runner.createEdges(ns, L_PROFILE, L_ENTITY, writes);
   }
   return restored.map(([, , , props]) => idOf(props));
 }

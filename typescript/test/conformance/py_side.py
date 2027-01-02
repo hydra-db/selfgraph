@@ -5041,10 +5041,10 @@ async def restated_stance(graph):
 
 async def replaced_stance(graph):
     """Replace a source with an opposite stance of an earlier date, state the first stance from another source, and then
-    bring each stance back with a date older than one its source withdrew.
+    bring each stance back with a date older than one its source withdrew, and with the date of its rival.
 
     @param graph (SelfGraph): a graph that holds person:robert and tool:c.
-    @return (list): each insert's warning codes, with the current stances and their dates after it.
+    @return (list): each insert's warning codes, with the current stances and their dates, and the one at a past time.
     """
     pref = {"subject_entity": "person:robert", "key": "pager", "value_entity": "tool:c"}
     out = []
@@ -5055,12 +5055,16 @@ async def replaced_stance(graph):
         ("z", "disinterest", "2024-07-01"),
         ("z", "preference", "2024-05-01"),
         ("z", "disinterest", "2024-03-01"),
+        ("z", "disinterest", "2024-06-01"),
+        ("z", "preference", "2024-06-01"),
     ):
         facts = {"preferences": [{**pref, "stance": stance, "event_time": start}]}
         stated = await graph.insert.facts(facts, source_id=f"pager-{source}", replace_source=True)
         listed = (await graph.preferences.list("person:robert", key="pager")).items
         out.append([w.code for w in stated.warnings])
         out.append([[p.stance, p.revision, json_iso(p.event_time)] for p in listed])
+        past = (await graph.retrieve("Robert", as_of="2024-08-01")).subgraph.preferences
+        out.append([p.stance for p in past if p.key == "pager"])
     return out
 
 

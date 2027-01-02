@@ -634,6 +634,24 @@ function suite(spec: StoreSpec) {
     expect(found.join(" ")).toBe(shown);
   });
 
+  it.each([
+    { saves: "s0-03 s1+03 s1-03 s1+03 s1-03", shown: "- + - + -" },
+    { saves: "s1-03 s1-09 s1+03", shown: "- - +" },
+  ])("gives one stance at a past time after its source is replaced ($saves)", async ({ saves, shown }) => {
+    const g = open();
+    await seed(g);
+    const found: string[] = [];
+    for (const [i, save] of saves.split(" ").entries()) {
+      const [, source_id, sign, month] = /^(\w+)([+-])(\d\d)$/.exec(save)!;
+      const stance: "preference" | "disinterest" = sign === "+" ? "preference" : "disinterest";
+      const facts = { preferences: [{ ...pref, stance, event_time: `2024-${month}-01` }] };
+      await g.insert.text(`${source_id} ${i}`, { source_id: source_id!, facts, replace_source: true });
+      const read = (await g.retrieve("Soham", { as_of: "2024-07-01" })).subgraph.preferences;
+      found.push(read.map((p) => (p.stance === "preference" ? "+" : "-")).join(""));
+    }
+    expect(found.join(" ")).toBe(shown);
+  });
+
   it("writes an older opposite stance that arrives late as history and keeps the newer one current", async () => {
     const g = open();
     await seed(g);

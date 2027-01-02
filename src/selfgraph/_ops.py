@@ -7758,9 +7758,15 @@ async def _stances_as_of(runner: GraphPrimitives, ns: str, edges: list[dict], as
     unread = sorted(set().union(*retirers.values()) - versions.keys())
     found = await _relation_versions(runner, ns, unread, "preference") if unread else {}
     held = versions | {pid: [_preference_of(edge) for edge in group] for pid, group in found.items()}
+    slots: dict[tuple[str, str, str], list[Preference]] = {}
+    for pref in picked:
+        slots.setdefault((pref.subject_entity, pref.key, pref.value_entity), []).append(pref)
     kept = []
     for pref in picked:
-        rivals = [held[rid] for rid in sorted(retirers[pref.id]) if rid in held]
+        opposed = retirers[pref.id] | {
+            other.id for other in slots[pref.subject_entity, pref.key, pref.value_entity] if other.stance != pref.stance
+        }
+        rivals = [held[rid] for rid in sorted(opposed) if rid in held]
         if as_of.window is not None and rivals:
             shown = version_in(versions[pref.id], as_of, rivals)
         else:
@@ -10502,7 +10508,8 @@ async def _restore_stances(
 
     One comes back as a new current revision that starts when the preference that superseded it was retired, or at its
     own start when that preference was deleted or is erased. One the write states with a date starts at that date,
-    unless a correction replaced it.
+    unless a correction replaced it. The preference that superseded it then ends at that start instead, so they never
+    hold at one time.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -10554,11 +10561,22 @@ async def _restore_stances(
         for edge in stale
         if edge["props"]["id"] in hand | stated.keys() or any(map(active, rows.get(edge["props"]["id"], [])))
     ]
-    await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, restored)
+    back = [props["id"] for *_, props in restored]
+    taken: dict[str, datetime] = {}
+    for edge in stale:
+        pid, rival = edge["props"]["id"], edge["props"]["invalidated_by"]
+        if pid in back and rival in ends:
+            taken[rival] = min(starts[pid], taken.get(rival, ends[rival]))
+    cut = [
+        (e["type"], e["from_id"], e["to_id"], {**e["props"], "invalidated_at": to_iso(taken[e["props"]["id"]])})
+        for e in retired
+        if effective_time(_preference_of(e)) <= taken.get(e["props"]["id"], _NEVER) < ends[e["props"]["id"]]
+    ]
+    await _precheck_edges(runner, ns, L_PROFILE, L_ENTITY, [*cut, *restored])
     if restored:
-        await schedule(runner, ns, [props for *_, props in restored])
-        await runner.create_edges(ns, L_PROFILE, L_ENTITY, restored)
-    return [props["id"] for *_, props in restored]
+        await schedule(runner, ns, [props for *_, props in [*cut, *restored]])
+        await runner.create_edges(ns, L_PROFILE, L_ENTITY, [*cut, *restored])
+    return back
 
 
 def _source_version_start(row: dict, history: list[dict[str, Any]]) -> datetime:

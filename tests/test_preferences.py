@@ -802,6 +802,28 @@ def test_a_replaced_source_uses_only_the_dates_its_saves_state(same_text, saves,
     assert " ".join(found) == shown
 
 
+@pytest.mark.parametrize(
+    ("saves", "shown"),
+    [
+        ("s0-03 s1+03 s1-03 s1+03 s1-03", "- + - + -"),
+        ("s1-03 s1-09 s1+03", "- - +"),
+    ],
+)
+def test_a_read_of_a_past_time_gives_one_stance_after_its_source_is_replaced(saves, shown):
+    g = new_graph()
+    seed(g)
+    pref = {"subject_entity": "person:soham", "key": "database", "value_entity": "company:neo4j"}
+    found = []
+    for i, save in enumerate(saves.split()):
+        source, sign, month = re.fullmatch(r"(\w+)([+-])(\d\d)", save).groups()
+        stance = "preference" if sign == "+" else "disinterest"
+        facts = {"preferences": [{**pref, "stance": stance, "event_time": f"2024-{month}-01"}]}
+        run(g.insert.text(f"{source} {i}", source_id=source, facts=facts, replace_source=True))
+        read = run(g.retrieve("Soham", as_of="2024-07-01")).subgraph.preferences
+        found.append("".join("+" if p.stance == "preference" else "-" for p in read))
+    assert " ".join(found) == shown
+
+
 def test_an_older_opposite_stance_arriving_late_is_written_as_history_and_keeps_the_newer_one_current():
     g = new_graph()
     seed(g)

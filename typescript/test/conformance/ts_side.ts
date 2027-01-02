@@ -6208,12 +6208,16 @@ async function replacedStance(graph: SelfGraph): Promise<unknown[]> {
     ["z", "disinterest", "2024-07-01"],
     ["z", "preference", "2024-05-01"],
     ["z", "disinterest", "2024-03-01"],
+    ["z", "disinterest", "2024-06-01"],
+    ["z", "preference", "2024-06-01"],
   ] as const) {
     const facts = { preferences: [{ ...pref, stance, event_time }] };
     const stated = await graph.insert.facts(facts, { source_id: `pager-${source}`, replace_source: true });
     const listed = (await graph.preferences.list("person:robert", { key: "pager" })).items;
     out.push(stated.warnings.map((w) => w.code));
     out.push(listed.map((p) => [p.stance, p.revision, p.event_time ? jsonIso(p.event_time) : null]));
+    const past = (await graph.retrieve("Robert", { as_of: "2024-08-01" })).subgraph.preferences;
+    out.push(past.filter((p) => p.key === "pager").map((p) => p.stance));
   }
   return out;
 }
