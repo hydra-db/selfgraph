@@ -13191,6 +13191,13 @@ function collapseStanceEvents(ordered: ReadonlyArray<[Date, string, Stance, Prop
     lastForId.set(gid, payload);
     lastStance = stance;
   }
+  if (ordered.length && kept.length) {
+    const [lastAt, tailGid, tailStance, tailProps] = ordered[ordered.length - 1]!;
+    const prev = kept[kept.length - 1]!;
+    if (tailGid === prev[1] && epochMicros(lastAt) > epochMicros(prev[0])) {
+      kept.push([lastAt, tailGid, tailStance, tailProps]);
+    }
+  }
   return kept.map(([start, gid, stance, props], i) => {
     let end: Date | null = null;
     let nextGid: string | null = null;
@@ -13203,6 +13210,113 @@ function collapseStanceEvents(ordered: ReadonlyArray<[Date, string, Stance, Prop
     }
     return { start, gid, stance, props, end, nextGid };
   });
+}
+
+/**
+ * Record prior revisions of any id moved back in one opposite-stance batch.
+ *
+ * @param decoded (ReadonlyMap<string, ReadonlyArray<[EdgeRow, Preference]>>): decoded versions keyed by preference id.
+ * @param batchAt (number): epoch microseconds of the batch write.
+ * @param replaced (Set<string>): serialized (id, revision) keys to exclude.
+ */
+function markBatchReplaced(
+  decoded: ReadonlyMap<string, ReadonlyArray<[EdgeRow, Preference]>>,
+  batchAt: number,
+  replaced: Set<string>,
+): void {
+  for (const [gid, pairs] of decoded) {
+    const batchTimes = pairs
+      .filter(([, ver]) => epochMicros(ver.created_at) === batchAt)
+      .map(([, ver]) => epochMicros(effectiveTime(ver)));
+    const priorVers = pairs.filter(([, ver]) => epochMicros(ver.created_at) < batchAt).map(([, ver]) => ver);
+    if (!batchTimes.length || !priorVers.length) continue;
+    const moveTo = Math.min(...batchTimes);
+    const priorTimes = new Set(priorVers.map((ver) => epochMicros(effectiveTime(ver))));
+    const latest = priorVers.reduce((a, b) => (a.revision >= b.revision ? a : b));
+    if (priorTimes.has(moveTo) || moveTo >= epochMicros(effectiveTime(latest))) continue;
+    for (const ver of priorVers) {
+      if (epochMicros(effectiveTime(ver)) > moveTo) {
+        replaced.add(JSON.stringify([gid, ver.revision]));
+      }
+    }
+  }
+}
+
+/**
+ * Find prior preference revisions whose start was moved back by a single-batch opposite-stance insert.
+ *
+ * @param decoded (ReadonlyMap<string, ReadonlyArray<[EdgeRow, Preference]>>): decoded versions keyed by preference id.
+ * @return (Set<string>): serialized (id, revision) keys excluded from stance reconciliation.
+ */
+function replacedByBatchMove(decoded: ReadonlyMap<string, ReadonlyArray<[EdgeRow, Preference]>>): Set<string> {
+  const stancesByBatch = new Map<number, Set<Stance>>();
+  for (const pairs of decoded.values()) {
+    for (const [, ver] of pairs) {
+      const at = epochMicros(ver.created_at);
+      let set = stancesByBatch.get(at);
+      if (set === undefined) {
+        set = new Set();
+        stancesByBatch.set(at, set);
+      }
+      set.add(ver.stance);
+    }
+  }
+  const priorStances = new Set<Stance>();
+  const replaced = new Set<string>();
+  const batches = [...stancesByBatch.keys()].sort((a, b) => a - b);
+  for (const batchAt of batches) {
+    const batchStances = stancesByBatch.get(batchAt)!;
+    if (batchStances.size >= 2 && priorStances.size < 2) {
+      markBatchReplaced(decoded, batchAt, replaced);
+    }
+    for (const stance of batchStances) priorStances.add(stance);
+  }
+  return replaced;
+}
+
+/**
+ * Report whether a later dated revision supersedes an undated preference version.
+ *
+ * @param ver (Preference): undated version to check.
+ * @param vers (readonly Preference[]): all versions of the same preference id.
+ * @param otherSince (number): earliest write timestamp (microseconds) of any opposite-stance version.
+ * @return (boolean): true when a later dated revision takes over from this undated version.
+ */
+function undatedReplaced(ver: Preference, vers: readonly Preference[], otherSince: number): boolean {
+  const created = epochMicros(ver.created_at);
+  return vers.some(
+    (other) =>
+      other.revision > ver.revision &&
+      other.event_time !== null &&
+      (epochMicros(other.event_time) > created || created <= otherSince),
+  );
+}
+
+/**
+ * Find the earliest write timestamp (microseconds) among opposite-stance versions for each stance.
+ *
+ * @param decoded (ReadonlyMap<string, ReadonlyArray<[EdgeRow, Preference]>>): decoded versions keyed by id.
+ * @param stances (ReadonlySet<Stance>): stances present in the slot.
+ * @return (Map<Stance, number>): earliest opposite-stance write timestamp per stance.
+ */
+function earliestOtherCreated(
+  decoded: ReadonlyMap<string, ReadonlyArray<[EdgeRow, Preference]>>,
+  stances: ReadonlySet<Stance>,
+): Map<Stance, number> {
+  const result = new Map<Stance, number>();
+  for (const stance of stances) {
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const pairs of decoded.values()) {
+      for (const [, ver] of pairs) {
+        if (ver.stance !== stance) {
+          const at = epochMicros(ver.created_at);
+          if (at < earliest) earliest = at;
+        }
+      }
+    }
+    result.set(stance, earliest);
+  }
+  return result;
 }
 
 /**
@@ -13222,17 +13336,34 @@ function stanceRuns(group: ReadonlyMap<string, EdgeRow[]>): StanceRun[] {
     for (const [, ver] of pairs) stances.add(ver.stance);
   }
   if (stances.size < 2) return [];
+  const otherSince = earliestOtherCreated(decoded, stances);
   const datedByStance = new Map<Stance, Set<string>>([...stances].map((s) => [s, new Set()]));
-  const stampedEvents: Array<[number, Date, number, string, Stance, Props]> = [];
+  let stampedEvents: Array<[number, Date, number, string, Stance, Props]> = [];
   for (const [gid, pairs] of decoded) {
     const vers = pairs.map(([, ver]) => ver);
+    const statedRevs = vers.filter((ver) => ver.event_time !== null).map((ver) => ver.revision);
     for (const [edge, ver] of pairs) {
+      if (ver.event_time === null && undatedReplaced(ver, vers, otherSince.get(ver.stance)!)) continue;
+      if (
+        ver.event_time !== null &&
+        epochMicros(ver.event_time) === epochMicros(ver.created_at) &&
+        statedRevs.some((rev) => rev < ver.revision)
+      ) {
+        continue;
+      }
       if (ver.event_time !== null && correctedAway(ver.event_time, vers)) continue;
       if (ver.event_time !== null) datedByStance.get(ver.stance)!.add(toIso(ver.event_time) ?? "");
       stampedEvents.push([ver.created_at.getTime(), effectiveTime(ver), ver.revision, gid, ver.stance, edge.props]);
     }
   }
-  if (Math.min(...[...datedByStance.values()].map((s) => s.size)) < 2) return [];
+  const minDates = Math.min(...[...datedByStance.values()].map((s) => s.size));
+  if (minDates < 1) return [];
+  if (minDates < 2) {
+    const replaced = replacedByBatchMove(decoded);
+    if (replaced.size > 0) {
+      stampedEvents = stampedEvents.filter((item) => !replaced.has(JSON.stringify([item[3], item[2]])));
+    }
+  }
   stampedEvents.sort((a, b) => a[0] - b[0] || a[2] - b[2]);
   const points = new Map<string, [Date, string, Stance, Props]>();
   for (const [, at, , gid, stance, props] of stampedEvents) {
@@ -13276,6 +13407,11 @@ function runsMatch(group: ReadonlyMap<string, EdgeRow[]>, runs: readonly StanceR
         return false;
       if (end !== null && versionAsOf(vers, { valid: end, known: null }) !== null) return false;
     }
+  }
+  const tail = runs[runs.length - 1];
+  if (tail !== undefined && tail.end === null && tail.props.event_time != null) {
+    const latest = decoded.get(tail.gid)!.reduce((a, b) => (a.revision >= b.revision ? a : b));
+    if (toIso(latest.event_time) !== toIso(tail.start)) return false;
   }
   return true;
 }
@@ -13684,8 +13820,10 @@ export async function deletePreference(runner: Runner, ns: string, pid: string):
   await runner.lockNode(ns, L_PROFILE, versions[0]!.from_id);
   await deleteEvidence(runner, ns, pid);
   await runner.deleteEdges(ns, pid);
+  const known = now();
   const support = (ids: string[]) => sourceSupport(runner, ns, "", null, ids);
-  for (const back of await restoreStances(runner, ns, versions, support, null, now())) {
+  const restored = await restoreStances(runner, ns, versions, support, null, known);
+  for (const back of restored) {
     const pref = await getPreference(runner, ns, back);
     if (pref !== null) await settlePreference(runner, ns, pref);
   }

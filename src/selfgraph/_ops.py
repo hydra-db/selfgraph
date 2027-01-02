@@ -11825,6 +11825,10 @@ def _collapse_stance_events(
         kept.append((at, gid, stance, props))
         last_for_id[gid] = payload
         last_stance = stance
+    if ordered:
+        (last_at, _), (tail_gid, tail_stance, tail_props) = ordered[-1]
+        if kept and tail_gid == kept[-1][1] and last_at > kept[-1][0]:
+            kept.append((last_at, tail_gid, tail_stance, tail_props))
     result: list[tuple[datetime, str, str, dict, datetime | None, str | None]] = []
     for i, (start, gid, stance, props) in enumerate(kept):
         end: datetime | None = None
@@ -11835,6 +11839,54 @@ def _collapse_stance_events(
                 break
         result.append((start, gid, stance, props, end, next_gid))
     return result
+
+
+def _replaced_by_batch_move(decoded: Mapping[str, list[tuple[dict, Preference]]]) -> set[tuple[str, int]]:
+    """Find prior preference revisions whose start was moved back by a single-batch opposite-stance insert.
+
+    @param decoded (Mapping[str, list[tuple[dict, Preference]]]): decoded edge versions keyed by preference id.
+    @return (set[tuple[str, int]]): (id, revision) pairs excluded from stance reconciliation.
+    """
+    stances_by_batch: dict[datetime, set[str]] = {}
+    for pairs in decoded.values():
+        for _, ver in pairs:
+            stances_by_batch.setdefault(ver.created_at, set()).add(ver.stance)
+    prior_stances: set[str] = set()
+    replaced: set[tuple[str, int]] = set()
+    for batch_at in sorted(stances_by_batch):
+        batch_stances = stances_by_batch[batch_at]
+        if len(batch_stances) >= 2 and len(prior_stances) < 2:
+            for gid, pairs in decoded.items():
+                batch_times = [effective_time(ver) for _, ver in pairs if ver.created_at == batch_at]
+                prior_vers = [ver for _, ver in pairs if ver.created_at < batch_at]
+                if not batch_times or not prior_vers:
+                    continue
+                move_to = min(batch_times)
+                if move_to in {effective_time(ver) for ver in prior_vers}:
+                    continue
+                if move_to >= effective_time(max(prior_vers, key=lambda ver: ver.revision)):
+                    continue
+                for ver in prior_vers:
+                    if effective_time(ver) > move_to:
+                        replaced.add((gid, ver.revision))
+        prior_stances.update(batch_stances)
+    return replaced
+
+
+def _undated_replaced(ver: Preference, vers: list[Preference], other_since: datetime) -> bool:
+    """Report whether a later dated revision supersedes an undated preference version.
+
+    @param ver (Preference): undated version to check.
+    @param vers (list[Preference]): all versions of the same preference id.
+    @param other_since (datetime): earliest write timestamp of any opposite-stance version.
+    @return (bool): True when a later dated revision takes over from this undated version.
+    """
+    return any(
+        other.revision > ver.revision
+        and other.event_time is not None
+        and (other.event_time > ver.created_at or ver.created_at <= other_since)
+        for other in vers
+    )
 
 
 def _stance_runs(
@@ -11850,18 +11902,35 @@ def _stance_runs(
     stances = {ver.stance for pairs in decoded.values() for _, ver in pairs}
     if len(stances) < 2:
         return []
+    earliest_other = {
+        s: min(ver.created_at for pairs in decoded.values() for _, ver in pairs if ver.stance != s) for s in stances
+    }
     dated_by_stance: dict[str, set[str]] = {s: set() for s in stances}
     stamped_events: list[tuple[datetime, datetime, int, str, str, dict]] = []
     for gid, pairs in decoded.items():
         vers = [ver for _, ver in pairs]
+        stated_revs = [ver.revision for ver in vers if ver.event_time is not None]
         for edge, ver in pairs:
+            if ver.event_time is None and _undated_replaced(ver, vers, earliest_other[ver.stance]):
+                continue
+            if (
+                ver.event_time is not None
+                and ver.event_time == ver.created_at
+                and any(rev < ver.revision for rev in stated_revs)
+            ):
+                continue
             if ver.event_time is not None and _corrected_away(ver.event_time, vers):
                 continue
             if ver.event_time is not None:
                 dated_by_stance[ver.stance].add(to_iso(ver.event_time) or "")
             stamped_events.append((ver.created_at, effective_time(ver), ver.revision, gid, ver.stance, edge["props"]))
-    if min(len(dates) for dates in dated_by_stance.values()) < 2:
+    min_dates = min(len(dates) for dates in dated_by_stance.values())
+    if min_dates < 1:
         return []
+    if min_dates < 2:
+        replaced = _replaced_by_batch_move(decoded)
+        if replaced:
+            stamped_events = [item for item in stamped_events if (item[3], item[2]) not in replaced]
     points: dict[tuple[datetime, str], tuple[str, str, dict]] = {}
     for _, at, _, gid, stance, props in sorted(stamped_events, key=lambda item: (item[0], item[2])):
         for old_at, old_gid in list(points):
@@ -11903,6 +11972,11 @@ def _runs_match(
                 return False
             if end is not None and version_as_of(vers, AsOf(end, None)) is not None:
                 return False
+    if runs and runs[-1][4] is None:
+        last_start, last_gid, _, last_props, _, _ = runs[-1]
+        latest = max(decoded[last_gid], key=lambda v: v.revision)
+        if last_props.get("event_time") is not None and to_iso(latest.event_time) != to_iso(last_start):
+            return False
     return True
 
 
@@ -12311,8 +12385,10 @@ async def delete_preference(runner: GraphPrimitives, ns: str, pid: str) -> dict[
     await runner.lock_node(ns, L_PROFILE, versions[0]["from_id"])
     await _delete_evidence(runner, ns, pid)
     await runner.delete_edges(ns, pid)
+    known = now()
     support = partial(_source_support, runner, ns, "", None)
-    for back in await _restore_stances(runner, ns, versions, support, None, now()):
+    restored = await _restore_stances(runner, ns, versions, support, None, known)
+    for back in restored:
         pref = await get_preference(runner, ns, back)
         if pref is not None:
             await _settle_preference(runner, ns, pref)

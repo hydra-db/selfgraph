@@ -8,7 +8,8 @@ import {
   type SelfGraph,
   ValidationError,
 } from "../src/index.js";
-import { recheckValueChanges } from "../src/ops.js";
+import { fromIso } from "../src/internal/time.js";
+import { recheckValueChanges, upsertPreferences, withClaims } from "../src/ops.js";
 import { forEachStore, freshGraphs, type StoreSpec, storeCalls } from "./helpers.js";
 
 const codes = (pref: { warnings: { code: string }[] }) => pref.warnings.map((w) => w.code);
@@ -1076,6 +1077,219 @@ function suite(spec: StoreSpec) {
     expect(listed.map((p) => [p.stance, p.event_time?.getUTCFullYear(), p.strength])).toEqual([
       ["disinterest", 2019, 0.1],
     ]);
+  });
+
+  it("reconciles single-date opposite stances regardless of load order", async () => {
+    const entities = [
+      { type: "Team", name: "Core" },
+      { type: "Tool", name: "Slack" },
+    ];
+    const g = open();
+    await g.insert.facts({ entities });
+    const load = async (notes: ReadonlyArray<["preference" | "disinterest", number]>, key: string) => {
+      const liked = preferenceId("team:core", "preference", key, "tool:slack");
+      const avoided = preferenceId("team:core", "disinterest", key, "tool:slack");
+      for (const [stance, year] of notes) {
+        const fact = { subject_entity: "team:core", key, value_entity: "tool:slack", stance };
+        await g.insert.facts(
+          { preferences: [{ ...fact, event_time: `${year}-01-01` }] },
+          { source_id: `${key}-n${year}` },
+        );
+      }
+      const current = (await g.preferences.list("team:core", { key })).items.map((p): [string, number | undefined] => [
+        p.stance,
+        p.event_time?.getUTCFullYear(),
+      ]);
+      const years = [...new Set(notes.map(([, y]) => y))].sort((a, b) => a - b);
+      const past: Record<number, Array<[string, number | undefined]>> = {};
+      for (const y of [years[0]! - 1, ...years, years.at(-1)! + 1]) {
+        const seen: Array<[string, number | undefined]> = [];
+        for (const pid of [liked, avoided]) {
+          const p = await g.preferences.get(pid, { as_of: `${y}-06-01` });
+          if (p !== null) seen.push([p.stance, p.event_time?.getUTCFullYear()]);
+        }
+        past[y] = seen.sort((a, b) => a[0].localeCompare(b[0]) || (a[1] ?? 0) - (b[1] ?? 0));
+      }
+      return { current, past };
+    };
+    const stanceOnly = (res: {
+      current: Array<[string, number | undefined]>;
+      past: Record<number, Array<[string, number | undefined]>>;
+    }) => ({
+      current: res.current.map(([s]) => s),
+      past: Object.fromEntries(Object.entries(res.past).map(([y, entries]) => [y, entries.map(([s]) => s).sort()])),
+    });
+
+    const repro: Array<["preference" | "disinterest", number]> = [
+      ["preference", 2013],
+      ["preference", 2011],
+      ["disinterest", 2012],
+    ];
+    const sortedRepro = [...repro].sort((a, b) => a[1] - b[1]);
+    const expectedRepro = await load(sortedRepro, "repro-exp");
+    expect(expectedRepro.current).toEqual([["preference", 2013]]);
+    const perms = (items: typeof repro): Array<typeof repro> =>
+      items.length <= 1
+        ? [items]
+        : items.flatMap((item, i) =>
+            perms([...items.slice(0, i), ...items.slice(i + 1)]).map((rest) => [item, ...rest]),
+          );
+    for (const [i, order] of perms(repro).entries()) {
+      expect(await load(order, `repro-${i}`)).toEqual(expectedRepro);
+    }
+
+    let seedVal = 2355;
+    const rand = () => {
+      seedVal = (seedVal * 1664525 + 1013904223) >>> 0;
+      return seedVal / 0x100000000;
+    };
+    const trials = spec.name === "sqlite" ? 25 : 0;
+    for (let trial = 0; trial < trials; trial += 1) {
+      const n = 3 + Math.floor(rand() * 4);
+      const pool = Array.from({ length: 16 }, (_, i) => 2010 + i);
+      for (let i = pool.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(rand() * (i + 1));
+        [pool[i], pool[j]] = [pool[j]!, pool[i]!];
+      }
+      const years = pool.slice(0, n).sort((a, b) => a - b);
+      const notes: Array<["preference" | "disinterest", number]> = years.map((y) => [
+        rand() < 0.5 ? "preference" : "disinterest",
+        y,
+      ]);
+      const shuffled = [...notes];
+      for (let i = shuffled.length - 1; i > 0; i -= 1) {
+        const j = Math.floor(rand() * (i + 1));
+        [shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!];
+      }
+      const got = await load(shuffled, `t${trial}-s`);
+      const want = await load(notes, `t${trial}-c`);
+      if (new Set(notes.map(([s]) => s)).size === 2) {
+        expect(got.current).toEqual(want.current);
+      }
+      expect(stanceOnly(got)).toEqual(stanceOnly(want));
+    }
+
+    const putSeq = async (
+      key: string,
+      steps: ReadonlyArray<ReadonlyArray<["preference" | "disinterest", number | null]>>,
+      sources?: readonly string[],
+    ) => {
+      const pref = { subject_entity: "team:core", key, value_entity: "tool:slack" };
+      for (const [idx, batch] of steps.entries()) {
+        const preferences = batch.map(([stance, year]) =>
+          year === null ? { ...pref, stance } : { ...pref, stance, event_time: `${year}-01-01` },
+        );
+        await g.insert.facts({ preferences }, sources === undefined ? undefined : { source_id: sources[idx]! });
+      }
+    };
+
+    await putSeq("undated-old", [[["preference", null]], [["preference", 2012]], [["disinterest", 2014]]]);
+    const cOld = (await g.preferences.list("team:core", { key: "undated-old" })).items;
+    expect(cOld.map((p) => [p.stance, p.event_time?.getUTCFullYear()])).toEqual([["disinterest", 2014]]);
+
+    await putSeq("undated-c1", [[["disinterest", null]], [["preference", null]], [["preference", 2013]]]);
+    const c1 = (await g.preferences.list("team:core", { key: "undated-c1" })).items;
+    expect(c1.map((p) => [p.stance, p.event_time?.getUTCFullYear()])).toEqual([["preference", 2013]]);
+
+    await putSeq("undated-last", [[["disinterest", 2012]], [["preference", null]], [["preference", 2010]]]);
+    const uLast = (await g.preferences.list("team:core", { key: "undated-last" })).items;
+    expect(uLast.map((p) => p.stance)).toEqual(["preference"]);
+
+    const cases: Array<[string, Array<["preference" | "disinterest", number]>, Array<[string, number]>]> = [
+      [
+        "tail-1",
+        [
+          ["preference", 2011],
+          ["preference", 2017],
+          ["disinterest", 2010],
+        ],
+        [["preference", 2017]],
+      ],
+      [
+        "tail-2",
+        [
+          ["disinterest", 2011],
+          ["disinterest", 2014],
+          ["preference", 2010],
+        ],
+        [["disinterest", 2014]],
+      ],
+    ];
+    for (const [key, notes, expected] of cases) {
+      await putSeq(
+        key,
+        notes.map((n) => [n]),
+      );
+      const current = (await g.preferences.list("team:core", { key })).items;
+      expect(current.map((p) => [p.stance, p.event_time?.getUTCFullYear()])).toEqual(expected);
+    }
+
+    await putSeq("batch-c3", [
+      [["disinterest", 2022]],
+      [
+        ["preference", 2017],
+        ["disinterest", 2014],
+      ],
+      [["preference", 2010]],
+    ]);
+    const c3 = (await g.preferences.list("team:core", { key: "batch-c3" })).items;
+    expect(c3.map((p) => [p.stance, p.event_time?.getUTCFullYear()])).toEqual([["disinterest", 2022]]);
+
+    const bm = { subject_entity: "team:core", key: "batch-move", value_entity: "tool:slack" };
+    const likedBm = preferenceId("team:core", "preference", "batch-move", "tool:slack");
+    const avoidedBm = preferenceId("team:core", "disinterest", "batch-move", "tool:slack");
+    await g.insert.facts({ preferences: [{ ...bm, stance: "preference", event_time: "2015-01-01" }] });
+    await g.insert.facts({
+      preferences: [
+        { ...bm, stance: "preference", event_time: "2010-01-01" },
+        { ...bm, stance: "disinterest", event_time: "2014-01-01" },
+      ],
+    });
+    await g.insert.facts({ preferences: [{ ...bm, stance: "disinterest", event_time: "2014-01-01", strength: 0.8 }] });
+    const currentBm = (await g.preferences.list("team:core", { key: "batch-move" })).items;
+    expect(currentBm.map((p) => [p.stance, p.event_time?.getUTCFullYear(), p.strength])).toEqual([
+      ["disinterest", 2014, 0.8],
+    ]);
+    expect(await g.preferences.get(likedBm, { as_of: "2012-06-01" })).not.toBeNull();
+    expect(await g.preferences.get(likedBm, { as_of: "2016-06-01" })).toBeNull();
+    expect(await g.preferences.get(avoidedBm, { as_of: "2016-06-01" })).not.toBeNull();
+  });
+
+  it("reconciles separate inserts that share the same millisecond", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: [
+        { type: "Team", name: "Core" },
+        { type: "Tool", name: "Slack" },
+      ],
+    });
+    const base = {
+      subject_entity: "team:core",
+      key: "chat",
+      value_entity: "tool:slack",
+      id: null,
+      strength: null,
+      about_entity: null,
+      properties: {},
+      evidence_ids: [],
+    };
+    const writeAt = (stance: "preference" | "disinterest", year: number, iso: string) =>
+      withClaims(() =>
+        upsertPreferences(
+          g.store,
+          g.namespace,
+          [{ ...base, stance, event_time: fromIso(`${year}-01-01`) }],
+          null,
+          fromIso(iso)!,
+        ),
+      );
+
+    await writeAt("preference", 2013, "2026-01-01T00:00:00.001001Z");
+    await writeAt("preference", 2011, "2026-01-01T00:00:00.001002Z");
+    await writeAt("disinterest", 2012, "2026-01-01T00:00:00.001003Z");
+
+    const current = (await g.preferences.list("team:core")).items;
+    expect(current.map((p) => [p.stance, p.event_time?.getUTCFullYear()])).toEqual([["preference", 2013]]);
   });
 
   it.each([1, 2])(
