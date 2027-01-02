@@ -50,6 +50,7 @@ function line(edgeType: string, source: string, target: string, properties: Json
  * @param caps (ReadonlyMap<string, ops.RelationCap> | null): the schema's max_count limits by relation type.
  * @param known (Date): the timestamp of the write, stamped on each retirement.
  * @param names (ReadonlyMap<string, string>): names of entities in the planned write.
+ * @param saidAt (Date | null): when the text was saved, for facts written only now.
  * @return (Function): apply the validated retirements at the write timestamp and return their warnings.
  */
 export async function judgeContradictions(
@@ -60,9 +61,10 @@ export async function judgeContradictions(
   caps: ReadonlyMap<string, ops.RelationCap> | null,
   known: Date,
   names: ReadonlyMap<string, string> = new Map(),
+  saidAt: Date | null = null,
 ): Promise<(at: Date) => Promise<InsertWarning[]>> {
   const byId = new Map(written.filter((r) => r.created_at.getTime() === known.getTime()).map((r) => [r.id, r]));
-  const rivals = await ops.rivalRelations(runner, ns, written, caps, MAX_RIVALS);
+  const rivals = await ops.rivalRelations(runner, ns, written, caps, MAX_RIVALS, saidAt);
   for (const rid of rivals.keys()) if (!byId.has(rid)) rivals.delete(rid);
   const refs = new Set<string>();
   for (const [rid, edges] of rivals) {

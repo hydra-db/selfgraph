@@ -55,6 +55,19 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     }
     return found;
   };
+  const historic = async (
+    g: SelfGraph,
+    moments: Array<{ as_of?: string; known_at?: Date | null }>,
+  ): Promise<unknown[][]> => {
+    const found: unknown[][] = [];
+    for (const query of QUERIES) {
+      for (const at of moments) {
+        const { hits } = await g.search(query, { kinds: ["passage"], k: 50, explain: true, ...at });
+        found.push([hits, (await g.retrieve(query, at)).context]);
+      }
+    }
+    return found;
+  };
   const sameAsScan = async (g: SelfGraph, store: SQLiteStore): Promise<void> => {
     passageDocs.clear();
     const indexed = await answers(g);
@@ -206,6 +219,60 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     expect(records.filter((r) => r.kind === "passage")).toHaveLength(8);
     expect(passageDocs.size).toBe(8);
     expect(indexed("by-id.sqlite")).toEqual([]);
+    await g.close();
+  });
+
+  it("gives what a scan gives for an earlier time", async () => {
+    const other = new SelfGraph(new SQLiteStore(join(dir, "then.sqlite")), { namespace: "other" });
+    for (let i = 0; i < 40; i++) await other.insert.text(`invoice retry ${i} of Acme`, { source_id: `o${i}` });
+    await other.close();
+    const [g, store] = open("then.sqlite");
+    await load(g);
+    const first = (await g.sources.get("same2"))!.versions.at(-1)!.created_at;
+    for (const [i, year] of [2001, 2010, 2020, 2031].entries()) {
+      const text = `Mara of Acme owns the invoice retry policy of ${year}.`;
+      await g.insert.text(text, { source_id: "s1", replace_source: true, event_time: `${year}-05-01` });
+      await g.insert.text(`Office ${year}.\n\n${text}`, { source_id: `s${4 + i}`, replace_source: true });
+    }
+    await g.sources.retire("s2");
+    await g.sources.erase("s3");
+    const moments = [
+      ...[1999, 2005, 2015, 2025, 2030, 2040].map((year) => ({ as_of: `${year}-06-01` })),
+      { known_at: first },
+      { as_of: "2040-01-01", known_at: first },
+    ];
+    passageDocs.clear();
+    const indexed = await historic(g, moments);
+    expect(passageDocs.size).toBe(0);
+    Object.defineProperty(store, "passagesAt", { value: undefined, configurable: true });
+    const scanned = await historic(g, moments);
+    expect(passageDocs.size).toBeGreaterThan(0);
+    expect(indexed).toEqual(scanned);
+    const sizes = indexed.slice(0, moments.length).map(([hits]) => (hits as unknown[]).length);
+    expect(new Set(sizes).size).toBeGreaterThan(3);
+    await g.close();
+    versions("then.sqlite", { version: 5, alone: true });
+    const reader = new SelfGraph(new SQLiteStore(join(dir, "then.sqlite"), { read_only: true }), {
+      namespace: "words",
+    });
+    expect(await historic(reader, moments)).toEqual(scanned);
+    await reader.close();
+  });
+
+  it("answers for an earlier time alike when its index goes in the middle", async () => {
+    const [g, store] = open("then-middle.sqlite");
+    await load(g);
+    const moments = [{ as_of: "2100-01-01" }];
+    const before = await historic(g, moments);
+    const inner = store as unknown as { holders(...args: unknown[]): Promise<unknown> };
+    const holders = inner.holders.bind(store);
+    let removed = 0;
+    inner.holders = async (...args) => {
+      if (!removed) removed = versions("then-middle.sqlite", { version: 5, alone: true }).size;
+      return holders(...args);
+    };
+    expect(await historic(g, moments)).toEqual(before);
+    expect(removed).toBe(1);
     await g.close();
   });
 

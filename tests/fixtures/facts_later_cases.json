@@ -1,0 +1,91 @@
+{
+  "shared": {"texts": {"A": ["person:ann USES tool:saw"], "B": ["person:ann USES tool:axe"]}, "steps": [
+    "x A later > y A > y retire",
+    "x A > y A later > x retire",
+    "y A later > x A > x B later",
+    "x A later > y A > end A",
+    "x A later > hand A > build > x erase"
+  ]},
+  "shared, supersede": {"texts": {"A": ["person:ann USES tool:saw"], "B": ["person:ann USES tool:axe"]}, "supersede": true, "steps": [
+    "x B later > build1 > x retire > x B later",
+    "x A later > build > x retire > y A"
+  ]},
+  "shared, one dated": {"texts": {"A": ["person:ann USES tool:saw @ 2024-01-01"], "B": ["person:ann USES tool:saw"]}, "steps": [
+    "x B > x A later",
+    "x A > y A later > x retire",
+    "x B > x A later > y A > x B later"
+  ]},
+  "max_count": {"texts": {"A": ["team:core LEADS_TO city:oslo"], "B": ["team:core LEADS_TO city:rome"], "C": ["team:core LEADS_TO city:bern"]}, "supersede": true, "steps": [
+    "x A later > y B > y A",
+    "x A later > y B",
+    "y A > x B > z A later",
+    "x B later > y A later > z A",
+    "x B later > hand A > end A",
+    "x A later > hand B",
+    "x B later > y A > build > x retire > y B",
+    "z A > y B later > x A later",
+    "z A > y B later > x A later > w B later > v A later",
+    "z B > y C later > x A later > w B later",
+    "z B > y A later > x B later > y erase"
+  ]},
+  "max_count, dated": {"texts": {"A": ["team:core LEADS_TO city:oslo @ 2024-06-01"], "B": ["team:core LEADS_TO city:rome"]}, "supersede": true, "steps": [
+    "x B later > y A",
+    "z A > y A later > z B > build1 > z A later",
+    "z A > y B later > z B later > build > x A later > z retire > y erase",
+    "x A later > y A > y B",
+    "x A later > y B > z A > z retire > y retire"
+  ]},
+  "rival waits": {"texts": {"A": ["team:core LEADS_TO city:rome @ 2024-06-01"], "B": ["team:core LEADS_TO city:oslo"], "C": ["team:core LEADS_TO city:oslo @ 2024-01-01"], "D": ["team:core LEADS_TO city:rome @ 2024-06-01"]}, "supersede": true, "steps": [
+    "y A > x B > z C later > y D later",
+    "y A > y B > y C later > w D"
+  ]},
+  "stance, rival waits": {"texts": {"A": ["disinterest @ 2024-06-01"], "B": ["preference"], "C": ["preference @ 2024-01-01"], "D": ["disinterest @ 2024-06-01"], "E": ["disinterest @ 2024-03-01"]}, "steps": [
+    "y A > x B > z C later > y D later > build > y erase > w E"
+  ]},
+  "came back": {"texts": {"A": ["team:core LEADS_TO city:rome"], "B": ["team:core LEADS_TO city:oslo @ 2024-06-01"], "C": ["team:core LEADS_TO city:bern"], "D": ["person:ann USES tool:saw"]}, "supersede": true, "steps": [
+    "y A > x B > w C later > y D later"
+  ]},
+  "came back, dated": {"texts": {"A": ["team:core LEADS_TO city:rome @ 2024-03-01"], "B": ["team:core LEADS_TO city:oslo @ 2024-01-01"], "C": ["team:core LEADS_TO city:oslo @ 2024-09-01"], "D": ["team:core LEADS_TO city:rome @ 2024-06-01"]}, "supersede": true, "steps": [
+    "y A > x B > z C later > y D later"
+  ]},
+  "restated": {"texts": {"A": ["team:core LEADS_TO city:oslo @ 2024-01-01"], "B": ["team:core LEADS_TO city:rome @ 2024-06-01"], "C": ["team:core LEADS_TO city:oslo @ 2024-07-01"]}, "supersede": true, "steps": [
+    "x A > y B > y erase > z B later > w C",
+    "y B later > x A > x B > y B later > z C"
+  ]},
+  "two dates": {"texts": {"A": ["team:core LEADS_TO city:rome @ 2024-06-01", "team:core LEADS_TO city:bern @ 2024-07-01"], "B": ["team:core LEADS_TO city:rome @ 2024-06-01"]}, "supersede": true, "steps": [
+    "x B > x retire > z B later",
+    "y A > y B later"
+  ]},
+  "two teams": {"texts": {"A": ["team:core LEADS_TO city:oslo", "team:web LEADS_TO city:bern"], "B": ["team:core LEADS_TO city:rome"], "C": ["team:web LEADS_TO city:oslo"]}, "supersede": true, "steps": [
+    "v C later > x A later > y B"
+  ]},
+  "aliases": {"texts": {"A": ["person:ann USES tool:saw", "alias Annie"], "B": ["person:ann USES tool:saw", "alias A. Lind", "alias Annie"]}, "steps": [
+    "x A later > y B > x retire",
+    "y B > x A later > y A > x B > build"
+  ]},
+  "stance": {"texts": {"A": ["preference"], "B": ["disinterest"]}, "steps": [
+    "x A later > y B > y retire",
+    "y B later > build > z B later > x A later > y A > y B later > y retire",
+    "z B > y A > x A later > y B later > y B",
+    "x B later > build > z A > z B > z A later > z A",
+    "x A later > y B later > z A",
+    "x B later > y B > x erase > z A > x B > z retire > z A later",
+    "z A > y B later > x A later",
+    "x A later > hand B",
+    "x B later > hand A > build > delete A > x retire",
+    "x A later > mark > y B > build > delete B > dated B"
+  ]},
+  "stance, dated": {"texts": {"A": ["preference @ 2024-06-01"], "B": ["disinterest @ 2024-01-01"]}, "steps": [
+    "x A later > y A > y B",
+    "y A > y retire > y B > z A later > x A > x B > x A > x B",
+    "x A later > y B > z A later > z A > z erase"
+  ]},
+  "both stances": {"texts": {"A": ["preference", "disinterest @ 2024-01-01"], "B": ["disinterest"], "C": ["preference @ 2024-06-01"]}, "steps": [
+    "x A later > y C > y erase",
+    "y A > y B > z C later > x C"
+  ]},
+  "moved": {"texts": {"A": ["preference @ 2024-01-01"], "B": ["disinterest @ 2024-06-01"], "C": ["preference @ 2024-07-01"]}, "steps": [
+    "x A > y B > y erase > z B later > w C",
+    "y B later > x A > build > z B later > y erase"
+  ]}
+}

@@ -110,6 +110,123 @@ def test_commands_that_found_or_did_nothing_say_so_on_stderr_and_quiet_hides_it(
         assert "note: " not in notes(g, *argv)
 
 
+def test_first_sync_without_a_launcher_uses_sqlite_and_later_commands_reuse_it(capsys, monkeypatch, tmp_path):
+    project, home, bin_dir = (tmp_path / name for name in ("project", "home", "bin"))
+    notes = project / "notes"
+    project.mkdir()
+    home.mkdir()
+    bin_dir.mkdir()
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", str(bin_dir))
+    for name in ("SELFGRAPH_STORE", "SELFGRAPH_URI", "SELFGRAPH_START_LOCAL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SELFGRAPH_EXTRACTION", "regex")
+    sqlite_path = pathlib.Path(cli_module._default_store_path("sqlite"))
+
+    assert main(["sync", "notes"]) == 2
+    assert "is not a directory" in capsys.readouterr().err
+    assert not sqlite_path.exists()
+    assert main(["--schema", "missing.json", "sync", "nope"]) == 2
+    err = capsys.readouterr().err
+    assert "missing.json" in err
+    assert "is not a directory" not in err
+    assert not sqlite_path.exists()
+    for chunk_args, message in (
+        (("--chunk-size", "0"), "chunk_size must be at least 1, got 0"),
+        (("--chunk-size", "10", "--chunk-overlap", "50"), "chunk_overlap (50) must be smaller than chunk_size (10)"),
+    ):
+        assert main(["sync", "notes", *chunk_args]) == 2
+        err = capsys.readouterr().err
+        assert message in err
+        assert "this sync uses the SQLite store" not in err
+        assert not sqlite_path.exists()
+    assert main(["sync", "notes", "--watch-interval", "5"]) == 2
+    err = capsys.readouterr().err
+    assert "is not a directory" in err
+    assert "--watch-interval needs --watch" not in err
+    assert not sqlite_path.exists()
+    monkeypatch.setenv("SELFGRAPH_UR", "bolt://127.0.0.1:29803")
+    monkeypatch.setenv("SELFGRAPH_EXTRACTION", "bogus")
+    assert main(["sync", "notes"]) == 2
+    err = capsys.readouterr().err
+    assert "SELFGRAPH_UR is not a selfgraph setting and is ignored" in err
+    assert "extraction" in err
+    assert not sqlite_path.exists()
+    monkeypatch.delenv("SELFGRAPH_UR")
+    monkeypatch.setenv("SELFGRAPH_EXTRACTION", "regex")
+    monkeypatch.setenv("SELFGRAPH_LOG_LEVEL", "loud")
+    assert main(["sync", "notes"]) == 2
+    err = capsys.readouterr().err
+    assert "log_level" in err
+    assert "this sync uses the SQLite store" not in err
+    assert not sqlite_path.exists()
+    monkeypatch.delenv("SELFGRAPH_LOG_LEVEL")
+    notes.mkdir()
+    (notes / "billing.md").write_text("The billing service moved to Postgres in May.")
+    monkeypatch.setattr("sys.stdin", io.StringIO('{"entities": [{"name": "Company"}]}'))
+
+    assert main(["--schema", "-", "--auth-env", "not-a-variable", "sync", "notes"]) == 0
+    captured = capsys.readouterr()
+    first = json.loads(captured.out)
+    assert first["sources"][0]["status"] == "added"
+    assert "this sync uses the SQLite store at" in captured.err
+    assert "later commands in this project will reuse this graph" in captured.err
+    assert "--auth-env is ignored by store sqlite" in captured.err
+    assert sqlite_path.is_file()
+
+    assert main(["sync", "notes"]) == 0
+    second = json.loads(capsys.readouterr().out)
+    assert second["sources"] == []
+    assert second["counts"]["unchanged"] == 1
+    assert main(["retrieve", "billing", "--context-only"]) == 0
+    assert "The billing service moved to Postgres in May." in capsys.readouterr().out
+
+    launcher_project, launcher_home, launcher_bin = (
+        tmp_path / name for name in ("launcher-project", "launcher-home", "launcher-bin")
+    )
+    launcher_notes = launcher_project / "notes"
+    launcher_notes.mkdir(parents=True)
+    launcher_home.mkdir()
+    launcher_bin.mkdir()
+    (launcher_notes / "billing.md").write_text("The billing service moved to Postgres in May.")
+    docker = launcher_bin / "docker"
+    docker.write_text("#!/bin/sh\nexit 1\n")
+    docker.chmod(0o755)
+    monkeypatch.chdir(launcher_project)
+    monkeypatch.setenv("HOME", str(launcher_home))
+    monkeypatch.setenv("PATH", str(launcher_bin))
+    for name in ("SELFGRAPH_STORE", "SELFGRAPH_URI", "SELFGRAPH_START_LOCAL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SELFGRAPH_EXTRACTION", "regex")
+
+    assert main(["sync", "notes"]) == 1
+    err = capsys.readouterr().err
+    assert "this sync uses the SQLite store" not in err
+    assert "store_not_started" in err
+    assert not pathlib.Path(cli_module._default_store_path("sqlite")).exists()
+    explicit_project, explicit_home, explicit_bin = (
+        tmp_path / name for name in ("explicit-project", "explicit-home", "explicit-bin")
+    )
+    explicit_notes = explicit_project / "notes"
+    explicit_notes.mkdir(parents=True)
+    explicit_home.mkdir()
+    explicit_bin.mkdir()
+    (explicit_notes / "billing.md").write_text("The billing service moved to Postgres in May.")
+    monkeypatch.chdir(explicit_project)
+    monkeypatch.setenv("HOME", str(explicit_home))
+    monkeypatch.setenv("PATH", str(explicit_bin))
+    for name in ("SELFGRAPH_STORE", "SELFGRAPH_URI", "SELFGRAPH_START_LOCAL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SELFGRAPH_EXTRACTION", "regex")
+
+    assert main(["--store", "hydradb", "--no-start-local", "sync", "notes"]) == 1
+    err = capsys.readouterr().err
+    assert "this sync uses the SQLite store" not in err
+    assert "start_local is off" in err
+    assert not pathlib.Path(cli_module._default_store_path("sqlite")).exists()
+
+
 def test_insert_facts_then_read(capsys, tmp_path):
     g = new_graph()
     path = json_file(

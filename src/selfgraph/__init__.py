@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ._context import ContextFormat, ContextRenderer
-from ._diagram import neighbors_dot, neighbors_mermaid
+from ._diagram import neighbors_dot, neighbors_graphml, neighbors_mermaid
 from ._log import install_fallback
 from .citations import check_citations
 from .client import SelfGraph
@@ -97,6 +97,7 @@ from .models import (
     NamespaceInfo,
     Neighbor,
     NeighborsResult,
+    OutdatedSentence,
     Page,
     ParsedDocument,
     PathResult,
@@ -345,6 +346,7 @@ __all__ = [
     "QueryResult",
     "neighbors_mermaid",
     "neighbors_dot",
+    "neighbors_graphml",
     "AnswerabilityReport",
     "TermCoverage",
     "MatchedValue",
@@ -359,6 +361,7 @@ __all__ = [
     "ContextRenderer",
     "CitationReport",
     "UnsupportedSentence",
+    "OutdatedSentence",
     "check_citations",
     "Readiness",
     "LintIssue",

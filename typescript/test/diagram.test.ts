@@ -3,13 +3,14 @@ import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 
 import { beforeAll, describe, expect, it } from "vitest";
-import { graphHtml } from "../src/diagram.js";
+import { graphHtml, subgraphGraphml } from "../src/diagram.js";
 import {
   type DecisionTrace,
   type Entity,
   type ImpactResult,
   type NeighborsResult,
   neighborsDot,
+  neighborsGraphml,
   neighborsMermaid,
   type PathResult,
   type Preference,
@@ -111,6 +112,18 @@ interface Drawn {
   textContent: string;
   onclick?: () => void;
 }
+
+const samplePath = (d: string, steps = 64): [number, number][] => {
+  const [x0, y0, x1, y1, x2, y2, x3, y3] = d.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+  return Array.from({ length: steps + 1 }, (_, i) => {
+    const t = i / steps;
+    const u = 1 - t;
+    return [
+      u ** 3 * x0 + 3 * u ** 2 * t * x1 + 3 * u * t ** 2 * x2 + t ** 3 * x3,
+      u ** 3 * y0 + 3 * u ** 2 * t * y1 + 3 * u * t ** 2 * y2 + t ** 3 * y3,
+    ];
+  });
+};
 
 const draw = (html: string): Drawn[] => {
   const drawn: Drawn[] = [];
@@ -273,6 +286,37 @@ describe("diagram labels", () => {
     expect(opened).toEqual(["relation:1", "relation:2", "relation:3", "relation:4"]);
   });
 
+  it("fits the viewBox to the drawn self-relation loops and keeps its width through 12 loops", () => {
+    for (const n of [1, 10, 12, 13, 23, 60]) {
+      const drawn = draw(
+        graphHtml({
+          entities: [entity("thing:ann", "Ann")],
+          relations: Array.from({ length: n }, (_, i) =>
+            relation(`relation:loop-${i}`, "thing:ann", `LOOP_${i}`, "thing:ann"),
+          ),
+          preferences: [],
+          decisions: [],
+        }),
+      );
+      const loops = drawn.filter((node) => node.tag === "path" && node.attrs["marker-end"]);
+      expect(loops.length).toBe(n);
+      const view = drawn.find((node) => node.tag === "root" && node.attrs.viewBox)!.attrs.viewBox as string;
+      const [vx, vy, vw, vh] = view.split(" ").map(Number);
+      if (n <= 12) {
+        expect([vx, vw]).toEqual([0, 400]);
+      }
+      for (const loop of loops) {
+        const points = samplePath(loop.attrs.d as string);
+        const xs = points.map(([x]) => x);
+        const ys = points.map(([, y]) => y);
+        expect(Math.min(...xs)).toBeGreaterThanOrEqual(vx);
+        expect(Math.max(...xs)).toBeLessThanOrEqual(vx + vw);
+        expect(Math.min(...ys)).toBeGreaterThanOrEqual(vy);
+        expect(Math.max(...ys)).toBeLessThanOrEqual(vy + vh);
+      }
+    }
+  });
+
   it("escapes every less-than sign in the embedded JSON", () => {
     const html = graphHtml({
       entities: [entity("thing:a", "see <!--<script> tag")],
@@ -323,9 +367,32 @@ describe("diagram labels", () => {
 
   it("refuses a retrieve result", () => {
     const retrieved = { query: "Ada", seeds: [], context: "" } as never;
-    for (const draw of [neighborsMermaid, neighborsDot]) {
+    for (const draw of [neighborsMermaid, neighborsDot, neighborsGraphml]) {
       expect(() => draw(retrieved)).toThrow("a diagram needs a neighbors or find_path result, got object");
     }
+  });
+
+  it("renders GraphML for walks and subgraphs and escapes XML", () => {
+    const start = entity("thing:a", "A & <B> \"C\" 'D' \x01\u202e\ufffe\uffff");
+    const end = entity("thing:b", "Bob");
+    const walk: PathResult = { start, end, found: true, steps: [], truncated: true };
+    const xmlText = neighborsGraphml(walk);
+    expect(xmlText).toContain('<graphml xmlns="http://graphml.graphdrawing.org/xmlns">');
+    expect(xmlText).toContain("truncated: the walk was cut short");
+    expect(xmlText).toContain(
+      'key="d_name">A &amp; &lt;B&gt; &quot;C&quot; &apos;D&apos; \\u0001\\u202e\\ufffe\\uffff</data>',
+    );
+    expect(xmlText).toContain('key="d_role">start</data>');
+    expect(xmlText).toContain('key="d_role">finish</data>');
+    expect(neighborsGraphml({ start: end, end, found: true, steps: [] })).toContain('key="d_role">start,finish</data>');
+    const sub = subgraphGraphml({
+      entities: [end, start],
+      relations: [relation("relation:1", "thing:a", "KNOWS", "thing:b")],
+      preferences: [],
+      decisions: [],
+    });
+    expect(sub).toContain('<edge id="e0" source="n0" target="n1">');
+    expect(sub).not.toContain('key="d_role"');
   });
 
   it("renders empty neighbors as the start alone and skips relations off the result", () => {
@@ -357,11 +424,13 @@ describe("built CLI --format", () => {
     expect(cli(["insert", "facts", "-"], JSON.stringify(FACTS)).code).toBe(0);
     expect(cli(["neighbors", "person:ada", "--format", "mermaid"]).out).toBe(`${NEAR_MERMAID}\n`);
     expect(cli(["neighbors", "person:ada", "--format", "dot"]).out).toBe(`${NEAR_DOT}\n`);
+    expect(cli(["neighbors", "person:ada", "--format", "graphml"]).out).toContain("<graphml ");
     expect(cli(["neighbors", "person:ada", "--format", "json"]).out).toMatchObject({ start: { id: "person:ada" } });
     expect(cli(["neighbors", "person:ada"]).out).toMatchObject({ start: { id: "person:ada" } });
     const path = ["path", "person:bob", "machine:engine"];
     expect(cli([...path, "--format", "mermaid"]).out).toBe(`${PATH_MERMAID}\n`);
     expect(cli([...path, "--format", "dot"]).out).toBe(`${PATH_DOT}\n`);
+    expect(cli([...path, "--format", "graphml"]).out).toContain("<graphml ");
     expect(cli(path).out).toMatchObject({ found: true });
   });
 
@@ -396,6 +465,7 @@ describe("built CLI --format", () => {
     expect(cli(["insert", "facts", "-"], JSON.stringify(rich)).code).toBe(0);
     expect(cli(["export", "mermaid"]).out).toContain("Engine (Machine)");
     expect(cli(["export", "dot"]).out).toContain("digraph {");
+    expect(cli(["export", "graphml"]).out).toContain('<data key="d_name">Engine</data>');
     const typed = cli(["export", "mermaid", "-", "--type", "Person", "--depth", "1", "--max-nodes", "2"]).out;
     expect(typed).toContain("Ada (Person)");
     expect(typed).toContain("Bob (Person)");
@@ -515,7 +585,9 @@ describe("built CLI --format", () => {
     ]) {
       const res = cli([...command, "--format", "svg"]);
       expect(res.code).toBe(2);
-      expect(res.err).toMatch(/^error\[invalid_argument\]: --format got 'svg'; choose from json, mermaid, dot\n/);
+      expect(res.err).toMatch(
+        /^error\[invalid_argument\]: --format got 'svg'; choose from json, mermaid, dot, graphml\n/,
+      );
       expect(res.err).toContain("field: format");
     }
     for (const [argv, message, command] of [

@@ -1730,8 +1730,9 @@ export const TOOLS: Tool[] = [
     name: "check_citations",
     description:
       "Check an answer's [n] citations against every numbered retrieve of this session, without an LLM. Returns ok, " +
-      "unknown (cited numbers no retrieve returned), uncited (sentences with no [n]), and unsupported (cited sentences " +
-      "with words none of their cited records hold, with the missing terms).",
+      "unknown (cited numbers no retrieve returned), uncited (sentences with no [n]), unsupported (cited sentences " +
+      "with words none of their cited records hold, with the missing terms), and outdated (sentences supported only with " +
+      "superseded or reversed records, with those numbers; it does not change ok).",
     input: { answer: str },
     run: async (_g, a) => {
       const held = heldEvidence();

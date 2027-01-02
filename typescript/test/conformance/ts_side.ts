@@ -28,7 +28,7 @@ import { LANGUAGES, languageFor, tables } from "../../src/code/languages.js";
 import { available, parseFile } from "../../src/code/parse.js";
 import { checkedSource, remoteName } from "../../src/code/remote.js";
 import { resolve } from "../../src/code/resolve.js";
-import { graphHtml, subgraphDot, subgraphMermaid } from "../../src/diagram.js";
+import { graphHtml, subgraphDot, subgraphGraphml, subgraphMermaid } from "../../src/diagram.js";
 import { diffTimeline } from "../../src/diff.js";
 import {
   connectionReason,
@@ -52,6 +52,7 @@ import {
   RelationOut,
   StepOut,
 } from "../../src/extraction/extractor.js";
+import { notes } from "../../src/extraction/links.js";
 import { DEFAULT_PROMPTS, render as renderPrompt } from "../../src/extraction/prompts.js";
 import type {
   DuplicateEntitiesOptions,
@@ -88,6 +89,7 @@ import {
   Neo4jStore,
   NotFoundError,
   neighborsDot,
+  neighborsGraphml,
   neighborsMermaid,
   PgHydraDBStore,
   SelfGraph,
@@ -3329,6 +3331,7 @@ export const CLI_USAGE_ARGV: string[][] = [
   ["--store", "sqlite", "--uri", ":memory:", "export", "mermaid", "--max-nodes", "0"],
   ["--store", "sqlite", "--uri", ":memory:", "export", "dot", "--query", ""],
   ["--store", "sqlite", "--uri", ":memory:", "view", "--query", ""],
+  ["--store", "sqlite", "--uri", ":memory:", "sync", "/__selfgraph_conformance_missing_sync_dir__"],
 ];
 
 /**
@@ -6262,6 +6265,17 @@ async function syncMoved(g: SelfGraph): Promise<unknown[]> {
   return out;
 }
 
+/** Resolve invalid notes. @param files (Record): notes by path. @return (string): the validation message. */
+function wikiError(files: Record<string, string>): string {
+  try {
+    notes(new Map(Object.entries(files)), null, null);
+    return "accepted";
+  } catch (err) {
+    if (!(err instanceof ValidationError)) throw err;
+    return err.message;
+  }
+}
+
 export async function write(graph: SelfGraph): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   const storedErrors: unknown[] = [];
@@ -7194,6 +7208,21 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   }
   out.retrieval_named_type = namedContexts;
   out.vault_names = await vaultNames(graph);
+  const vault = JSON.parse(readFileSync(new URL("../../../tests/fixtures/wiki_links.json", import.meta.url), "utf8"));
+  vault["Prefixes.md"] = `${"> ".repeat(50_000)}\n\n${"- ".repeat(50_000)}item\n\nSee [[A1]].`;
+  vault["Oversize.md"] = `[[Cart]] [[${"x".repeat(1100)}]] [[A2]]`;
+  const parsedNotes = notes(new Map(Object.entries<string>(vault)), null, null);
+  out.wiki_metadata = Object.fromEntries(
+    Array.from(parsedNotes, ([path, n]) => [path, [n.id, n.type, n.aliases, n.tags]]),
+  );
+  out.wiki_errors = [
+    wikiError({ "two/a.md": "# Two", "one/a.md": "# One", "c.md": "[[b]] [[a]]" }),
+    wikiError({ "sub-a.md": "# First", "sub/a.md": "# Second" }),
+  ];
+  out.wiki_refs = Object.fromEntries(Array.from(parsedNotes, ([path, note]) => [path, note.refs]));
+  out.wiki_warnings = Array.from(parsedNotes.values()).flatMap((note) =>
+    note.warnings.map((w) => [w.code, w.source_id]),
+  );
   out.export_facts = await exportRoundTrip(graph);
   out.snapshot = await snapshotCase(graph);
   out.source_evidence = sourceEvidenceCase();
@@ -8498,6 +8527,18 @@ async function citations(graph: SelfGraph): Promise<unknown> {
     "Soft\u00adly, Sales™ rose １０² ㎏ and ½ ｶﾞ５％ [1].",
     "Sales rose １０²⁰ and 1½ to 10⁻³ [1].",
   ];
+  const dated = [
+    { n: 1, kind: "passage", text: "Zoë works at Acme in Oslo.", labels: ["superseded"] },
+    { n: 2, kind: "relation", text: "Zoë -[WORKS_AT]-> Globex", labels: ["certified"] },
+    { n: 3, kind: "entity", text: "Zoë [Person]", labels: "superseded" },
+    { n: 4, kind: "entity", text: "Acme [Company]", labels: null },
+    { n: 5, kind: "decision", text: "Zoë leaves Acme", labels: ["unsourced", "reversed"] },
+  ];
+  const datedAnswers = [
+    "Zoë works at Acme [1]. Zoë works at Globex [1-2]. Zoë works in Paris [1].",
+    "Zoë works at Acme [1, 2]. Zoë Acme [1, 3, 4]. Zoë works and leaves [2, 5, 9].",
+    "Zoë leaves Oslo [1, 5]. Zoë [3, 5]. Acme [4]. It is [5]. Zoë works at Acme.",
+  ];
   return toJsonable({
     numbered: [first, later].map((r) => [r.context, r.evidence]),
     reports: answers.map((a) => checkCitations(a, first)),
@@ -8524,6 +8565,7 @@ async function citations(graph: SelfGraph): Promise<unknown> {
       await g.checkCitations("a [1].", [{ n: 1.0, text: "a" }]),
     ],
     unspaced: unspacedAnswers.map((a) => checkCitations(a, unspaced)),
+    outdated: datedAnswers.map((a) => checkCitations(a, dated)),
   });
 }
 
@@ -9129,7 +9171,7 @@ async function diagrams(graph: SelfGraph): Promise<string[][]> {
   const lost = await g.findPath(bmp, "thing:bob", { direction: "out" });
   const path = await g.findPath("thing:bob", astral);
   path.start.name += String.fromCodePoint(10, 13, 0x2028);
-  return [near, path, lost].map((r) => [neighborsMermaid(r), neighborsDot(r)]);
+  return [near, path, lost].map((r) => [neighborsMermaid(r), neighborsDot(r), neighborsGraphml(r)]);
 }
 
 /**
@@ -11073,6 +11115,7 @@ export async function determinism(): Promise<object> {
     context,
     subgraph_mermaid: subgraphMermaid(retrieved.subgraph),
     subgraph_dot: subgraphDot(retrieved.subgraph),
+    subgraph_graphml: subgraphGraphml(retrieved.subgraph),
     graph_html: graphHtml({ entities: [], relations: [], preferences: [], decisions: [] }),
     embedding_seeds: scores.map((seed) => [seed.id, seed.score]),
     embedding_texts,

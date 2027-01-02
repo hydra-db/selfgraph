@@ -1,3 +1,4 @@
+import { chmodSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { type AnswerabilityReport, SelfGraph, SQLiteStore } from "../src/index.js";
@@ -9,6 +10,28 @@ const dir = tempDir("selfgraph-answerable-");
 function build(rand: () => number, path: string): Promise<SelfGraph> {
   return fillGraph(rand, (schema) => new SelfGraph(new SQLiteStore(path), { namespace: "ans", schema }));
 }
+
+/** Open a store that keeps its answer keys in entity_terms_v4, as release 0.4.0 does. */
+function releasedStore(path: string): SQLiteStore {
+  const store = new SQLiteStore(path);
+  const released = (sql: string): string => sql.replaceAll("entity_terms_v6", "entity_terms_v4");
+  const inner = store as unknown as {
+    execute(sql: string, ...rest: unknown[]): unknown;
+    schemaNames(): Set<unknown>;
+    releasedUnkept(): boolean;
+  };
+  const execute = inner.execute.bind(store);
+  const schemaNames = inner.schemaNames.bind(store);
+  inner.execute = (sql, ...rest) => execute(released(sql), ...rest);
+  inner.schemaNames = () => {
+    const names = [...schemaNames()].map(String).filter((name) => !name.startsWith("entity_terms_v6"));
+    return new Set(names.map((name) => name.replace("entity_terms_v4", "entity_terms_v6")));
+  };
+  inner.releasedUnkept = () => false;
+  return store;
+}
+
+const person = (name: string, aliases: string[] = []) => ({ entities: [{ name, type: "Person", aliases }] });
 
 it.skipIf(sqlite === undefined)("reads the answer-key index for the full scan's checkAnswerable report", async () => {
   for (let trial = 0; trial < 10; trial++) {
@@ -243,3 +266,74 @@ it.skipIf(sqlite === undefined)(
     expect(report.verdict).toBe("answerable");
   },
 );
+
+it.skipIf(sqlite === undefined)("keeps an open 0.4.0 graph working beside a newer one", async () => {
+  const path = join(dir, "shared.sqlite");
+  const old = new SelfGraph(releasedStore(path), { namespace: "ans" });
+  for (const name of ["Ann", "Bob"]) await old.insert.facts(person(name), { source_id: name });
+  const fresh = new SelfGraph(new SQLiteStore(path), { namespace: "ans" });
+  expect((await fresh.checkAnswerable("x", { terms: ["Ann", "Bob"] })).missing).toEqual([]);
+  await old.insert.facts(person("Cid"));
+  await fresh.insert.facts(person("Dee"));
+  for (const g of [old, fresh]) {
+    expect((await g.checkAnswerable("x", { terms: ["Ann", "Bob", "Cid", "Dee"] })).missing).toEqual([]);
+  }
+  const db = new sqlite.DatabaseSync(path);
+  const ids = (table: string): unknown[] =>
+    db
+      .prepare(`SELECT DISTINCT id FROM ${table} ORDER BY id`)
+      .all()
+      .map((r) => r.id);
+  await fresh.sources.erase("Ann");
+  expect(ids("entity_terms_v4")).toEqual(["person:bob", "person:cid", "person:dee"]);
+  expect(ids("entity_terms_v4_dirty")).toEqual([]);
+  await fresh.insert.facts(person("Bob", ["Robert"]));
+  expect(ids("entity_terms_v4")).toEqual(["person:cid", "person:dee"]);
+  expect(ids("entity_terms_v4_dirty")).toEqual(["person:bob"]);
+  expect((await old.checkAnswerable("x", { terms: ["Ann", "Robert"] })).missing).toEqual(["Ann"]);
+  db.close();
+  await old.close();
+  await fresh.close();
+});
+
+it.skipIf(sqlite === undefined)("clears erased names from a table 0.4.0 added to a newer file", async () => {
+  const path = join(dir, "added.sqlite");
+  for (const store of [new SQLiteStore(path), releasedStore(path)]) {
+    const g = new SelfGraph(store, { namespace: "ans" });
+    for (const name of ["Ann", "Bob"]) await g.insert.facts(person(name), { source_id: name });
+    await g.close();
+  }
+  const db = new sqlite.DatabaseSync(path);
+  db.exec("INSERT INTO entity_terms_v4 VALUES ('ans', 'name:gone', 'person:gone')");
+  db.exec("INSERT INTO entity_terms_v4_dirty VALUES ('ans', 'person:gone')");
+  const reader = new SelfGraph(new SQLiteStore(path, { read_only: true }), { namespace: "ans" });
+  expect((await reader.checkAnswerable("x", { terms: ["Bob"] })).missing).toEqual([]);
+  await reader.close();
+  const g = new SelfGraph(new SQLiteStore(path), { namespace: "ans" });
+  await g.initialize();
+  const ids = (table: string): unknown[] =>
+    db
+      .prepare(`SELECT DISTINCT id FROM ${table} ORDER BY id`)
+      .all()
+      .map((r) => r.id);
+  expect([ids("entity_terms_v4"), ids("entity_terms_v4_dirty")]).toEqual([["person:ann", "person:bob"], []]);
+  await g.sources.erase("Ann");
+  expect([ids("entity_terms_v4"), ids("entity_terms_v4_dirty")]).toEqual([["person:bob"], []]);
+  db.close();
+  await g.close();
+});
+
+it.skipIf(sqlite === undefined)("opens a read-only 0.4.0 file without the read_only flag", async () => {
+  const path = join(dir, "ro040.sqlite");
+  const old = new SelfGraph(releasedStore(path), { namespace: "ans" });
+  await old.insert.facts(person("Ann"));
+  await old.close();
+  chmodSync(path, 0o400);
+  try {
+    const g = new SelfGraph(new SQLiteStore(path), { namespace: "ans" });
+    expect((await g.checkAnswerable("x", { terms: ["Ann"] })).missing).toEqual([]);
+    await g.close();
+  } finally {
+    chmodSync(path, 0o600);
+  }
+});

@@ -33,6 +33,7 @@ selfgraph.ChangeImpactResult: class(BaseModel)
   .truncated: bool = False
 selfgraph.CitationReport: class(BaseModel)
   .ok: bool
+  .outdated: list[OutdatedSentence] = factory
   .uncited: list[str] = factory
   .unknown: list[int] = factory
   .unsupported: list[UnsupportedSentence] = factory
@@ -638,7 +639,7 @@ selfgraph.InsertResult: class(_ShortRepr)
   .warnings: list[InsertWarning] = factory
 selfgraph.InsertWarning: class(BaseModel)
   .chunk_id: str | None = None
-  .code: Literal['unknown_entity_type', 'unknown_relation_type', 'endpoint_type_violation', 'missing_required_property', 'property_type_mismatch', 'property_rule_violation', 'undeclared_property', 'cardinality_violation', 'contradiction', 'contradiction_out_of_order', 'relation_superseded', 'relation_reasserted', 'preference_superseded', 'preference_value_changed', 'dropped_off_schema', 'entity_merged', 'merge_self_loop', 'certified_kept', 'certified_dropped', 'certified_deleted', 'fact_retired_by_source', 'placeholder_created', 'duplicate_name', 'rows_folded', 'extraction_partial_failure', 'dropped_reserved_relation', 'prompts_ignored', 'basic_extraction', 'ner_extraction', 'caseless_script', 'source_skipped', 'source_failed', 'folder_conflict', 'extraction_settings_changed', 'source_unchanged', 'grammar_missing', 'credential_file_readable', 'redacted', 'quote_not_in_source', 'outcome_in_alternatives', 'stored_kept', 'type_not_stored', 'code_root_changed']
+  .code: Literal['unknown_entity_type', 'unknown_relation_type', 'endpoint_type_violation', 'missing_required_property', 'property_type_mismatch', 'property_rule_violation', 'undeclared_property', 'cardinality_violation', 'contradiction', 'contradiction_out_of_order', 'relation_superseded', 'relation_reasserted', 'preference_superseded', 'preference_value_changed', 'dropped_off_schema', 'entity_merged', 'merge_self_loop', 'certified_kept', 'certified_dropped', 'certified_deleted', 'fact_retired_by_source', 'placeholder_created', 'duplicate_name', 'rows_folded', 'extraction_partial_failure', 'dropped_reserved_relation', 'front_matter_ignored', 'heading_ignored', 'wiki_link_ignored', 'prompts_ignored', 'basic_extraction', 'ner_extraction', 'caseless_script', 'source_skipped', 'source_failed', 'folder_conflict', 'extraction_settings_changed', 'source_unchanged', 'grammar_missing', 'credential_file_readable', 'redacted', 'quote_not_in_source', 'outcome_in_alternatives', 'stored_kept', 'type_not_stored', 'code_root_changed']
   .merge_id: str | None = None
   .message: str
   .source_id: str | None = None
@@ -865,6 +866,10 @@ selfgraph.NotFoundError: class(SelfGraphError)
   .hint: property
   .retryable: property
   .to_dict(self) -> dict[str, Any]
+selfgraph.OutdatedSentence: class(BaseModel)
+  .cited: list[int]
+  .outdated: list[int]
+  .sentence: str
 selfgraph.Page: class(BaseModel, Generic)
   .items: list[T] = factory
   .next_cursor: str | None = None
@@ -1275,6 +1280,7 @@ selfgraph.SQLiteStore: class(AutoCommitStore)
   .passage_holders(self, ns: str, names: list[list[str]], most: int) -> list[set[int]]
   .passage_index(self, ns: str, words: list[str]) -> PassageIndex | None
   .passage_orders(self, chunks: list[int]) -> dict[int, bytes]
+  .passages_at(self, versions: Collection[str]) -> PassageSource
   .read_plan(self, ns: str, plan: StorePlan) -> tuple[str, dict[str, Any], list[dict]]
   .read_snapshot(self)
   .relation_counts(self, ns: str, ids: list[str], most: int) -> dict[str, int]
@@ -1309,7 +1315,7 @@ selfgraph.SchemaSuggestion: class(BaseModel)
   .counts: SchemaCounts
   .draft: Schema
 selfgraph.SchemaViolation: class(BaseModel)
-  .code: Literal['unknown_entity_type', 'unknown_relation_type', 'endpoint_type_violation', 'missing_required_property', 'property_type_mismatch', 'property_rule_violation', 'undeclared_property', 'cardinality_violation', 'contradiction', 'contradiction_out_of_order', 'relation_superseded', 'relation_reasserted', 'preference_superseded', 'preference_value_changed', 'dropped_off_schema', 'entity_merged', 'merge_self_loop', 'certified_kept', 'certified_dropped', 'certified_deleted', 'fact_retired_by_source', 'placeholder_created', 'duplicate_name', 'rows_folded', 'extraction_partial_failure', 'dropped_reserved_relation', 'prompts_ignored', 'basic_extraction', 'ner_extraction', 'caseless_script', 'source_skipped', 'source_failed', 'folder_conflict', 'extraction_settings_changed', 'source_unchanged', 'grammar_missing', 'credential_file_readable', 'redacted', 'quote_not_in_source', 'outcome_in_alternatives', 'stored_kept', 'type_not_stored', 'code_root_changed']
+  .code: Literal['unknown_entity_type', 'unknown_relation_type', 'endpoint_type_violation', 'missing_required_property', 'property_type_mismatch', 'property_rule_violation', 'undeclared_property', 'cardinality_violation', 'contradiction', 'contradiction_out_of_order', 'relation_superseded', 'relation_reasserted', 'preference_superseded', 'preference_value_changed', 'dropped_off_schema', 'entity_merged', 'merge_self_loop', 'certified_kept', 'certified_dropped', 'certified_deleted', 'fact_retired_by_source', 'placeholder_created', 'duplicate_name', 'rows_folded', 'extraction_partial_failure', 'dropped_reserved_relation', 'front_matter_ignored', 'heading_ignored', 'wiki_link_ignored', 'prompts_ignored', 'basic_extraction', 'ner_extraction', 'caseless_script', 'source_skipped', 'source_failed', 'folder_conflict', 'extraction_settings_changed', 'source_unchanged', 'grammar_missing', 'credential_file_readable', 'redacted', 'quote_not_in_source', 'outcome_in_alternatives', 'stored_kept', 'type_not_stored', 'code_root_changed']
   .item: str
   .message: str
   .property: str | None = None
@@ -1582,6 +1588,7 @@ selfgraph.decision_id(actor_entity: str | None, title: str) -> str
 selfgraph.entity_id(type: str, name: str) -> str
 selfgraph.migrate(source: GraphStore, target: GraphStore) -> list[dict[str, Any]]
 selfgraph.neighbors_dot(result: NeighborsResult | PathResult) -> str
+selfgraph.neighbors_graphml(result: NeighborsResult | PathResult) -> str
 selfgraph.neighbors_mermaid(result: NeighborsResult | PathResult) -> str
 selfgraph.normalize_rel_type(type: str) -> str
 selfgraph.preference_id(subject_entity: str, stance: str, key: str, value_entity: str) -> str

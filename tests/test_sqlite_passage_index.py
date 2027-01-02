@@ -760,6 +760,64 @@ def test_only_a_search_of_the_present_reads_the_index(tmp_path, moment):
     run(g.close())
 
 
+def historic(g, moments):
+    return [
+        (run(g.search(q, kinds=["passage"], k=50, explain=True, **at)).hits, run(g.retrieve(q, **at)).context)
+        for q in QUERIES
+        for at in moments
+    ]
+
+
+def test_a_read_of_an_earlier_time_through_the_index_gives_what_a_scan_gives(tmp_path):
+    path = tmp_path / "g.sqlite"
+    other = SelfGraph(store=SQLiteStore(str(path)), namespace="other")
+    for i in range(40):
+        run(other.insert.text(f"invoice retry {i} of Acme", source_id=f"o{i}"))
+    run(other.close())
+    g = open_graph(path)
+    load(g)
+    first = run(g.sources.get("same2")).versions[-1].created_at
+    for i, year in enumerate((2001, 2010, 2020, 2031)):
+        text = f"Mara of Acme owns the invoice retry policy of {year}."
+        run(g.insert.text(text, source_id="s1", replace_source=True, event_time=f"{year}-05-01"))
+        run(g.insert.text(f"Office {year}.\n\n{text}", source_id=f"s{4 + i}", replace_source=True))
+    run(g.sources.retire("s2"))
+    run(g.sources.erase("s3"))
+    moments = [{"as_of": f"{year}-06-01"} for year in (1999, 2005, 2015, 2025, 2030, 2040)]
+    moments += [{"known_at": first}, {"as_of": "2040-01-01", "known_at": first}]
+    retrieval._passage_docs.clear()
+    indexed = historic(g, moments)
+    assert not retrieval._passage_docs
+    g.store.passages_at = None
+    scanned = historic(g, moments)
+    assert retrieval._passage_docs
+    assert indexed == scanned
+    assert len({len(hits) for hits, _ in indexed[: len(moments)]}) > 3
+    run(g.close())
+    drop_index(path)
+    for read_only in (True, False):
+        g = open_graph(path, read_only=read_only)
+        assert historic(g, moments) == scanned
+        run(g.close())
+
+
+def test_a_read_of_an_earlier_time_answers_alike_when_its_index_goes_in_the_middle(tmp_path):
+    path = tmp_path / "g.sqlite"
+    g = open_graph(path)
+    load(g)
+    before, holders, removed = historic(g, [{"as_of": "2100-01-01"}]), g.store._holders, []
+
+    async def removed_before(*args):
+        if not removed:
+            removed.append(add_index(path, "_v5", True))
+        return await holders(*args)
+
+    g.store._holders = removed_before
+    assert historic(g, [{"as_of": "2100-01-01"}]) == before
+    assert removed
+    run(g.close())
+
+
 @pytest.mark.parametrize("cached", [40_000, 5])
 def test_a_scan_gives_what_the_index_gives(tmp_path, monkeypatch, cached):
     monkeypatch.setattr(retrieval, "_PASSAGE_CACHE", cached)

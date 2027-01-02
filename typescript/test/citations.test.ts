@@ -16,6 +16,32 @@ const FACTS = {
   relations: [{ from_entity: "person:ann", type: "CEO_OF", to_entity: "company:acme", properties: { since: 2019 } }],
 };
 
+const WORKS_AT = { type: "WORKS_AT", from: { types: ["Person"], max_count: 1 }, to: { types: ["Company"] } };
+
+const works = (company: string, year: number) => ({
+  entities: [
+    { type: "Person", name: "Ada" },
+    { type: "Company", name: company },
+  ],
+  relations: [
+    {
+      from_entity: "person:ada",
+      type: "WORKS_AT",
+      to_entity: `company:${company.toLowerCase()}`,
+      event_time: `${year}-01-01`,
+    },
+  ],
+});
+
+const OLD_AND_NEW = [
+  { n: 1, kind: "passage", text: "Ada works at Acme in Oslo.", labels: ["superseded"] },
+  { n: 2, kind: "relation", text: "Ada -[WORKS_AT]-> Globex", labels: ["certified"] },
+  { n: 3, kind: "entity", text: "Ada [Person]", labels: [] },
+  { n: 4, kind: "entity", text: "Acme [Company]" },
+  { n: 5, kind: "passage", text: "Ada works at Acme." },
+  { n: 6, kind: "decision", text: "Ada leaves Acme", labels: ["unsourced", "reversed"] },
+];
+
 it("splits sentences after closing punctuation and keeps abbreviations in continuations", () => {
   const evidence = [{ n: 1, kind: "passage", id: "p1", text: "Ann acquired Globex Corp. next." }];
   for (const first of [
@@ -60,6 +86,28 @@ function suite(spec: StoreSpec): void {
     expect(checkCitations(`${bought} [1].`, thai).ok).toBe(true);
   });
 
+  it("lists a sentence only a superseded passage or a reversed decision supports", async () => {
+    const g = open({ schema: { relations: [WORKS_AT] }, contradiction: "supersede" });
+    await g.insert.text("Ada works at Acme.", { source_id: "a", facts: works("Acme", 2020) });
+    await g.insert.text("Ada works at Globex.", { source_id: "b", facts: works("Globex", 2024) });
+    const choice = { title: "Use Postgres for billing", actor_entity: "person:ada" };
+    const [decision] = (await g.insert.facts({ decisions: [choice] })).decisions;
+    await g.decisions.update(decision!.id, { status: "reversed" });
+    const result = await g.retrieve("Where does Ada work? Postgres billing", { numbered: true });
+    const number = (text: string) => result.evidence!.find((r) => r.text.startsWith(text))!.n;
+    const [old, now] = [number("Ada works at Acme."), number("Ada works at Globex.")];
+    const chosen = result.evidence!.find((r) => r.kind === "decision")!.n;
+    const stale = [
+      { sentence: `Ada works at Acme [${old}].`, cited: [old], outdated: [old] },
+      { sentence: `Use Postgres for billing [${chosen}].`, cited: [chosen], outdated: [chosen] },
+    ];
+    const answer = `${stale[0]!.sentence} Ada works at Globex [${now}]. ${stale[1]!.sentence}`;
+    for (const evidence of [result, JSON.parse(JSON.stringify(result)), result.evidence]) {
+      const report = checkCitations(answer, evidence);
+      expect(report).toEqual({ ok: true, unknown: [], uncited: [], unsupported: [], outdated: stale });
+    }
+  });
+
   it("numbers every record and lists the evidence", async () => {
     const g = await graph();
     const plain = await g.retrieve("Ann Acme engineers");
@@ -95,6 +143,7 @@ function suite(spec: StoreSpec): void {
         { sentence: "It is in Berlin [1, 9]!", cited: [1, 9], missing: ["Berlin"], closest: null },
         { sentence: "Bob runs it [1].", cited: [1], missing: ["Bob", "runs"], closest: null },
       ],
+      outdated: [],
     });
     const good = `Ann is CEO of Acme since 2019 [${ceo}].\n\nAcme has 40 engineers [1].`;
     expect(checkCitations(good, result).ok).toBe(true);
@@ -305,7 +354,7 @@ it("keeps one copy of a repeated MCP evidence record under every number", async 
     expect(others).toEqual([]);
     expect(new Set(held!.records).size).toBe(distinct);
     expect(distinct).toBeLessThan(keys.length);
-    expect(held!.records).toEqual(keys);
+    expect(held!.records).toEqual(keys.map((key) => ({ ...key, labels: [] })));
     expect(new Set(keys.filter((r) => r.kind === "passage" && r.text === note).map((r) => r.id)).size).toBe(2);
 
     const leads = issued.filter((r) => r.text.includes("CEO_OF")).map((r) => r.n);
@@ -495,4 +544,58 @@ it("supports with the best entity record in any order, and keeps clitics whole",
   ]) {
     expect(checkCitations(answer, relation).unsupported.map((u) => u.missing)).toEqual([["run"]]);
   }
+});
+
+it.each([
+  ["Ada works at Acme [1, 2].", [1]],
+  ["Ada works at Acme [1, 3].", [1]],
+  ["Ada Acme [1, 3, 4].", [1]],
+  ["Ada works in Oslo and leaves Acme [1, 5, 6].", [1, 6]],
+  ["Ada works at Acme [1, 9].", [1]],
+  ["Ada works at Acme [1-3].", [1]],
+])("reports %s as outdated when its current records do not support it", (answer, outdated) => {
+  const report = checkCitations(answer, OLD_AND_NEW);
+  expect(report.outdated.map((s) => s.outdated)).toEqual([outdated]);
+  expect([report.ok, report.unsupported]).toEqual([!report.unknown.length, []]);
+});
+
+it("reports no outdated sentence that current records support or nothing does", () => {
+  const report = checkCitations(
+    "Ada works at Acme [1, 5]. Ada works at Globex [1, 2]. Ada works in Paris [1]. Ada works at Acme [5]. " +
+      "Ada works at Acme. Ada works at Acme [9]. I don't know.",
+    OLD_AND_NEW,
+  );
+  expect([report.outdated, report.unsupported.map((u) => u.missing)]).toEqual([[], [["Paris"]]]);
+  for (const labels of [null, "superseded", { superseded: true }, [], ["certified", "via_hub", 1, null, {}]]) {
+    expect(checkCitations("Ada works at Acme [1].", [{ ...OLD_AND_NEW[0], labels }]).outdated).toEqual([]);
+  }
+});
+
+it("reads over MCP the labels each number was retrieved with", async () => {
+  await configure({
+    ...DEFAULT_SETTINGS,
+    store: "kuzu",
+    uri: tempKuzu("sg-cite-dated-"),
+    namespace: uniqueNs("cite"),
+    schema: JSON.stringify({ relations: [WORKS_AT] }),
+    contradiction: "supersede",
+  });
+  const call = async (tool: string, args: Record<string, unknown>) => {
+    const { result, isError } = await callTool(tool, args);
+    expect(isError, JSON.stringify(result)).toBe(false);
+    return result as { evidence: Array<{ n: number; text: string }> };
+  };
+  const number = async () => {
+    const { evidence } = await call("retrieve", { query: "Where does Ada work? Acme", numbered: true });
+    return evidence.find((r) => r.text === "Ada works at Acme.")!.n;
+  };
+  await call("insert_text", { text: "Ada works at Acme.", source_id: "a", facts: works("Acme", 2020) });
+  const before = await number();
+  await call("insert_text", { text: "Ada works at Globex.", source_id: "b", facts: works("Globex", 2024) });
+  const after = await number();
+  const answer = `Ada works at Acme [${before}]. Ada works at Acme [${after}].`;
+  expect(await call("check_citations", { answer })).toMatchObject({
+    ok: true,
+    outdated: [{ sentence: `Ada works at Acme [${after}].`, cited: [after], outdated: [after] }],
+  });
 });

@@ -58,6 +58,7 @@ def test_check_citations_reports_unknown_uncited_and_unsupported():
             {"sentence": "It is in Berlin [1, 9]!", "cited": [1, 9], "missing": ["Berlin"], "closest": None},
             {"sentence": "Bob runs it [1].", "cited": [1], "missing": ["Bob", "runs"], "closest": None},
         ],
+        "outdated": [],
     }
     good = f"Ann is CEO of Acme since 2019 [{ceo}].\n\nAcme has 40 engineers [1]."
     assert check_citations(good, result).ok
@@ -174,7 +175,7 @@ def test_mcp_keeps_one_copy_of_a_repeated_evidence_record_under_every_number():
         keys = [(r["kind"], r["id"], r["text"]) for r in issued]
         held = srv._state.evidence
         assert len({id(record) for record in held}) == len(set(keys)) < len(keys)
-        assert list(held) == keys
+        assert list(held) == [(*key, ()) for key in keys]
         assert len({key[1] for key in keys if key[0] == "passage" and key[2] == note}) == 2
 
         leads = [r["n"] for r in issued if "CEO_OF" in r["text"]]
@@ -569,3 +570,87 @@ def test_check_citations_compares_full_width_numbers_in_their_plain_form_and_rep
         report = check_citations(f"Growth was {claim} [1].", evidence)
         found = [w for u in report.unsupported for w in u.missing]
         assert (claim, source, report.ok, found) == (claim, source, not missing, missing)
+
+
+WORKS_AT = {"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}, "to": {"types": ["Company"]}}
+
+
+def _works(company, year):
+    job = {"from_entity": "person:ada", "type": "WORKS_AT", "to_entity": f"company:{company.lower()}"}
+    return {
+        "entities": [{"type": "Person", "name": "Ada"}, {"type": "Company", "name": company}],
+        "relations": [{**job, "event_time": f"{year}-01-01"}],
+    }
+
+
+def test_check_citations_lists_a_sentence_only_a_superseded_passage_or_a_reversed_decision_supports():
+    g = fresh_graph("cite", schema={"relations": [WORKS_AT]}, contradiction="supersede")
+    run(g.insert.text("Ada works at Acme.", source_id="a", facts=_works("Acme", 2020)))
+    run(g.insert.text("Ada works at Globex.", source_id="b", facts=_works("Globex", 2024)))
+    choice = {"title": "Use Postgres for billing", "actor_entity": "person:ada"}
+    run(g.decisions.update(run(g.insert.facts({"decisions": [choice]})).decisions[0].id, status="reversed"))
+    result = run(g.retrieve("Where does Ada work? Postgres billing", numbered=True))
+    old, new = (next(r.n for r in result.evidence if r.text == f"Ada works at {c}.") for c in ("Acme", "Globex"))
+    choice = next(r.n for r in result.evidence if r.kind == "decision")
+    stale = [(f"Ada works at Acme [{old}].", [old]), (f"Use Postgres for billing [{choice}].", [choice])]
+    answer = " ".join([stale[0][0], f"Ada works at Globex [{new}].", stale[1][0]])
+    for evidence in (result, json.loads(result.model_dump_json()), result.evidence):
+        report = check_citations(answer, evidence)
+        assert report.ok and not report.unsupported
+        assert [(s.sentence, s.cited, s.outdated) for s in report.outdated] == [(s, n, n) for s, n in stale]
+
+
+OLD_AND_NEW = [
+    {"n": 1, "kind": "passage", "text": "Ada works at Acme in Oslo.", "labels": ["superseded"]},
+    {"n": 2, "kind": "relation", "text": "Ada -[WORKS_AT]-> Globex", "labels": ["certified"]},
+    {"n": 3, "kind": "entity", "text": "Ada [Person]", "labels": []},
+    {"n": 4, "kind": "entity", "text": "Acme [Company]"},
+    {"n": 5, "kind": "passage", "text": "Ada works at Acme."},
+    {"n": 6, "kind": "decision", "text": "Ada leaves Acme", "labels": ["unsourced", "reversed"]},
+]
+
+
+@pytest.mark.parametrize(
+    "answer, outdated",
+    [
+        ("Ada works at Acme [1, 2].", [1]),
+        ("Ada works at Acme [1, 3].", [1]),
+        ("Ada Acme [1, 3, 4].", [1]),
+        ("Ada works in Oslo and leaves Acme [1, 5, 6].", [1, 6]),
+        ("Ada works at Acme [1, 9].", [1]),
+        ("Ada works at Acme [1-3].", [1]),
+    ],
+)
+def test_check_citations_reports_outdated_when_the_current_records_do_not_support_the_sentence(answer, outdated):
+    report = check_citations(answer, OLD_AND_NEW)
+    assert [s.outdated for s in report.outdated] == [outdated]
+    assert (report.ok, report.unsupported) == (not report.unknown, [])
+
+
+def test_check_citations_reports_no_outdated_sentence_that_current_records_support_or_nothing_does():
+    report = check_citations(
+        "Ada works at Acme [1, 5]. Ada works at Globex [1, 2]. Ada works in Paris [1]. Ada works at Acme [5]. "
+        "Ada works at Acme. Ada works at Acme [9]. I don't know.",
+        OLD_AND_NEW,
+    )
+    assert report.outdated == [] and [u.missing for u in report.unsupported] == [["Paris"]]
+    for labels in (None, "superseded", {"superseded": True}, [], ["certified", "via_hub", 1, None, {}]):
+        assert check_citations("Ada works at Acme [1].", [{**OLD_AND_NEW[0], "labels": labels}]).outdated == []
+
+
+def test_mcp_check_citations_reads_the_labels_each_number_was_retrieved_with():
+    with mcp_session(prefix="cite", schema={"relations": [WORKS_AT]}, contradiction="supersede") as srv:
+
+        def number():
+            evidence = run(srv.retrieve("Where does Ada work? Acme", numbered=True))["evidence"]
+            return next(r["n"] for r in evidence if r["text"] == "Ada works at Acme.")
+
+        run(srv.insert_text("Ada works at Acme.", source_id="a", facts=_works("Acme", 2020)))
+        before = number()
+        run(srv.insert_text("Ada works at Globex.", source_id="b", facts=_works("Globex", 2024)))
+        after = number()
+        report = run(srv.check_citations(f"Ada works at Acme [{before}]. Ada works at Acme [{after}]."))
+        assert report["ok"] is True
+        assert report["outdated"] == [
+            {"sentence": f"Ada works at Acme [{after}].", "cited": [after], "outdated": [after]}
+        ]

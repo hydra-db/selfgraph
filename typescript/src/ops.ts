@@ -5385,6 +5385,19 @@ export class Contradictions {
   }
 
   /**
+   * Tell whether a max_count limits two edges together.
+   *
+   * @param one (EdgeRow): an edge row.
+   * @param other (EdgeRow): another edge row.
+   * @return (boolean): true when both sit at one constrained endpoint.
+   */
+  shareSlot(one: EdgeRow, other: EdgeRow): boolean {
+    const slots = (e: EdgeRow) => capSlots(this.caps, e.type, e.from_id, e.to_id).map(([slot]) => JSON.stringify(slot));
+    const held = new Set(slots(one));
+    return slots(other).some((slot) => held.has(slot));
+  }
+
+  /**
    * Validity intervals of a relation by its recorded revisions and retirements.
    *
    * @param rid (string): the relation id.
@@ -5954,6 +5967,7 @@ async function endpointEdges(
  * @param relations (readonly ParsedRelationInput[]): the relations about to be written.
  * @param defaultEventTime (Date | null): fallback event time.
  * @param createdAt (Date): timestamp of the planned write.
+ * @param saidAt (Date | null): when the text was saved, for facts written only now (see standsLate).
  */
 export async function requireMaxCount(
   runner: Runner,
@@ -5962,6 +5976,7 @@ export async function requireMaxCount(
   relations: readonly ParsedRelationInput[],
   defaultEventTime: Date | null,
   createdAt: Date,
+  saidAt: Date | null = null,
 ): Promise<void> {
   const keyed = relations.map((rel) => {
     const rtype = ids.normalizeRelType(rel.type);
@@ -5986,7 +6001,8 @@ export async function requireMaxCount(
     const edge = stored.get(rid);
     if (edge !== undefined && !admitted.has(rid)) {
       const prev = relationOf(edge);
-      if (!prev.is_current && !reasserts(prev, effective, retiredWithSourceIds)) continue;
+      const stands = await standsLate(runner, ns, edge.props, saidAt, rel.event_time ?? defaultEventTime);
+      if (!prev.is_current && !(stands ?? reasserts(prev, effective, retiredWithSourceIds))) continue;
     }
     const rank: Rank = [epochMicros(effective)];
     tracker.admit(rid, rtype, rel.from_entity, rel.to_entity, rank, effective);
@@ -6051,6 +6067,8 @@ export interface ContradictionOptions {
   moving?: boolean;
   /** Write the evidence before the relations, for a caller that recounts what a stopped write left. */
   evidence_first?: boolean;
+  /** When the text was saved, for facts written only now (see standsLate). */
+  said_at?: Date | null;
 }
 
 /**
@@ -6101,6 +6119,7 @@ async function contradictionCheck(
  * @param written (readonly Relation[]): the relations a write just stored.
  * @param caps (ReadonlyMap<string, RelationCap> | null): the schema's max_count limits by relation type.
  * @param limit (number): the most rivals to list per relation, lowest id first.
+ * @param saidAt (Date | null): when the text was saved, for facts written only now, which have no rival that was stated since.
  * @return (Map<string, EdgeRow[]>): each written relation id with a rival, mapped to the rivals' edge rows.
  */
 export async function rivalRelations(
@@ -6109,6 +6128,7 @@ export async function rivalRelations(
   written: readonly Relation[],
   caps: ReadonlyMap<string, RelationCap> | null,
   limit: number,
+  saidAt: Date | null = null,
 ): Promise<Map<string, EdgeRow[]>> {
   const fresh = written.filter((r) => r.is_current && !caps?.has(r.type));
   const batch = new Set(written.map((r) => r.id));
@@ -6125,14 +6145,20 @@ export async function rivalRelations(
   }
   const out = new Map<string, EdgeRow[]>();
   for (const rel of fresh) {
-    const rivals = current
+    const start = epochMicros(rel.event_time ?? saidAt ?? rel.created_at);
+    let rivals = current
       .get(rel.from_entity)!
       .filter(
         (e) =>
           !batch.has(idOf(e.props)) &&
           (e.type === rel.type) !== (e.to_id === rel.to_entity) &&
-          epochMicros(effectiveTime(relationOf(e))) <= epochMicros(effectiveTime(rel)),
+          epochMicros(effectiveTime(relationOf(e))) <= start,
       );
+    if (saidAt !== null) {
+      const undated = rivals.map((e) => ({ ...relationOf(e), event_time: null }));
+      const since = await Promise.all(undated.map((rival) => saidBefore(runner, ns, [rival], saidAt)));
+      rivals = rivals.filter((_, i) => !since[i]);
+    }
     if (rivals.length) out.set(rel.id, rivals.slice(0, limit));
   }
   return out;
@@ -6751,6 +6777,262 @@ function statingOptions(
 }
 
 /**
+ * Give a rival the dates it had before a fact ended it, when it only came back since.
+ *
+ * It came back at an end of the fact or at its own write. A start a later statement gave it stays, also in that write.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param rival (Relation | Preference): a current version that contradicts the fact.
+ * @param id (string): the fact id.
+ * @return (Promise<Relation | Preference>): the rival, as given when the fact never retired it.
+ */
+async function rivalBefore<T extends Relation | Preference>(
+  runner: Runner,
+  ns: string,
+  rival: T,
+  id: string,
+): Promise<T> {
+  if (rival.event_time === null) return rival;
+  const fact = (await runner.listEdgeVersions(ns, id)).filter((edge) => edge.props.invalidated_by !== rival.id);
+  const versions = (await runner.listEdgeVersions(ns, rival.id)).sort((a, b) => revisionOf(b) - revisionOf(a));
+  const ends = new Set([
+    ...fact.map((edge) => edge.props.invalidated_at ?? null),
+    ...versions.map((edge) => edge.props.created_at ?? null),
+  ]);
+  const rows = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", [rival.id]);
+  const ended = versions.filter((edge) => edge.props.invalidated_by === id);
+  for (const { replaced_by, created_at } of (await evidenceVersions(runner, ns, rows)).values()) {
+    if (!replaced_by && !ended.some((edge) => edge.props.created_at === created_at)) ends.delete(created_at as string);
+  }
+  for (const { props } of ended) {
+    if (!ends.has(toIso(rival.event_time))) break;
+    rival = { ...rival, event_time: fromIso(props.event_time), created_at: fromIso(props.created_at)! };
+  }
+  return rival;
+}
+
+/**
+ * Tell whether an undated fact written late is older than a current rival.
+ *
+ * A text that came back counts from then only while it is current and has its facts, as a save that nothing built
+ * stated nothing. A hand write counts from its record, or without one from the version of a rival with no evidence.
+ * A rival that came back can have the time of that write as its date, which nothing stated.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param rivals (readonly (Relation | Preference)[]): the current versions that contradict it.
+ * @param at (Date): when its text was saved.
+ * @return (Promise<boolean>): true when a rival has a later date, or has none and a source stated it since.
+ */
+async function saidBefore(
+  runner: Runner,
+  ns: string,
+  rivals: readonly Pick<Relation | Preference, "id" | "event_time" | "created_at">[],
+  at: Date,
+): Promise<boolean> {
+  const later = (time: Date | null) => time !== null && epochMicros(time) > epochMicros(at);
+  const undated = rivals.filter(({ event_time, created_at }) => [null, toIso(created_at)].includes(toIso(event_time)));
+  if (rivals.some((rival) => !undated.includes(rival) && later(rival.event_time))) return true;
+  const ids = undated.map((rival) => rival.id);
+  const rows = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", ids);
+  const stated = new Set(rows.map((row) => row.target_id));
+  const byHand = rows.filter(isHand).map((row) => fromIso(row.direct_at ?? row.created_at));
+  byHand.push(...undated.filter((rival) => !stated.has(rival.id)).map((rival) => rival.created_at));
+  if (byHand.some(later)) return true;
+  return [...(await evidenceVersions(runner, ns, rows)).values()].some((version) => {
+    const silent = version.replaced_by || waits(version);
+    const back = silent
+      ? []
+      : loadsStored<Array<Record<string, string | null>>>(version, "replacements_json", [], "array");
+    return [version.created_at as string, ...back.map((r) => r.until)].some((time) => time && later(fromIso(time)));
+  });
+}
+
+const replacementsOf = (version: Props) =>
+  loadsStored<Array<{ known_at: string; until: string | null }>>(version, "replacements_json", [], "array");
+
+/**
+ * List the texts that replaced some versions and wait for their first facts, as one saved twice does.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param versions (Iterable<Props>): the source version rows.
+ * @param at (Date): when the text being written was saved, after which evidence is of a stopped run.
+ * @return (Promise<Set<string>>): the version ids.
+ */
+async function unbuiltTexts(runner: Runner, ns: string, versions: Iterable<Props>, at: Date): Promise<Set<string>> {
+  const by = new Set([...versions].flatMap((v) => (v.replaced_by ? [v.replaced_by as string] : [])));
+  const rows = await nodesById(runner, ns, L_SOURCE_VERSION, [...by].sort(comparePy));
+  const waiting = [...rows].filter(([, row]) => waits(row)).map(([id]) => id);
+  const sources = new Set(waiting.map((id) => rows.get(id)!.source_id as string));
+  const built = await nodesWhere(runner, ns, L_EVIDENCE, "source_id", [...sources].sort(comparePy));
+  const earlier = built.filter((row) => epochMicros(fromIso(row.created_at as string)!) < epochMicros(at));
+  const had = new Set(earlier.map((row) => row.source_version));
+  return new Set(waiting.filter((id) => !had.has(id)));
+}
+
+/**
+ * Give a relation written late, and the rivals it meets, the starts that rank them as an insert at the save would.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param edge (EdgeRow): the edge about to be written as current.
+ * @param existing (Map<string, EdgeRow>): the edges at its endpoints, where a rival gets back the start it had.
+ * @param tracker (Contradictions): the ranks of those edges.
+ * @param late (object): when the text was saved, nothing for a normal insert, and whether the relation was current before.
+ * @return (Promise<EdgeRow>): the edge with the save time in said_at, which other reads ignore, when a max_count limits it, and written as of the save when it has no date and a rival is newer.
+ */
+async function placeLate(
+  runner: Runner,
+  ns: string,
+  edge: EdgeRow,
+  existing: Map<string, EdgeRow>,
+  tracker: Contradictions,
+  late: { said_at: Date | null | undefined; joined: boolean; contradiction: string | undefined },
+): Promise<EdgeRow> {
+  if (late.said_at == null || late.joined || late.contradiction !== "supersede") return edge;
+  const rivals: Relation[] = [];
+  for (const [other, found] of existing) {
+    const held = relationOf(found);
+    const byHand = held.invalidated_at != null && held.invalidated_by == null;
+    if (other === edge.props.id || !tracker.shareSlot(edge, found) || !(held.is_current || byHand)) continue;
+    const before = byHand ? held : await rivalBefore(runner, ns, held, edge.props.id as string);
+    rivals.push(before);
+    if (before === held) continue;
+    const placed = { ...found, props: { ...found.props, event_time: toIso(effectiveTime(before)) } };
+    existing.set(other, placed);
+    const rival = relationOf(placed);
+    const certified = rival.certified_at !== null;
+    const ends = [rival.type, rival.from_entity, rival.to_entity] as const;
+    tracker.admit(other, ...ends, tracker.rank(rival), effectiveTime(rival), certified);
+  }
+  const said = tracker.shareSlot(edge, edge) ? { said_at: toIso(late.said_at) } : {};
+  const older = (edge.props.event_time ?? null) === null && (await saidBefore(runner, ns, rivals, late.said_at));
+  return { ...edge, props: { ...edge.props, ...said, ...(older ? { created_at: toIso(late.said_at) } : {}) } };
+}
+
+/**
+ * Count the sources of the current relations a late text stated that came back or whose evidence was stored before.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param saidAt (Date | null | undefined): when the text was saved, or nothing for a normal insert, which counts nothing.
+ * @param stored (Map<string, EdgeRow>): the newest edge of each relation before the write.
+ * @param current (Map<string, EdgeRow>): the newest edge of each after it.
+ * @param writes (Map<string, [string, Props]>): the properties of each written edge, by id and revision, which get the
+ *     count too.
+ * @param records (NodeRow[]): the evidence of this write, whose relations are counted already when they were current.
+ */
+async function recountBack(
+  runner: Runner,
+  ns: string,
+  saidAt: Date | null | undefined,
+  stored: ReadonlyMap<string, EdgeRow>,
+  current: ReadonlyMap<string, EdgeRow>,
+  writes: Map<string, readonly [string, Props]>,
+  records: readonly NodeRow[],
+): Promise<void> {
+  if (saidAt == null) return;
+  const written = new Set(records.map(([, props]) => props.target_id));
+  const held = [...stored]
+    .filter(([id, was]) => current.get(id)!.props.is_current && !(was.props.is_current && written.has(id)))
+    .map(([id]) => id);
+  if (!held.length) return;
+  for (const [id, count] of await recountSources(runner, ns, held)) {
+    const { props } = current.get(id)!;
+    const key = JSON.stringify([id, props.revision]);
+    writes.set(key, [id, { ...(writes.get(key)?.[1] ?? props), source_count: count }]);
+  }
+}
+
+/**
+ * Tell when a retired fact ended as an insert at the save time would have, and read what retired it.
+ *
+ * A late write retires a fact when the later of the two was said, which said_at on a relation keeps (see placeLate).
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param props (Props): the properties of the newest stored version, a retired one.
+ * @return (Promise<[number, Props | null]>): the time in microseconds, and the newest version of the rival, null without one.
+ */
+async function endedWhen(runner: Runner, ns: string, props: Props): Promise<[number, Props | null]> {
+  const time = (value: unknown) => epochMicros(fromIso(value as string)!);
+  const ended = time(props.invalidated_known_at ?? props.invalidated_at);
+  const by = props.invalidated_by as string | null | undefined;
+  if (by == null || bySource(by)) return [ended, null];
+  const versions = (await runner.listEdgeVersions(ns, by)).sort((a, b) => revisionOf(a) - revisionOf(b));
+  const rival = versions.map((edge) => edge.props);
+  const pair = [props, ...rival.filter((p) => time(p.created_at) <= ended).slice(-1)];
+  const said = pair.some((p) => p.said_at) ? Math.max(...pair.map((p) => time(p.said_at ?? p.created_at))) : ended;
+  return [said, rival.at(-1) ?? null];
+}
+
+/**
+ * Tell whether a retired fact is current for a text that stated it before it ended, and is written only now.
+ *
+ * The rule: facts written late are what a normal insert at the save time would have left, with everything that
+ * happened since. A source that withdrew the fact would have left it to this text, a rival that left since the save
+ * gives it back, one that retired it since is compared with it again unless the LLM judge ruled for it, and a fact
+ * ended by hand stays ended. One that was said before the save and only built since retired it before the save. What
+ * a stopped run of the same write left stays as it is, as does a version since the save with the same date, until its
+ * rival is gone.
+ *
+ * @param runner (Runner): the graph runner.
+ * @param ns (string): the namespace.
+ * @param prev (Props): the properties of the newest stored version.
+ * @param saidAt (Date | null | undefined): when the text was saved, or nothing for a normal insert.
+ * @param start (Date | null): the date the text gives a relation, on which alone a max_count compares it.
+ * @return (Promise<boolean | null>): whether it stands, or null when the write decides as any insert does.
+ */
+async function standsLate(
+  runner: Runner,
+  ns: string,
+  prev: Props,
+  saidAt: Date | null | undefined,
+  start: Date | null = null,
+): Promise<boolean | null> {
+  if (saidAt == null || prev.is_current || prev.invalidated_at == null) return null;
+  if (bySource(prev.invalidated_by as string | null | undefined)) return true;
+  const saved = toIso(saidAt);
+  if (prev.said_at === saved || (prev.event_time === saved && prev.created_at !== saved)) return false;
+  const at = epochMicros(saidAt);
+  const [ended, rival] = await endedWhen(runner, ns, prev);
+  if (prev.invalidated_by == null) return ended < at ? null : false;
+  const same = start && prev.event_time === toIso(start) && epochMicros(fromIso(prev.created_at as string)!) > at;
+  if (same && (rival?.is_current || rival?.invalidated_by === prev.id)) return null;
+  if (rival === null || ended >= at) {
+    if (!rival?.is_current) return true;
+    if (prev.invalidated_reason === "judge") return false;
+    const stated = { id: rival.id as string, event_time: null, created_at: fromIso(rival.created_at as string)! };
+    return prev.said_at || rival.said_at || (await saidBefore(runner, ns, [stated], saidAt)) ? true : null;
+  }
+  return rival.is_current || (await endedWhen(runner, ns, rival))[0] < at ? null : true;
+}
+
+/**
+ * Whether a statement moves the start of a stored relation, so its endpoints settle again.
+ *
+ * @param prev (Relation): the newest stored version.
+ * @param start (Date | null): the start the new version gets, or null without one.
+ * @param effective (Date): when the new version takes effect.
+ * @param reassert (boolean): a retired relation becomes current again.
+ * @param stands (boolean | null): it does so for a text whose facts are written only now (see standsLate).
+ * @return (boolean): true when it does.
+ */
+function startMoves(
+  prev: Relation,
+  start: Date | null,
+  effective: Date,
+  reassert: boolean,
+  stands: boolean | null,
+): boolean {
+  if (start === null || toIso(prev.event_time) === toIso(start)) return false;
+  if (prev.is_current || toIso(effective) === toIso(prev.invalidated_at)) return true;
+  return (stands || !reassert) && epochMicros(effective) < epochMicros(effectiveTime(prev));
+}
+
+/**
  * Insert-semantics upsert of many relations: merge properties, versioning on change, recording evidence.
  *
  * Relations are read and written in batches; inputs that share an id are folded into one input first, so a
@@ -6874,12 +7156,14 @@ export async function upsertRelations(
       const returns = named === null && !prev.is_current && options.returned?.has(rid) === true;
       eventTime = named ?? inheritedStart(prev, options.contradiction, returns, createdAt);
       const effective = eventTime ?? createdAt;
+      const stands = await standsLate(runner, ns, edge.props, options.said_at, named);
       const sources = await relationSourceCount(runner, ns, prev, counts);
       const mergedProperties = mergeProps(prev.properties, rel.properties);
-      let reassert = reasserts(prev, effective, retiredWithSourceIds);
+      let reassert = stands ?? reasserts(prev, effective, retiredWithSourceIds);
       const unchanged = deepEqual(prev.properties, mergedProperties) && toIso(prev.event_time) === toIso(eventTime);
       if (
         unchanged &&
+        stands === null &&
         prev.invalidated_at != null &&
         !returns &&
         !bySource(prev.invalidated_by) &&
@@ -6887,14 +7171,7 @@ export async function upsertRelations(
         (named === null || toIso(effective) === toIso(prev.invalidated_at))
       )
         reassert = false;
-      if (
-        eventTime != null &&
-        toIso(prev.event_time) !== toIso(eventTime) &&
-        (prev.is_current ||
-          (!reassert && epochMicros(effective) < epochMicros(effectiveTime(prev))) ||
-          toIso(effective) === toIso(prev.invalidated_at))
-      )
-        moved.add(rid);
+      if (startMoves(prev, eventTime, effective, reassert, stands)) moved.add(rid);
       if (unchanged && !reassert) {
         write = sources !== prev.source_count;
         props = { ...edge.props, source_count: sources };
@@ -6925,6 +7202,10 @@ export async function upsertRelations(
       edge = { ...edge, props };
     }
     if (tracker !== null && props.is_current) {
+      const joined = Boolean(stored.get(rid)?.props.is_current);
+      const { said_at, contradiction } = options;
+      edge = await placeLate(runner, ns, edge, existing, tracker, { said_at, joined, contradiction });
+      props = edge.props;
       const version = relationOf(edge);
       options.warnings?.push(
         ...tracker.admit(
@@ -6965,6 +7246,7 @@ export async function upsertRelations(
     const records = await writeHand(runner, ns, planned, createdAt, options.evidence_first);
     if (rows.length) await runner.createEdges(ns, L_ENTITY, L_ENTITY, rows);
     await writeEvidence(runner, ns, records, createdAt);
+    await recountBack(runner, ns, options.said_at, stored, current, writes, planned);
   }
   if (!options.dry_run && options.contradiction === "supersede" && moved.size) {
     await resettleEndpoints(
@@ -9378,6 +9660,7 @@ export async function sourceTargets(
  * @param sourceId (string | null): the source whose text is replaced, or null for none.
  * @param prior (ReadonlySet<string>): the ids the source's current versions support, from sourceTargets.
  * @param facts (ParsedExtraction): the facts the source's new text states.
+ * @param saidAt (Date | null): when a text written late was saved; later evidence is of a stopped run of it, and a version that this save did not bring back, or that it replaced, stated its facts all along.
  * @return (Set<string>): the ids whose evidence from the source is all from replaced versions.
  */
 export async function returnedTargets(
@@ -9386,6 +9669,7 @@ export async function returnedTargets(
   sourceId: string | null,
   prior: ReadonlySet<string>,
   facts: ParsedExtraction,
+  saidAt: Date | null = null,
 ): Promise<Set<string>> {
   if (sourceId === null) return new Set();
   const stated = new Set([
@@ -9394,7 +9678,20 @@ export async function returnedTargets(
   ]);
   const dropped = [...stated].filter((id) => !prior.has(id)).sort(comparePy);
   const rows = await nodesWhere(runner, ns, L_EVIDENCE, "target_id", dropped, { source_id: sourceId });
-  return new Set(rows.map((row) => row.target_id as string));
+  const said = rows.filter((row) => saidAt === null || epochMicros(fromIso(row.created_at)!) < epochMicros(saidAt));
+  const found = new Set(said.map((row) => row.target_id as string));
+  if (saidAt === null) return found;
+  const kept = new Set<string>();
+  const versions = await evidenceVersions(runner, ns, said);
+  const unbuilt = await unbuiltTexts(runner, ns, versions.values(), saidAt);
+  for (const [id, version] of versions) {
+    const history = replacementsOf(version);
+    const by = version.replaced_by as string | null | undefined;
+    const ended = by && !unbuilt.has(by) && history.at(-1)!.known_at !== toIso(saidAt);
+    if (!ended && !history.some((r) => r.until === toIso(saidAt))) kept.add(id);
+  }
+  for (const row of said) if (kept.has(row.source_version as string)) found.delete(row.target_id as string);
+  return found;
 }
 
 /**
@@ -9467,6 +9764,19 @@ export function waits(row: Props | null | undefined): boolean {
 export function failedInPart(row: Props | null): boolean {
   if (row === null || !row.incomplete) return false;
   return row.facts_state !== "waiting" || Boolean(loadsStored<{ partial?: boolean }>(row, "facts_json", {}).partial);
+}
+
+/**
+ * When a text was saved whose facts are written only now.
+ *
+ * @param row (Props | null): the stored version of the text, or null when it is new.
+ * @param current (readonly string[]): the ids of the source's current versions.
+ * @param saving (boolean): this write saves the text without its facts.
+ * @return (Date | null): the save time, or null for a text that does not wait for its facts.
+ */
+export function savedAt(row: Props | null, current: readonly string[], saving = false): Date | null {
+  if (saving) return null;
+  return row !== null && current.includes(row.id as string) && waits(row) ? fromIso(row.facts_since as string) : null;
 }
 
 /**
@@ -12285,6 +12595,7 @@ export async function preferenceExists(runner: Runner, ns: string, pid: string):
  * @param ns (string): the namespace.
  * @param pref (Preference): the version just written.
  * @param given (Map<string, Preference> | null): the current preferences of its subject and key by id, updated in place, or null to read them.
+ * @param saidAt (Date | null): when the text was saved, for one written only now (see standsLate).
  * @return ([Preference, InsertWarning[]]): the written version, retired when an opposite stance that took effect later stays current, with a "preference_superseded" warning per retired preference, and one "preference_value_changed" warning when the subject and key hold other values with the same stance.
  */
 export async function settlePreference(
@@ -12292,19 +12603,23 @@ export async function settlePreference(
   ns: string,
   pref: Preference,
   given: Map<string, Preference> | null = null,
+  saidAt: Date | null = null,
 ): Promise<[Preference, InsertWarning[]]> {
   const held = given ?? (await keyRivals(runner, ns, [pref])).get(slotOf(pref))!;
   const rivals = [...held.values()].sort((a, b) => comparePy(a.id, b.id));
   const warnings: InsertWarning[] = [];
-  for (const old of rivals) {
+  for (let old of rivals) {
     if (!opposes(old, pref) || !pref.is_current) continue;
-    const [newer, older] = effectiveTime(old).getTime() > effectiveTime(pref).getTime() ? [old, pref] : [pref, old];
+    if (saidAt !== null) old = await rivalBefore(runner, ns, old, pref.id);
+    const wins =
+      saidAt !== null && pref.event_time === null
+        ? await saidBefore(runner, ns, [old], saidAt)
+        : effectiveTime(old).getTime() > effectiveTime(pref).getTime();
+    const [newer, older] = wins ? [old, pref] : [pref, old];
     const ended = { is_current: false, invalidated_by: newer.id };
-    const times = { invalidated_at: effectiveTime(newer), invalidated_known_at: pref.created_at };
-    const stamps = {
-      invalidated_at: toIso(times.invalidated_at),
-      invalidated_known_at: toIso(times.invalidated_known_at),
-    };
+    const start = older === pref && saidAt !== null && pref.event_time === null ? { event_time: saidAt } : {};
+    const times = { ...start, invalidated_at: effectiveTime(newer), invalidated_known_at: pref.created_at };
+    const stamps = Object.fromEntries(Object.entries(times).map(([key, time]) => [key, toIso(time)]));
     await schedule(runner, ns, [{ id: older.id, ...stamps }]);
     await runner.updateCurrentEdge(ns, older.id, { ...ended, ...stamps });
     if (older === pref) pref = { ...pref, ...ended, ...times };
@@ -12575,6 +12890,7 @@ async function standsAgain(runner: Runner, ns: string, pref: Preference, sourceI
  * @param settle (boolean): passed on as upsertPreferences takes it.
  * @param returned (ReadonlySet<string>): passed on as upsertPreferences takes it.
  * @param sourceId (string | null): passed on as upsertPreferences takes it.
+ * @param saidAt (Date | null): passed on as upsertPreferences takes it.
  * @return ([Preference | null, Props | null]): the newest stored version, and the encoded version to write, or null when the write changes nothing.
  */
 async function nextPreference(
@@ -12589,6 +12905,7 @@ async function nextPreference(
   settle: boolean,
   returned: ReadonlySet<string>,
   sourceId: string | null,
+  saidAt: Date | null,
 ): Promise<[Preference | null, Props | null]> {
   let named = pref.event_time ?? defaultEventTime ?? null;
   const latest = newestEdge(edges);
@@ -12624,9 +12941,12 @@ async function nextPreference(
     base.about_entity === aboutEntity &&
     deepEqual(base.properties, mergedProps);
   if (same && current !== null && toIso(current.event_time) === toIso(eventTime)) return [base, null];
+  const stands = latest === null ? null : await standsLate(runner, ns, latest.props, saidAt);
+  if (stands === false) return [base, null];
   const undated = named === null && base?.invalidated_at != null && createdAt >= base.invalidated_at ? sourceId : null;
   if (
     same &&
+    stands === null &&
     base.invalidated_at != null &&
     !(named === null && returned.has(pid)) &&
     !bySource(base.invalidated_by) &&
@@ -12670,6 +12990,7 @@ async function nextPreference(
  * @param settle (boolean): settle opposite stances, break time ties by input order, and warn on other values. Merges and unmerges turn it off.
  * @param returned (ReadonlySet<string>): the ids the source states again after its current text dropped them, which come back even when unchanged (see returnedTargets).
  * @param sourceId (string | null): the source that states them, or null without one.
+ * @param saidAt (Date | null): when the text was saved, for facts written only now (see standsLate).
  * @return (Preference[]): each written input's stored version, in input order, still retired when the write left a retired one unchanged.
  */
 export async function upsertPreferences(
@@ -12682,6 +13003,7 @@ export async function upsertPreferences(
   settle = true,
   returned: ReadonlySet<string> = new Set(),
   sourceId: string | null = null,
+  saidAt: Date | null = null,
 ): Promise<Preference[]> {
   const folded = new Map<string, ParsedPreferenceInput>();
   const order: string[] = [];
@@ -12712,7 +13034,7 @@ export async function upsertPreferences(
     : [new Map<string, ParsedPreferenceInput>(), folded];
 
   const write = (batch: ReadonlyMap<string, ParsedPreferenceInput>) =>
-    writePreferenceBatch(runner, ns, batch, defaultEventTime, createdAt, warnings, settle, returned, sourceId);
+    writePreferenceBatch(runner, ns, batch, defaultEventTime, createdAt, warnings, settle, returned, sourceId, saidAt);
   if (leading.size) await write(leading);
   const stored = await write(rest);
   if (leading.size) {
@@ -12798,6 +13120,7 @@ async function stanceBatches(
  * @param settle (boolean): whether to settle stances and warn on other values.
  * @param returned (ReadonlySet<string>): ids the source states again.
  * @param sourceId (string | null): source stating the inputs.
+ * @param saidAt (Date | null): as upsertPreferences takes it.
  * @return (Map<string, Preference>): stored versions by id.
  */
 async function writePreferenceBatch(
@@ -12810,6 +13133,7 @@ async function writePreferenceBatch(
   settle: boolean,
   returned: ReadonlySet<string>,
   sourceId: string | null,
+  saidAt: Date | null,
 ): Promise<Map<string, Preference>> {
   const given = [...kept.values()];
   const refs = given.flatMap((p) => [p.value_entity, p.about_entity]).filter((eid) => eid != null);
@@ -12850,6 +13174,7 @@ async function writePreferenceBatch(
       settle,
       returned,
       sourceId,
+      saidAt,
     );
     if (props === null) {
       stored.set(pid, base!);
@@ -12882,7 +13207,7 @@ async function writePreferenceBatch(
       await writePreferenceVersion(runner, ns, pref, props, false);
     } else rows.push(write(pref, props));
     if (held) {
-      const [settled, found] = await settlePreference(runner, ns, pref, held);
+      const [settled, found] = await settlePreference(runner, ns, pref, held, saidAt);
       stored.set(pid, settled);
       warnings?.push(...found);
     }
@@ -14026,3 +14351,5 @@ export async function listNamespaces(runner: Runner): Promise<NamespaceInfo[]> {
     passages: of(ns, counts.passages),
   }));
 }
+
+export { placeholderIdentity, requireIdMatchesType };

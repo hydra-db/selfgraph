@@ -1334,7 +1334,7 @@ export type CitationEvidence =
   | readonly CitationRecord[]
   | null;
 
-type CitationRecord = Pick<ContextEvidence, "n" | "text"> & Partial<Pick<ContextEvidence, "kind" | "id">>;
+type CitationRecord = Pick<ContextEvidence, "n" | "text"> & Partial<Pick<ContextEvidence, "kind" | "id" | "labels">>;
 
 export type ContextLabel = "certified" | "conflict" | "unsourced" | "via_hub" | "reversed" | "superseded";
 
@@ -1399,11 +1399,18 @@ export interface UnsupportedSentence {
   closest: number | null;
 }
 
+export interface OutdatedSentence {
+  sentence: string;
+  cited: number[];
+  outdated: number[];
+}
+
 export interface CitationReport {
   ok: boolean;
   unknown: number[];
   uncited: string[];
   unsupported: UnsupportedSentence[];
+  outdated: OutdatedSentence[];
 }
 
 export interface SearchPassage {
