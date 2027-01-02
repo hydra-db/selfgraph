@@ -38,10 +38,11 @@ from selfgraph import (
     check_citations,
     ids,
     neighbors_dot,
+    neighbors_graphml,
     neighbors_mermaid,
 )
 from selfgraph._cypher_guard import lexical_problem
-from selfgraph._diagram import subgraph_dot, subgraph_mermaid
+from selfgraph._diagram import graph_html, subgraph_dot, subgraph_graphml, subgraph_mermaid
 from selfgraph._human import summary
 from selfgraph._install import (
     _merge_toml,
@@ -109,6 +110,7 @@ from selfgraph.extraction.extractor import (
     _RelOut,
     _StepOut,
 )
+from selfgraph.extraction.links import notes
 from selfgraph.extraction.prompts import DEFAULT_PROMPTS
 from selfgraph.extraction.prompts import render as render_prompt
 from selfgraph.llm.base import model_shorthand
@@ -2888,7 +2890,7 @@ def sqlite_waiting(path):
     """
     conn = sqlite3.connect(path)
     try:
-        return [list(r) for r in conn.execute("SELECT ns, id FROM passage_chunks_v3_dirty ORDER BY ns, id")]
+        return [list(r) for r in conn.execute("SELECT ns, id FROM passage_chunks_v4_dirty ORDER BY ns, id")]
     finally:
         conn.close()
 
@@ -5078,6 +5080,15 @@ async def sync_moved(g):
     return out
 
 
+def wiki_error(files):
+    """Resolve invalid notes. @param files (dict): notes by path. @return (str): the validation message."""
+    try:
+        notes(files)
+        return "accepted"
+    except ValidationError as exc:
+        return str(exc)
+
+
 async def write(graph):
     from selfgraph.models import CypherResult
 
@@ -5940,6 +5951,17 @@ async def write(graph):
         (await named_type.retrieve("Which package manager does Atlas use?", max_nodes=n)).context for n in (2, 200)
     ]
     out["vault_names"] = await vault_names(graph)
+    vault = json.loads((Path(__file__).parents[3] / "tests/fixtures/wiki_links.json").read_text(encoding="utf-8"))
+    vault["Prefixes.md"] = "> " * 50_000 + "\n\n" + "- " * 50_000 + "item\n\nSee [[A1]]."
+    vault["Oversize.md"] = "[[Cart]] [[" + "x" * 1100 + "]] [[A2]]"
+    parsed_notes = notes(vault)
+    out["wiki_metadata"] = {path: [n.id, n.type, n.aliases, n.tags] for path, n in parsed_notes.items()}
+    out["wiki_errors"] = [
+        wiki_error({"two/a.md": "# Two", "one/a.md": "# One", "c.md": "[[b]] [[a]]"}),
+        wiki_error({"sub-a.md": "# First", "sub/a.md": "# Second"}),
+    ]
+    out["wiki_refs"] = {path: note.refs for path, note in parsed_notes.items()}
+    out["wiki_warnings"] = [[w.code, w.source_id] for note in parsed_notes.values() for w in note.warnings]
     out["export_facts"] = await export_round_trip(graph)
     out["snapshot"] = await snapshot_case(graph)
     out["source_evidence"] = source_evidence_case()
@@ -6488,7 +6510,7 @@ async def placeholders(graph):
 
 
 async def source_edits(graph):
-    """Edit and retire sources of an entity 18 sources state, and read its count and witness after each write.
+    """Erase, edit, and retire sources of an entity 19 sources state, and read its count and witness after each write.
 
     @param graph (SelfGraph): an open graph.
     @return (list): the stored count, and the count and evidence of each witness, after each write.
@@ -6499,10 +6521,11 @@ async def source_edits(graph):
         options = {"replace_source": True, **options}
         return graph.insert.text(f"T{i} {text}", source_id=f"n{i}", facts=facts, **options)
 
-    for i in range(18):
+    for i in range(19):
         await save(i)
     out = []
     for work in (
+        lambda: graph.sources.erase("n18"),
         lambda: save(1, "edited."),
         lambda: save(1),
         lambda: save(2, "alone.", ("Globex",)),
@@ -8505,7 +8528,7 @@ async def diagrams(graph):
     lost = await g.find_path(bmp, "thing:bob", direction="out")
     path = await g.find_path("thing:bob", astral)
     path.start.name += chr(10) + chr(13) + chr(0x2028)
-    return [[neighbors_mermaid(r), neighbors_dot(r)] for r in (near, path, lost)]
+    return [[neighbors_mermaid(r), neighbors_dot(r), neighbors_graphml(r)] for r in (near, path, lost)]
 
 
 async def citations(graph):
@@ -9642,6 +9665,7 @@ CLI_USAGE_ARGV = [
     ["--store", "sqlite", "--uri", ":memory:", "export", "mermaid", "--max-nodes", "0"],
     ["--store", "sqlite", "--uri", ":memory:", "export", "dot", "--query", ""],
     ["--store", "sqlite", "--uri", ":memory:", "view", "--query", ""],
+    ["--store", "sqlite", "--uri", ":memory:", "sync", "/__selfgraph_conformance_missing_sync_dir__"],
 ]
 
 
@@ -10125,6 +10149,8 @@ async def determinism():
             "context": context,
             "subgraph_mermaid": subgraph_mermaid(retrieved.subgraph),
             "subgraph_dot": subgraph_dot(retrieved.subgraph),
+            "subgraph_graphml": subgraph_graphml(retrieved.subgraph),
+            "graph_html": graph_html({"entities": [], "relations": [], "preferences": [], "decisions": []}),
             "embedding_seeds": [[seed.id, seed.score] for seed in scores],
             "embedding_texts": embedder.texts,
             "provider": await provider_capabilities(graph.store),

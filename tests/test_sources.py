@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from helpers import (
     AUTO_COMMIT,
+    KUZU,
     WORKS_AT_SPEC,
     employment_graph,
     extracting_llm,
@@ -2971,3 +2972,135 @@ def test_1976_erase_drops_the_merge_that_keeps_a_summary_of_a_decision():
     with pytest.raises(NotFoundError):
         run(g.entities.unmerge(merge.id))
     assert [(d.actor_entity, d.summary) for d in run(g.decisions.list()).items] == [("person:ann", None)]
+
+
+def test_2310_erase_drops_property_restored_by_resaving_earlier_text():
+    e = {"name": "Ada", "type": "Person"}
+    g = fresh_graph("src")
+    run(g.insert.text("kept", source_id="b", facts={"entities": [e]}))
+    run(g.insert.text("first", source_id="a", facts={"entities": [{**e, "properties": {"role": "first"}}]}))
+    run(
+        g.insert.text(
+            "second",
+            source_id="a",
+            replace_source=True,
+            facts={"entities": [{**e, "properties": {"role": "second"}}]},
+        )
+    )
+    run(g.insert.text("first", source_id="a", replace_source=True))
+    run(g.sources.erase("a"))
+
+    ent = run(g.entities.get("person:ada"))
+    facts = run(g.export_facts()).model_dump()
+    snap = run(g.export_snapshot(allow_inconsistent=True))
+    assert ent.properties == {}
+    assert "first" not in str(facts) and "second" not in str(facts)
+    assert "first" not in str(snap) and "second" not in str(snap)
+
+    g2 = fresh_graph("src")
+    run(g2.insert.text("kept", source_id="b", facts={"entities": [{**e, "properties": {"role": "first"}}]}))
+    run(g2.insert.text("first", source_id="a", facts={"entities": [{**e, "properties": {"role": "first"}}]}))
+    run(
+        g2.insert.text(
+            "second",
+            source_id="a",
+            replace_source=True,
+            facts={"entities": [{**e, "properties": {"role": "second"}}]},
+        )
+    )
+    run(g2.insert.text("first", source_id="a", replace_source=True))
+    run(g2.sources.erase("a"))
+    assert run(g2.entities.get("person:ada")).properties == {"role": "first"}
+
+
+@pytest.mark.skipif(not KUZU, reason="checks Kuzu entity key lookup rows directly")
+def test_2310_kuzu_erase_drops_orphan_alias_key_row():
+    g = fresh_graph("src")
+    run(g.insert.facts({"entities": [{"name": "Ada", "type": "Person"}]}, source_id="b"))
+    run(g.insert.facts({"entities": [{"name": "Ada", "type": "Person", "aliases": ["Ada L."]}]}, source_id="a"))
+    run(g.sources.erase("a"))
+
+    ent = run(g.entities.get("person:ada"))
+    assert "Ada L." not in ent.aliases
+    assert run(g.entities.list(name="Ada L.")).items == []
+    assert "Ada L." not in run(g.retrieve("Ada L.")).context
+    rows = run(
+        g.store._run(
+            "MATCH (k:K) WHERE k.ns = $ns AND k.eid = $eid RETURN k.pk AS pk, k.key AS key",
+            {"ns": g.namespace, "eid": "person:ada"},
+        )
+    ).rows
+    assert all("ada l" not in r["key"].lower() for r in rows), rows
+
+
+def test_2310_erase_drops_restored_value_under_future_revision():
+    e_a = {"name": "Ada", "type": "Person"}
+    e_b = {"name": "Acme", "type": "Company"}
+    rel = {"from_entity": "person:ada", "to_entity": "company:acme", "type": "WORKS_AT"}
+    g = fresh_graph("src")
+    run(g.insert.text("kept", source_id="b", facts={"entities": [e_a, e_b], "relations": [rel]}))
+    res = run(
+        g.insert.text(
+            "first",
+            source_id="a",
+            facts={"entities": [e_a, e_b], "relations": [{**rel, "properties": {"role": "first"}}]},
+        )
+    )
+    rid = res.relations[0].id
+    run(
+        g.insert.text(
+            "second",
+            source_id="a",
+            replace_source=True,
+            facts={"entities": [e_a, e_b], "relations": [{**rel, "properties": {"role": "second"}}]},
+        )
+    )
+    run(g.relations.update(rid, set_properties={"role": "third"}, event_time="2099-01-01"))
+    run(g.insert.text("first", source_id="a", replace_source=True))
+    run(g.sources.erase("a"))
+
+    current = run(g.relations.get(rid))
+    facts = run(g.export_facts()).model_dump()
+    snap = run(g.export_snapshot(allow_inconsistent=True))
+    assert "first" not in str(current.model_dump()) and "second" not in str(current.model_dump())
+    assert "first" not in str(facts) and "second" not in str(facts)
+    assert "first" not in str(snap) and "second" not in str(snap)
+
+
+@pytest.mark.skipif(not AUTO_COMMIT, reason="the store rolls a cut-off replace back")
+def test_2310_replace_retry_after_evidence_write_failure(monkeypatch):
+    e = {"name": "Ada", "type": "Person"}
+    g = fresh_graph("src")
+    run(g.insert.text("kept", source_id="b", facts={"entities": [e]}))
+    run(g.insert.text("first", source_id="a", facts={"entities": [{**e, "properties": {"role": "first"}}]}))
+    run(
+        g.insert.text(
+            "second",
+            source_id="a",
+            replace_source=True,
+            facts={"entities": [{**e, "properties": {"role": "second"}}]},
+        )
+    )
+
+    real_upsert = g.store.upsert_nodes
+    failed = False
+
+    async def fail_once(ns, label, rows, **kwargs):
+        nonlocal failed
+        if not failed and label == _ops.L_EVIDENCE and any('"again"' in str(p.get("values_json", "")) for _, p in rows):
+            failed = True
+            raise RuntimeError("injected evidence write failure")
+        return await real_upsert(ns, label, rows, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(g.store, "upsert_nodes", fail_once)
+        with pytest.raises(RuntimeError, match="injected evidence write failure"):
+            run(g.insert.text("first", source_id="a", replace_source=True))
+    assert failed
+    assert run(g.entities.get("person:ada")).properties == {"role": "second"}
+
+    run(g.insert.text("first", source_id="a", replace_source=True))
+    run(g.sources.erase("a"))
+    assert run(g.entities.get("person:ada")).properties == {}
+    assert "first" not in str(run(g.export_facts()).model_dump())
+    assert "first" not in str(run(g.export_snapshot(allow_inconsistent=True)))

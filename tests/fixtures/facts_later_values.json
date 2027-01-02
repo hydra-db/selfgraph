@@ -1,0 +1,25 @@
+{
+  "steps": [
+    "y Oslo > x Rome > y Oslo2 later",
+    "y Likes > x Dislikes > y Likes2 later",
+    "y Likes > y Dislikes > x Dislikes later > y Likes later",
+    "y Oslo > y Rome > x Rome later > y Oslo later",
+    "y Oslo > x Rome > y Oslo2 later > y Oslo2 later force",
+    "y Dislikes > y Likes > z Dislikes later",
+    "x Likes > z Dislikes later > x Likes later force"
+  ],
+  "texts": {
+    "Dislikes": {"entities": [{"name": "Core", "properties": {}, "type": "Team"}, {"name": "Oslo", "type": "City"}, {"name": "Rome", "type": "City"}, {"name": "Ann", "type": "Person"}],
+      "preferences": [{"key": "city", "stance": "disinterest", "strength": 0.1, "subject_entity": "person:ann", "value_entity": "city:oslo"}]},
+    "Likes": {"entities": [{"name": "Core", "properties": {}, "type": "Team"}, {"name": "Oslo", "type": "City"}, {"name": "Rome", "type": "City"}, {"name": "Ann", "type": "Person"}],
+      "preferences": [{"key": "city", "stance": "preference", "strength": 0.9, "subject_entity": "person:ann", "value_entity": "city:oslo"}]},
+    "Likes2": {"entities": [{"name": "Core", "properties": {"size": 1}, "type": "Team"}, {"name": "Oslo", "type": "City"}, {"name": "Rome", "type": "City"}, {"name": "Ann", "type": "Person"}],
+      "preferences": [{"key": "city", "stance": "preference", "strength": 0.9, "subject_entity": "person:ann", "value_entity": "city:oslo"}]},
+    "Oslo": {"entities": [{"name": "Core", "properties": {}, "type": "Team"}, {"name": "Oslo", "type": "City"}, {"name": "Rome", "type": "City"}, {"name": "Ann", "type": "Person"}],
+      "relations": [{"from_entity": "team:core", "to_entity": "city:oslo", "type": "LEADS_TO"}]},
+    "Oslo2": {"entities": [{"name": "Core", "properties": {"size": 1}, "type": "Team"}, {"name": "Oslo", "type": "City"}, {"name": "Rome", "type": "City"}, {"name": "Ann", "type": "Person"}],
+      "relations": [{"from_entity": "team:core", "to_entity": "city:oslo", "type": "LEADS_TO"}]},
+    "Rome": {"entities": [{"name": "Core", "properties": {}, "type": "Team"}, {"name": "Oslo", "type": "City"}, {"name": "Rome", "type": "City"}, {"name": "Ann", "type": "Person"}],
+      "relations": [{"from_entity": "team:core", "to_entity": "city:rome", "type": "LEADS_TO"}]}
+  }
+}

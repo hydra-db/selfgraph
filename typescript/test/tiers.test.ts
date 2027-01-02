@@ -899,6 +899,13 @@ function suite(spec: StoreSpec): void {
       dishes: "dish",
       batches: "batch",
       branches: "branch",
+      coaches: "coach",
+      beaches: "beach",
+      speeches: "speech",
+      couches: "couch",
+      caches: "cache",
+      quiches: "quiche",
+      douches: "douche",
       statuses: "status",
       buses: "bus",
       movies: "movie",
@@ -931,6 +938,7 @@ function suite(spec: StoreSpec): void {
       "cookies",
       "quizzes",
       "businesses",
+      "coaches",
     ];
     expect(fromTables(tables.map((name) => ({ name }))).entities.map((e) => e.name)).toEqual([
       "Address",
@@ -942,6 +950,7 @@ function suite(spec: StoreSpec): void {
       "Cookie",
       "Quiz",
       "Business",
+      "Coach",
     ]);
     const g = open({ schema: { entities: [{ name: "Address" }, { name: "Status" }] } });
     await g.insert.facts({

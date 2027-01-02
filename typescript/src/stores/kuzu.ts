@@ -214,6 +214,33 @@ class Writes extends Array<readonly [string, Record<string, unknown>]> {
 }
 
 /**
+ * Omit key deletions whose primary key is merged again later in the same write group.
+ *
+ * @param writes (Array<[string, Row]>): queued statements in execution order.
+ * @return (Array<[string, Row]>): statements with superseded key deletions removed.
+ */
+function dropReaddedDeletes(writes: Array<[string, Row]>): Array<[string, Row]> {
+  const seen = new Set<unknown>();
+  const out: Array<[string, Row]> = [];
+  for (let i = writes.length - 1; i >= 0; i -= 1) {
+    const [query, params] = writes[i]!;
+    if (query === DELETE_KEYS) {
+      const rows = (params.rows as Row[]).filter((row) => !seen.has(row.pk));
+      if (rows.length) out.push([query, { ...params, rows }]);
+      continue;
+    }
+    if (query === MERGE_KEYS) {
+      for (const row of params.rows as Row[]) seen.add(row.pk);
+    } else if (query === UPSERT_NEW_NODES) {
+      for (const row of params.keys as Row[]) seen.add(row.pk);
+    }
+    out.push([query, params]);
+  }
+  out.reverse();
+  return out;
+}
+
+/**
  * Join the held statements between two that must keep their place: a deletion, an update, or one written alone, and a merge of an edge that an earlier merge wrote with is_current null where this one has a value, or the reverse.
  *
  * @param writes (Array<[string, Row]>): the statements and their parameters, in order.
@@ -246,7 +273,8 @@ function grouped(writes: ReadonlyArray<readonly [string, Row]>): Array<[string, 
  * @param writes (Array<[string, Record<string, unknown>]>): the statements and their parameters, in order.
  * @return (Array<[string, Record<string, unknown>]>): fewer statements that leave the same graph, except for an edge joined keeps.
  */
-function joined(writes: Array<[string, Row]>): Array<[string, Row]> {
+function joined(raw: Array<[string, Row]>): Array<[string, Row]> {
+  const writes = raw.some(([query]) => query === DELETE_KEYS) ? dropReaddedDeletes(raw) : raw;
   const groups = new Map<string, [string, Row, Row[]]>();
   for (const [given, { rows: list, ...shared }] of writes) {
     let query = given;
@@ -271,8 +299,8 @@ function joined(writes: Array<[string, Row]>): Array<[string, Row]> {
   const ranked: Array<[number, string, Row]> = [];
   for (const [query, shared, all] of groups.values()) {
     const node = "pk" in all[0]!;
-    const rank = node ? 0 : query.includes(MERGE_EDGES) ? 2 : 1;
-    const rows = node ? [...new Map(all.map((row) => [row.pk, row])).values()] : all;
+    const rank = query === DELETE_KEYS ? 3 : node ? 0 : query.includes(MERGE_EDGES) ? 2 : 1;
+    const rows = rank === 0 || rank === 3 ? [...new Map(all.map((row) => [row.pk, row])).values()] : all;
     for (const batch of batches(rows, HELD.rows)) ranked.push([rank, query, { ...shared, rows: batch }]);
   }
   return ranked.sort((a, b) => a[0] - b[0]).map(([, query, params]) => [query, params]);
@@ -659,11 +687,13 @@ const MERGE_EDGES =
 const CREATE_EDGES =
   "CREATE (a)-[r:R {sid: CAST(row.sid AS STRING), ns: $ns, etype: row.et, is_current: CAST(row.isc AS BOOL), " +
   "revision: CAST(row.rev AS INT64), doc: row.doc}]->(b)";
+const DELETE_KEYS = "UNWIND $rows AS row MATCH (k:K {pk: row.pk}) DELETE k";
 const WRITES = new Set([
   UPSERT_NODES,
   UPSERT_NEW_NODES,
   MERGE_KEYS,
   MERGE_TOKENS,
+  DELETE_KEYS,
   EDGE_ROWS + MERGE_EDGES + MERGE_EDGE_KEY,
   EDGE_ROWS + CREATE_EDGES + MERGE_EDGE_KEY,
   EDGE_ROWS + CREATE_EDGES,
@@ -1339,6 +1369,73 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Read the latest entity keys already queued in a held write group.
+   *
+   * @param ns (string): namespace.
+   * @param wanted (ReadonlyMap<string, ReadonlySet<string>>): entity ids being updated.
+   * @return (Map<string, Set<string>>): queued match keys by entity id.
+   */
+  private pendingEntityKeys(ns: string, wanted: ReadonlyMap<string, ReadonlySet<string>>): Map<string, Set<string>> {
+    const latestDocs = new Map<string, string>();
+    const pending = this.pendingWrites.getStore();
+    if (!pending) return new Map();
+    for (const [query, params] of pending) {
+      if ((query !== UPSERT_NODES && query !== UPSERT_NEW_NODES) || params.label !== L_ENTITY || params.ns !== ns) {
+        continue;
+      }
+      for (const row of (params.rows as Row[] | undefined) ?? []) {
+        const eid = row.id as string;
+        if (wanted.has(eid)) latestDocs.set(eid, row.doc as string);
+      }
+    }
+    const oldKeys = new Map<string, Set<string>>();
+    for (const [eid, doc] of latestDocs) oldKeys.set(eid, entityKeys(JSON.parse(doc) as Props));
+    return oldKeys;
+  }
+
+  /**
+   * Return primary keys of K rows dropped by updating these entities.
+   *
+   * @param ns (string): namespace.
+   * @param rows (readonly NodeRow[]): [entity id, encoded entity properties] pairs.
+   * @return (Promise<string[]>): the removed K primary keys.
+   */
+  private async staleKeyPks(ns: string, rows: readonly NodeRow[]): Promise<string[]> {
+    if (!rows.length) return [];
+    const newKeys = new Map(rows.map(([id, props]) => [id, entityKeys(props)] as const));
+    const oldKeys = this.pendingEntityKeys(ns, newKeys);
+    const missing = [...newKeys.keys()].filter((id) => !oldKeys.has(id));
+    for (const batch of batches(missing, SEEK_BATCH)) {
+      const res = await this.executeQuery(
+        "UNWIND $pks AS seek MATCH (n:N {pk:seek}) WHERE n.label = $label " +
+          "RETURN n.doc AS doc, n.id AS stored_id, n.ns AS stored_ns",
+        { pks: batch.map((id) => pk(ns, id)), label: L_ENTITY },
+      );
+      for (const old of docs(res.rows)) oldKeys.set(old.id as string, entityKeys(old));
+    }
+    const stale: string[] = [];
+    for (const [eid, fresh] of newKeys) {
+      const old = oldKeys.get(eid);
+      if (old === undefined) continue;
+      for (const key of [...old].sort(comparePy)) {
+        if (!fresh.has(key)) stale.push(`${ns}\x00${key}\x00${eid}`);
+      }
+    }
+    return stale;
+  }
+
+  /**
+   * Delete removed K rows by primary key.
+   *
+   * @param stale (readonly string[]): primary keys of K rows to delete.
+   */
+  private async deleteKeys(stale: readonly string[]): Promise<void> {
+    for (const batch of batches(stale, SEEK_BATCH)) {
+      await this._run(DELETE_KEYS, { rows: batch.map((k) => ({ pk: k })) }, { writes: true });
+    }
+  }
+
+  /**
    * Write the key rows of some entities, one per entity and match key, so a rewrite merges in place.
    *
    * @param ns (string): namespace.
@@ -1533,6 +1630,23 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
   }
 
   /**
+   * Merge nodes known not to exist yet, skipping stale-key lookups.
+   *
+   * @param ns (string): namespace.
+   * @param label (string): the node label.
+   * @param rows (readonly NodeRow[]): [node id, properties] pairs.
+   * @param options (UpsertNodeOptions): the extra label, validated only.
+   */
+  async upsertNewNodes(
+    ns: string,
+    label: string,
+    rows: readonly NodeRow[],
+    options: UpsertNodeOptions = {},
+  ): Promise<void> {
+    await this.writeNodes(ns, label, rows, options, false);
+  }
+
+  /**
    * Merge many nodes by id, a batch per statement, since each Kuzu statement commits on its own.
    *
    * @param ns (string): namespace.
@@ -1546,6 +1660,25 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
     rows: readonly NodeRow[],
     options: UpsertNodeOptions = {},
   ): Promise<void> {
+    await this.writeNodes(ns, label, rows, options, true);
+  }
+
+  /**
+   * Merge many nodes by id, optionally pruning removed entity key rows.
+   *
+   * @param ns (string): namespace.
+   * @param label (string): the node label.
+   * @param rows (readonly NodeRow[]): [node id, properties] pairs.
+   * @param options (UpsertNodeOptions): the extra label, validated only.
+   * @param checkStale (boolean): whether to look up and delete removed entity key rows.
+   */
+  private async writeNodes(
+    ns: string,
+    label: string,
+    rows: readonly NodeRow[],
+    options: UpsertNodeOptions,
+    checkStale: boolean,
+  ): Promise<void> {
     if (options.extra_label != null) quoteLabel(options.extra_label);
     for (const [, props] of rows) requireKeys(props);
     if (label === L_WRITE_GENERATION) {
@@ -1553,13 +1686,18 @@ export class KuzuStore extends AutoCommitStore implements GraphStore {
       await this._run(MERGE_TOKENS, { rows: tokens, ns, label });
       return;
     }
-    if (!this.pendingWrites.getStore()?.held && (await this.upsertBoundedEntities(ns, label, rows))) return;
+    const stale = checkStale && label === L_ENTITY ? await this.staleKeyPks(ns, rows) : [];
+    if (!this.pendingWrites.getStore()?.held && (await this.upsertBoundedEntities(ns, label, rows))) {
+      await this.deleteKeys(stale);
+      return;
+    }
     if (label === L_ENTITY) await this.mergeKeys(ns, rows);
     for (const [, batch] of writeBatches(
       rows.map(([id, props]) => [null, { pk: pk(ns, id), id, doc: jv(props) }] as const),
     )) {
       await this._run(UPSERT_NODES, { rows: batch, ns, label });
     }
+    await this.deleteKeys(stale);
   }
 
   private async upsertBoundedEntities(ns: string, label: string, rows: readonly NodeRow[]): Promise<boolean> {

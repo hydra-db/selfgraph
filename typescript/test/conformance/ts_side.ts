@@ -28,7 +28,7 @@ import { LANGUAGES, languageFor, tables } from "../../src/code/languages.js";
 import { available, parseFile } from "../../src/code/parse.js";
 import { checkedSource, remoteName } from "../../src/code/remote.js";
 import { resolve } from "../../src/code/resolve.js";
-import { subgraphDot, subgraphMermaid } from "../../src/diagram.js";
+import { graphHtml, subgraphDot, subgraphGraphml, subgraphMermaid } from "../../src/diagram.js";
 import { diffTimeline } from "../../src/diff.js";
 import {
   connectionReason,
@@ -52,6 +52,7 @@ import {
   RelationOut,
   StepOut,
 } from "../../src/extraction/extractor.js";
+import { notes } from "../../src/extraction/links.js";
 import { DEFAULT_PROMPTS, render as renderPrompt } from "../../src/extraction/prompts.js";
 import type {
   DuplicateEntitiesOptions,
@@ -88,6 +89,7 @@ import {
   Neo4jStore,
   NotFoundError,
   neighborsDot,
+  neighborsGraphml,
   neighborsMermaid,
   PgHydraDBStore,
   SelfGraph,
@@ -3329,6 +3331,7 @@ export const CLI_USAGE_ARGV: string[][] = [
   ["--store", "sqlite", "--uri", ":memory:", "export", "mermaid", "--max-nodes", "0"],
   ["--store", "sqlite", "--uri", ":memory:", "export", "dot", "--query", ""],
   ["--store", "sqlite", "--uri", ":memory:", "view", "--query", ""],
+  ["--store", "sqlite", "--uri", ":memory:", "sync", "/__selfgraph_conformance_missing_sync_dir__"],
 ];
 
 /**
@@ -3551,7 +3554,7 @@ export async function sqliteTurn(g: SelfGraph, [op, source, text, queries]: Turn
 function sqliteWaiting(path: string): unknown[] {
   const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
   const db = new sqlite.DatabaseSync(path);
-  const rows = db.prepare("SELECT ns, id FROM passage_chunks_v3_dirty ORDER BY ns, id").all();
+  const rows = db.prepare("SELECT ns, id FROM passage_chunks_v4_dirty ORDER BY ns, id").all();
   db.close();
   return rows.map((r) => [r.ns, r.id]);
 }
@@ -3566,9 +3569,9 @@ export function sqliteIndex(path: string): unknown[] {
   const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
   const db = new sqlite.DatabaseSync(path);
   const out = [
-    "SELECT c.*, o.words, o.stems FROM passage_chunks_v3 c JOIN passage_orders_v3 o ON o.chunk = c.no ORDER BY c.no",
-    "SELECT * FROM passage_words_v3 ORDER BY part, word, chunk",
-    "SELECT * FROM passage_vocabulary_v3 ORDER BY no",
+    "SELECT c.*, o.words, o.stems FROM passage_chunks_v4 c JOIN passage_orders_v4 o ON o.chunk = c.no ORDER BY c.no",
+    "SELECT * FROM passage_words_v4 ORDER BY part, word, chunk",
+    "SELECT * FROM passage_vocabulary_v4 ORDER BY no",
   ].map((sql) => db.prepare(sql).all());
   db.close();
   return out;
@@ -6263,6 +6266,17 @@ async function syncMoved(g: SelfGraph): Promise<unknown[]> {
   return out;
 }
 
+/** Resolve invalid notes. @param files (Record): notes by path. @return (string): the validation message. */
+function wikiError(files: Record<string, string>): string {
+  try {
+    notes(new Map(Object.entries(files)), null, null);
+    return "accepted";
+  } catch (err) {
+    if (!(err instanceof ValidationError)) throw err;
+    return err.message;
+  }
+}
+
 export async function write(graph: SelfGraph): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   const storedErrors: unknown[] = [];
@@ -7195,6 +7209,21 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   }
   out.retrieval_named_type = namedContexts;
   out.vault_names = await vaultNames(graph);
+  const vault = JSON.parse(readFileSync(new URL("../../../tests/fixtures/wiki_links.json", import.meta.url), "utf8"));
+  vault["Prefixes.md"] = `${"> ".repeat(50_000)}\n\n${"- ".repeat(50_000)}item\n\nSee [[A1]].`;
+  vault["Oversize.md"] = `[[Cart]] [[${"x".repeat(1100)}]] [[A2]]`;
+  const parsedNotes = notes(new Map(Object.entries<string>(vault)), null, null);
+  out.wiki_metadata = Object.fromEntries(
+    Array.from(parsedNotes, ([path, n]) => [path, [n.id, n.type, n.aliases, n.tags]]),
+  );
+  out.wiki_errors = [
+    wikiError({ "two/a.md": "# Two", "one/a.md": "# One", "c.md": "[[b]] [[a]]" }),
+    wikiError({ "sub-a.md": "# First", "sub/a.md": "# Second" }),
+  ];
+  out.wiki_refs = Object.fromEntries(Array.from(parsedNotes, ([path, note]) => [path, note.refs]));
+  out.wiki_warnings = Array.from(parsedNotes.values()).flatMap((note) =>
+    note.warnings.map((w) => [w.code, w.source_id]),
+  );
   out.export_facts = await exportRoundTrip(graph);
   out.snapshot = await snapshotCase(graph);
   out.source_evidence = sourceEvidenceCase();
@@ -9130,7 +9159,7 @@ async function diagrams(graph: SelfGraph): Promise<string[][]> {
   const lost = await g.findPath(bmp, "thing:bob", { direction: "out" });
   const path = await g.findPath("thing:bob", astral);
   path.start.name += String.fromCodePoint(10, 13, 0x2028);
-  return [near, path, lost].map((r) => [neighborsMermaid(r), neighborsDot(r)]);
+  return [near, path, lost].map((r) => [neighborsMermaid(r), neighborsDot(r), neighborsGraphml(r)]);
 }
 
 /**
@@ -10111,9 +10140,10 @@ export async function sourceEdits(graph: SelfGraph): Promise<unknown[]> {
     const facts = { entities: [{ type: "Company", name }] };
     return graph.insert.text(`T${i} ${text}`, { source_id: `n${i}`, facts, replace_source: true, ...options });
   };
-  for (let i = 0; i < 18; i++) await save(i);
+  for (let i = 0; i < 19; i++) await save(i);
   const out: unknown[] = [];
   for (const work of [
+    () => graph.sources.erase("n18"),
     () => save(1, "edited."),
     () => save(1),
     () => save(2, "alone.", "Globex"),
@@ -11073,6 +11103,8 @@ export async function determinism(): Promise<object> {
     context,
     subgraph_mermaid: subgraphMermaid(retrieved.subgraph),
     subgraph_dot: subgraphDot(retrieved.subgraph),
+    subgraph_graphml: subgraphGraphml(retrieved.subgraph),
+    graph_html: graphHtml({ entities: [], relations: [], preferences: [], decisions: [] }),
     embedding_seeds: scores.map((seed) => [seed.id, seed.score]),
     embedding_texts,
     provider: await providerCapabilities(graph.store),

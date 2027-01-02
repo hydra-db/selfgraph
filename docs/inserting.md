@@ -1075,7 +1075,16 @@ for (const source of await graph.insert.waiting()) {
   were saved. The list is stored with the texts, so a process that stops loses
   nothing.
 - Inserting or syncing the same text again extracts it as usual and ends the
-  wait.
+  wait. A relation or preference then counts from the save, not from this insert.
+  So a fact that another source withdrew meanwhile is current, since this text
+  still states it, and an old text does not replace a newer fact that contradicts
+  it. With `contradiction="llm"`, the LLM is not asked about a fact that was
+  stated after the save, so both can stay current. A fact that you delete by hand
+  while its text waits comes back.
+  Decisions, properties, and dates do not follow this yet: the last insert wins.
+- A text that you replace before its facts are written is never read. So when it
+  dropped a fact that the next text states again, the fact counts as stated all
+  along, and one that replaced it meanwhile stays.
 - With `replace_source`, the facts of the old text are retired at once, together
   with the text. The source has no facts until the new ones are written, but
   the graph never states what the text no longer says.
