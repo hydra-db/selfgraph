@@ -1719,12 +1719,7 @@ function resolves(name: string): boolean {
  * @return (Promise<Record<string, string>>): path for an embedded file; else uri, without credentials, and server_version when the server names one over Bolt.
  */
 export async function storePlace(store: GraphStore, settings: GraphSettings): Promise<Record<string, string>> {
-  const opened = store as unknown as {
-    path: string;
-    uri?: unknown;
-    port: number;
-    _serverVersion?(): Promise<string>;
-  };
+  const opened = store as unknown as { path: string; uri?: unknown; port: number; _serverVersion?(): Promise<string> };
   if (FILE_STORES.includes(resolvedKind(settings))) return { path: opened.path };
   const address = settings.uri || (typeof opened.uri === "string" ? opened.uri : `bolt://127.0.0.1:${opened.port}`);
   const version = await opened._serverVersion?.();
@@ -1746,10 +1741,7 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
       `this project's graph is in the SQLite file ${pyRepr(sqlite)}, so SelfGraph keeps using it; run ` +
         `${selfgraphCommand()} migrate to copy it into HydraDB, the default store`,
     );
-    return new SQLiteStore(sqlite, {
-      read_only: readOnly,
-      busyTimeout: busyTimeout(settings.sqlite_busy_timeout),
-    });
+    return new SQLiteStore(sqlite, { read_only: readOnly, busyTimeout: busyTimeout(settings.sqlite_busy_timeout) });
   }
   if (legacy === "kuzu") {
     const kuzu = kuzuFile();
@@ -1953,10 +1945,7 @@ function positiveInteger(value: number | string | null, field: string, least = 1
   if (typeof n !== "number" || !Number.isSafeInteger(n) || n < least) {
     throw new ValidationError(
       `${field} must be a ${least ? "positive" : "non-negative"} integer, got ${pyRepr(value)}`,
-      {
-        code: "invalid_setting",
-        field,
-      },
+      { code: "invalid_setting", field },
     );
   }
   return n;

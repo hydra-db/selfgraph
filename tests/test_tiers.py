@@ -58,11 +58,7 @@ def test_llm_tasks_route_enabled_passes_and_skip_disabled_passes():
     entities = extracting_llm([("Person", "Ann")])
     g = fresh_graph(
         llm=default,
-        llm_tasks={
-            "entities": {"model": entities},
-            "relations": {"enabled": False},
-            "preferences": {"enabled": False},
-        },
+        llm_tasks={"entities": {"model": entities}, "relations": {"enabled": False}, "preferences": {"enabled": False}},
     )
     assert [entity.name for entity in run(g.insert.text("Ann is here.")).entities] == ["Ann"]
     assert [name for name, *_ in entities.calls] == ["_EntitiesOut"]
@@ -639,13 +635,7 @@ def test_embedding_seeding_rejects_mismatched_dimensions_and_can_retry():
     assert [seed.id for seed in run(g.retrieve("unrelated")).seeds] == ["thing:match"]
 
 
-@pytest.mark.parametrize(
-    "reference, shown",
-    [
-        ({"table": "users"}, "{'table': 'users'}"),
-        (["users"], "['users']"),
-    ],
-)
+@pytest.mark.parametrize("reference, shown", [({"table": "users"}, "{'table': 'users'}"), (["users"], "['users']")])
 def test_from_tables_rejects_non_string_references_with_a_validation_error(reference, shown):
     with pytest.raises(ValidationError) as exc:
         Schema.from_tables([{"name": "orders", "columns": [{"name": "user_id", "references": reference}]}])

@@ -23,11 +23,7 @@ def test_tenant_scopes_the_database_name_as_hydradb_spells_it():
     [
         ({"tenant": ""}, "tenant", f"HydraDB tenant {BAD_ID}"),
         ({"tenant": "a\x85b"}, "tenant", f"HydraDB tenant {BAD_ID}"),
-        (
-            {"tenant": "a", "sub_tenant": "b\nc"},
-            "sub_tenant",
-            f"HydraDB sub_tenant {BAD_ID}",
-        ),
+        ({"tenant": "a", "sub_tenant": "b\nc"}, "sub_tenant", f"HydraDB sub_tenant {BAD_ID}"),
         ({"tenant": "a\ud800"}, "tenant", f"HydraDB tenant {BAD_ID}"),
         ({"tenant": "a", "sub_tenant": "\udfff"}, "sub_tenant", f"HydraDB sub_tenant {BAD_ID}"),
         ({"sub_tenant": "team-1"}, "sub_tenant", "HydraDB sub_tenant needs a tenant"),

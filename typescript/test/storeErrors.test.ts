@@ -74,11 +74,7 @@ await forEachStore("store errors", (spec) => {
           ? "MATCH ()-[r:R]->() WHERE r.ns = $ns AND r.sid = $id RETURN r.doc AS doc"
           : "MATCH (n:N) WHERE n.ns = $ns AND n.id = $id RETURN n.doc AS doc";
         const [intact] = (await g.runCypher(kept, { ns: g.namespace, id })).rows;
-        await g.runCypher(query, {
-          ns: g.namespace,
-          id,
-          doc: stored,
-        });
+        await g.runCypher(query, { ns: g.namespace, id, doc: stored });
         const reads = edge
           ? [() => g.relations.get(id), () => g.relations.list(), () => g.relations.versions(id)]
           : [() => g.entities.get(id), () => g.entities.list()];
@@ -166,9 +162,7 @@ await forEachStore("store errors", (spec) => {
     await g.entities.update("person:ada", { properties: { title: "v2" } });
     await corrupt(g, "Entity", "person:ada", "history_json", '[{"properties": {"title": "v1"}, "until": ');
     const before = await document(g, "Entity", "person:ada");
-    const facts = {
-      entities: [{ id: "person:ada", type: "Person", name: "Ada", properties: { title: "v3" } }],
-    };
+    const facts = { entities: [{ id: "person:ada", type: "Person", name: "Ada", properties: { title: "v3" } }] };
     await coded(() => g.insert.facts(facts), "history_json", "person:ada", g);
     expect(await document(g, "Entity", "person:ada")).toEqual(before);
   });
@@ -231,12 +225,7 @@ await forEachStore("store errors", (spec) => {
       ],
       relations: [{ from_entity: "person:ada", type: "KNOWS", to_entity: "person:bob" }],
       preferences: [
-        {
-          subject_entity: "person:ada",
-          key: "practice",
-          value_entity: "practice:mocks",
-          stance: "disinterest",
-        },
+        { subject_entity: "person:ada", key: "practice", value_entity: "practice:mocks", stance: "disinterest" },
       ],
       decisions: [{ title: "Use Kuzu", outcome_entity: "tool:kuzu", status: "active" }],
     };

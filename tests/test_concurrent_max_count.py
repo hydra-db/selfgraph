@@ -157,9 +157,7 @@ def _move_to_globex(g, via: str):
 
 
 @pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
-def test_a_relation_write_cut_off_at_any_write_never_leaves_two_current_relations_and_a_retry_completes_it(
-    monkeypatch,
-):
+def test_a_relation_write_cut_off_at_any_write_never_leaves_two_current_relations_and_a_retry_completes_it(monkeypatch):
     for via in ("insert", "create", "update"):
         g = _employed_at_acme()
         with cut_store_write(g, monkeypatch) as writes:

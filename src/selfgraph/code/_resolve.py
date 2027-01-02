@@ -2493,13 +2493,7 @@ class _Resolver:
             quote = sym.file.model.source.text[b.span.start : b.span.end]
             out.append(
                 ResolvedEdge(
-                    sym.file.sid,
-                    sym.id,
-                    "MAPS",
-                    "table:" + sym.id.split(":", 1)[1],
-                    b.span,
-                    quote,
-                    "declaration",
+                    sym.file.sid, sym.id, "MAPS", "table:" + sym.id.split(":", 1)[1], b.span, quote, "declaration"
                 )
             )
         for f in self.files:

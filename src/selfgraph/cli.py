@@ -40,18 +40,7 @@ from ._diagram import (
     subgraph_mermaid,
 )
 from ._diff import _field, timeline_view
-from ._human import (
-    COLORS,
-    OUTPUTS,
-    _count,
-    color_on,
-    log_level,
-    moved_name,
-    output_mode,
-    paint,
-    summary,
-    write_note,
-)
+from ._human import COLORS, OUTPUTS, _count, color_on, log_level, moved_name, output_mode, paint, summary, write_note
 from ._install import (
     _ARG_SETTINGS,
     AGENTS,
@@ -486,8 +475,7 @@ def _unknown_option(parser: argparse.ArgumentParser, flag: str) -> ValidationErr
     """
     flags = sorted({name for action in parser._actions for name in action.option_strings if name.startswith("--")})
     return ValidationError(
-        f"unknown option {flag!r}{did_you_mean(suggest_key(flag, flags))}",
-        field=flag.lstrip("-").replace("-", "_"),
+        f"unknown option {flag!r}{did_you_mean(suggest_key(flag, flags))}", field=flag.lstrip("-").replace("-", "_")
     )
 
 
@@ -2197,10 +2185,7 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
             "--schema-mode",
             {"choices": get_args(SchemaMode), "help": "default warn; strict needs --schema or a stored schema"},
         ),
-        (
-            "--resolver",
-            {"choices": get_args(ResolverMode), "help": "entity resolution on insert (default: by level)"},
-        ),
+        ("--resolver", {"choices": get_args(ResolverMode), "help": "entity resolution on insert (default: by level)"}),
         ("--contradiction", {"choices": get_args(ContradictionMode), "help": _CONTRADICTION_HELP}),
         ("--extraction", {"choices": LADDERS["extraction"], "help": "text extraction tier (default: by level)"}),
         ("--level", {"choices": LEVELS, "help": "sets every capability's default tier (default balanced)"}),
@@ -2440,8 +2425,7 @@ def build_parser() -> argparse.ArgumentParser:
         "namespaces", help="list the store's namespaces that hold data, with counts, and the active one"
     ).set_defaults(func=lambda g, a: namespace_listing(g))
     dn = sub.add_parser(
-        "drop-namespace",
-        help="delete everything the active namespace stores, history, tombstones, and schema included",
+        "drop-namespace", help="delete everything the active namespace stores, history, tombstones, and schema included"
     )
     dn.add_argument("--yes", action="store_true", help="confirm the drop, which cannot be undone")
     dn.add_argument("--dry-run", action="store_true", help="count what the drop would delete and write nothing")
@@ -2968,9 +2952,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="extract every file again, even when its text and extraction settings are unchanged",
     )
     sy.add_argument(
-        "--watch",
-        action="store_true",
-        help="keep polling DIRECTORY and sync what changed, until interrupted",
+        "--watch", action="store_true", help="keep polling DIRECTORY and sync what changed, until interrupted"
     )
     sy.add_argument(
         "--watch-interval",
@@ -3792,8 +3774,7 @@ def _analyze(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     servers = [
         _opened(
             GraphSettings(
-                read_only=settings.read_only,
-                **{key: entry.get(key) or getattr(settings, key) for key in _ANALYZE_KEYS},
+                read_only=settings.read_only, **{key: entry.get(key) or getattr(settings, key) for key in _ANALYZE_KEYS}
             ),
             cwd,
         )

@@ -1525,10 +1525,7 @@ describe("built CLI against Kuzu", () => {
         "-c",
         `'${process.execPath}' ${args} | '${process.execPath}' -e 'process.stdin.destroy()'; echo "status=\${PIPESTATUS[0]}"`,
       ],
-      {
-        encoding: "utf8",
-        env,
-      },
+      { encoding: "utf8", env },
     );
     expect(closed.stderr).toBe("");
     expect(closed.stdout.trim()).toBe("status=141");
@@ -1869,11 +1866,7 @@ describe("CLI settings", () => {
   });
 
   it("reads the store login from the variable auth_env names", () => {
-    const env = {
-      SELFGRAPH_AUTH: "neo4j:from-env",
-      SELFGRAPH_AUTH_ENV: "TEAM_DB_LOGIN",
-      TEAM_DB_LOGIN: "neo4j:named",
-    };
+    const env = { SELFGRAPH_AUTH: "neo4j:from-env", SELFGRAPH_AUTH_ENV: "TEAM_DB_LOGIN", TEAM_DB_LOGIN: "neo4j:named" };
     const pick = (s: GraphSettings) => [s.auth, s.auth_env];
     expect(pick(settingsFromEnv({}, env))).toEqual(["neo4j:from-env", "TEAM_DB_LOGIN"]);
     expect(pick(settingsFromEnv({ auth: "neo4j:flag" }, env))).toEqual(["neo4j:flag", null]);

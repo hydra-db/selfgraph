@@ -386,7 +386,7 @@ def _full_responses():
                     actor_name="Team",
                     outcome_name="HydraDB",
                     steps=[_StepOut(from_name="Team", type="SELECTED", to_name="HydraDB")],
-                ),
+                )
             ]
         ),
     }
@@ -1059,12 +1059,7 @@ def extract_items(kind, rows, entities=(ANN, ACME), relations=()):
 def test_issue_342_dropped_decision_writes_nothing_it_named(title, actor):
     row = {"title": title, "actor_name": actor, "outcome_name": "Fresh Outcome", "steps": [CHOSE, FRESH_STEP]}
     result, stored = extract_items("decisions", [row])
-    assert stored == {
-        "entities": ["company:acme", "person:ann"],
-        "relations": [],
-        "decisions": [],
-        "preferences": [],
-    }
+    assert stored == {"entities": ["company:acme", "person:ann"], "relations": [], "decisions": [], "preferences": []}
     assert [e.id for e in result.entities] == ["person:ann", "company:acme"]
     assert result.relations == []
     assert result.decisions == []

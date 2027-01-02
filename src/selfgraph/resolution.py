@@ -1069,11 +1069,7 @@ class LLMResolver:
     within_batch = True
 
     def __init__(
-        self,
-        llm: LLMArg,
-        *,
-        band: tuple[float, float] = _DEFAULT_BAND,
-        max_questions: int = _MAX_QUESTIONS,
+        self, llm: LLMArg, *, band: tuple[float, float] = _DEFAULT_BAND, max_questions: int = _MAX_QUESTIONS
     ) -> None:
         """A resolver that asks the LLM a yes/no question for same-type names in a middle similarity band.
 
@@ -4164,11 +4160,7 @@ async def _undo_aliases(
 
 
 async def unmerge(
-    runner: GraphPrimitives,
-    ns: str,
-    merge_id: str,
-    caps: Mapping[str, Any] | None = None,
-    contradiction: str = "off",
+    runner: GraphPrimitives, ns: str, merge_id: str, caps: Mapping[str, Any] | None = None, contradiction: str = "off"
 ) -> UnmergeResult:
     """Reverse one merge: recreate the absorbed entity, drop what it added to the survivor, and move references back.
 

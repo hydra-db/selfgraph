@@ -627,10 +627,7 @@ def test_unmerge_leaves_a_retired_relation_stated_again_under_its_own_id_on_the_
 
 def test_unmerge_moves_back_a_retired_relation_that_came_back_without_being_stated_again():
     job = {**WORKS, "evidence": []}
-    for undo in (
-        lambda g: g.relations.delete(relation_id(ADA, "WORKS_AT", GLOBEX)),
-        lambda g: g.sources.retire("s2"),
-    ):
+    for undo in (lambda g: g.relations.delete(relation_id(ADA, "WORKS_AT", GLOBEX)), lambda g: g.sources.retire("s2")):
         g = fresh_graph("merge", resolver="exact", schema=ONE_EMPLOYER, contradiction="supersede")
         run(g.insert.facts({"entities": FACTS["entities"]}))
         run(g.insert.facts({"relations": [{**job, "event_time": "2010-01-01"}]}, source_id="s1"))

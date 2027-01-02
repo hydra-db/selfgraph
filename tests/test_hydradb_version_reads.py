@@ -272,9 +272,7 @@ def test_create_edges_removes_unset_keys_only_for_edges_that_exist(monkeypatch):
                 "edges",
                 "Entity",
                 "Entity",
-                [
-                    ("LINKS", "x:a", "x:b", {"id": "rel:1", "ns": "edges", "revision": 2, "event_time": None}),
-                ],
+                [("LINKS", "x:a", "x:b", {"id": "rel:1", "ns": "edges", "revision": 2, "event_time": None})],
             )
             query, params = probes[-1]
             assert "NOT (NOT r.sid IN $sids)" in query and "NOT (NOT r.revision IN $revs)" in query

@@ -243,15 +243,7 @@ function suite(spec: StoreSpec) {
       { source_id: "a" },
     );
     await g.insert.facts(
-      {
-        preferences: [
-          {
-            subject_entity: "person:soham",
-            key: "database",
-            value_entity: "company:hydradb",
-          },
-        ],
-      },
+      { preferences: [{ subject_entity: "person:soham", key: "database", value_entity: "company:hydradb" }] },
       { source_id: "b" },
     );
     const [pref] = (await g.preferences.list()).items;
@@ -416,9 +408,7 @@ function suite(spec: StoreSpec) {
   it.runIf(spec.name === "kuzu")("batches relation ID preflight reads", async () => {
     const g = fresh();
     await g.entities.create("Ada", "Person");
-    const runner = g.store as unknown as {
-      _run(query: string, params?: Record<string, unknown>): Promise<unknown>;
-    };
+    const runner = g.store as unknown as { _run(query: string, params?: Record<string, unknown>): Promise<unknown> };
     const execute = vi.spyOn(runner, "_run");
     try {
       const contacts = Array.from({ length: 257 }, (_, i) => i);

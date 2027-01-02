@@ -72,12 +72,7 @@ def test_a_type_filter_seeks_to_its_ids_instead_of_reading_every_entity(monkeypa
 
 
 def test_namespaces_pages_the_edge_count_on_a_server_that_times_out_a_full_edge_read(monkeypatch):
-    nodes = {
-        "Entity": ["a", "b", "a", "a", "b", "a", "a"],
-        "Source": ["c", "a"],
-        "DecisionTrace": [],
-        "Chunk": [],
-    }
+    nodes = {"Entity": ["a", "b", "a", "a", "b", "a", "a"], "Source": ["c", "a"], "DecisionTrace": [], "Chunk": []}
     edges = [
         ("a", 8, "Entity", "Entity", True),
         ("a", 2, "Entity", "Entity", True),

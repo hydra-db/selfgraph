@@ -1035,9 +1035,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     });
     const store = new SQLiteStore(path);
     const g = new SelfGraph(store, { namespace: "sq" });
-    await g.insert.facts({
-      entities: Array.from({ length: 600 }, (_, i) => ({ type: "Person", name: `P${i}` })),
-    });
+    await g.insert.facts({ entities: Array.from({ length: 600 }, (_, i) => ({ type: "Person", name: `P${i}` })) });
     skips.length = 0;
     const rows = await g.exportSnapshot();
     spy.mockRestore();

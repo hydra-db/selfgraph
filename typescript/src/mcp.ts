@@ -245,9 +245,7 @@ const described = (kind: string, description: string, extra: JsonSchema = {}): J
 
 /** A described list of closed objects. @param required (string[]): needed keys. @return (JsonSchema): schema. */
 const items = (description: string, required: string[], properties: JsonSchema): JsonSchema =>
-  described("array", description, {
-    items: { type: "object", properties, required, additionalProperties: false },
-  });
+  described("array", description, { items: { type: "object", properties, required, additionalProperties: false } });
 
 /** An entity reference: an id or {type, name}. @param description (string): text. @return (JsonSchema): schema. */
 const ref = (description: string): JsonSchema => ({
@@ -706,12 +704,7 @@ export const TOOLS: Tool[] = [
       depth: hops.default(3),
     },
     run: (g, a) =>
-      g.checkAnswerable(a.question, {
-        terms: a.terms ?? null,
-        as_of: a.as_of,
-        known_at: a.known_at,
-        depth: a.depth,
-      }),
+      g.checkAnswerable(a.question, { terms: a.terms ?? null, as_of: a.as_of, known_at: a.known_at, depth: a.depth }),
   }),
   tool({
     name: "get_schema",
@@ -1412,12 +1405,7 @@ export const TOOLS: Tool[] = [
     description: "List current preferences, optionally scoped to one subject entity. Paged via next_cursor.",
     input: { subject_entity: optStr, key: optStr, stance: Stance.nullish(), limit, cursor },
     run: (g, a) =>
-      g.preferences.list(a.subject_entity ?? null, {
-        key: a.key,
-        stance: a.stance,
-        limit: a.limit,
-        cursor: a.cursor,
-      }),
+      g.preferences.list(a.subject_entity ?? null, { key: a.key, stance: a.stance, limit: a.limit, cursor: a.cursor }),
   }),
   tool({
     name: "preference_versions",
@@ -1587,11 +1575,7 @@ export const TOOLS: Tool[] = [
       "When no rows come back, warnings name labels and relationship types the namespace never stored and name " +
       "literals that differ from a stored entity name only by case or spacing. " +
       "Returns the first limit rows; truncated is true when more came back.",
-    input: {
-      query: str,
-      params: optObj,
-      limit: safeInt().min(1).max(CYPHER_MAX_ROWS).default(DEFAULT_PAGE_LIMIT),
-    },
+    input: { query: str, params: optObj, limit: safeInt().min(1).max(CYPHER_MAX_ROWS).default(DEFAULT_PAGE_LIMIT) },
     run: async (g, a) => {
       checkCypherLimits(a.query);
       requireRead(a.query, "run_cypher");
@@ -2564,10 +2548,7 @@ function plannedPrune(checked: GraphSettings, prune: unknown): PruneOptions {
   if ((prune as PruneOptions).dry_run === false && switchSetting(checked.read_only))
     throw new ValidationError(
       "a read-only server cannot apply maintenance; drop dry_run false from maintenance_prune",
-      {
-        code: "invalid_setting",
-        field: "maintenance_prune",
-      },
+      { code: "invalid_setting", field: "maintenance_prune" },
     );
   const planned = scheduledPrune(prune as PruneOptions);
   checkPrune(planned);
@@ -2968,10 +2949,7 @@ export async function runHttp(
       );
     throw new ValidationError(
       `port ${port} on ${host} is already in use; stop what listens there or pass another --port`,
-      {
-        code: "invalid_setting",
-        field: "port",
-      },
+      { code: "invalid_setting", field: "port" },
     );
   }
   const shown = isIPv6(host) ? `[${host}]` : host;

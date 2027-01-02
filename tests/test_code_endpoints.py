@@ -464,12 +464,7 @@ EXPRESS_HEAD = 'import express, { Router } from "express";\nconst app = express(
 
 def test_express_routes_chained_off_route_register_one_endpoint_per_verb():
     text = EXPRESS_HEAD + 'app.route("/books").get(h).post(h);\napi.route("/shelves").all(h).put(h).delete(h);\n'
-    assert _express_routes(text) == [
-        ("GET", "/books"),
-        ("POST", "/books"),
-        ("PUT", "/shelves"),
-        ("DELETE", "/shelves"),
-    ]
+    assert _express_routes(text) == [("GET", "/books"), ("POST", "/books"), ("PUT", "/shelves"), ("DELETE", "/shelves")]
 
 
 def test_express_sub_router_takes_each_literal_prefix_it_is_mounted_at():

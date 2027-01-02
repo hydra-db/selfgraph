@@ -593,9 +593,7 @@ function suite(spec: StoreSpec): void {
     const same = await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024)] });
     expect(same.warnings).toEqual([]);
     expect((await g.relations.get(rel.id))!.certified_by).toBe("hr");
-    const changed = await g.insert.facts({
-      relations: [worksAt("person:ann", "company:acme", 2024, { role: "cto" })],
-    });
+    const changed = await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024, { role: "cto" })] });
     expect(changed.warnings.map((w) => w.code)).toEqual(["certified_dropped"]);
     expect((await g.relations.get(rel.id))!.certified_at).toBeNull();
   });

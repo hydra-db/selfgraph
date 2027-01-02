@@ -1000,11 +1000,7 @@ describe("LLM extraction through the AI SDK", () => {
       },
     };
     const extractor = new LLMExtractor(llm);
-    const facts = await extractor.extract({
-      text: "Soham prefers Postgres.",
-      media_type: "text/plain",
-      metadata: {},
-    });
+    const facts = await extractor.extract({ text: "Soham prefers Postgres.", media_type: "text/plain", metadata: {} });
     expect(facts.preferences.map((p) => [p.stance, p.key, p.value_entity])).toEqual([
       ["preference", "database", "database:postgres"],
     ]);

@@ -160,10 +160,7 @@ describe("Neo4j graph schema interop", () => {
       relations: [{ type: "OWNS", from: { types: ["Person"], max_count: 1 } }],
     });
     const { result, warnings } = await captureWarnings(() => toNeo4jOntology(schema));
-    const out = result as {
-      patterns: unknown[];
-      node_types: Array<{ properties: Array<{ type: string }> }>;
-    };
+    const out = result as { patterns: unknown[]; node_types: Array<{ properties: Array<{ type: string }> }> };
     expect(out.patterns).toEqual([]);
     expect(out.node_types[0]!.properties[0]!.type).toBe("STRING");
     for (const key of [

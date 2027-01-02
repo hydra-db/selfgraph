@@ -684,15 +684,7 @@ async def check_answerable(
     as_of (ISO 8601 or relative such as 7d) judges the graph as it stood then; known_at judges only what the graph
     held at that time, leaving out facts and corrections written later."""
     g = await _graph_handle()
-    return to_jsonable(
-        await g.check_answerable(
-            question,
-            terms=terms,
-            as_of=as_of,
-            known_at=known_at,
-            depth=depth,
-        )
-    )
+    return to_jsonable(await g.check_answerable(question, terms=terms, as_of=as_of, known_at=known_at, depth=depth))
 
 
 _INSERT_RECORDS = ("entities", "relations", "preferences", "decisions", "merges")
@@ -1177,10 +1169,7 @@ async def code_impact(
 
 
 async def code_unused(
-    skip_handlers: bool = False,
-    skip_tests: bool = False,
-    skip_exported: bool = False,
-    limit: PositiveInteger = 500,
+    skip_handlers: bool = False, skip_tests: bool = False, skip_exported: bool = False, limit: PositiveInteger = 500
 ) -> dict[str, Any]:
     """List the functions and methods index_code stored that no CALLS, CONSTRUCTS, or REFERENCES reaches, by id.
     unused lists {entity, unresolved_calls}: unresolved_calls counts the calls of that name the index could not link,
@@ -1272,11 +1261,7 @@ async def entity_merges(id: str, limit: PageLimit = DEFAULT_PAGE_LIMIT, cursor: 
 
 
 async def merge_entities(
-    survivor_id: str,
-    absorbed_id: str,
-    dry_run: StrictBool = False,
-    note: str | None = None,
-    actor: str | None = None,
+    survivor_id: str, absorbed_id: str, dry_run: StrictBool = False, note: str | None = None, actor: str | None = None
 ) -> dict[str, Any]:
     """Merge a stored entity into another as entity resolution would: the survivor keeps its id, name, type, and
     values; the absorbed entity's names become aliases and its relations, preferences, decisions, and evidence move
@@ -1963,13 +1948,7 @@ async def find_path(
     relation types followed. as_of and known_at read the graph at a time, as in retrieve."""
     g = await _graph_handle()
     result = await g.find_path(
-        from_id,
-        to_id,
-        max_depth=max_depth,
-        direction=direction,
-        types=types,
-        as_of=as_of,
-        known_at=known_at,
+        from_id, to_id, max_depth=max_depth, direction=direction, types=types, as_of=as_of, known_at=known_at
     )
     if format == "mermaid":
         return {"diagram": neighbors_mermaid(result), "truncated": result.truncated}
@@ -2063,13 +2042,7 @@ async def maintenance_migrate_attributes(
     g = await _graph_handle()
     return to_jsonable(
         await g.maintenance.migrate_attributes(
-            type,
-            action,
-            from_key=from_key,
-            to_key=to_key,
-            key=key,
-            value=value,
-            dry_run=dry_run,
+            type, action, from_key=from_key, to_key=to_key, key=key, value=value, dry_run=dry_run
         )
     )
 
@@ -2429,8 +2402,7 @@ def _server_class():
         return MCPServer
     except ImportError as exc:  # pragma: no cover - optional dep
         raise SelfGraphError(
-            f"the 'mcp' package is required to run the MCP server; {install_command('mcp')}",
-            code="missing_package",
+            f"the 'mcp' package is required to run the MCP server; {install_command('mcp')}", code="missing_package"
         ) from exc
 
 

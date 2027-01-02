@@ -73,11 +73,7 @@ export const PropertySpec = z.strictObject({
     .transform((value) => value ?? undefined),
 });
 
-export const TermMapping = z.strictObject({
-  source: optString,
-  table: optString,
-  column: optString,
-});
+export const TermMapping = z.strictObject({ source: optString, table: optString, column: optString });
 
 export const Definition = z.strictObject({
   name: z.string(),

@@ -568,9 +568,7 @@ function suite(spec: StoreSpec): void {
     const [after] = await g.relations.versions(smithAcme);
     expect([after!.revision, after!.is_current, after!.invalidated_by]).toEqual([1, false, acme!.invalidated_by]);
 
-    const judge: LLMClient = {
-      generate: async ({ output }) => output.parse({ retired: [1] }),
-    };
+    const judge: LLMClient = { generate: async ({ output }) => output.parse({ retired: [1] }) };
     const llmSpec: Schema = { ...SPEC, relations: [...(SPEC.relations ?? []), { type: "LEFT" }] };
     g = open({ schema: llmSpec, contradiction: "llm", llm: judge });
     await g.insert.facts({ entities: PEOPLE, relations: [annAt("acme", 2020)] });

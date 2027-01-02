@@ -294,10 +294,7 @@ SCHEMA_CASES = [
             {"from_entity": "company:stored", "type": "KNOWS", "to_entity": "manager:z"},
         ],
     },
-    {
-        "entities": [{"id": "person:n", "type": "Person", "name": "N", "properties": {"age": None}}],
-        "relations": [],
-    },
+    {"entities": [{"id": "person:n", "type": "Person", "name": "N", "properties": {"age": None}}], "relations": []},
     {
         "entities": [],
         "relations": [
@@ -1179,10 +1176,7 @@ def schema_warnings():
             ],
         },
         {"relations": [{"type": "R", "from": {"types": ["CustomFrom"]}, "to": {"types": ["CustomTo"]}}]},
-        {
-            "entities": [{"name": "Person"}],
-            "relations": [{"type": "R", "to": {"types": ["Missing"]}}],
-        },
+        {"entities": [{"name": "Person"}], "relations": [{"type": "R", "to": {"types": ["Missing"]}}]},
     ]
 
     def endpoint_outcome(spec):
@@ -1955,10 +1949,7 @@ CODE_PARSE_FILES = [
         "web/api.js",
         'app.get("/a/:id", show);\nfetch("//h.io/a/1?x#y", { method: "PUT" });\nfetch(`/b`, { method: m });\n',
     ),
-    (
-        "web/template-path.js",
-        "app.get(`/static`, show);\napp.get(`/dynamic/${id}`, show);\n",
-    ),
+    ("web/template-path.js", "app.get(`/static`, show);\napp.get(`/dynamic/${id}`, show);\n"),
     (
         "web/express-routes.ts",
         'import express, { Router } from "express";\n'
@@ -2443,11 +2434,7 @@ async def sqlite_files(ts_path, py_path):
     @return (dict): the raw rows and store reads of each file.
     """
     await sqlite_write(py_path)
-    return {
-        "py_rows": sqlite_rows(py_path),
-        "ts_rows": sqlite_rows(ts_path),
-        "py_reads_ts": await sqlite_read(ts_path),
-    }
+    return {"py_rows": sqlite_rows(py_path), "ts_rows": sqlite_rows(ts_path), "py_reads_ts": await sqlite_read(ts_path)}
 
 
 def sqlite_waiting(path):
@@ -3575,10 +3562,7 @@ async def kuzu_open_errors():
 
     lock = os.path.join(root, "lock.kuzu")
     holder = subprocess.Popen(
-        [sys.executable, "-c", HOLD_LOCK],
-        env={**os.environ, "KUZU_HOLD": lock},
-        stdout=subprocess.PIPE,
-        text=True,
+        [sys.executable, "-c", HOLD_LOCK], env={**os.environ, "KUZU_HOLD": lock}, stdout=subprocess.PIPE, text=True
     )
     try:
         holder.stdout.readline()
@@ -4190,14 +4174,11 @@ async def rows_folded(graph):
             "entities": [ann, pasta],
             "relations": [{**rel, "evidence": [{"source_id": f"doc-{n}", "quote": f"q {n}"}]} for n in range(2)],
         },
-        "explicit_id": {
-            "entities": [{**ann, "id": "person:ann"}, ann, pasta],
-            "relations": [{**rel, "id": rid}, rel],
-        },
+        "explicit_id": {"entities": [{**ann, "id": "person:ann"}, ann, pasta], "relations": [{**rel, "id": rid}, rel]},
         "outcome_in_alternatives": {
             "decisions": [
                 {"title": "Pick", "outcome_entity": "food:pasta", "alternative_entities": ["Food:Pasta", "person:ann"]}
-            ],
+            ]
         },
     }
     return {
@@ -4495,31 +4476,20 @@ async def write(graph):
     out["dec_restate"] = to_jsonable(await graph.insert.facts({"decisions": [restated]}))
     out["rel_restate"] = to_jsonable(
         await graph.insert.facts(
-            {
-                "relations": [
-                    {"from_entity": "company:acme", "type": "USES", "to_entity": "database:hydradb"},
-                ]
-            }
+            {"relations": [{"from_entity": "company:acme", "type": "USES", "to_entity": "database:hydradb"}]}
         )
     )
     out["pref_restate"] = to_jsonable(
         await graph.insert.facts(
             {
                 "preferences": [
-                    {
-                        "subject_entity": "person:jane-doe",
-                        "key": "database",
-                        "value_entity": "database:hydradb",
-                    }
+                    {"subject_entity": "person:jane-doe", "key": "database", "value_entity": "database:hydradb"}
                 ]
             }
         )
     )
     step = ids.step_id(dec, 0)
-    for label, node, rtype in [
-        (_serde.L_STEP, step, "FROM"),
-        (_serde.L_STEP, step, "TO"),
-    ]:
+    for label, node, rtype in [(_serde.L_STEP, step, "FROM"), (_serde.L_STEP, step, "TO")]:
         await graph.store.delete_edges_touching_by_type(graph.namespace, label, node, rtype)
     await graph.insert.facts({"decisions": [restated]})
     links = []
@@ -4966,10 +4936,7 @@ async def write(graph):
         {"entities": [{"type": "person", "name": "Jane Does"}, {"type": "thing", "name": "JD"}]}
     )
     org_schema = {
-        "entities": [
-            {"name": "Organization", "aliases": ["Org"]},
-            {"name": "Company", "parent": "Organization"},
-        ]
+        "entities": [{"name": "Organization", "aliases": ["Org"]}, {"name": "Company", "parent": "Organization"}]
     }
     mixed_schema = SelfGraph(
         store=graph.store, namespace=f"{graph.namespace}_mixed_schema", resolver="default", schema=org_schema
@@ -4978,12 +4945,7 @@ async def write(graph):
         {"entities": [{"type": "Organization", "name": "International Business Machines", "aliases": ["IBM"]}]}
     )
     mixed_org = await mixed_schema.insert.facts(
-        {
-            "entities": [
-                {"type": "company", "name": "IBM"},
-                {"type": "org", "name": "Big Blue", "aliases": ["IBM"]},
-            ]
-        }
+        {"entities": [{"type": "company", "name": "IBM"}, {"type": "org", "name": "Big Blue", "aliases": ["IBM"]}]}
     )
     await mixed_schema.entities.create("Acme", "Company")
     out["subtype_filters"] = [
@@ -5385,12 +5347,7 @@ async def write(graph):
         schema={"relations": [{"type": "WORKS_AT", "from": {"max_count": 1}}]},
         schema_mode="strict",
     )
-    old = {
-        "from_entity": "person:ann",
-        "type": "WORKS_AT",
-        "to_entity": "company:acme",
-        "event_time": "2020-01-01",
-    }
+    old = {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme", "event_time": "2020-01-01"}
     await replay_graph.insert.facts(
         {
             "entities": [
@@ -5402,8 +5359,7 @@ async def write(graph):
         }
     )
     await replay_graph.insert.facts(
-        {"relations": [{**old, "to_entity": "company:globex", "event_time": "2023-01-01"}]},
-        contradiction="supersede",
+        {"relations": [{**old, "to_entity": "company:globex", "event_time": "2023-01-01"}]}, contradiction="supersede"
     )
     replayed = await replay_graph.insert.facts({"relations": [old]})
     retry_graph = SelfGraph(store=graph.store, namespace=graph.namespace + "-retried-insert")
@@ -5472,11 +5428,7 @@ async def write(graph):
         extra_label="CustomLabel",
     )
     await graph.store.upsert_node(
-        extra_ns,
-        "Extra",
-        "extra:single",
-        {"id": "extra:single", "name": "single"},
-        extra_label="CustomLabel",
+        extra_ns, "Extra", "extra:single", {"id": "extra:single", "name": "single"}, extra_label="CustomLabel"
     )
     primary_node = await graph.store.get_node(extra_ns, "Extra", "extra:batch-1")
     extra_batch_node = await graph.store.get_node(extra_ns, "CustomLabel", "extra:batch-2")
@@ -6205,10 +6157,7 @@ async def supersede(graph):
     out["delete_restored"] = deleted.restored_relations
     out["delete_versions"] = await _version_rows(graph, ids.relation_id("person:dan", "WORKS_AT", "company:hooli"))
     tied = SelfGraph(
-        store=graph.store,
-        namespace=graph.namespace + "-tie",
-        schema=SUPERSEDE_SCHEMA,
-        contradiction="supersede",
+        store=graph.store, namespace=graph.namespace + "-tie", schema=SUPERSEDE_SCHEMA, contradiction="supersede"
     )
     await tied.initialize()
     await tied.insert.facts(
@@ -6333,11 +6282,7 @@ async def supersede(graph):
     }
     out["parallel_retirement"] = {}
     for name, caps, arrivals in (
-        (
-            "chronological",
-            (2, 1),
-            (("old", "initech", 1), ("new", "initech", 2), ("other", "acme", 12)),
-        ),
+        ("chronological", (2, 1), (("old", "initech", 1), ("new", "initech", 2), ("other", "acme", 12))),
         (
             "other_end_unread",
             (2, 2),
@@ -8464,11 +8409,7 @@ async def diff_windows(graph):
                 "limitations": d.limitations,
                 "limitation_codes": d.limitation_codes,
                 "changes": [
-                    [
-                        r.id,
-                        r.revision,
-                        None if r.changes is None else [[k, c.old, c.new] for k, c in r.changes.items()],
-                    ]
+                    [r.id, r.revision, None if r.changes is None else [[k, c.old, c.new] for k, c in r.changes.items()]]
                     for r in [*d.relations_revised, *d.preferences_revised]
                 ],
                 "updated": [[u.id, [[k, c.old, c.new] for k, c in u.changes.items()]] for u in d.entities_updated],

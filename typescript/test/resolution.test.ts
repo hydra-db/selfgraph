@@ -663,10 +663,7 @@ function suite(spec: StoreSpec) {
       ["Bobby", bobby, "s2"],
     ] as const) {
       const res = await g.insert.facts(
-        {
-          entities: [{ type: "Person", name }],
-          relations: [{ from_entity: id, type: "KNOWS", to_entity: xena }],
-        },
+        { entities: [{ type: "Person", name }], relations: [{ from_entity: id, type: "KNOWS", to_entity: xena }] },
         { source_id: source },
       );
       merges.set(id, res.merges[0]!.id);

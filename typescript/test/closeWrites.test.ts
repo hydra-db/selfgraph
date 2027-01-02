@@ -14,12 +14,7 @@ afterEach(() => {
  *
  * @return ({ g: SelfGraph; entered: Promise<void>; open: () => void }): the graph, a promise kept once a write is inside, and the gate.
  */
-async function gated(): Promise<{
-  g: SelfGraph;
-  store: SQLiteStore;
-  entered: Promise<void>;
-  open: () => void;
-}> {
+async function gated(): Promise<{ g: SelfGraph; store: SQLiteStore; entered: Promise<void>; open: () => void }> {
   const store = new SQLiteStore(":memory:");
   const g = new SelfGraph(store);
   await g.initialize();

@@ -15,16 +15,7 @@ from typing_extensions import Unpack
 from .. import _ops
 from .._execution import _store_call
 from .._redact import redacted_warning
-from .._serde import (
-    L_ENTITY,
-    L_EVIDENCE,
-    L_SOURCE,
-    L_SOURCE_VERSION,
-    R_HAS_VERSION,
-    _stored_json,
-    decode_entity,
-    now,
-)
+from .._serde import L_ENTITY, L_EVIDENCE, L_SOURCE, L_SOURCE_VERSION, R_HAS_VERSION, _stored_json, decode_entity, now
 from .._telemetry import counted
 from .._tracing import code_index_attributes, traced_method
 from ..errors import ValidationError, install_command
@@ -58,14 +49,7 @@ from ..retrieval import impact as _impact
 from ._cache import check_cache, save_cache
 from ._changes import change_impact as _change_impact
 from ._changes import read_changes
-from ._commits import (
-    commit_facts,
-    commit_targets,
-    merge_commits,
-    pull_request_facts,
-    read_commits,
-    read_pull_request,
-)
+from ._commits import commit_facts, commit_targets, merge_commits, pull_request_facts, read_commits, read_pull_request
 from ._facts import CALL_EDGES, as_extraction, assign_ids, file_facts
 from ._files import check_limits, check_roots, walk
 from ._git import COMMIT_SOURCE, user_config, work_tree_commit

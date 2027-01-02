@@ -567,10 +567,7 @@ def version(
 AS_OF_CASES = {
     "revisions": ([version(1, day(0)), version(2, day(10))], [-1, 0, 5, 10, 20]),
     "invalidated": ([version(1, day(0), invalidated=day(5), by="relation:x")], [4, 5, 6]),
-    "reasserted": (
-        [version(1, day(0), invalidated=day(5), by="relation:x"), version(2, day(8))],
-        [4, 6, 8, 9],
-    ),
+    "reasserted": ([version(1, day(0), invalidated=day(5), by="relation:x"), version(2, day(8))], [4, 6, 8, 9]),
     "backdated": (
         [version(1, day(0)), version(2, day(10), event=day(-3), invalidated=day(20), by="relation:x")],
         [-4, -2, 1, 15, 25],
@@ -1093,11 +1090,7 @@ def assemble_case():
     facts = LLMExtractor._assemble(
         [EntityInput(**e) for e in ASSEMBLE_ENTITIES], [_RelOut(**r) for r in ASSEMBLE_RELATIONS], [], []
     )
-    return {
-        "entities": ASSEMBLE_ENTITIES,
-        "relations": ASSEMBLE_RELATIONS,
-        "facts": facts.model_dump(mode="json"),
-    }
+    return {"entities": ASSEMBLE_ENTITIES, "relations": ASSEMBLE_RELATIONS, "facts": facts.model_dump(mode="json")}
 
 
 SIMILAR_PAIRS = [

@@ -974,13 +974,8 @@ def test_migrate_into_an_empty_sqlite_file_leaves_it_empty_when_the_copy_fails(c
 def test_snapshot_keeps_real_target_labels_when_ids_repeat_across_labels():
     from selfgraph._snapshot import snapshot_rows
 
-    nodes = {
-        "Profile": [{"id": "p", "ns": "sq"}, {"id": "x", "ns": "sq"}],
-        "Source": [{"id": "x", "ns": "sq"}],
-    }
-    edges = [
-        {"type": "KNOWS", "from_id": "p", "to_id": "x", "props": {"id": "e1"}},
-    ]
+    nodes = {"Profile": [{"id": "p", "ns": "sq"}, {"id": "x", "ns": "sq"}], "Source": [{"id": "x", "ns": "sq"}]}
+    edges = [{"type": "KNOWS", "from_id": "p", "to_id": "x", "props": {"id": "e1"}}]
 
     class Reader:
         async def match_nodes(self, ns, label, *, order_by="id", id_gt=None, skip=0, limit=1000, **kw):

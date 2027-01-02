@@ -1003,11 +1003,7 @@ def test_models_that_reject_a_forced_tool_get_auto_tool_choice_without_a_litellm
     ):
         llm = resolve_llm(
             LLMConfig(
-                provider=provider,
-                model=model,
-                base_url="https://gateway.example/v1",
-                api_key="sk-test",
-                max_retries=0,
+                provider=provider, model=model, base_url="https://gateway.example/v1", api_key="sk-test", max_retries=0
             )
         )
         assert run(llm.generate(system="s", user="u", output=_RelationsOut)).model_dump() == out.model_dump()

@@ -825,10 +825,7 @@ describe("error codes", () => {
       ],
     });
     await expect(g.entities.delete("person:belvo")).rejects.toThrow(/; did you mean 'person:kelvo'\?$/);
-    const filler = Array.from({ length: 500 }, (_, i) => ({
-      name: `A${String(i).padStart(3, "0")}`,
-      type: "Person",
-    }));
+    const filler = Array.from({ length: 500 }, (_, i) => ({ name: `A${String(i).padStart(3, "0")}`, type: "Person" }));
     await g.insert.facts({ entities: filler });
     await g.insert.facts({ entities: [{ name: "Zelda", type: "Person" }] });
     for (const typo of ["person:zeld", "person:zalda"]) {

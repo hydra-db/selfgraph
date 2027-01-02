@@ -122,11 +122,7 @@ const LADYBUG_PATH = tempKuzu("selfgraph-ts-ladybug-");
 const SQLITE_PATH = join(tempDir("selfgraph-ts-sqlite-"), "graph.sqlite");
 
 export const STORE_SPECS: StoreSpec[] = [
-  {
-    name: "neo4j",
-    transactional: true,
-    make: () => new Neo4jStore(NEO4J_URI, { auth: ["neo4j", NEO4J_PASSWORD] }),
-  },
+  { name: "neo4j", transactional: true, make: () => new Neo4jStore(NEO4J_URI, { auth: ["neo4j", NEO4J_PASSWORD] }) },
   {
     name: "memgraph",
     transactional: true,
@@ -138,22 +134,14 @@ export const STORE_SPECS: StoreSpec[] = [
     make: () =>
       new FalkorDBStore("localhost", Number(process.env.SG_FALKOR_PORT ?? 6380), { graph: "selfgraph_ts_test" }),
   },
-  {
-    name: "kuzu",
-    transactional: false,
-    make: () => new KuzuStore(KUZU_PATH, { buffer_pool_size: 128 << 20 }),
-  },
+  { name: "kuzu", transactional: false, make: () => new KuzuStore(KUZU_PATH, { buffer_pool_size: 128 << 20 }) },
   {
     name: "kuzu",
     label: "ladybug",
     transactional: false,
     make: () => new LadybugStore(LADYBUG_PATH, { buffer_pool_size: 512 << 20 }),
   },
-  {
-    name: "sqlite",
-    transactional: true,
-    make: () => new SQLiteStore(SQLITE_PATH),
-  },
+  { name: "sqlite", transactional: true, make: () => new SQLiteStore(SQLITE_PATH) },
   {
     name: "hydradb",
     transactional: false,

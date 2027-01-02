@@ -390,9 +390,7 @@ def test_a_noop_write_keeps_retired_equal_time_history():
 
 
 @pytest.mark.parametrize(
-    "companies",
-    list(itertools.permutations(("acme", "globex", "initech"))),
-    ids=lambda companies: "-".join(companies),
+    "companies", list(itertools.permutations(("acme", "globex", "initech"))), ids=lambda companies: "-".join(companies)
 )
 def test_deleting_the_newest_equal_time_relation_restores_the_later_write(companies):
     g = graph(contradiction="supersede")
@@ -450,12 +448,7 @@ def test_withdrawn_relations_do_not_trigger_supersede_or_lose_invalidation():
             {
                 "entities": [*PEOPLE, {"type": "Person", "name": "Ann Smith", "aliases": ["Annie"]}],
                 "relations": [
-                    {
-                        "from_entity": ann_smith,
-                        "type": "WORKS_AT",
-                        "to_entity": "company:acme",
-                        "event_time": utc(2020),
-                    }
+                    {"from_entity": ann_smith, "type": "WORKS_AT", "to_entity": "company:acme", "event_time": utc(2020)}
                 ],
             },
             source_id="src-withdrawn",
@@ -819,11 +812,7 @@ PARALLEL_ARRIVALS = {
         1,
         [("f0", "ann", "acme", 7), ("f1", "ann", "acme", 3), ("f2", "ann", "acme", 4), ("f4", "ann", "initech", 2)],
     ),
-    "mixed-ends": (
-        2,
-        1,
-        [("f1", "ann", "acme", 7), ("f2", "ann", "acme", 5), ("f3", "ann", "initech", 8)],
-    ),
+    "mixed-ends": (2, 1, [("f1", "ann", "acme", 7), ("f2", "ann", "acme", 5), ("f3", "ann", "initech", 8)]),
 }
 
 

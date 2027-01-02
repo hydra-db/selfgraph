@@ -121,10 +121,7 @@ it("reads the server schedule from options, then the environment", () => {
     ['{"orphan": true}', "orphan", "unknown option 'orphan' for maintenance_prune; did you mean 'orphaned'?"],
   ]) {
     expect(() => maintenanceSchedule(readOnly, { maintenanceEvery: "1h", maintenancePrune: prune })).toThrow(
-      expect.objectContaining({
-        field,
-        message: expect.stringContaining(message!),
-      }),
+      expect.objectContaining({ field, message: expect.stringContaining(message!) }),
     );
   }
   for (const [prune, message] of [

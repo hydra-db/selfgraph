@@ -77,7 +77,7 @@ def test_insert_changed_properties_creates_version():
             {
                 "relations": [
                     {"id": "relation:1", "from_entity": "t:a", "type": "R", "to_entity": "t:b", "properties": {"k": 2}}
-                ],
+                ]
             }
         )
     )
@@ -92,10 +92,7 @@ def test_nested_property_type_changes_on_reinsert_and_update():
     def facts(value):
         props = {"flags": [{"active": value}]}
         return {
-            "entities": [
-                {"name": "Ann", "type": "Person", "properties": props},
-                {"name": "Acme", "type": "Company"},
-            ],
+            "entities": [{"name": "Ann", "type": "Person", "properties": props}, {"name": "Acme", "type": "Company"}],
             "relations": [
                 {"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme", "properties": props}
             ],
@@ -125,18 +122,14 @@ def test_entity_merge_rules():
     g = new_graph()
     run(
         g.insert.facts(
-            {
-                "entities": [
-                    {"id": "person:e", "type": "Person", "name": "E", "aliases": ["x"], "properties": {"a": 1}},
-                ]
-            }
+            {"entities": [{"id": "person:e", "type": "Person", "name": "E", "aliases": ["x"], "properties": {"a": 1}}]}
         )
     )
     run(
         g.insert.facts(
             {
                 "entities": [
-                    {"id": "person:e", "type": "Person", "name": "E", "aliases": ["y"], "properties": {"a": 2, "b": 3}},
+                    {"id": "person:e", "type": "Person", "name": "E", "aliases": ["y"], "properties": {"a": 2, "b": 3}}
                 ]
             }
         )
@@ -497,12 +490,7 @@ REPEATED_RELATIONS = [
     pytest.param(
         {"w": 1}, [{"properties": {"w": 2}}, {"properties": {"w": 1}}], [(1, {"w": 1}, None)], id="back-to-stored"
     ),
-    pytest.param(
-        None,
-        [{"event_time": EARLY}, {"event_time": LATE}],
-        [(1, {}, LATE)],
-        id="newest-event-time",
-    ),
+    pytest.param(None, [{"event_time": EARLY}, {"event_time": LATE}], [(1, {}, LATE)], id="newest-event-time"),
 ]
 
 

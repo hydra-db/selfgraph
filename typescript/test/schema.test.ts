@@ -102,12 +102,7 @@ describe("explicit entity alias references", () => {
       entities: [{ id: `${prefix}:42`, type: "Company", name: "Acme" }],
       relations: [{ from_entity: "business:42", type: "PARTNERS", to_entity: "org:42" }],
       preferences: [
-        {
-          subject_entity: "org:42",
-          key: "partner",
-          value_entity: "business:42",
-          about_entity: "company:42",
-        },
+        { subject_entity: "org:42", key: "partner", value_entity: "business:42", about_entity: "company:42" },
       ],
       decisions: [
         {

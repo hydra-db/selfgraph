@@ -1643,10 +1643,7 @@ export function evidenceValues(props: Props): StatedValues {
  */
 function valuesProps(values: StatedValues): Props {
   const named = REF_FIELDS.flatMap((key) => (values.said?.[key] ?? []).filter(([ref]) => ref !== null)).at(-1);
-  return {
-    ...(Object.keys(values).length ? { values_json: dumps(values) } : {}),
-    ...(named ? { ref: named[0] } : {}),
-  };
+  return { ...(Object.keys(values).length ? { values_json: dumps(values) } : {}), ...(named ? { ref: named[0] } : {}) };
 }
 
 const WITNESS_FROM = 16;
@@ -4067,11 +4064,7 @@ export function allEdges(
  */
 export async function preferencesAbout(runner: Runner, ns: string, eids: ReadonlySet<string>): Promise<EdgeRow[]> {
   if (eids.size === 1) {
-    return allEdges(runner, ns, {
-      from_label: L_PROFILE,
-      current_only: true,
-      equals: { about_entity: [...eids][0]! },
-    });
+    return allEdges(runner, ns, { from_label: L_PROFILE, current_only: true, equals: { about_entity: [...eids][0]! } });
   }
   const profiles = (await scan(nodeListing(runner, ns, L_PROFILE, {}), BATCH)).map(idOf);
   const current = await edgesAt(runner, ns, { from_label: L_PROFILE, current_only: true }, "from_in", profiles);
@@ -4898,9 +4891,7 @@ async function throwMissingEndpoints(runner: Runner, ns: string, fromId: string,
   await requireEndpoints(runner, ns, fromId, toId, ENDPOINT_HINT);
   throw new ValidationError(
     `relation endpoints not found (from=${pyRepr(fromId)}, to=${pyRepr(toId)}); ${ENDPOINT_HINT}`,
-    {
-      code: "unknown_reference",
-    },
+    { code: "unknown_reference" },
   );
 }
 
@@ -10553,12 +10544,7 @@ export async function withdrawValues(
     const fresh = valuesLeft(sets, ended, backing.get(eid) ?? [], versions, active, handSets(history));
     if (deepEqual(fresh, old)) continue;
     restoredAgain(backing.get(eid) ?? [], active, old, fresh, taken, restated);
-    const props = {
-      ...node,
-      ...propertyHistory(node, fresh, known),
-      properties_json: dumps(fresh),
-      updated_at: taken,
-    };
+    const props = { ...node, ...propertyHistory(node, fresh, known), properties_json: dumps(fresh), updated_at: taken };
     const type = node.type as string;
     if (!byType.has(type)) byType.set(type, []);
     byType.get(type)!.push([eid, props]);
@@ -11108,10 +11094,7 @@ async function unstateDeleted(runner: Runner, ns: string, sourceId: string): Pro
       const starts = held.map((v) => v.created_at as string);
       const own = stated.filter((r) => r.source_id === sourceId);
       const [gone, kept] = [statedUntil(own, sets, starts), statedUntil(others, sets, starts)];
-      const versions = held.map((v, i) => ({
-        ...v,
-        properties_json: dumps(unstated(sets[i]!, i, gone, kept, kept)),
-      }));
+      const versions = held.map((v, i) => ({ ...v, properties_json: dumps(unstated(sets[i]!, i, gone, kept, kept)) }));
       changed.push([idOf(row), { ...row, versions_json: dumps(versions), stated_json: dumps(others) }]);
     }
   }
@@ -12105,11 +12088,7 @@ function sourceBackfillMarks(
   const atMicros = epochMicros(at);
   const later = nextVersion(rows, keep, at, histories);
   if (later === undefined) return null;
-  const starts = rows.map((row) => ({
-    row,
-    id: idOf(row),
-    start: sourceVersionStart(row, histories.get(idOf(row))!),
-  }));
+  const starts = rows.map((row) => ({ row, id: idOf(row), start: sourceVersionStart(row, histories.get(idOf(row))!) }));
   const knownAt = toIso(known);
   const marks: NodeRow[] = [];
   for (const { row, id, start } of starts) {
@@ -13530,10 +13509,7 @@ export async function updatePreference(
   const dated = args.event_time != null || cleared.has("event_time");
   const nowEdge = dated ? null : await validNow(runner, ns, current);
   const removed = Object.fromEntries((args.remove_properties ?? []).map((k) => [k, null]));
-  const values = factValues("preference", {
-    strength: args.strength,
-    properties: { ...args.properties, ...removed },
-  });
+  const values = factValues("preference", { strength: args.strength, properties: { ...args.properties, ...removed } });
   for (const key of FACT_FIELDS.preference) if (cleared.has(key)) values[key] = null;
   if (
     current.is_current &&
@@ -13822,12 +13798,7 @@ async function resolveSteps(runner: Runner, ns: string, stepRelIds: readonly str
 async function writeTraceStructure(
   runner: Runner,
   ns: string,
-  args: {
-    tid: string;
-    actor_entity: string | null;
-    outcome_entity: string | null;
-    alternative_entities: string[];
-  },
+  args: { tid: string; actor_entity: string | null; outcome_entity: string | null; alternative_entities: string[] },
 ): Promise<void> {
   const { tid } = args;
   if (args.actor_entity !== null)
@@ -14185,13 +14156,7 @@ export async function updateTrace(
 export async function listTraces(
   runner: Runner,
   ns: string,
-  args: {
-    actor_entity?: string | null;
-    status?: Status | null;
-    skip: number;
-    limit: number;
-    after?: string | null;
-  },
+  args: { actor_entity?: string | null; status?: Status | null; skip: number; limit: number; after?: string | null },
 ): Promise<DecisionTrace[]> {
   requireOptionalText("actor_entity filter", args.actor_entity);
   requireOptionalText("status filter", args.status);

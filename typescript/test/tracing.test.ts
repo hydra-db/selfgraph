@@ -126,12 +126,7 @@ function suite(spec: StoreSpec): void {
       ],
       [
         "selfgraph.neighbors",
-        {
-          "selfgraph.namespace": ns,
-          "selfgraph.entities": 1,
-          "selfgraph.relations": 1,
-          "selfgraph.truncated": false,
-        },
+        { "selfgraph.namespace": ns, "selfgraph.entities": 1, "selfgraph.relations": 1, "selfgraph.truncated": false },
       ],
       ["selfgraph.find_path", { "selfgraph.namespace": ns, "selfgraph.found": true, "selfgraph.steps": 1 }],
     ]);

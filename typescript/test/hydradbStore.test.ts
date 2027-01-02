@@ -940,9 +940,7 @@ await other.close();`;
       ).toEqual(["thing:t0", "thing:t519"]);
       expect(
         idsOf(
-          await store.matchNodes(ns3, "Entity", {
-            any_of: { type: Array.from({ length: 520 }, (_, i) => `T${i}`) },
-          }),
+          await store.matchNodes(ns3, "Entity", { any_of: { type: Array.from({ length: 520 }, (_, i) => `T${i}`) } }),
         ),
       ).toEqual(["thing:t0", "thing:t519"]);
       expect(
@@ -1481,12 +1479,7 @@ it("filters version reads after selecting sources", async () => {
     return { rows: [] };
   };
   try {
-    await store.matchEdges("versions", {
-      from_label: "Entity",
-      to_label: "Entity",
-      type: "KNOWS",
-      current_only: true,
-    });
+    await store.matchEdges("versions", { from_label: "Entity", to_label: "Entity", type: "KNOWS", current_only: true });
     await store.matchEdges("versions", { from_label: "Entity", to_label: "Entity", from_in: ["person:a"] });
     await store.getCurrentEdge("versions", "relation:a");
     await store.listEdgeVersions("versions", "relation:a");

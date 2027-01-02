@@ -392,9 +392,7 @@ function suite(spec: StoreSpec): void {
       }
     }
     expect(codes).toEqual(["remote_code_disabled", "invalid_argument"]);
-    const bad = runCli(["--store", "kuzu", "--uri", uri, "mcp"], {
-      env: { SELFGRAPH_ALLOW_REMOTE_CODE: "maybe" },
-    });
+    const bad = runCli(["--store", "kuzu", "--uri", uri, "mcp"], { env: { SELFGRAPH_ALLOW_REMOTE_CODE: "maybe" } });
     expect(bad.code).toBe(2);
     expect(bad.err).toContain("allow_remote_code must be true or false");
     vi.stubEnv("SELFGRAPH_ALLOW_REMOTE_CODE", "yes");

@@ -52,9 +52,7 @@ function suite(spec: StoreSpec) {
   it("supersedes a preference with its opposite stance and reasserts it when created again", async () => {
     const g = open();
     await seed(g);
-    const liked = await g.preferences.create("person:soham", "database", "company:neo4j", {
-      event_time: "2025-01-01",
-    });
+    const liked = await g.preferences.create("person:soham", "database", "company:neo4j", { event_time: "2025-01-01" });
     const avoided = await g.preferences.create("person:soham", "database", "company:neo4j", { stance: "disinterest" });
     expect(codes(avoided)).toEqual(["preference_superseded"]);
     expect(avoided.warnings[0]!.message).toContain(liked.id);
@@ -332,9 +330,7 @@ function suite(spec: StoreSpec) {
   it("correct moves a preference start and resettles the opposite stance", async () => {
     const g = open();
     await seed(g);
-    const liked = await g.preferences.create("person:soham", "database", "company:neo4j", {
-      event_time: "2020-01-01",
-    });
+    const liked = await g.preferences.create("person:soham", "database", "company:neo4j", { event_time: "2020-01-01" });
     const avoided = await g.preferences.create("person:soham", "database", "company:neo4j", {
       stance: "disinterest",
       event_time: "2022-01-01",

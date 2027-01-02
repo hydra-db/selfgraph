@@ -1,17 +1,7 @@
 from datetime import datetime, timezone
 
 import pytest
-from helpers import (
-    KUZU,
-    cli,
-    create_entities,
-    fresh_graph,
-    instant,
-    mcp_session,
-    new_graph,
-    run,
-    utc,
-)
+from helpers import KUZU, cli, create_entities, fresh_graph, instant, mcp_session, new_graph, run, utc
 
 from selfgraph import Entity, EntityInput, Extraction, Relation, ValidationError
 from selfgraph.extraction.chunking import count_tokens
@@ -59,7 +49,7 @@ def _graph():
                         "outcome_entity": "company:hydradb",
                         "alternative_entities": ["company:neo4j"],
                         "rationale": "The product requires temporal graph history.",
-                    },
+                    }
                 ],
             }
         )
@@ -763,12 +753,7 @@ def _boundary_hub_graph(prefix="probe-hub", event_time=None, future_induced=Fals
         {"id": "relation:ab", "from_entity": "thing:ada", "type": "HAS", "to_entity": "thing:bob"},
         {"id": "relation:hb", "from_entity": "thing:hub", "type": "HAS", "to_entity": "thing:bob"},
         *[
-            {
-                "id": f"relation:leaf{i}",
-                "from_entity": "thing:hub",
-                "type": "HAS",
-                "to_entity": f"thing:leaf{i}",
-            }
+            {"id": f"relation:leaf{i}", "from_entity": "thing:hub", "type": "HAS", "to_entity": f"thing:leaf{i}"}
             for i in range(HUB_DEGREE * 4)
         ],
     ]
@@ -779,10 +764,7 @@ def _boundary_hub_graph(prefix="probe-hub", event_time=None, future_induced=Fals
         relations[2]["event_time"] = "2030-01-01"
     run(
         g.insert.facts(
-            {
-                "entities": [{"type": "Thing", "name": n} for n in ["Ada", "Bob", "Hub", *leaves]],
-                "relations": relations,
-            }
+            {"entities": [{"type": "Thing", "name": n} for n in ["Ada", "Bob", "Hub", *leaves]], "relations": relations}
         )
     )
     return g
@@ -849,12 +831,7 @@ def test_retrieve_boundary_hub_self_loop_with_bounded_probe(strategy):
                 "relations": [
                     {"id": "relation:am", "from_entity": "thing:ada", "type": "HAS", "to_entity": "thing:mid"},
                     {"id": "relation:ab", "from_entity": "thing:ada", "type": "HAS", "to_entity": "thing:big"},
-                    {
-                        "id": "relation:loop",
-                        "from_entity": "thing:mid",
-                        "type": "HAS",
-                        "to_entity": "thing:mid",
-                    },
+                    {"id": "relation:loop", "from_entity": "thing:mid", "type": "HAS", "to_entity": "thing:mid"},
                     *[
                         {
                             "id": f"relation:in{i}",

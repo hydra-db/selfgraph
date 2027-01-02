@@ -95,10 +95,7 @@ def test_extend_returns_only_what_the_schema_does_not_declare():
             "Company": [spec("founded", "datetime", True)],
             "Person": [spec("active", "boolean"), spec("tags", "json")],
         },
-        "relations": {
-            "KNOWS": (["Person"], [], []),
-            "WORKS_AT": ([], ["Company"], [spec("since", "integer", True)]),
-        },
+        "relations": {"KNOWS": (["Person"], [], []), "WORKS_AT": ([], ["Company"], [spec("since", "integer", True)])},
     }
     bare = fresh_graph("suggest-none")
     with pytest.raises(ValidationError, match="extend needs a graph schema") as caught:

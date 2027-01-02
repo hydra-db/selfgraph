@@ -635,10 +635,7 @@ function scopeSegment(value: string, field: string): string {
   if (!value || [...value].some(control)) {
     throw new ValidationError(
       `HydraDB ${field} must be a nonempty string with no control characters or lone surrogates`,
-      {
-        code: "invalid_setting",
-        field,
-      },
+      { code: "invalid_setting", field },
     );
   }
   return Buffer.from(value, "utf8").toString("base64url");
@@ -1546,9 +1543,7 @@ export class HydraDBStore extends AutoCommitStore implements GraphStore {
     for (const batch of batches([...wanted.keys()].map(BigInt).sort(compareKeys), PROP_IN_BATCH)) {
       const res = await this._run(
         `MATCH (k:${KEY}) WHERE k.key IN $keys RETURN k.id AS id, k.key AS key, k.eid AS eid`,
-        {
-          keys: batch,
-        },
+        { keys: batch },
       );
       for (const r of res.rows) {
         hits.push([BigInt(r.id as bigint), wanted.get(String(r.key))!, String(r.eid)]);

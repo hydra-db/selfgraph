@@ -24,15 +24,7 @@ from helpers import (
     works_at,
 )
 
-from selfgraph import (
-    NotFoundError,
-    Relation,
-    SelfGraph,
-    StoreError,
-    TransientError,
-    ValidationError,
-    _ops,
-)
+from selfgraph import NotFoundError, Relation, SelfGraph, StoreError, TransientError, ValidationError, _ops
 from selfgraph._serde import L_ENTITY, L_EVIDENCE
 from selfgraph.stores.hydradb import _MAX_WRITE_BYTES
 
@@ -391,10 +383,7 @@ def test_the_first_of_two_updates_of_a_relation_left_without_a_current_version_c
 @pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store leaves the gap between retire and create")
 @pytest.mark.parametrize(
     ("contradiction", "properties", "expected"),
-    [
-        ("off", {"team": "core"}, {"role": "eng", "team": "core"}),
-        ("supersede", {"role": "eng"}, {"role": "eng"}),
-    ],
+    [("off", {"team": "core"}, {"role": "eng", "team": "core"}), ("supersede", {"role": "eng"}, {"role": "eng"})],
 )
 def test_an_insert_completes_a_relation_an_interrupted_update_left_without_a_current_version(
     monkeypatch, contradiction, properties, expected

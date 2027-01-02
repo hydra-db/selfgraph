@@ -65,7 +65,7 @@ def test_cli_sync_reads_text_files_and_skips_what_is_not_utf8(capsys, caplog, tm
         ("vault/notes/b.txt", "added"),
     ]
     assert [(w["code"], w["source_id"], w["message"]) for w in out["warnings"][:1]] == [
-        ("source_skipped", "vault/bad.md", "vault/bad.md was skipped: it is not valid UTF-8 text"),
+        ("source_skipped", "vault/bad.md", "vault/bad.md was skipped: it is not valid UTF-8 text")
     ]
     assert ("source_skipped", "vault/empty.md was skipped: it is empty") in [
         (w["code"], w["message"]) for w in out["warnings"]
@@ -144,12 +144,10 @@ def test_cli_sync_skips_an_unreadable_directory_and_retires_nothing(capsys, tmp_
         (tmp_path / "locked").chmod(0o755)
     assert [(s["source_id"], s["status"]) for s in out["sources"]] == []
     assert [(w["code"], w["source_id"], w["message"]) for w in out["warnings"]] == [
-        ("source_skipped", None, "vault/locked/ was skipped: it cannot be read"),
+        ("source_skipped", None, "vault/locked/ was skipped: it cannot be read")
     ]
     out = cli(g, ["sync", str(tmp_path), "--remove-missing"], capsys)
-    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("vault/b.md", "removed"),
-    ]
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("vault/b.md", "removed")]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs a newline in a file name")
@@ -162,9 +160,7 @@ def test_cli_sync_remove_missing_passes_over_an_odd_name_it_does_not_match(capsy
     cli(g, ["sync", str(tmp_path)], capsys)
     (tmp_path / "b.md").unlink()
     out = cli(g, ["sync", str(tmp_path), "--glob", "*.md", "--remove-missing"], capsys)
-    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("vault/b.md", "removed"),
-    ]
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("vault/b.md", "removed")]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs file names that are not valid UTF-8")
@@ -190,9 +186,7 @@ def test_cli_sync_skips_a_file_or_folder_whose_name_is_not_utf8_or_holds_a_newli
     assert f"source_skipped: vault/new\\nline.md {reason}" in caplog.messages
     (tmp_path / "b.md").unlink()
     out = cli(g, ["sync", str(tmp_path), "--remove-missing"], capsys)
-    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("vault/b.md", "removed"),
-    ]
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("vault/b.md", "removed")]
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions as a non-root user")
@@ -209,11 +203,9 @@ def test_cli_sync_warns_on_a_matched_file_it_cannot_stat_and_keeps_it(capsys, tm
         out = cli(g, ["sync", str(tmp_path), "--remove-missing"], capsys)
     finally:
         (tmp_path / "shut").chmod(0o755)
-    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("vault/b.md", "removed"),
-    ]
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("vault/b.md", "removed")]
     assert [(w["source_id"], w["message"]) for w in out["warnings"] if w["code"] == "source_skipped"] == [
-        ("vault/shut/c.md", "vault/shut/c.md was skipped: it cannot be read"),
+        ("vault/shut/c.md", "vault/shut/c.md was skipped: it cannot be read")
     ]
 
 
@@ -440,9 +432,7 @@ def test_cli_sync_retires_a_file_deleted_after_its_folder_moved(capsys, tmp_path
     (tmp_path / "old").rename(tmp_path / "new")
     (tmp_path / "new" / "notes" / "b.md").unlink()
     out = cli(g, ["sync", str(tmp_path / "new" / "notes"), "--remove-missing"], capsys)
-    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("notes/b.md", "removed"),
-    ]
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("notes/b.md", "removed")]
     assert {r.from_entity for r in run(g.relations.list()).items if r.is_current} == {"thing:ann-lee"}
 
 

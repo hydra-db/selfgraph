@@ -268,10 +268,7 @@ def test_a_quote_the_text_does_not_hold_is_dropped_with_a_warning_and_the_relati
         result = run(g.insert.text(TEXT, source_id="doc1", facts=facts))
         assert [(w.code, w.source_id, w.message) for w in result.warnings] == [("quote_not_in_source", "doc1", message)]
         [relation] = result.relations
-        assert located(g, relation.id) == [
-            ("doc1", None, None, None, None),
-            ("other", INVENTED, None, 5000, 5063),
-        ]
+        assert located(g, relation.id) == [("doc1", None, None, None, None), ("other", INVENTED, None, 5000, 5063)]
     given = run(g.insert.facts(with_evidence({"quote": INVENTED}), source_id="doc2"))
     assert given.warnings == []
     assert ("doc2", INVENTED, None, None, None) in located(g, given.relations[0].id)

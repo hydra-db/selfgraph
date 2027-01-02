@@ -337,11 +337,7 @@ it("retrieve sends context and seed ids, and the subgraph only on request", asyn
   const near = await mcpOk<Record<string, unknown>>("neighbors", { entity_id: "t:a", format: "mermaid" });
   const walk = await mcpOk<NeighborsResult>("neighbors", { entity_id: "t:a" });
   expect(near).toEqual({ diagram: neighborsMermaid(walk), truncated: false });
-  const path = await mcpOk<Record<string, unknown>>("find_path", {
-    from_id: "t:a",
-    to_id: "t:b",
-    format: "mermaid",
-  });
+  const path = await mcpOk<Record<string, unknown>>("find_path", { from_id: "t:a", to_id: "t:b", format: "mermaid" });
   const steps = await mcpOk<PathResult>("find_path", { from_id: "t:a", to_id: "t:b" });
   expect(path).toEqual({ diagram: neighborsMermaid(steps), truncated: false });
 });
@@ -853,10 +849,7 @@ describe("MCP hints per session", () => {
         relations: [{ from_entity: "person:ana", type: "LIVES_IN", to_entity: `company:${city.toLowerCase()}` }],
       });
       await client.callTool({ name: "insert_facts", arguments: { facts: lives("Berlin"), schema } });
-      const moved = await client.callTool({
-        name: "insert_facts",
-        arguments: { facts: lives("Lisbon"), schema },
-      });
+      const moved = await client.callTool({ name: "insert_facts", arguments: { facts: lives("Lisbon"), schema } });
       expect((moved.structuredContent as { warning_hints?: Record<string, string> }).warning_hints).toEqual({
         contradiction: core.contradiction,
       });

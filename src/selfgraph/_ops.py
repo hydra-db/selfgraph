@@ -74,15 +74,7 @@ from ._serde import (
     to_iso,
 )
 from ._unicode import ALNUM_CLASS, LazyPattern, casefold, lower, unfold
-from .errors import (
-    RETYPE_HINT,
-    ConflictError,
-    NotFoundError,
-    StoreError,
-    TransientError,
-    ValidationError,
-    error_reason,
-)
+from .errors import RETYPE_HINT, ConflictError, NotFoundError, StoreError, TransientError, ValidationError, error_reason
 from .ids import _has_control, _require_id_size, _unstorable, type_name
 from .models import (
     CorrectedPreference,
@@ -2220,13 +2212,7 @@ async def _prefetch_endpoints(
     return end, probe
 
 
-async def _require_endpoints(
-    runner: GraphPrimitives,
-    ns: str,
-    from_id: str,
-    to_id: str,
-    hint: str,
-) -> None:
+async def _require_endpoints(runner: GraphPrimitives, ns: str, from_id: str, to_id: str, hint: str) -> None:
     """Raise a ValidationError naming each relation endpoint that is not in the graph.
 
     @param runner (GraphPrimitives): graph runner.
@@ -2248,12 +2234,7 @@ async def _require_endpoints(
         )
 
 
-async def _require_entity(
-    runner: GraphPrimitives,
-    ns: str,
-    eid: str | None,
-    context: str,
-) -> None:
+async def _require_entity(runner: GraphPrimitives, ns: str, eid: str | None, context: str) -> None:
     """Raise a ValidationError when an optional entity reference is not in the graph.
 
     @param runner (GraphPrimitives): graph runner.
@@ -2267,10 +2248,7 @@ async def _require_entity(
 
 
 async def _require_preference_refs(
-    runner: GraphPrimitives,
-    ns: str,
-    value_entity: str,
-    about_entity: str | None,
+    runner: GraphPrimitives, ns: str, value_entity: str, about_entity: str | None
 ) -> None:
     """Raise a ValidationError when a preference's value or about entity is not in the graph.
 
@@ -2624,11 +2602,7 @@ async def keep_newer(
 
 
 def keep_decision(
-    dec: DecisionTraceInput,
-    stored: DecisionTrace | None,
-    revived: bool,
-    exported_at: datetime | None,
-    adds_only: bool,
+    dec: DecisionTraceInput, stored: DecisionTrace | None, revived: bool, exported_at: datetime | None, adds_only: bool
 ) -> tuple[DecisionTraceInput, list[InsertWarning]]:
     """Keep a stored decision's values over an insert that may not replace them.
 
@@ -3140,8 +3114,7 @@ def fold_warning(kind: str, key: str, count: int) -> InsertWarning:
     @return (InsertWarning): a "rows_folded" warning naming the row count, the id, and how such rows are kept apart.
     """
     return InsertWarning(
-        code="rows_folded",
-        message=f"{count} {kind} rows share id {key!r} and were stored as one; {_FOLD_ADVICE[kind]}",
+        code="rows_folded", message=f"{count} {kind} rows share id {key!r} and were stored as one; {_FOLD_ADVICE[kind]}"
     )
 
 
@@ -3406,9 +3379,7 @@ async def update_entities(
         new_type = _clean_text(fields["type"]) if "type" in fields else old.type
         if _ids.slug(new_type) != _ids.slug(old.type):
             raise ValidationError(
-                f"type is part of the id {eid!r}; {RETYPE_HINT}",
-                code="immutable_identity",
-                field="type",
+                f"type is part of the id {eid!r}; {RETYPE_HINT}", code="immutable_identity", field="type"
             )
         if new_type not in schema_types:
             new_type = old.type
@@ -5981,10 +5952,7 @@ async def resettle_endpoints(
             )
         if explicit is not None:
             props.update(
-                is_current=False,
-                invalidated_at=to_iso(explicit),
-                invalidated_by=None,
-                invalidated_known_at=to_iso(at),
+                is_current=False, invalidated_at=to_iso(explicit), invalidated_by=None, invalidated_known_at=to_iso(at)
             )
         rows.append((edge["type"], edge["from_id"], edge["to_id"], props))
     restored = len(rows)
@@ -7418,10 +7386,7 @@ async def _scheduled_page(
     rows = [decode(edge) for edge in await fetch(skip=0, limit=wanted)]
     last = rows[-1].id if len(rows) == wanted else None
     page = with_scheduled(
-        rows,
-        at,
-        kind,
-        lambda v: keep(v) and (after is None or v.id > after) and (last is None or v.id <= last),
+        rows, at, kind, lambda v: keep(v) and (after is None or v.id > after) and (last is None or v.id <= last)
     )
     return page[skip : skip + limit]
 
@@ -7852,8 +7817,7 @@ def version_as_of(versions: Iterable[_Version], as_of: AsOf) -> _Version | None:
     @return (Relation | Preference | None): the version valid at as_of, or None.
     """
     ordered = sorted(
-        (_as_known(v, as_of.known) for v in versions if _known_by(v.created_at, as_of.known)),
-        key=lambda v: v.revision,
+        (_as_known(v, as_of.known) for v in versions if _known_by(v.created_at, as_of.known)), key=lambda v: v.revision
     )
     picked = None
     for version in ordered:
@@ -7986,8 +7950,7 @@ def _retired_as_of(versions: list[_Version], as_of: AsOf) -> _Version | None:
     @return (Relation | Preference | None): the picked version with retirement metadata, if retired by as_of.
     """
     ordered = sorted(
-        (_as_known(v, as_of.known) for v in versions if _known_by(v.created_at, as_of.known)),
-        key=lambda v: v.revision,
+        (_as_known(v, as_of.known) for v in versions if _known_by(v.created_at, as_of.known)), key=lambda v: v.revision
     )
     if not ordered:
         return None
@@ -11835,9 +11798,7 @@ def _collapse_stance_events(
     return result
 
 
-def _stance_runs(
-    group: Mapping[str, list[dict]],
-) -> list[tuple[datetime, str, str, dict, datetime | None, str | None]]:
+def _stance_runs(group: Mapping[str, list[dict]]) -> list[tuple[datetime, str, str, dict, datetime | None, str | None]]:
     """Build ordered stance entries from opposing preferences, preserving payloads and skipping corrected starts.
 
     @param group (Mapping[str, list[dict]]): stored edge versions keyed by preference id.
@@ -11873,8 +11834,7 @@ def _stance_runs(
 
 
 def _runs_match(
-    group: Mapping[str, list[dict]],
-    runs: list[tuple[datetime, str, str, dict, datetime | None, str | None]],
+    group: Mapping[str, list[dict]], runs: list[tuple[datetime, str, str, dict, datetime | None, str | None]]
 ) -> bool:
     """Report whether stored versions already match every expected stance interval and payload.
 
@@ -11904,11 +11864,7 @@ def _runs_match(
     return True
 
 
-async def _load_slot_edges(
-    runner: GraphPrimitives,
-    ns: str,
-    slots: list[tuple[str, str, str]],
-) -> list[dict]:
+async def _load_slot_edges(runner: GraphPrimitives, ns: str, slots: list[tuple[str, str, str]]) -> list[dict]:
     """Read preference edge versions only for the affected (subject, key, value) slots.
 
     @param runner (GraphPrimitives): graph runner.
@@ -12329,10 +12285,7 @@ def _steps_of(rows: list[dict]) -> list[DecisionStep]:
     """
     return [
         DecisionStep(
-            order=int(r["order"]),
-            relation_id=r["relation_id"],
-            from_entity=r["from_entity"],
-            to_entity=r["to_entity"],
+            order=int(r["order"]), relation_id=r["relation_id"], from_entity=r["from_entity"], to_entity=r["to_entity"]
         )
         for r in sorted(rows, key=lambda r: int(r["order"]))
     ]

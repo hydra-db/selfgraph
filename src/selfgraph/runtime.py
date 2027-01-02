@@ -350,8 +350,7 @@ def read_text(path: str, field: str | None = None) -> str:
         return Path(path).read_text(encoding="utf-8-sig")
     except UnicodeDecodeError as exc:
         raise ValidationError(
-            f"cannot read {path!r}: not valid UTF-8; save the file as UTF-8 and try again",
-            field=field or "path",
+            f"cannot read {path!r}: not valid UTF-8; save the file as UTF-8 and try again", field=field or "path"
         ) from exc
     except OSError as exc:
         raise ValidationError(f"cannot read {path!r}: {exc.strerror or exc}", field=field) from exc
@@ -521,10 +520,7 @@ async def _cypher_notes(graph: SelfGraph, query: str) -> list[str]:
         t for t in entity_types if type_match and t not in physical and not (type_label and type_label.fullmatch(t))
     }
     notes = []
-    for kind, used, stored in (
-        ("label", labels, entity_types),
-        ("relationship type", types, stored_types),
-    ):
+    for kind, used, stored in (("label", labels, entity_types), ("relationship type", types, stored_types)):
         listed = ", ".join(stored[:_LISTED_NAMES]) or "none"
         for name in used:
             on_edge = kind != "label" and edge and name != edge
@@ -1695,9 +1691,7 @@ def _busy_timeout(value: float | str | None, field: str = "sqlite_busy_timeout",
         seconds = math.nan
     if not seconds >= 0 or math.isinf(seconds):
         raise ValidationError(
-            f"{field} must be a non-negative number of seconds, got {value!r}",
-            code="invalid_setting",
-            field=field,
+            f"{field} must be a non-negative number of seconds, got {value!r}", code="invalid_setting", field=field
         )
     return seconds
 

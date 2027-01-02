@@ -109,9 +109,7 @@ async def judge_contradictions(
             verdict = Verdict.model_validate(verdict)
         except PydanticValidationError as exc:
             raise ExtractionError(
-                "LLM client returned an invalid contradiction verdict",
-                code="invalid_llm_output",
-                field="retired",
+                "LLM client returned an invalid contradiction verdict", code="invalid_llm_output", field="retired"
             ) from exc
         except SelfGraphError:
             raise

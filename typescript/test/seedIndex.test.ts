@@ -29,10 +29,7 @@ function name(rng: () => number): string {
 type EntityInput = { type: string; name: string; aliases?: string[]; properties?: Record<string, string | number> };
 
 function entity(rng: () => number, i: number): EntityInput {
-  const out: EntityInput = {
-    type: pick(rng, TYPES),
-    name: rng() < 0.8 ? `${name(rng)} ${i}` : pick(rng, WORDS),
-  };
+  const out: EntityInput = { type: pick(rng, TYPES), name: rng() < 0.8 ? `${name(rng)} ${i}` : pick(rng, WORDS) };
   if (rng() < 0.3) out.aliases = [name(rng)];
   if (rng() < 0.3) out.properties = { note: name(rng), size: 1 + Math.floor(rng() * 9) };
   return out;

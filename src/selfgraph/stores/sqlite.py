@@ -1383,8 +1383,7 @@ class SQLiteStore(AutoCommitStore):
             found.update(
                 r["id"]
                 for r in self._fetch(
-                    f"SELECT id FROM nodes WHERE ns = ? AND label = ? AND id IN ({_marks(batch)})",
-                    [ns, label, *batch],
+                    f"SELECT id FROM nodes WHERE ns = ? AND label = ? AND id IN ({_marks(batch)})", [ns, label, *batch]
                 )
             )
         return found

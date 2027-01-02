@@ -347,10 +347,7 @@ const SCHEMA_CASES = [
       { from_entity: "company:stored", type: "KNOWS", to_entity: "manager:z" },
     ],
   },
-  {
-    entities: [{ id: "person:n", type: "Person", name: "N", properties: { age: null } }],
-    relations: [],
-  },
+  { entities: [{ id: "person:n", type: "Person", name: "N", properties: { age: null } }], relations: [] },
   {
     entities: [],
     relations: [
@@ -1312,9 +1309,7 @@ export function schemaWarnings(): {
     integer_properties: [-0, 1, 1.5, Number.MAX_SAFE_INTEGER].map((value) =>
       validateAgainstSchema(
         Extraction.parse({ entities: [{ type: "Item", name: "x", properties: { n: value } }] }),
-        Schema.parse({
-          entities: [{ name: "Item", properties: [{ name: "n", type: "integer" }] }],
-        }),
+        Schema.parse({ entities: [{ name: "Item", properties: [{ name: "n", type: "integer" }] }] }),
       ).map((w) => ({ code: w.code, message: w.message })),
     ),
     consistency_errors: consistencyErrors,
@@ -1400,10 +1395,7 @@ export function schemaWarnings(): {
         ],
       },
       { relations: [{ type: "R", from: { types: ["CustomFrom"] }, to: { types: ["CustomTo"] } }] },
-      {
-        entities: [{ name: "Person" }],
-        relations: [{ type: "R", to: { types: ["Missing"] } }],
-      },
+      { entities: [{ name: "Person" }], relations: [{ type: "R", to: { types: ["Missing"] } }] },
     ].map((spec) => {
       try {
         return parseOrThrow(Schema, spec, "schema").relations.map((r) => [r.from.types, r.to.types]);
@@ -2105,11 +2097,7 @@ export async function codeWalk(): Promise<Record<string, unknown>> {
       notices: out.notices,
       counts: [out.ignored, out.entries, out.bytes],
       errors,
-      nested: {
-        files: nested.files.map((f) => f.path),
-        ignored: nested.ignored,
-        notices: nested.notices,
-      },
+      nested: { files: nested.files.map((f) => f.path), ignored: nested.ignored, notices: nested.notices },
       nested_unreadable: {
         files: unreadable.files.map((f) => f.path),
         ignored: unreadable.ignored,
@@ -2241,10 +2229,7 @@ export async function codeParse(): Promise<Record<string, unknown>> {
     const plain = (_key: string, value: unknown) => (value instanceof Set ? [...value].sort(comparePy) : value);
     files.push(go === undefined ? parsed : { ...parsed, go: JSON.parse(JSON.stringify(go, plain)) });
   }
-  return {
-    available: ["python", "typescript", "tsx", "javascript", "swift", "dart"].map(available),
-    files,
-  };
+  return { available: ["python", "typescript", "tsx", "javascript", "swift", "dart"].map(available), files };
 }
 
 const CODE_FACTS_FILES: [string, string][] = [
@@ -2693,9 +2678,7 @@ const FACTS_TYPE_CASES: unknown[] = [
       relations: [{ ...JOINED, evidence: [{ source_id: "s", [offset]: value }] }],
     })),
   ),
-  ...["a\x00b", "a\ud83db"].map((quote) => ({
-    relations: [{ ...JOINED, evidence: [{ source_id: "s", quote }] }],
-  })),
+  ...["a\x00b", "a\ud83db"].map((quote) => ({ relations: [{ ...JOINED, evidence: [{ source_id: "s", quote }] }] })),
   { relations: [{ ...JOINED, event_time: "2021" }] },
   { relations: [{ ...JOINED, event_time: 2021 }] },
   { relations: [{ ...JOINED, event_time: true }] },
@@ -3361,9 +3344,7 @@ async function cutSourceRestoreCase(
   let writes = 0;
   if (cut === "restore") {
     const original = store.createEdges.bind(store);
-    const target = store as unknown as {
-      createEdges?: KuzuStore["createEdges"];
-    };
+    const target = store as unknown as { createEdges?: KuzuStore["createEdges"] };
     target.createEdges = async (nsArg, fromLabel, toLabel, rows) => {
       if (rows.some((row) => row[3].id === acme)) throw new Error("connection lost");
       return original(nsArg, fromLabel, toLabel, rows);
@@ -3535,12 +3516,7 @@ export function nodePortOrder(folder: string): Record<string, unknown> {
   const written = readFileSync(join(folder, "node.json"), "utf8");
   const recorded = nodePort(folder);
   rmSync(join(folder, "node.json"));
-  return {
-    hashed,
-    recorded,
-    fallback: nodePort(folder),
-    bytes: written.replace(/"started_at":\d+/, '"started_at":0'),
-  };
+  return { hashed, recorded, fallback: nodePort(folder), bytes: written.replace(/"started_at":\d+/, '"started_at":0') };
 }
 
 /**
@@ -4116,9 +4092,7 @@ async function sourcesRetire(graph: SelfGraph): Promise<object> {
     { source_id: "previous" },
   );
   await scheduled.insert.facts(
-    {
-      relations: [{ ...works, from_entity: "person:bob", to_entity: "company:globex", event_time: "2022-01-01" }],
-    },
+    { relations: [{ ...works, from_entity: "person:bob", to_entity: "company:globex", event_time: "2022-01-01" }] },
     { source_id: "middle" },
   );
   const successor = await scheduled.relations.create("person:bob", "WORKS_AT", "company:initech", {
@@ -5640,13 +5614,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
   );
   out.pref_restate = toJsonable(
     await graph.insert.facts({
-      preferences: [
-        {
-          subject_entity: "person:jane-doe",
-          key: "database",
-          value_entity: "database:hydradb",
-        },
-      ],
+      preferences: [{ subject_entity: "person:jane-doe", key: "database", value_entity: "database:hydradb" }],
     }),
   );
   const step = ids.stepId(dec, 0);
@@ -5868,10 +5836,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     preferences: undone.preferences.map((p) => p.id),
     decisions: undone.decisions.map((d) => d.id),
   };
-  const stepsGraph = new SelfGraph(graph.store, {
-    namespace: `${graph.namespace}:unmerge-steps`,
-    resolver: "fuzzy",
-  });
+  const stepsGraph = new SelfGraph(graph.store, { namespace: `${graph.namespace}:unmerge-steps`, resolver: "fuzzy" });
   await stepsGraph.initialize();
   const ibm = ids.entityId("Company", "International Business Machines");
   const bigBlue = ids.entityId("Company", "Big Blue");
@@ -5910,10 +5875,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     returned_after_bb: afterBbMerge.decisions[0]!.steps.map((s) => s.relation_id),
     returned_after_bob: afterBobMerge.decisions[0]!.steps.map((s) => s.relation_id),
   };
-  const editedGraph = new SelfGraph(graph.store, {
-    namespace: `${graph.namespace}:edited-steps`,
-    resolver: "default",
-  });
+  const editedGraph = new SelfGraph(graph.store, { namespace: `${graph.namespace}:edited-steps`, resolver: "default" });
   await editedGraph.insert.facts({
     entities: [
       { type: "Person", name: "Robert", aliases: ["Bob"] },
@@ -6204,10 +6166,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
       await errorOf(() => byHand.entities.merge("company:acme", "company:acme-widget")),
     ],
   };
-  const replacedSrc = new SelfGraph(graph.store, {
-    namespace: `${graph.namespace}_replace_src`,
-    extraction: "regex",
-  });
+  const replacedSrc = new SelfGraph(graph.store, { namespace: `${graph.namespace}_replace_src`, extraction: "regex" });
   const rv1 = await replacedSrc.insert.text("Alice works at Acme. Alice knows Bob.", { source_id: "hr" });
   await replacedSrc.relations.certify(rv1.relations[1]!.id, { by: "hr" });
   const rv2 = await replacedSrc.insert.text("Bob works at Globex.", { source_id: "hr", replace_source: true });
@@ -6231,10 +6190,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     v4_diff: rv4.source_diff,
     v4_manual_current: keptManual.is_current,
   });
-  const storedSrc = new SelfGraph(graph.store, {
-    namespace: `${graph.namespace}_replace_stored`,
-    extraction: "regex",
-  });
+  const storedSrc = new SelfGraph(graph.store, { namespace: `${graph.namespace}_replace_stored`, extraction: "regex" });
   const storedFirst = await storedSrc.insert.text("Alice works at Acme.", {
     source_id: "hr",
     event_time: "2020-01-01T00:00:00Z",
@@ -6307,10 +6263,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     };
   }
   out.restated_source_supersede = restatedSupersede;
-  const restoredSrc = new SelfGraph(graph.store, {
-    namespace: `${graph.namespace}_restore_src`,
-    extraction: "regex",
-  });
+  const restoredSrc = new SelfGraph(graph.store, { namespace: `${graph.namespace}_restore_src`, extraction: "regex" });
   const [berlin, paris] = ["Ann works at Acme in Berlin.", "Ann works at Acme in Paris."];
   await restoredSrc.insert.text(berlin, { source_id: "note", event_time: "2020-01-01T00:00:00Z" });
   await restoredSrc.insert.text(paris, { source_id: "note", event_time: "2021-01-01T00:00:00Z", replace_source: true });
@@ -6593,12 +6546,7 @@ export async function write(graph: SelfGraph): Promise<Record<string, unknown>> 
     schema: { relations: [{ type: "WORKS_AT", from: { max_count: 1 } }] },
     schema_mode: "strict",
   });
-  const old = {
-    from_entity: "person:ann",
-    type: "WORKS_AT",
-    to_entity: "company:acme",
-    event_time: "2020-01-01",
-  };
+  const old = { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme", event_time: "2020-01-01" };
   await replayGraph.insert.facts({
     entities: [
       { type: "Person", name: "Ann" },
@@ -9029,14 +8977,7 @@ async function explicitAliasRefs(graph: SelfGraph): Promise<unknown> {
     {
       entities: [{ id: "org:42", type: "Company", name: "Acme" }],
       relations: [{ from_entity: "business:42", type: "PARTNERS", to_entity: "company:42" }],
-      preferences: [
-        {
-          subject_entity: "business:42",
-          key: "partner",
-          value_entity: "org:42",
-          about_entity: "org:42",
-        },
-      ],
+      preferences: [{ subject_entity: "business:42", key: "partner", value_entity: "org:42", about_entity: "org:42" }],
       decisions: [
         {
           title: "Partner",
@@ -9214,12 +9155,7 @@ export async function dump(graph: SelfGraph, ns: string): Promise<unknown> {
       ["ada", "bob"],
       ["ada", "cy"],
       ["bob", "cy"],
-    ].map(([a, b]) => ({
-      id: `relation:${a}${b}`,
-      from_entity: `thing:${a}`,
-      type: "LINKS",
-      to_entity: `thing:${b}`,
-    })),
+    ].map(([a, b]) => ({ id: `relation:${a}${b}`, from_entity: `thing:${a}`, type: "LINKS", to_entity: `thing:${b}` })),
     decisions: [{ title: "Choose Cy", steps: ["relation:bobcy"] }],
   });
   const boundaryResults: Record<string, { relations: string[]; decisions: string[] }> = {};
@@ -10010,9 +9946,7 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
   const later = await fixing.relations.create("person:ann", "WORKS_AT", "company:globex", { event_time: "2022-01-01" });
   const fixed = await fixing.relations.correct(later.id, { event_time: "2025-01-01" });
   const restated = { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:globex" };
-  await fixing.insert.facts({
-    relations: [{ ...restated, properties: { role: "cfo" }, event_time: "2022-01-01" }],
-  });
+  await fixing.insert.facts({ relations: [{ ...restated, properties: { role: "cfo" }, event_time: "2022-01-01" }] });
   const corrected_start: unknown[] = [fixed.changed];
   for (const rid of [first.id, later.id]) {
     corrected_start.push(
@@ -10108,11 +10042,7 @@ export async function supersede(graph: SelfGraph): Promise<Record<string, unknow
     withdrawn_versions,
     delete_restored: deleted.restored_relations,
     delete_versions,
-    delete_tie: {
-      restored: tieDeleted.restored_relations,
-      current: tieCurrent,
-      versions: tieVersions,
-    },
+    delete_tie: { restored: tieDeleted.restored_relations, current: tieCurrent, versions: tieVersions },
     subms,
     undated_correction,
     certified_update,

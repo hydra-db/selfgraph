@@ -454,10 +454,7 @@ describe.skipIf(!available("python"))("incremental code index", () => {
   });
 
   it("never retires a source another insert stored under a code path", async () => {
-    const root = tree(join(dir, "taken"), {
-      "app.py": "def main():\n    pass\n",
-      "b.py": "def b():\n    pass\n",
-    });
+    const root = tree(join(dir, "taken"), { "app.py": "def main():\n    pass\n", "b.py": "def b():\n    pass\n" });
     const g = open();
     const note = {
       entities: [

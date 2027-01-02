@@ -32,7 +32,7 @@ TYPES_SPEC = {
                 {"name": "s", "type": "string"},
             ],
         }
-    ],
+    ]
 }
 
 SPEC = {
@@ -427,10 +427,7 @@ def test_a_parent_is_stored_as_the_schema_type_name():
         == parents(shouted)
         == parents(exact)
         == parents(exact_alias)
-        == [
-            None,
-            "Person",
-        ]
+        == [None, "Person"]
     )
     with pytest.raises(ValidationError, match="entities\\[1\\].parent: unknown type 'X'"):
         as_schema({"entities": [{"name": "Person"}, {"name": "Manager", "parent": "X"}]})

@@ -63,9 +63,7 @@ function falkorStore(seen: string[], started: Gate, gate: Gate): FalkorDBStore {
     seen.push("renew_end");
     return 1;
   };
-  return Object.assign(new FalkorDBStore(), {
-    lease: new Lazy(async () => ({ sendCommand })),
-  });
+  return Object.assign(new FalkorDBStore(), { lease: new Lazy(async () => ({ sendCommand })) });
 }
 
 afterEach(() => {

@@ -63,9 +63,7 @@ const ERASE_EVIDENCE = [
   ["facts", 1],
 ] as const;
 
-const JUDGE: LLMClient = {
-  generate: async (args) => args.output.parse({ retired: [1] }),
-};
+const JUDGE: LLMClient = { generate: async (args) => args.output.parse({ retired: [1] }) };
 
 const FIRST_DRAFT =
   "Ann works at Acme. Ann advises Globex. Ann founded Initech. Ann left Umbrella in the spring of 2019. " +

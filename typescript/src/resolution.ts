@@ -2056,10 +2056,7 @@ export function trimResolution(resolution: Resolution, kept: ParsedExtraction): 
   const merges: PendingMerge[] = [];
   for (const merge of resolution.merges) {
     if (!entities.has(merge.survivor_id)) continue;
-    merges.push({
-      ...merge,
-      rewrites: merge.rewrites.filter((r) => r.dropped || keptByKind[r.kind].has(r.id)),
-    });
+    merges.push({ ...merge, rewrites: merge.rewrites.filter((r) => r.dropped || keptByKind[r.kind].has(r.id)) });
   }
   const warnings = resolution.warnings.filter((w) =>
     [...entities].some((eid) => w.message.includes(`join ${eid} to itself`)),
@@ -4739,9 +4736,7 @@ export async function unmerge(
     if (versions[0]?.is_current && versions[0].certified_at !== null) {
       throw new ValidationError(
         `relation ${rw.id} is certified by ${pyRepr(versions[0].certified_by)}, and unmerging ${pyRepr(mergeId)} would change it`,
-        {
-          code: "relation_certified",
-        },
+        { code: "relation_certified" },
       );
     }
   }
@@ -4758,9 +4753,7 @@ export async function unmerge(
     if (rel?.is_current && rel.certified_at !== null) {
       throw new ValidationError(
         `relation ${rw.id} is certified by ${pyRepr(rel.certified_by)}, and unmerging ${pyRepr(mergeId)} would change it`,
-        {
-          code: "relation_certified",
-        },
+        { code: "relation_certified" },
       );
     }
   }

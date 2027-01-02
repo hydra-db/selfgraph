@@ -38,14 +38,7 @@ from selfgraph import (
     relation_id,
 )
 from selfgraph.cli import build_parser
-from selfgraph.resolution import (
-    _SameEntity,
-    distinct_names,
-    jaro_winkler,
-    lookup_keys,
-    name_similarity,
-    token_jaccard,
-)
+from selfgraph.resolution import _SameEntity, distinct_names, jaro_winkler, lookup_keys, name_similarity, token_jaccard
 from selfgraph.runtime import settings_from_env
 
 AT = utc(2024)
@@ -295,12 +288,7 @@ def test_unmerge_restores_decision_steps_dropped_as_self_loops():
     rid_bob = relation_id(BOB_ID, "WORKS_AT", IBM)
     rid_robert = relation_id(ROBERT_ID, "WORKS_AT", IBM)
     batch = {
-        "entities": [
-            IBM_SEED,
-            {"type": "Company", "name": "Big Blue", "external_ids": {"ticker": "IBM"}},
-            ROBERT,
-            BOB,
-        ],
+        "entities": [IBM_SEED, {"type": "Company", "name": "Big Blue", "external_ids": {"ticker": "IBM"}}, ROBERT, BOB],
         "relations": [
             {"from_entity": BIG_BLUE, "type": "OWNS", "to_entity": IBM},
             {"from_entity": BIG_BLUE, "type": "PARENT_OF", "to_entity": IBM},
@@ -1220,12 +1208,7 @@ def test_resolution_matches_entity_types_case_insensitively():
     g = fresh_graph("res", resolver="fuzzy")
     res = run(
         g.insert.facts(
-            {
-                "entities": [
-                    {"type": "Person", "name": "Robert", "aliases": ["Bob"]},
-                    {"type": "person", "name": "Bob"},
-                ]
-            }
+            {"entities": [{"type": "Person", "name": "Robert", "aliases": ["Bob"]}, {"type": "person", "name": "Bob"}]}
         )
     )
     assert [(m.absorbed_id, m.survivor_id, m.reason) for m in res.merges] == [(BOB_ID, ROBERT_ID, "alias")]
@@ -1244,12 +1227,7 @@ def test_resolution_matches_entity_types_case_insensitively():
     ]
     assert len(yes.calls) == 1
 
-    schema = {
-        "entities": [
-            {"name": "Organization", "aliases": ["Org"]},
-            {"name": "Company", "parent": "Organization"},
-        ]
-    }
+    schema = {"entities": [{"name": "Organization", "aliases": ["Org"]}, {"name": "Company", "parent": "Organization"}]}
     g = fresh_graph("res", resolver="default", schema=schema)
     _seed(g, {"type": "Organization", "name": "International Business Machines", "aliases": ["IBM"]})
     org_ibm = entity_id("Organization", "International Business Machines")

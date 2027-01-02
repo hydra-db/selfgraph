@@ -15,14 +15,7 @@ from packaging.requirements import Requirement
 
 from selfgraph import SelfGraph, _install
 from selfgraph.cli import check_server_store, main
-from selfgraph.errors import (
-    ExtractionError,
-    StoreError,
-    ValidationError,
-    install_command,
-    pip_command,
-    setting_hint,
-)
+from selfgraph.errors import ExtractionError, StoreError, ValidationError, install_command, pip_command, setting_hint
 from selfgraph.runtime import SETTING_KEYS
 from selfgraph.runtime import _default_store_path as default_store_path
 
@@ -342,10 +335,7 @@ def test_llm_key_reference_resolves_at_runtime(monkeypatch):
     monkeypatch.setenv("MY_KEY", "private-key")
     config = _build_llm(
         GraphSettings(
-            llm_provider="local",
-            llm_model="model",
-            llm_api_key_env="MY_KEY",
-            llm_base_url="http://127.0.0.1:8000",
+            llm_provider="local", llm_model="model", llm_api_key_env="MY_KEY", llm_base_url="http://127.0.0.1:8000"
         )
     )
     assert config.api_key.get_secret_value() == "private-key"
@@ -1606,12 +1596,7 @@ def test_merges_with_other_servers_idempotently_and_removes(capsys, dirs):
         "theme": "dark",
         "mcpServers": {
             "other": {"command": "other", "args": ["x"]},
-            "selfgraph": {
-                "type": "stdio",
-                "command": "selfgraph",
-                "args": ["mcp"],
-                "env": {"SELFGRAPH_STORE": "kuzu"},
-            },
+            "selfgraph": {"type": "stdio", "command": "selfgraph", "args": ["mcp"], "env": {"SELFGRAPH_STORE": "kuzu"}},
         },
     }
     assert (project / ".codex/config.toml").read_text() == CODEX + (
@@ -1841,8 +1826,7 @@ def test_remove_leaves_a_symlinked_skill_folder_alone(capsys, dirs, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "agent,rel,head",
-    [("gemini", "GEMINI.md", "# my notes\n"), ("cursor", ".cursor/rules/selfgraph.mdc", "")],
+    "agent,rel,head", [("gemini", "GEMINI.md", "# my notes\n"), ("cursor", ".cursor/rules/selfgraph.mdc", "")]
 )
 def test_memory_block_with_crlf_line_endings_is_found(capsys, dirs, agent, rel, head):
     project, _ = dirs

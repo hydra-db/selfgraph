@@ -230,8 +230,7 @@ def test_unmerge_restores_a_stance_the_merge_retired_without_moving_it():
 
 def test_undoing_the_later_merge_restores_the_stance_the_earlier_merge_moved():
     g = stance_graph(
-        "merge-chain-later",
-        [("ann", 2020, "preference"), ("annie", 2021, "disinterest"), ("anna", 2022, "preference")],
+        "merge-chain-later", [("ann", 2020, "preference"), ("annie", 2021, "disinterest"), ("anna", 2022, "preference")]
     )
     run(g.entities.merge("person:ann", "person:annie"))
     between = current_stances(g)

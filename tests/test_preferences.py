@@ -90,12 +90,7 @@ def test_an_update_over_the_hydradb_message_limit_keeps_the_current_version():
 
 @pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store leaves the gap between retire and create")
 @pytest.mark.parametrize(
-    ("changes", "expected"),
-    [
-        ({"strength": 0.9}, 0.9),
-        ({"strength": 0.5}, 0.5),
-        ({"clear": ["strength"]}, None),
-    ],
+    ("changes", "expected"), [({"strength": 0.9}, 0.9), ({"strength": 0.5}, 0.5), ({"clear": ["strength"]}, None)]
 )
 def test_an_update_completes_a_preference_an_interrupted_update_left_without_a_current_version(
     monkeypatch, changes, expected
@@ -970,12 +965,7 @@ def test_stance_reconciliation_preserves_payloads_custom_ids_corrections_and_ret
     g = fresh_graph("prefs")
     run(g.insert.facts(team))
     for i, (stance, year, strength) in enumerate(
-        (
-            ("disinterest", 2018, 0.5),
-            ("disinterest", 2019, 0.1),
-            ("preference", 2013, 0.5),
-            ("preference", 2014, 0.5),
-        )
+        (("disinterest", 2018, 0.5), ("disinterest", 2019, 0.1), ("preference", 2013, 0.5), ("preference", 2014, 0.5))
     ):
         put(g, f"dup-{i}", stance, year, strength=strength)
     listed = run(g.preferences.list("team:core")).items

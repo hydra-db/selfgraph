@@ -1241,7 +1241,7 @@ def test_check_answerable_needs_stored_instances_of_a_schema_term():
                 {"name": "Person"},
                 {"name": "Company", "synonyms": ["firm"], "definitions": [{"name": "headcount", "expression": "n"}]},
                 {"name": "Startup", "parent": "Company"},
-            ],
+            ]
         }
     )
     ann = _entity("person:ann", "Ann", "Person")

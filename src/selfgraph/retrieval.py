@@ -1384,10 +1384,7 @@ async def _index_at(
 
 
 def _index_scores(
-    entries: list[_SeedDoc],
-    query_tokens: set[str],
-    exact: set[str],
-    keep: Callable[[Entity], bool] | None,
+    entries: list[_SeedDoc], query_tokens: set[str], exact: set[str], keep: Callable[[Entity], bool] | None
 ) -> list[tuple[Entity, float]]:
     """Score the indexed entities as _seed_scores does over the corpus of those keep accepts.
 
@@ -2191,21 +2188,11 @@ async def _degree_as_of(graph: SelfGraph, ns: str, node: str, as_of: AsOf) -> bo
         while True:
             if side == "from_id":
                 raw = await graph.store.match_edges(
-                    ns,
-                    from_label=L_ENTITY,
-                    to_label=L_ENTITY,
-                    from_id=node,
-                    skip=skip,
-                    limit=HUB_DEGREE,
+                    ns, from_label=L_ENTITY, to_label=L_ENTITY, from_id=node, skip=skip, limit=HUB_DEGREE
                 )
             else:
                 raw = await graph.store.match_edges(
-                    ns,
-                    from_label=L_ENTITY,
-                    to_label=L_ENTITY,
-                    to_id=node,
-                    skip=skip,
-                    limit=HUB_DEGREE,
+                    ns, from_label=L_ENTITY, to_label=L_ENTITY, to_id=node, skip=skip, limit=HUB_DEGREE
                 )
             skip += len(raw)
             rows = carry + raw
@@ -2540,11 +2527,7 @@ def _nearest(d: DecisionTrace, dist: dict[str, int]) -> int:
 
 
 async def _collect_decisions(
-    graph: SelfGraph,
-    ns: str,
-    relation_ids: set[str],
-    dist: dict[str, int],
-    as_of: AsOf | None = None,
+    graph: SelfGraph, ns: str, relation_ids: set[str], dist: dict[str, int], as_of: AsOf | None = None
 ) -> tuple[list[DecisionTrace], set[str]]:
     """Return decision traces that use a collected relation as a step or name a reached entity, nearest first.
 
@@ -2886,10 +2869,7 @@ def _quotable(version: dict | None, as_of: AsOf | None) -> bool:
 
 
 async def _chunk_texts(
-    graph: SelfGraph,
-    ns: str,
-    versions: list[str],
-    read: dict[str, dict] | None = None,
+    graph: SelfGraph, ns: str, versions: list[str], read: dict[str, dict] | None = None
 ) -> dict[str, list[tuple[str, str, str]]]:
     """Read the stripped, non-empty chunk texts of source versions in chunk order, a batch per query.
 
@@ -3591,11 +3571,7 @@ async def _raise_linked(
 
 
 async def _spread_sources(
-    graph: SelfGraph,
-    ns: str,
-    rows: Mapping[int, PassageRow],
-    order: list[int],
-    versions_of: dict[str, dict | None],
+    graph: SelfGraph, ns: str, rows: Mapping[int, PassageRow], order: list[int], versions_of: dict[str, dict | None]
 ) -> list[int]:
     """Keep the best _LINK_KEEP passages first, then put a source's first passage before any source's second.
 
@@ -4682,18 +4658,7 @@ async def retrieve(
     prefetch = cap if walk == "bfs" else pool
     terms = frozenset(_stems(query_tokens))
     dist, relations, hubs, reached = await _traverse(
-        graph,
-        ns,
-        seed_ids,
-        walk,
-        depth,
-        cap,
-        prefetch,
-        as_of,
-        skip_hubs,
-        terms=terms,
-        weak=weak,
-        follow=relation_types,
+        graph, ns, seed_ids, walk, depth, cap, prefetch, as_of, skip_hubs, terms=terms, weak=weak, follow=relation_types
     )
     late = {eid for eid, d in dist.items() if d > depth}
     if strategy == "ppr":
@@ -5371,10 +5336,7 @@ async def impact(
 
 
 def _trace(
-    source: str,
-    reached: tuple[dict[str, int], dict[str, int]],
-    relations: dict[str, Relation],
-    direction: str,
+    source: str, reached: tuple[dict[str, int], dict[str, int]], relations: dict[str, Relation], direction: str
 ) -> list[tuple[Relation, str, str]]:
     """Pick the shortest path two meeting searches found, taking the lowest entity id, then relation id, at each step.
 
