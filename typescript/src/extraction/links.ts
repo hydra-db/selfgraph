@@ -187,11 +187,12 @@ function exportBlocks(rows: string[], first: number): Block[] {
   const result: Block[] = [];
   let section = "",
     offset = 0;
-  for (const [i, row] of rows.entries()) {
+  for (const [i, raw] of rows.entries()) {
+    const row = raw.replace(/\r$/, "");
     if (i >= first && row.startsWith("## ")) section = row;
     if (section && row.startsWith("- ") && !exportData(row, section))
       result.push([offset, row, section === "## Links"]);
-    offset += cpLen(row) + 1;
+    offset += cpLen(raw) + 1;
   }
   return result;
 }
@@ -371,21 +372,23 @@ export function noteFacts(note: Note, source: string, prose?: m.ParsedExtraction
 
 /** Read a note. @param text (string): Markdown. @param path (string): relative path. @param schema (ParsedSchema | null): names. @param source (string): path. @return (tuple): note and derived flag. */
 function parseNote(text: string, path: string, schema: ParsedSchema | null, source: string): [Note, boolean] {
-  const [stem, rows] = [path.split("/").at(-1)!, text.split("\n")];
+  const metadata = text.startsWith("---") ? text.replaceAll("\r\n", "\n") : text;
+  const [stem, rows] = [path.split("/").at(-1)!, metadata.split("\n")];
   const end = rows[0] === "---" ? rows.findIndex((r, i) => i > 0 && /^(?:---|\.\.\.)\s*$/.test(r)) : 0;
-  const history = loads(/^---\nid: ("decision:[^\n]+")\nstatus: "[^\n]+"\n---\n# [^\n]+/.exec(text)?.[1], "");
+  const history = loads(/^---\nid: ("decision:[^\n]+")\nstatus: "[^\n]+"\n---\n# [^\n]+/.exec(metadata)?.[1], "");
   if (history && source.split("/").at(-2) === "decisions")
     return [{ id: history, name: stem, type: "Note", aliases: [], tags: [], refs: [], warnings: [] }, false];
   const { aliases, tags, type, given, warnings } = fields(rows.slice(1, Math.max(end, 0)).join("\n"), schema, source);
   let title = "";
-  const match = EXPORT.exec(text);
+  const match = EXPORT.exec(metadata);
   if (match) {
     const options = [match[3]!, `${match[3]} (${match[2]})`, loads(match[1], "")];
     const stems = options.map((s) => (hasControl(s) ? "" : normalizeText(exportStem(s))));
     const filename = normalizeText(stem);
     if (stems.includes(filename) || filename.replace(/ (?:[2-9]|[1-9][0-9]+)$/, "") === stems[2]) title = match[3]!;
   }
-  const body = blocks(rows, title ? end + 2 : end > 0 ? end + 1 : 0, !!title);
+  const rawRows = metadata === text ? rows : text.split("\n");
+  const body = blocks(rawRows, title ? end + 2 : end > 0 ? end + 1 : 0, !!title);
   let heading = "";
   for (const [start, row] of body) {
     const match = HEADING.exec(row);
@@ -456,6 +459,19 @@ export function notes(sources: Map<string, string>, folder: string | null, schem
     add(missing, id, stem);
     return [id, stem];
   }
+  /** Resolve an unclaimed placeholder. @param id (string): generated ID. @param key (string): target. @param note (Note): owner. @param source (string): path. @return (string): ID or empty for an invalid link. */
+  function placeholder(id: string, key: string, note: Note, source: string): string {
+    if (missing.get(id)!.size > 1 || claimed.has(id)) id += `/${contentHash(utf8(key))}`;
+    while (claimed.has(id)) id += "/wiki";
+    try {
+      ops.placeholderIdentity(id);
+      return id;
+    } catch (err) {
+      if (!(err instanceof ValidationError)) throw err;
+      note.warnings.push({ ...m.insertWarning("wiki_link_ignored", "invalid link"), source_id: source });
+      return "";
+    }
+  }
   const targets = new Map<Reference, [string, string]>();
   for (const [source, note] of result) for (const ref of note.refs) targets.set(ref, resolve(ref[1], source, note));
   result.forEach((note, source) => {
@@ -466,9 +482,7 @@ export function notes(sources: Map<string, string>, folder: string | null, schem
         let [id, key] = targets.get(ref)!;
         if (key) {
           if (note.exported && quote.startsWith("- [[decisions/")) return [];
-          if (missing.get(id)!.size > 1 || claimed.has(id)) id += `/${contentHash(utf8(key))}`;
-          while (claimed.has(id)) id += "/wiki";
-          ops.placeholderIdentity(id);
+          id = placeholder(id, key, note, source);
         }
         if (!id || id.startsWith("decision:")) return [];
         if (!ops.isRelationType(normalizeRelType(kind))) {

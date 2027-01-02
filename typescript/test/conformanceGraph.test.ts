@@ -127,13 +127,17 @@ function expectSharedResults(ops: unknown, store: string): void {
   for (const file of ["Indented.md", "Foot.md"]) expect(targets(file), file).toEqual(["note:a1", "note:a2"]);
   expect(refs["Foot.md"]![1]).toEqual(["LINKS_TO", "note:a2", "See \\\\[[A2]].", 39]);
   expect(refs["Label.md"]!.map(([kind]) => kind)).toEqual(["USES", "LINKS_TO"]);
+  expect((ops as { wiki_metadata: unknown }).wiki_metadata).toEqual(["service:kept", "Service", ["Cart"], ["backend"]]);
+  expect(refs["Windows.md"]).toEqual([["LINKS_TO", "note:a1", "See [[A1]].", 98]]);
+  expect(targets("WinExport.md")).toEqual(["note:a1"]);
+  expect(targets("Oversize.md")).toEqual(["service:kept", "note:a2"]);
   expect(refs["CRLF.md"]).toEqual([["LINKS_TO", "note:real", "See [[Real]].", 22]]);
   expect(refs["Quoted.md"]).toEqual([["LINKS_TO", "note:real", "See [[Real]].", 109]]);
   expect(refs["Ana.md"]!.map(([type, target]) => [type, target])).toEqual([["OWNS", "note:a-meeting"]]);
   const warnings = (ops as { wiki_warnings: string[][] }).wiki_warnings;
   const warned = (code: string) => warnings.filter(([c]) => c === code).map(([, source]) => source);
   expect(warned("heading_ignored")).toEqual(["Ana.md", "Acme.md"]);
-  expect(warned("wiki_link_ignored")).toEqual(["Ana.md", "Ana.md"]);
+  expect(warned("wiki_link_ignored")).toEqual(["Ana.md", "Ana.md", "Oversize.md"]);
   const plural = (ops as { retrieval_plural_seeds: Record<string, { seeds: string[]; verdict: string }> })
     .retrieval_plural_seeds;
   expect(Object.values(plural).map((row) => [row.seeds.length > 0, row.verdict])).toEqual(

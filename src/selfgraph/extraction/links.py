@@ -169,6 +169,7 @@ def _body(rows: list[str], first: int, exported: bool) -> list[tuple[int, str, b
     for i, row in enumerate([*rows[first:], ""], first):
         here, offset = offset, offset + len(row) + 1
         if exported:
+            row = row.removesuffix("\r")
             if row.startswith("## "):
                 section = row
             elif section and row.startswith("- ") and not _export_data(row, section):
@@ -306,9 +307,10 @@ class Note:
 def _parse_note(text: str, path: str, schema: Schema | None, source: str) -> tuple[Note, bool]:
     """Read a note. @param text (str): Markdown. @param path (str): relative path. @param schema (Schema | None): names.
     @param source (str): path. @return (tuple): note and whether its ID was generated."""
-    stem, rows = posixpath.basename(path), text.split("\n")
+    metadata = text.replace("\r\n", "\n") if text.startswith("---") else text
+    stem, rows = posixpath.basename(path), metadata.split("\n")
     end = next((i for i, r in enumerate(rows[1:], 1) if r.rstrip() in ("---", "...")), 0) if rows[0] == "---" else 0
-    decision = re.match(r'^---\nid: ("decision:.+")\nstatus: ".+"\n---\n# .+', text)
+    decision = re.match(r'^---\nid: ("decision:.+")\nstatus: ".+"\n---\n# .+', metadata)
     if decision and source.split("/")[-2:-1] == ["decisions"] and (did := _serde._loads(decision[1], "")):
         return Note(did, stem, "Note", [], [], [], []), False
     clean = _COMMENT.sub(lambda m: "" if m[0].startswith("#") else m[0], "\n".join(rows[1:end]))
@@ -349,13 +351,14 @@ def _parse_note(text: str, path: str, schema: Schema | None, source: str) -> tup
                 message = f"ignored front matter {key}"
                 warnings.append(InsertWarning(code="front_matter_ignored", message=message, source_id=source))
     title = ""
-    if match := _EXPORT.fullmatch(text):
+    if match := _EXPORT.fullmatch(metadata):
         options = (match[3], f"{match[3]} ({match[2]})", _serde._loads(match[1], ""))
         stems = [normalize_text(_stem(s)) if not ids._has_control(s) else "" for s in options]
         filename = normalize_text(stem)
         if filename in stems or re.sub(r" (?:[2-9]|[1-9][0-9]+)$", "", filename) == stems[-1]:
             title = match[3]
-    body = _body(rows, end + 2 if title else end + 1 if end else 0, bool(title))
+    raw_rows = rows if metadata == text else text.split("\n")
+    body = _body(raw_rows, end + 2 if title else end + 1 if end else 0, bool(title))
     heading = ""
     for start, row, _ in body:
         if (match := _HEADING.fullmatch(row)) and match[1] == "#" and match[2]:
@@ -428,7 +431,12 @@ def notes(sources: dict[str, str], folder: str | None = None, schema: Schema | N
                         eid += "/" + content_hash(key.encode())
                     while eid in claimed:
                         eid += "/wiki"
-                    _ops.placeholder_identity(eid)
+                    try:
+                        _ops.placeholder_identity(eid)
+                    except ValidationError:
+                        warning = InsertWarning(code="wiki_link_ignored", message="invalid link", source_id=source)
+                        note.warnings.append(warning)
+                        continue
                 if eid and not eid.startswith("decision:"):
                     if not _ops._is_relation_type(normalize_rel_type(kind)):
                         message = "reserved relation type replaced with LINKS_TO"
