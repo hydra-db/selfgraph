@@ -105,6 +105,44 @@ def test_1606_from_tables_reads_type_names_as_whole_words():
     assert {sql_type: prop.type for sql_type, prop in zip(types, schema.entities[0].properties, strict=True)} == types
 
 
+def test_2399_from_tables_maps_exact_decimal_aliases():
+    aliases = [
+        name + size
+        for name in ("DEC", "dec", "DeC", "FIXED", "fixed", "FiXeD")
+        for size in ("", "(10)", "(10,2)", " (10, 2)")
+    ]
+    types = {
+        **dict.fromkeys([*aliases, "DECIMAL(10,2)", "NUMERIC(10,2)"], "float"),
+        **dict.fromkeys(
+            [
+                "FixedString(3)",
+                "decoration",
+                "fixed2",
+                "custom_dec",
+                "custom_fixed_type",
+                "DEC[]",
+                "enum('dec','FIXED')",
+            ],
+            "string",
+        ),
+    }
+    columns = [{"name": f"c{i}", "type": sql_type, "nullable": False} for i, sql_type in enumerate(types)]
+    schema = Schema.from_tables([{"name": "invoices", "columns": columns}])
+    assert [prop.type for prop in schema.entities[0].properties] == list(types.values())
+
+    async def check():
+        values = {
+            column["name"]: 12.34 if mapped == "float" else "abc"
+            for column, mapped in zip(columns, types.values(), strict=True)
+        }
+        async with SelfGraph(make_store(), schema=schema, schema_mode="strict") as graph:
+            entity = await graph.entities.create("Invoice 1", "Invoice", properties=values)
+            stored = await graph.entities.get(entity.id)
+            assert stored is not None and stored.properties == values
+
+    asyncio.run(check())
+
+
 def test_309_from_tables_distinguishes_schema_qualified_names():
     async def check():
         schema = Schema.from_tables(

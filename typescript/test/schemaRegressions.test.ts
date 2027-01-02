@@ -130,6 +130,34 @@ it("1606 reads type names as whole words", () => {
   expect(schema.entities[0]!.properties.map((prop, i) => [types[i]![0], prop.type])).toEqual(types);
 });
 
+it("2399 maps exact decimal aliases", async () => {
+  const aliases = ["DEC", "dec", "DeC", "FIXED", "fixed", "FiXeD"].flatMap((name) =>
+    ["", "(10)", "(10,2)", " (10, 2)"].map((size) => name + size),
+  );
+  const types = [
+    ...[...aliases, "DECIMAL(10,2)", "NUMERIC(10,2)"].map((name) => [name, "float"] as const),
+    ...[
+      "FixedString(3)",
+      "decoration",
+      "fixed2",
+      "custom_dec",
+      "custom_fixed_type",
+      "DEC[]",
+      "enum('dec','FIXED')",
+    ].map((name) => [name, "string"] as const),
+  ];
+  const columns = types.map(([type], i) => ({ name: `c${i}`, type, nullable: false }));
+  const schema = fromTables([{ name: "invoices", columns }]);
+  expect(schema.entities[0]!.properties.map((prop) => prop.type)).toEqual(types.map(([, mapped]) => mapped));
+  const properties = Object.fromEntries(columns.map(({ name }, i) => [name, types[i]![1] === "float" ? 12.34 : "abc"]));
+  await using graph = new SelfGraph(new KuzuStore(tempKuzu("schema-2399-"), { buffer_pool_size: 128 << 20 }), {
+    schema,
+    schema_mode: "strict",
+  });
+  const entity = await graph.entities.create("Invoice 1", "Invoice", { properties });
+  expect((await graph.entities.get(entity.id))?.properties).toEqual(properties);
+});
+
 it("309 distinguishes schema-qualified table names", async () => {
   const schema = fromTables([
     { name: "sales.users", columns: [{ name: "support_id", references: "support.users" }] },

@@ -20,7 +20,7 @@ const TYPE_NAMES = [
     "integer",
   ],
   [
-    String.raw`(?:binary_|simple_|half_|scaled_|small|dec|b)?float\d*|(?:binary_|simple_)?double(?:_precision|\d*)|real|(?:big|small)?(?:numeric|decimal)(?:v?\d+)?|(?:small)?money|number`,
+    String.raw`(?:binary_|simple_|half_|scaled_|small|dec|b)?float\d*|(?:binary_|simple_)?double(?:_precision|\d*)|real|(?:big|small)?(?:numeric|decimal)(?:v?\d+)?|dec|fixed|(?:small)?money|number`,
     "float",
   ],
 ] as const;
