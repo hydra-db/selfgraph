@@ -6239,7 +6239,7 @@ async function applyWithdrawals(
  * Settle again each max_count endpoint a deleted or moved relation sat at, as supersede would settle it now.
  *
  * A relation that comes back is a new revision, with a bounded interval when a future rival still displaces it. With inPlace the retired version becomes current again under its own revision, and one another relation still retires keeps its revision with the new pointer. A relation only turns away no longer displaces the others, unless keep names it. With kept, the moved relations stay as retired versions, so one that comes back starts no earlier than the latest end of a moved relation at its slot, or of the moved relation its invalidated_by names.
- * When keep is given, a relation that none of the moved ones retired still displaces the others while it held.
+ * When keep is given, a relation that none of the moved ones retired still displaces the others while it held, and one that a relation its source ended had retired stays retired.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -6308,7 +6308,8 @@ export async function resettleEndpoints(
     const allowed = await only(stale.map((edge) => idOf(edge.props)));
     const loose = stale.filter((e) => !keep.size || endsAt.has(e.props.invalidated_by as string));
     for (const id of loose.map((e) => idOf(e.props))) if (!allowed.has(id) && !keep.has(id)) drop.add(id);
-    stale = stale.filter((edge) => allowed.has(idOf(edge.props)));
+    const overBy = (by: string) => keep.size && !endsAt.has(by) && bySource(found.get(by)?.props.invalidated_by);
+    stale = stale.filter((e) => allowed.has(idOf(e.props)) && !overBy(e.props.invalidated_by as string));
   }
   const gone = new Set(moved.map((edge) => idOf(edge.props)));
   const older = new Map<string, EdgeWrite>();
@@ -12245,6 +12246,8 @@ async function endBackfill(
   if (later === undefined) return moved;
   const unsure = stated.filter((rid) => !whole.has(rid));
   const [support, active] = await sourceSupport(runner, ns, sourceId, head, unsure);
+  const after = rows.find((row) => idOf(row) === later.id)!;
+  const own = fromIso(after.replaced_at);
   const retirements: Array<readonly [EdgeRow, string, Date]> = [];
   for (const rid of unsure) {
     if ((support.get(rid) ?? []).some(active)) continue;
@@ -12252,7 +12255,8 @@ async function endBackfill(
     if (edge === null || (edge.props.certified_at ?? null) !== null) continue;
     const by = edge.props.invalidated_by as string;
     if (edge.props.is_current || ended.has(by)) {
-      retirements.push([edge, ended.get(by) ?? later.id, later.start]);
+      const end = own && ended.get(by) === rid ? { id: after.replaced_by as string, start: own } : null;
+      retirements.push([edge, end?.id ?? ended.get(by) ?? later.id, end?.start ?? later.start]);
     }
   }
   await retireRelations(runner, ns, retirements, known);

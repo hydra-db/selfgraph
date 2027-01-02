@@ -5888,7 +5888,8 @@ async def resettle_endpoints(
     @param only (Callable[[list[str]], Awaitable[Collection[str]]] | None): given the ids that would come back, reads
         those that may, or None for any.
     @param keep (Collection[str]): the ids only turns away that a source still states.
-        When given, a relation that none of the moved ones retired still displaces the others while it held.
+        When given, a relation that none of the moved ones retired still displaces the others while it held, and one
+        that a relation its source ended had retired stays retired.
     @param kept (bool): the moved relations were retired, not deleted.
     @param back (Iterable[dict]): the newest edge rows of other retired relations to bring back as well.
     @param deleting (str | None): on deletion, the erased source id or empty string. None for moves and retirements.
@@ -5929,7 +5930,8 @@ async def resettle_endpoints(
         allowed = await only([e["props"]["id"] for e in stale])
         drop = {e["props"]["id"] for e in stale if e["props"]["id"] not in allowed} - set(keep)
         drop -= {e["props"]["id"] for e in stale if keep and e["props"]["invalidated_by"] not in ends_at}
-        stale = [e for e in stale if e["props"]["id"] in allowed]
+        over = {i for i, e in found.items() if keep and i not in ends_at and _by_source(e["props"]["invalidated_by"])}
+        stale = [e for e in stale if e["props"]["id"] in allowed and e["props"]["invalidated_by"] not in over]
     older = _clear_older_pointers(every, found, {e["props"]["id"] for e in moved}) if in_place else []
     if not stale:
         if older:
@@ -11010,6 +11012,8 @@ async def _end_backfill(
         return moved
     unsure = [rid for rid in stated if rid not in whole]
     support, active = await _source_support(runner, ns, source_id, head, unsure)
+    after = next(row for row in rows if row["id"] == later[1])
+    own = after.get("replaced_by"), from_iso(after.get("replaced_at"))
     retirements = []
     for rid in unsure:
         edge = await _newest_edge(runner, ns, rid, _is_relation_type)
@@ -11017,7 +11021,8 @@ async def _end_backfill(
             continue
         by = edge["props"].get("invalidated_by")
         if edge["props"]["is_current"] or by in ended:
-            retirements.append((edge, ended.get(by) or later[1], later[0]))
+            end = own if own[1] and ended.get(by) == rid else (ended.get(by) or later[1], later[0])
+            retirements.append((edge, *end))
     await retire_relations(runner, ns, retirements, known)
     return moved
 
