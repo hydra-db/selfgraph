@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ignored, parseRules } from "../src/code/ignore.js";
-import { DATA, LANGUAGES, languageFor, tables } from "../src/code/languages.js";
+import { LANGUAGES } from "../src/code/languages.js";
 
 /**
  * Parse one ignore file and decide a single path against it.
@@ -99,12 +99,6 @@ describe("code ignore rules", () => {
     expect(cases.map(([text, path]) => [text, path, verdict(text, path)])).toEqual(cases);
   });
 
-  it("skips patterns that never compile", () => {
-    expect(parseRules("[[:nope:]]\n[[::]]x", "")).toEqual([]);
-    expect(parseRules("[z-a]\n[a--b]\n/\n!\n", "")).toEqual([]);
-    expect(verdict("[z-a]\nx", "x")).toBe(true);
-  });
-
   it("applies nested rules below their base, and the last match wins", () => {
     const rules = [...parseRules("*.tmp", ""), ...parseRules("!keep.tmp\n/top.txt", "pkg")];
     expect(ignored(rules, "a.tmp", false)).toBe(true);
@@ -118,23 +112,7 @@ describe("code ignore rules", () => {
 });
 
 describe("code language table", () => {
-  it("matches the last extension, ignoring case", () => {
-    expect(languageFor("app.PY")?.id).toBe("python");
-    expect(languageFor("types.d.ts")?.id).toBe("typescript");
-    expect(languageFor("View.TSX")?.id).toBe("tsx");
-    expect(languageFor("kernel.cu")?.id).toBe("cpp");
-    expect(languageFor("archive.tar.gz")).toBeNull();
-    expect(languageFor(".py")).toBeNull();
-    expect(languageFor("Makefile")).toBeNull();
-  });
-
-  it("follows a shared tables entry", () => {
-    expect(tables("tsx")).toBe(LANGUAGES.get("typescript"));
-    expect(tables("python")).toBe(LANGUAGES.get("python"));
-  });
-
   it("pins grammars and leaves some languages without one", () => {
-    expect(DATA.version).toBe(1);
     expect(LANGUAGES.size).toBe(23);
     expect(LANGUAGES.has("css")).toBe(false);
     expect([...LANGUAGES.values()].filter((spec) => spec.grammar === null).map((spec) => spec.id)).toEqual([

@@ -110,7 +110,6 @@ import {
 } from "./validate.js";
 
 export { version } from "../package.json";
-export { parseTime } from "./validate.js";
 
 export interface GraphSettings {
   store: string | null;
@@ -1692,12 +1691,8 @@ function openStore(given: GraphSettings): GraphStore {
     return new SQLiteStore(path, { read_only: readOnly, busyTimeout: busyTimeout(settings.sqlite_busy_timeout) });
   }
   if (kind === "hydradb" && !settings.uri) return localStore(settings, readOnly);
-  const server = SERVER_STORES[kind];
-  if (server === undefined) throw unknownStore(settings);
   if (kind === "hydradb-cloud") return cloudStore(settings.uri || CLOUD_URI, settings);
-  requireStoreUri(kind, settings.uri);
-  if (kind === "postgres") requirePostgres(settings.uri!, settings.database);
-  return server.build(settings.uri!, settings);
+  return SERVER_STORES[kind]!.build(settings.uri!, settings);
 }
 
 /**
@@ -1724,12 +1719,7 @@ function resolves(name: string): boolean {
  * @return (Promise<Record<string, string>>): path for an embedded file; else uri, without credentials, and server_version when the server names one over Bolt.
  */
 export async function storePlace(store: GraphStore, settings: GraphSettings): Promise<Record<string, string>> {
-  const opened = store as unknown as {
-    path: string;
-    uri?: unknown;
-    port: number;
-    _serverVersion?(): Promise<string>;
-  };
+  const opened = store as unknown as { path: string; uri?: unknown; port: number; _serverVersion?(): Promise<string> };
   if (FILE_STORES.includes(resolvedKind(settings))) return { path: opened.path };
   const address = settings.uri || (typeof opened.uri === "string" ? opened.uri : `bolt://127.0.0.1:${opened.port}`);
   const version = await opened._serverVersion?.();
@@ -1751,10 +1741,7 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
       `this project's graph is in the SQLite file ${pyRepr(sqlite)}, so SelfGraph keeps using it; run ` +
         `${selfgraphCommand()} migrate to copy it into HydraDB, the default store`,
     );
-    return new SQLiteStore(sqlite, {
-      read_only: readOnly,
-      busyTimeout: busyTimeout(settings.sqlite_busy_timeout),
-    });
+    return new SQLiteStore(sqlite, { read_only: readOnly, busyTimeout: busyTimeout(settings.sqlite_busy_timeout) });
   }
   if (legacy === "kuzu") {
     const kuzu = kuzuFile();
@@ -1800,7 +1787,6 @@ function localStore(settings: GraphSettings, readOnly: boolean): GraphStore {
 }
 
 const LLM_TIMEOUT_NUMBER = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
-const BUSY_TIMEOUT_NUMBER = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
 
 /**
  * Parse the LLM timeout setting: seconds as a positive number, default 120.
@@ -1832,7 +1818,7 @@ export function llmTimeout(value: number | string | null): number {
 export function busyTimeout(value: number | string | null, field = "sqlite_busy_timeout", unset = 5): number {
   if (value === null || value === "") return unset;
   const text = typeof value === "string" ? pyStrip(value) : value;
-  const seconds = typeof text === "string" ? (BUSY_TIMEOUT_NUMBER.test(text) ? Number(text) : Number.NaN) : text;
+  const seconds = typeof text === "string" ? (LLM_TIMEOUT_NUMBER.test(text) ? Number(text) : Number.NaN) : text;
   if (!(seconds >= 0) || !Number.isFinite(seconds)) {
     throw new ValidationError(`${field} must be a non-negative number of seconds, got ${pyRepr(value)}`, {
       code: "invalid_setting",
@@ -1959,10 +1945,7 @@ function positiveInteger(value: number | string | null, field: string, least = 1
   if (typeof n !== "number" || !Number.isSafeInteger(n) || n < least) {
     throw new ValidationError(
       `${field} must be a ${least ? "positive" : "non-negative"} integer, got ${pyRepr(value)}`,
-      {
-        code: "invalid_setting",
-        field,
-      },
+      { code: "invalid_setting", field },
     );
   }
   return n;

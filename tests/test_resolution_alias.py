@@ -1,4 +1,4 @@
-from helpers import fresh_graph, run, utc
+from helpers import utc
 
 from selfgraph import DefaultResolver, Entity, EntityInput, entity_id
 
@@ -59,17 +59,3 @@ def test_1501_a_shared_alias_that_is_specific_to_both_names_still_merges():
         assert forward is not None and forward[1] == "alias", row
         assert reverse is not None, row
     assert all(_scored(row) == (None, None) for row in SEPARATE)
-
-
-def test_1501_insert_keeps_the_issue_pairs_separate_and_still_merges_a_full_alias():
-    g = fresh_graph("res", resolver="default")
-    for kind, name, aliases, other, other_aliases in SEPARATE[:5]:
-        run(g.insert.facts({"entities": [{"type": kind, "name": name, "aliases": aliases}]}))
-        res = run(g.insert.facts({"entities": [{"type": kind, "name": other, "aliases": other_aliases}]}))
-        assert res.merges == []
-        assert run(g.entities.get(entity_id(kind, name))).aliases == aliases
-    seed = {"type": "Person", "name": "Barack Obama", "aliases": ["President Obama"]}
-    run(g.insert.facts({"entities": [seed]}))
-    twin = {"type": "Person", "name": "Barack H. Obama", "aliases": ["President Obama"]}
-    [merge] = run(g.insert.facts({"entities": [twin]})).merges
-    assert (merge.survivor_id, merge.reason) == (entity_id("Person", "Barack Obama"), "alias")

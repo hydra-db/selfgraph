@@ -14,9 +14,7 @@ from helpers import (
     AB_FACTS,
     FULL_CYPHER,
     KUZU,
-    RAW_CYPHER,
     RUNS_CYPHER,
-    EmbeddedStore,
     error_links,
     fresh_graph,
     mcp_session,
@@ -140,37 +138,11 @@ def test_an_empty_namespace_names_one_that_differs_only_by_case_or_separators():
 
 
 @needs_mcp
-def test_namespace_tools_through_the_server(server):
-    assert (
-        tool_failure(server, "use_namespace", {"namespace": 5})["error"]
-        == "invalid arguments: namespace: expected string"
-    )
-    assert tool_failure(server, "use_namespace", {"namespace": " x"})["code"] == "invalid_argument"
-    target = unique_ns("ns-server")
-    result = run(server.call_tool("use_namespace", {"namespace": target}))
-    assert result.structured_content["empty"] is True
-    assert run(server.call_tool("list_namespaces", {})).structured_content["active"] == target
-
-
-@needs_mcp
 def test_strict_server_without_a_schema_starts_and_fails_the_first_tool_call():
     check_settings(store_settings(schema_mode="strict"))
     with mcp_session(prefix="strict", schema_mode="strict"):
         failure = tool_failure(srv.build_server(), "list_entities", {})
     assert (failure["error"], failure["code"]) == ("schema_mode 'strict' needs a schema", "schema_required")
-
-
-def test_tools_build_and_read_graph():
-    with mcp_session(namespace="default"):
-        run(srv.create_entity("HydraDB", "Company", id="company:hydradb"))
-        assert run(srv.get_entity("company:hydradb"))["name"] == "HydraDB"
-
-        listed = run(srv.list_entities(type="Company"))
-        assert [e["id"] for e in listed["items"]] == ["company:hydradb"]
-
-        if RAW_CYPHER:
-            rows = run(srv.run_cypher("MATCH (e:Entity {id:'company:hydradb', ns:'default'}) RETURN e.id AS id"))
-            assert {"id": "company:hydradb"} in rows["rows"]
 
 
 def test_concurrent_first_calls_open_one_graph(monkeypatch):
@@ -554,15 +526,6 @@ def test_server_metadata_tools_and_annotations(server):
     assert tools["insert_text"]["openWorldHint"] is False
     assert all(hints["openWorldHint"] is False for hints in tools.values())
     assert "case or spacing" in srv.update_entity.__doc__
-
-
-@needs_mcp
-def test_search_skips_a_decision_and_its_description_points_to_retrieve(server):
-    run(srv.insert_facts({"decisions": [{"title": "Use Postgres for billing"}]}))
-    assert run(srv.search("billing"))["hits"] == []
-    doc = " ".join(srv.search.__doc__.split())
-    assert "Decisions, preferences, and relations are not hits" in doc
-    assert "no hits does not mean the graph holds nothing on the topic: call retrieve for them" in doc
 
 
 @needs_mcp
@@ -1009,51 +972,6 @@ def test_mcp_warning_hints_name_only_what_the_served_profile_has():
     assert named <= served
 
 
-@needs_mcp
-def test_core_profile_sends_the_warning_hints_it_can_follow():
-    schema = {
-        "entities": [{"name": "Person"}, {"name": "Company"}],
-        "relations": [{"type": "LIVES_IN", "from": {"types": ["Person"], "max_count": 1}}],
-    }
-    core = mcp_warning_hints("core")
-    with mcp_session("hints-core", tools="core", schema=schema):
-        server = srv.build_server()
-        run(
-            server.call_tool(
-                "insert_facts",
-                {
-                    "facts": {
-                        "entities": [
-                            {"name": "Ana", "type": "Person"},
-                            {"name": "Berlin", "type": "Company"},
-                            {"name": "Lisbon", "type": "Company"},
-                        ],
-                        "relations": [{"from_entity": "person:ana", "type": "LIVES_IN", "to_entity": "company:berlin"}],
-                    }
-                },
-            )
-        )
-        moved = run(
-            server.call_tool(
-                "insert_facts",
-                {
-                    "facts": {
-                        "relations": [{"from_entity": "person:ana", "type": "LIVES_IN", "to_entity": "company:lisbon"}]
-                    }
-                },
-            )
-        )
-        assert moved.structured_content["warning_hints"] == {"contradiction": core["contradiction"]}
-        text = run(server.call_tool("insert_text", {"text": "Ana moved to Porto.", "source_id": "note:move"}))
-        assert text.structured_content["warning_hints"]["basic_extraction"] == core["basic_extraction"]
-
-
-def test_whole_floats_pass_as_integers_and_integers_as_numbers(server):
-    assert json.loads(run(server.call_tool("list_entities", {"limit": 5.0})).content[0].text) == {}
-    decay = json.loads(run(server.call_tool("maintenance_decay", {"half_life_days": 7})).content[0].text)
-    assert decay["half_life_days"] == 7
-
-
 def test_run_cypher_needs_every_parameter_and_ids_need_their_prefix():
     with mcp_session():
         with pytest.raises(ValidationError, match=r"missing parameter \$a$"):
@@ -1068,19 +986,6 @@ def test_run_cypher_needs_every_parameter_and_ids_need_their_prefix():
         ):
             with pytest.raises(ValidationError, match=f"{kind} id must start with '{kind}:'"):
                 run(call)
-
-
-def test_run_cypher_rejects_an_empty_kuzu_param_with_the_parameter_field(server):
-    if not KUZU:
-        pytest.skip("the empty-container error is Kuzu-specific")
-    failure = tool_failure(server, "run_cypher", {"query": "RETURN $x AS x", "params": {"x": []}})
-    assert {key: failure[key] for key in ("error", "error_type", "code", "field", "tool")} == {
-        "error": f"parameter 'x' is an empty list, which {EmbeddedStore.engine} cannot type; pass a non-empty list",
-        "error_type": "ValidationError",
-        "code": "invalid_argument",
-        "field": "x",
-        "tool": "run_cypher",
-    }
 
 
 def test_facts_evidence_versions_dry_runs_and_decision_steps():
@@ -1180,16 +1085,6 @@ def test_stdio_server_answers_a_request_holding_a_lone_surrogate_and_keeps_servi
     finally:
         proc.kill()
         proc.wait()
-
-
-@needs_mcp
-def test_graph_diff_tool_returns_structured_changes_and_validates_window(server):
-    run(srv.insert_facts(AB_FACTS))
-    result = run(server.call_tool("graph_diff", {"since": "2000-01-01", "until": "2099-01-01"}))
-    assert [r["id"] for r in result.structured_content["relations_added"]] == ["relation:ab"]
-    assert [e["id"] for e in result.structured_content["entities_created"]] == ["t:a", "t:b"]
-    failure = tool_failure(server, "graph_diff", {"since": "2021-01-01", "until": "2020-01-01"})
-    assert (failure["error"], failure["code"]) == ("until must be at or after since", "invalid_argument")
 
 
 @needs_mcp

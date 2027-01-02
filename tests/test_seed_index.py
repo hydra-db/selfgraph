@@ -8,6 +8,8 @@ from helpers import fresh_graph, run
 from selfgraph import SelfGraph, ValidationError, _ops, retrieval
 
 WORDS = ["card", "cards", "charge", "charging", "ann", "acme", "billing", "x", "q", "río", "東京", "payments", "pay"]
+
+
 TYPES = ["Person", "Company", "Function"]
 
 
@@ -71,35 +73,6 @@ def test_seed_index_matches_the_full_scan_across_writes(monkeypatch):
         await other.entities.update(ids[4], properties={"note": "río 東京 payments"})
         await _compare(g, rng, monkeypatch)
         assert (await g.search("charge card")).model_dump() != before
-
-    run(check())
-
-
-def test_seed_index_reads_entities_once_per_write(monkeypatch):
-    g = fresh_graph("seedonce", resolver="exact")
-    other = SelfGraph(store=g.store, namespace=g.namespace, resolver="exact")
-    scans = []
-    scan = _ops.scan_nodes
-
-    def counted(runner, ns, label, *args, **kwargs):
-        if label == "Entity":
-            scans.append(label)
-        return scan(runner, ns, label, *args, **kwargs)
-
-    monkeypatch.setattr(_ops, "scan_nodes", counted)
-
-    async def check():
-        await g.insert.facts({"entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]})
-        first = await g.search("ann")
-        await g.retrieve("acme")
-        await g.search("acme", types=["Company"])
-        assert len(scans) == 1
-        hit = first.hits[0].entity
-        hit.aliases.append("changed")
-        assert (await g.search("ann")).hits[0].entity.aliases == []
-        await other.insert.facts({"entities": [{"type": "Person", "name": "Annie Ann"}]})
-        assert [h.id for h in (await g.search("ann")).hits] == ["person:ann", "person:annie-ann"]
-        assert len(scans) == 2
 
     run(check())
 

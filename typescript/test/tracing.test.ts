@@ -2,14 +2,12 @@ import { writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-
 import { context, SpanStatusCode, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { z } from "zod";
-
 import { available } from "../src/code/parse.js";
 import { type LLMClient, type LogFields, NotFoundError, setLogger, TransientError } from "../src/index.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir } from "./helpers.js";
@@ -128,12 +126,7 @@ function suite(spec: StoreSpec): void {
       ],
       [
         "selfgraph.neighbors",
-        {
-          "selfgraph.namespace": ns,
-          "selfgraph.entities": 1,
-          "selfgraph.relations": 1,
-          "selfgraph.truncated": false,
-        },
+        { "selfgraph.namespace": ns, "selfgraph.entities": 1, "selfgraph.relations": 1, "selfgraph.truncated": false },
       ],
       ["selfgraph.find_path", { "selfgraph.namespace": ns, "selfgraph.found": true, "selfgraph.steps": 1 }],
     ]);

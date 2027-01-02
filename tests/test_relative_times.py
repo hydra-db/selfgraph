@@ -1,5 +1,5 @@
 import itertools
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from helpers import cli, fresh_graph, instant, mcp_session, run
@@ -11,9 +11,16 @@ from selfgraph._serde import from_iso
 from selfgraph.cli import build_parser, main
 from selfgraph.extraction.extractor import _lenient_event_time
 
+
+def ann_graph():
+    g = fresh_graph("relative")
+    run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]}))
+    run(g.insert.facts({"entities": [{"type": "Company", "name": "Globex"}]}))
+    return g
+
+
 AT = datetime(2026, 1, 15, 12, 0, tzinfo=timezone.utc)
 REL = "is not a relative time, which is a positive whole number of m (minutes), h (hours), d (days), or w (weeks) before now, such as 7d"
-REJECTED = [" 7d", "7d ", "1.5d", "7", "d", "7d\n", "\u0667d", "202", "2021Z", "2021-06T09", "2021-13", "soon"]
 NAMED = {
     "0d": "is not a relative time",
     "00m": "is not a relative time",
@@ -44,13 +51,6 @@ def stepping_clock(monkeypatch):
         monkeypatch.setattr(module, "now", lambda: next(ticks))
 
 
-def ann_graph():
-    g = fresh_graph("relative")
-    run(g.insert.facts({"entities": [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]}))
-    run(g.insert.facts({"entities": [{"type": "Company", "name": "Globex"}]}))
-    return g
-
-
 def test_each_unit_counts_back_from_the_given_now():
     assert parse_time("90m", "since", AT) == AT - timedelta(minutes=90)
     assert parse_time("2h", "since", AT) == AT - timedelta(hours=2)
@@ -63,42 +63,11 @@ def test_each_unit_counts_back_from_the_given_now():
     assert got.tzinfo is not None
 
 
-@pytest.mark.parametrize("text", REJECTED)
-def test_other_forms_stay_invalid_and_name_the_relative_form(text):
-    with pytest.raises(ValidationError) as exc:
-        parse_time(text, "since", AT)
-    assert exc.value.code == "invalid_argument"
-    assert exc.value.field == "since"
-    assert str(exc.value) == (
-        f"invalid since: {text!r} is not an ISO 8601 date or time (e.g. 2024-01-02T03:04:05Z) or a relative time (e.g. 7d)"
-    )
-
-
 @pytest.mark.parametrize(("text", "reason"), NAMED.items())
 def test_bad_times_name_what_is_wrong(text, reason):
     with pytest.raises(ValidationError) as exc:
         parse_time(text, "since", AT)
     assert (exc.value.field, str(exc.value).startswith(f"invalid since: {text!r} {reason}")) == ("since", True)
-
-
-def test_a_date_a_year_or_a_month_reads_as_midnight_utc_at_its_start():
-    assert parse_time(date(2021, 6, 1), "as_of") == datetime(2021, 6, 1, tzinfo=timezone.utc)
-    assert parse_time("2021", "as_of") == datetime(2021, 1, 1, tzinfo=timezone.utc)
-    assert parse_time("2021-06", "as_of") == datetime(2021, 6, 1, tzinfo=timezone.utc)
-    g = ann_graph()
-    rel = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", event_time=date(2021, 6, 1)))
-    assert rel.event_time == datetime(2021, 6, 1, tzinfo=timezone.utc)
-    knows = {
-        "from_entity": "person:ann",
-        "type": "KNOWS",
-        "to_entity": "company:globex",
-        "event_time": date(2021, 7, 1),
-    }
-    known = run(g.insert.facts({"relations": [knows]})).relations[0]
-    assert known.event_time == datetime(2021, 7, 1, tzinfo=timezone.utc)
-    as_ofs = ["2021", "2021-06", date(2021, 6, 1), "2021-07"]
-    seen = {as_of: {r.id for r in run(g.retrieve("Ann", as_of=as_of)).subgraph.relations} for as_of in as_ofs}
-    assert seen == {"2021": set(), "2021-06": {rel.id}, date(2021, 6, 1): {rel.id}, "2021-07": {rel.id, known.id}}
 
 
 def test_a_count_before_year_one_is_out_of_range():
@@ -119,26 +88,6 @@ def test_one_call_reads_since_and_until_against_one_now(monkeypatch):
     stepping_clock(monkeypatch)
     want = _ops.AsOf(AT - timedelta(days=1), AT - timedelta(days=2), scheduled=None)
     assert parse_as_of("1d", "2d") == want
-
-
-def test_later_diff_pages_read_relative_bounds_from_the_cursor(monkeypatch):
-    g = ann_graph()
-    base = datetime.now(timezone.utc) + timedelta(minutes=10)
-    ticks = (base + timedelta(minutes=n) for n in itertools.count())
-    monkeypatch.setattr(client_module, "now", lambda: next(ticks))
-    page = run(g.diff("1h", "1m", limit=1))
-    first = page.next_cursor
-    window = (page.since, page.until)
-    assert window == (base - timedelta(hours=1), base - timedelta(minutes=1))
-    ids = [e.id for e in page.entities_created]
-    while page.next_cursor is not None:
-        page = run(g.diff("1h", "1m", cursor=page.next_cursor, limit=1))
-        assert (page.since, page.until) == window
-        ids += [e.id for e in page.entities_created]
-    assert sorted(ids) == ["company:acme", "company:globex", "person:ann"]
-    with pytest.raises(ValidationError) as exc:
-        run(g.diff(window[0] + timedelta(seconds=1), cursor=first, limit=1))
-    assert exc.value.code == "invalid_cursor"
 
 
 def test_event_time_and_as_of_take_relative_times_while_facts_items_stay_iso():

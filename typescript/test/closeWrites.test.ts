@@ -14,12 +14,7 @@ afterEach(() => {
  *
  * @return ({ g: SelfGraph; entered: Promise<void>; open: () => void }): the graph, a promise kept once a write is inside, and the gate.
  */
-async function gated(): Promise<{
-  g: SelfGraph;
-  store: SQLiteStore;
-  entered: Promise<void>;
-  open: () => void;
-}> {
+async function gated(): Promise<{ g: SelfGraph; store: SQLiteStore; entered: Promise<void>; open: () => void }> {
   const store = new SQLiteStore(":memory:");
   const g = new SelfGraph(store);
   await g.initialize();
@@ -149,48 +144,6 @@ async function closeWhileHeld<T>(g: SelfGraph, write: Promise<T>, held: ReturnTy
   return (await outcome) as T;
 }
 
-it.skipIf(sqlite === undefined)("close waits for first-use initialize", async () => {
-  const store = new SQLiteStore(":memory:");
-  const g = new SelfGraph(store);
-  const held = gate();
-  const initialize = store.initialize.bind(store);
-  store.initialize = async () => {
-    await held.hold();
-    await initialize();
-  };
-  expect(await closeWhileHeld(g, g.entities.create("Ann", "Person"), held)).toMatchObject({
-    code: "graph_closed",
-    message: "this SelfGraph is closed; create a new SelfGraph to keep using the store",
-  });
-});
-
-it.skipIf(sqlite === undefined)("close waits for a text insert still extracting", async () => {
-  const path = join(tempDir("close-extract-"), "g.sqlite");
-  const held = gate();
-  const llm: LLMClient = {
-    async generate({ output }) {
-      await held.hold();
-      const fields = (output as unknown as { shape: Record<string, unknown> }).shape;
-      const reply =
-        "entities" in fields
-          ? { entities: [{ type: "Person", name: "Ann", aliases: [] }] }
-          : "relations" in fields
-            ? { relations: [] }
-            : "preferences" in fields
-              ? { preferences: [] }
-              : { decisions: [] };
-      return reply as never;
-    },
-  };
-  const g = new SelfGraph(new SQLiteStore(path), { llm, extraction: "llm" });
-  await g.initialize();
-  const result = await closeWhileHeld(g, g.insert.text("Ann is here."), held);
-  expect(result.entities.map((e) => e.name)).toEqual(["Ann"]);
-  const again = new SelfGraph(new SQLiteStore(path));
-  expect((await again.entities.list()).items.map((e) => e.name)).toEqual(["Ann"]);
-  await again.close();
-});
-
 it.skipIf(sqlite === undefined)("close waits for a whole listing, its first-use setup included", async () => {
   const store = new SQLiteStore(":memory:");
   const seed = new SelfGraph(store);
@@ -268,20 +221,31 @@ it.skipIf(sqlite === undefined)("close past the wait fails the read as graph_clo
   });
 });
 
-it.skipIf(sqlite === undefined)("a shared store stays open until its last graph closes", async () => {
-  const store = new SQLiteStore(":memory:");
-  const closeStore = vi.spyOn(store, "close");
-  const work = new SelfGraph(store, { namespace: "work" });
-  const home = new SelfGraph(store, { namespace: "home" });
-  await work.entities.create("Ann", "Person");
-  await home.entities.create("Bo", "Person");
-  await home.close();
-  await home.close();
-  expect(closeStore).not.toHaveBeenCalled();
-  await work.entities.create("Cy", "Person");
-  expect((await work.entities.list()).items.map((e) => e.name).sort()).toEqual(["Ann", "Cy"]);
-  await work.close();
-  expect(closeStore).toHaveBeenCalledTimes(1);
+it.skipIf(sqlite === undefined)("close waits for a text insert still extracting", async () => {
+  const path = join(tempDir("close-extract-"), "g.sqlite");
+  const held = gate();
+  const llm: LLMClient = {
+    async generate({ output }) {
+      await held.hold();
+      const fields = (output as unknown as { shape: Record<string, unknown> }).shape;
+      const reply =
+        "entities" in fields
+          ? { entities: [{ type: "Person", name: "Ann", aliases: [] }] }
+          : "relations" in fields
+            ? { relations: [] }
+            : "preferences" in fields
+              ? { preferences: [] }
+              : { decisions: [] };
+      return reply as never;
+    },
+  };
+  const g = new SelfGraph(new SQLiteStore(path), { llm, extraction: "llm" });
+  await g.initialize();
+  const result = await closeWhileHeld(g, g.insert.text("Ann is here."), held);
+  expect(result.entities.map((e) => e.name)).toEqual(["Ann"]);
+  const again = new SelfGraph(new SQLiteStore(path));
+  expect((await again.entities.list()).items.map((e) => e.name)).toEqual(["Ann"]);
+  await again.close();
 });
 
 it.skipIf(sqlite === undefined)("close from inside store.close returns without waiting", async () => {

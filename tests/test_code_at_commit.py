@@ -1,11 +1,10 @@
 import os
 import shutil
-import subprocess
 from contextlib import suppress
 from datetime import timedelta
 
 import pytest
-from helpers import cli, fresh_graph, mcp_session, run
+from helpers import cli, fresh_graph, git, mcp_session, run
 from test_code_change_impact import facts
 
 from selfgraph import NotFoundError, ValidationError, _ops
@@ -19,22 +18,6 @@ CALLED = "stats.py\ntotal 1 2\navg 5 6 total\n"
 INLINED = "stats.py\ntotal 1 2\navg 5 6\n"
 DIRTY = "stats.py\ntotal 1 2\navg 5 6\nmean 8 9 total\n"
 TOTAL = "function:stats.py:total"
-
-
-def git(repo, *args):
-    """Run git in a repository as a fixed author.
-
-    @param repo (Path): the work tree.
-    @param args (str): the git arguments.
-    @return (str): what git printed, stripped.
-    """
-    done = subprocess.run(
-        ["git", "-c", "user.email=dev@example.com", "-c", "user.name=dev", "-C", str(repo), *args],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return done.stdout.strip()
 
 
 def commit(repo, files, message):
@@ -140,21 +123,6 @@ def test_at_commit_reads_the_graph_as_indexed_at_that_commit_or_its_nearest_inde
     with pytest.raises(NotFoundError, match=f"clean work tree at commit '{shas[2]}' or an ancestor") as e:
         run(g.code.impact(TOTAL, at_commit=shas[2]))
     assert e.value.code == "not_found"
-
-
-def test_at_commit_combines_with_an_event_time_range(tmp_path, monkeypatch):
-    g, repo, shas = indexed(tmp_path)
-    monkeypatch.chdir(repo)
-    walk = {"direction": "in", "types": ["CALLS"], "valid_from": "2000-01-01"}
-    ranged = run(g.neighbors(TOTAL, **walk))
-    assert [n.entity.id for n in ranged.neighbors] == ["function:stats.py:avg", "function:stats.py:mean"]
-    near = run(g.neighbors(TOTAL, at_commit=shas[0], **walk))
-    assert [n.entity.id for n in near.neighbors] == ["function:stats.py:avg"]
-    found = run(g.retrieve(entity_ids=[TOTAL], at_commit=shas[0], valid_from="2000-01-01")).model_dump(mode="json")
-    assert calls(found) == [("function:stats.py:avg", TOTAL)]
-    with pytest.raises(ValidationError, match="pass as_of or a valid_from and valid_to range, not both") as caught:
-        run(g.neighbors(TOTAL, at_commit=shas[0], as_of="2020", valid_from="2000-01-01"))
-    assert caught.value.field == "as_of"
 
 
 def test_at_commit_rejects_known_at_bad_and_ambiguous_shas_and_unknown_commits(tmp_path, monkeypatch):

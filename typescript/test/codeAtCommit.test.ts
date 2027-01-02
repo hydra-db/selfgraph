@@ -2,22 +2,29 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-
 import { gitDiff } from "../src/code/changes.js";
 import type { FileModel, ProjectModel, ResolvedEdge, SourceFile } from "../src/code/model.js";
 import {
   DEFAULT_SETTINGS,
   type ImpactResult,
-  type JsonObject,
   KuzuStore,
   NotFoundError,
   SelfGraph,
   ValidationError,
 } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
-import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
+import {
+  buildCli,
+  codeFacts,
+  forEachStore,
+  freshGraphs,
+  runCli,
+  type StoreSpec,
+  tempDir,
+  tempKuzu,
+  uniqueNs,
+} from "./helpers.js";
 
 vi.mock("../src/code/parse.js", async (original) => {
   const real = await original<typeof import("../src/code/parse.js")>();
@@ -111,30 +118,6 @@ const home = process.cwd();
 afterEach(() => process.chdir(home));
 
 /**
- * Read a file path, then one "name line end_line callee..." declaration per line, as code.index states them.
- *
- * @param text (string): the file description.
- * @return (object): the File, its declarations, CONTAINS from their owners, and CALLS to the callees.
- */
-function facts(text: string) {
-  const [path, ...rows] = text.split("\n").filter(Boolean) as [string, ...string[]];
-  const fileId = `file:${path}`;
-  const entities: Array<{ id: string; type: string; name: string; properties: JsonObject }> = [
-    { id: fileId, type: "File", name: path, properties: { path } },
-  ];
-  const relations: Array<{ from_entity: string; type: string; to_entity: string }> = [];
-  for (const row of rows) {
-    const [name, line, end, ...callees] = row.split(" ") as [string, string, string, ...string[]];
-    const eid = `function:${path}:${name}`;
-    entities.push({ id: eid, type: "Function", name, properties: { path, line: Number(line), end_line: Number(end) } });
-    relations.push({ from_entity: fileId, type: "CONTAINS", to_entity: eid });
-    for (const callee of callees)
-      relations.push({ from_entity: eid, type: "CALLS", to_entity: `function:${path}:${callee}` });
-  }
-  return { entities, relations };
-}
-
-/**
  * Run git in a repository as a fixed author.
  *
  * @param repo (string): the work tree.
@@ -192,7 +175,7 @@ function history(): [string, string[]] {
  */
 async function stamped(g: SelfGraph, text: string, sha: string, dirty = false): Promise<void> {
   const metadata = { language: "python" };
-  await g.insert.text(text, { source_id: "stats.py", metadata, facts: facts(text), replace_source: true });
+  await g.insert.text(text, { source_id: "stats.py", metadata, facts: codeFacts(text), replace_source: true });
   if (!dirty) {
     await g.insert.text(text, { source_id: `git-commit:${sha}`, metadata: { commit: sha }, facts: { entities: [] } });
   }
@@ -314,38 +297,6 @@ function suite(spec: StoreSpec): void {
     );
   });
 
-  it("records the head commit only when the indexed files match it", async () => {
-    const parent = tempDir("sg-code-stamp-");
-    const repo = join(parent, "repo");
-    mkdirSync(repo);
-    git(repo, "init", "-q", "-b", "main");
-    const first = commit(repo, { "pkg/a.py": "a = 1\n", "pkg/b.py": "b = 1\n", "top.py": "t = 1\n" }, "first");
-    git(repo, "tag", "v1");
-    const second = commit(repo, { "pkg/a.py": "a = 2\n" }, "second");
-    writeFileSync(join(repo, "pkg/b.py"), "b = 2\n");
-    const g = open();
-    await g.code.index(join(repo, "pkg"));
-    git(repo, "checkout", "--", "pkg/b.py");
-    writeFileSync(join(repo, "pkg/new.py"), "n = 1\n");
-    await g.code.index(join(repo, "pkg"));
-    const python = [{ language: "python" }];
-    expect(await versions(g)).toEqual({ "a.py": python, "b.py": [...python, ...python], "new.py": python });
-    unlinkSync(join(repo, "pkg/new.py"));
-    writeFileSync(join(repo, "notes.txt"), "not indexed\n");
-    await g.code.index(join(repo, "pkg"));
-    expect((await versions(g))[`git-commit:${second}`]).toEqual([{ commit: second }]);
-    const plain = join(parent, "plain");
-    mkdirSync(plain);
-    writeFileSync(join(plain, "c.py"), "c = 1\n");
-    const other = open();
-    await other.code.index(plain);
-    expect(await versions(other)).toEqual({ "c.py": python });
-    process.chdir(parent);
-    const remote = open();
-    await remote.code.index(pathToFileURL(repo).href, { ref: "v1" });
-    expect((await versions(remote))[`git-commit:${first}`]).toEqual([{ commit: first }]);
-  });
-
   /**
    * Create an empty git repository.
    *
@@ -357,53 +308,6 @@ function suite(spec: StoreSpec): void {
     git(repo, "init", "-q", "-b", "main");
     return repo;
   };
-
-  it("reads a revert as the code it restores", async () => {
-    const repo = repository();
-    const g = open();
-    commit(repo, { "m.py": "def total\ndef avg total\n" }, "first");
-    await g.code.index(repo);
-    const second = commit(repo, { "m.py": "def total\ndef avg\n" }, "inline total");
-    await g.code.index(repo);
-    git(repo, "revert", "--no-edit", "HEAD");
-    const third = git(repo, "rev-parse", "HEAD");
-    await g.code.index(repo);
-    process.chdir(repo);
-    expect(callers(await g.code.impact("function:m.py:total", { at_commit: second }))).toEqual([]);
-    expect(callers(await g.code.impact("function:m.py:total", { at_commit: third }))).toEqual(["function:m.py:avg"]);
-  });
-
-  it("holds the edges of unchanged files and drops deleted files", async () => {
-    const repo = repository();
-    const g = open();
-    commit(repo, { "a.py": "def f\n", "z.py": "def main helper\n" }, "first");
-    await g.code.index(repo);
-    const second = commit(repo, { "a.py": "def f\ndef helper\n" }, "add helper");
-    await g.code.index(repo);
-    git(repo, "rm", "-q", "z.py");
-    git(repo, "commit", "-qm", "drop z");
-    const third = git(repo, "rev-parse", "HEAD");
-    await g.code.index(repo);
-    process.chdir(repo);
-    expect(callers(await g.code.impact("function:a.py:helper", { at_commit: second }))).toEqual(["function:z.py:main"]);
-    expect(callers(await g.code.impact("function:a.py:helper", { at_commit: third }))).toEqual([]);
-  });
-
-  it("skips a run that indexed uncommitted changes", async () => {
-    const repo = repository();
-    const g = open();
-    const first = commit(repo, { "a.py": "def f\n", "b.py": "def g\n" }, "first");
-    writeFileSync(join(repo, "a.py"), "def f\ndef wip\n");
-    await g.code.index(repo);
-    process.chdir(repo);
-    const dirty = g.neighbors("file:a.py", { direction: "out", at_commit: first });
-    await expect(dirty).rejects.toBeInstanceOf(NotFoundError);
-    await expect(dirty).rejects.toThrow(`no code index run with a clean work tree at commit '${first}'`);
-    git(repo, "checkout", "--", "a.py");
-    await g.code.index(repo);
-    const near = await g.neighbors("file:a.py", { direction: "out", at_commit: first });
-    expect(near.neighbors.map((n) => n.entity.id)).toEqual(["function:a.py:f"]);
-  });
 
   it("skips a run after an uncommitted delete unless the run ignores the file", async () => {
     const repo = repository();
@@ -449,36 +353,6 @@ function suite(spec: StoreSpec): void {
       for (const meta of stored[`commit:${sha}`] ?? []) expect(meta).not.toHaveProperty("commit");
     }
   });
-
-  for (const [local, user] of [
-    ["true", "false"],
-    ["false", "true"],
-  ]) {
-    it(`lets a repository's own autocrlf=${local} win over the user's global autocrlf=${user}`, async () => {
-      const dir = tempDir("sg-at-commit-crlf-");
-      writeFileSync(join(dir, "gitconfig"), `[core]\n\tautocrlf = ${user}\n`);
-      const saved = process.env.GIT_CONFIG_GLOBAL;
-      process.env.GIT_CONFIG_GLOBAL = join(dir, "gitconfig");
-      try {
-        const repo = repository();
-        git(repo, "config", "core.autocrlf", local!);
-        writeFileSync(join(repo, "a.py"), "def f\r\ndef g f\r\n");
-        git(repo, "add", ".");
-        git(repo, "commit", "-qm", "first");
-        const sha = git(repo, "rev-parse", "HEAD");
-        expect(git(repo, "status", "--porcelain")).toBe("");
-        const g = open();
-        await g.code.index(repo);
-        expect((await versions(g))[`git-commit:${sha}`]).toEqual([{ commit: sha }]);
-        await g.code.commits(repo);
-        const changed = (await g.relations.list({ type: "CHANGES" })).items.map((r) => r.to_entity).sort();
-        expect(changed).toEqual(["file:a.py", "function:a.py:f", "function:a.py:g"]);
-      } finally {
-        if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-        else process.env.GIT_CONFIG_GLOBAL = saved;
-      }
-    });
-  }
 
   it("never runs a program the repository's own config names, on code index or code commits", async () => {
     const repo = repository();

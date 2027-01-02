@@ -1,6 +1,5 @@
 {
-  "version": 1,
-  "runtime": {"pypi": "tree-sitter", "npm": "web-tree-sitter", "pypi_version": "0.25.2", "npm_version": "0.25.10"},
+  "runtime": {"pypi": "tree-sitter", "npm": "web-tree-sitter"},
   "types": {
     "function": "Function",
     "method": "Method",
@@ -353,7 +352,7 @@
       "resolve": {"split": "\\."},
       "exports": {"needs": "^(?:def|defmacro)$"},
       "declarations": {},
-      "elixir": {"call": "call", "modules": ["defmodule"], "functions": ["def", "defp", "defmacro"]},
+      "elixir": {"modules": ["defmodule"], "functions": ["def", "defp", "defmacro"]},
       "calls": {"call": null},
       "imports": {},
       "require": {"callees": {"alias": false, "import": false, "require": false, "use": false}, "argument": "arguments", "types": ["alias"]}

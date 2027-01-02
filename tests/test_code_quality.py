@@ -17,7 +17,7 @@ def _edges(case):
         parse_file(SourceFile(0, path, path, "typescript" if path.endswith(".ts") else "python", text))
         for path, text in case["files"].items()
     ]
-    project = ProjectModel(roots=["/quality"], names=[""], files=files)
+    project = ProjectModel(roots=["/quality"], files=files)
     assign_ids(project)
     return [asdict(edge) for edge in resolve(project)]
 

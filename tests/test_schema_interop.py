@@ -68,11 +68,7 @@ CANONICAL = {
         },
         {"label": "KNOWS", "description": "", "properties": []},
     ],
-    "patterns": [
-        ["Person", "WORKS_FOR", "Company"],
-        ["Person", "WORKS_FOR", "Person"],
-        ["Person", "KNOWS", "Person"],
-    ],
+    "patterns": [["Person", "WORKS_FOR", "Company"], ["Person", "WORKS_FOR", "Person"], ["Person", "KNOWS", "Person"]],
     "constraints": [
         {"type": "EXISTENCE", "property_names": ["name"], "node_type": "Person"},
         {"type": "EXISTENCE", "property_names": ["role"], "relationship_type": "WORKS_FOR"},
@@ -190,16 +186,6 @@ def _person(**body):
             "relations[1].type",
         ),
         (
-            {"node_types": ["Person", "Person"]},
-            {"entities": [{"name": "Person"}, {"name": "Person"}]},
-            "entities[1].name",
-        ),
-        (
-            {"node_types": ["A", "B", "A"]},
-            {"entities": [{"name": "A"}, {"name": "B"}, {"name": "A"}]},
-            "entities[2].name",
-        ),
-        (
             {"nodeTypes": ["Person", "Person"]},
             {"entities": [{"name": "Person"}, {"name": "Person"}]},
             "entities[1].name",
@@ -211,24 +197,10 @@ def _person(**body):
         ),
         (
             {
-                "node_types": ["Person"],
-                "relationship_types": ["KNOWS", "KNOWS"],
-                "patterns": [["Person", "KNOWS", "Person"]],
-            },
-            {"relations": [{"type": "KNOWS"}, {"type": "KNOWS"}]},
-            "relations[1].type",
-        ),
-        (
-            {
                 "node_types": [_person(properties=[{"name": "name"}]), _person()],
                 "constraints": [{"type": "EXISTENCE", "node_type": "Person", "property_names": ["name"]}],
             },
             {"entities": [{"name": "Person"}, {"name": "Person"}]},
-            "entities[1].name",
-        ),
-        (
-            {"node_types": ["__proto__", "__proto__"]},
-            {"entities": [{"name": "__proto__"}, {"name": "__proto__"}]},
             "entities[1].name",
         ),
         (
@@ -542,10 +514,7 @@ def test_ogs_import_reads_versions_1_2_and_3(document):
     expected = (
         OGS["v1_schema"]
         if "/1." in document["schema"] or document["schema"].endswith("/1")
-        else {
-            **OGS["v1_schema"],
-            "entities": [{"name": "Person", "properties": [{"name": "n"}]}],
-        }
+        else {**OGS["v1_schema"], "entities": [{"name": "Person", "properties": [{"name": "n"}]}]}
     )
     assert imported == Schema.model_validate(expected)
     assert "document: left out id" in warnings

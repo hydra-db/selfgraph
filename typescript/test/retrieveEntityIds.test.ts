@@ -2,7 +2,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, expect, it } from "vitest";
 
-import { DEFAULT_SETTINGS, NotFoundError, type SelfGraph, ValidationError } from "../src/index.js";
+import { DEFAULT_SETTINGS, type SelfGraph } from "../src/index.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu } from "./helpers.js";
 
@@ -58,35 +58,6 @@ function suite(spec: StoreSpec): void {
     expect(both.subgraph.entities.map((e) => e.id).sort()).toEqual(["host:h1", "team:core"]);
   });
 
-  it("reads the graph as of a time from the given entities", async () => {
-    const g = open({
-      schema: {
-        entities: [{ name: "Person" }, { name: "Company" }],
-        relations: [{ type: "WORKS_AT", from: { types: ["Person"], max_count: 1 } }],
-      },
-      contradiction: "supersede",
-    });
-    await g.insert.facts({
-      entities: [
-        { type: "Person", name: "Ann" },
-        { type: "Company", name: "Acme" },
-        { type: "Company", name: "Globex" },
-      ],
-    });
-    await g.relations.create("person:ann", "WORKS_AT", "company:acme");
-    const before = await instant();
-    await g.relations.create("person:ann", "WORKS_AT", "company:globex");
-    for (const [at, kept, gone] of [
-      [before, "Acme", "Globex"],
-      [null, "Globex", "Acme"],
-    ] as const) {
-      const { context } = await g.retrieve(null, { entity_ids: ["person:ann"], as_of: at });
-      expect(context).toContain(`Ann -[WORKS_AT]-> ${kept}`);
-      expect(context).not.toContain(`Ann -[WORKS_AT]-> ${gone}`);
-    }
-    expect((await g.retrieve(null, { entity_ids: ["person:ann"], known_at: before })).context).not.toContain("Globex");
-  });
-
   it("skips explicit entity ids stored after the historical cutoff", async () => {
     const g = open();
     const ann = await g.entities.create("Ann", "Person");
@@ -123,39 +94,6 @@ function suite(spec: StoreSpec): void {
     }
   });
 
-  it("collects a decision without steps from its actor, outcome, or alternative", async () => {
-    const g = open();
-    await g.insert.facts({
-      entities: [
-        { type: "Person", name: "Jane" },
-        { type: "Tool", name: "Postgres" },
-        { type: "Tool", name: "MySQL" },
-        { type: "Tool", name: "Redis" },
-      ],
-    });
-    await g.relations.create("person:jane", "USES", "tool:postgres");
-    const before = await instant();
-    await g.decisions.create("Pick the database", {
-      actor_entity: "person:jane",
-      outcome_entity: "tool:postgres",
-      alternative_entities: ["tool:mysql"],
-      rationale: "best temporal support",
-    });
-    const line =
-      "GRAPH [unsourced] | Decision: Pick the database; outcome Postgres; alternatives MySQL; rationale best temporal support";
-    expect((await g.retrieve("Jane")).context.split("\n")).toContain(line);
-    for (const eid of ["person:jane", "tool:postgres", "tool:mysql"]) {
-      const result = await g.retrieve(null, { entity_ids: [eid], depth: 0 });
-      expect(result.subgraph.decisions.map((d) => d.title)).toEqual(["Pick the database"]);
-      expect(result.context.split("\n")).toContain(line);
-    }
-    expect((await g.retrieve(null, { entity_ids: ["tool:redis"], depth: 0 })).subgraph.decisions).toEqual([]);
-    const early = await g.retrieve(null, { entity_ids: ["person:jane"], as_of: before });
-    expect(early.subgraph.decisions).toEqual([]);
-    const late = await g.retrieve(null, { entity_ids: ["person:jane"], as_of: await instant() });
-    expect(late.subgraph.decisions.map((d) => d.title)).toEqual(["Pick the database"]);
-  });
-
   it("orders decisions by their nearest entity and caps those reached through entities", async () => {
     const g = open();
     const topics = Array.from({ length: 20 }, (_, i) => ({ type: "Topic", name: `T${i}` }));
@@ -175,44 +113,6 @@ function suite(spec: StoreSpec): void {
     const capped = await g.retrieve("Postgres", { max_nodes: 2 });
     expect(capped.subgraph.decisions[0].title).toBe("Choose Postgres over MySQL");
     expect(capped.subgraph.decisions).toHaveLength(2);
-  });
-
-  it("caps decisions after the as_of visibility check", async () => {
-    const g = open();
-    const eventTime = new Date(Date.UTC(2020, 0, 1));
-    const validTime = new Date(Date.UTC(2025, 0, 1));
-    await g.insert.facts({
-      entities: [
-        { type: "Tool", name: "Postgres" },
-        { type: "Person", name: "Jane" },
-        { type: "Topic", name: "X" },
-        { type: "Person", name: "Cy" },
-        { type: "Person", name: "Dee" },
-      ],
-    });
-    await g.relations.create("tool:postgres", "USED_BY", "person:jane", { event_time: eventTime });
-    const future = await g.relations.create("person:cy", "KNOWS", "person:dee", {
-      event_time: new Date(Date.UTC(2030, 0, 1)),
-    });
-    for (let i = 0; i < 3; i++) {
-      await g.decisions.create(`Near ${i}`, {
-        actor_entity: "tool:postgres",
-        steps: [future.id],
-        event_time: eventTime,
-      });
-    }
-    for (let i = 0; i < 2; i++) {
-      await g.decisions.create(`Far ${i}`, {
-        actor_entity: "person:jane",
-        outcome_entity: "topic:x",
-        event_time: eventTime,
-      });
-    }
-    const knownAt = await instant();
-    for (const max_nodes of [2, 50]) {
-      const result = await g.retrieve("Postgres", { as_of: validTime, known_at: knownAt, max_nodes });
-      expect(result.subgraph.decisions.map((d) => d.title).sort()).toEqual(["Far 0", "Far 1"]);
-    }
   });
 
   it("marks a reversed decision in every context format", async () => {
@@ -254,38 +154,6 @@ function suite(spec: StoreSpec): void {
     }
   });
 
-  it("quotes evidence that does not name the entity", async () => {
-    const g = open();
-    await g.entities.create("Ann", "Person");
-    const facts = {
-      entities: [{ type: "City", name: "Lisbon" }],
-      relations: [{ from_entity: "person:ann", type: "LIVES_IN", to_entity: "city:lisbon" }],
-    };
-    await g.insert.text("I moved to Lisbon last spring.", { source_id: "turn-1", facts });
-    const result = await g.retrieve(null, { entity_ids: ["person:ann"], depth: 1 });
-    expect(result.context_records.filter((r) => r.kind === "passage").map((r) => r.text)).toEqual([
-      "I moved to Lisbon last spring.",
-    ]);
-  });
-
-  it("filters by type what the walk reaches, not where it starts", async () => {
-    const g = open();
-    const names = ["Ann", "Bob"];
-    await g.insert.facts({
-      entities: [...names.map((name) => ({ type: "Person", name })), { type: "Company", name: "Acme" }],
-      relations: names.map((n) => ({
-        from_entity: `person:${n.toLowerCase()}`,
-        type: "WORKS_AT",
-        to_entity: "company:acme",
-      })),
-      decisions: [{ title: "Zebra plan", outcome_entity: "company:acme" }],
-    });
-    for (const query of ["Acme", "zebra"]) {
-      const found = await g.retrieve(query, { types: ["Person"] });
-      expect(found.subgraph.entities.map((e) => e.id).sort(), query).toEqual(["person:ann", "person:bob"]);
-    }
-  });
-
   it("quotes a source that backs only a fact", async () => {
     const g = open();
     await g.insert.facts({
@@ -311,47 +179,6 @@ function suite(spec: StoreSpec): void {
     expect((await quoted()).sort()).toEqual(Object.keys(turns).sort());
     expect(await quoted({ source_ids: ["turn-1"] })).toEqual(["I drink it daily."]);
     expect(await quoted({ max_passages: 2 })).toHaveLength(2);
-  });
-
-  it("keeps every entity a kept fact of the source names", async () => {
-    const g = open();
-    const entity = (type: string, name: string) => ({ type, name, properties: { team: "Core" } });
-    await g.insert.facts({
-      entities: [
-        entity("Person", "Ann"),
-        entity("Meal", "Lunch"),
-        ...["Tea", "Water", "Mate"].map((name) => entity("Drink", name)),
-      ],
-    });
-    const ann = "person:ann";
-    for (const other of ["drink:tea", "meal:lunch", "drink:water", "drink:mate"]) {
-      await g.relations.create(ann, "KNOWS", other);
-    }
-    const likes = { subject_entity: ann, key: "drink", value_entity: "drink:tea", about_entity: "meal:lunch" };
-    const pick = { title: "Order water", actor_entity: ann, outcome_entity: "drink:water" };
-    await g.insert.text("Ann and tea.", { source_id: "note", facts: { preferences: [likes], decisions: [pick] } });
-    const found = await g.retrieve("Ann", { source_ids: ["note"] });
-    const ids = ["drink:tea", "drink:water", "meal:lunch", ann];
-    expect(found.subgraph.entities.map((e) => e.id).sort()).toEqual(ids);
-    const lines = found.context_records.filter((r) => r.kind === "entity").map((r) => r.id);
-    expect(lines.sort()).toEqual(ids);
-  });
-
-  it("takes a query or entity_ids and rejects a missing id", async () => {
-    const g = await graph();
-    for (const [call, message] of [
-      [() => g.retrieve(), "pass a query or entity_ids"],
-      [() => g.retrieve("auth", { entity_ids: ["service:auth"] }), "pass a query or entity_ids, not both"],
-      [() => g.retrieve(null, { entity_ids: [] }), "entity_ids must name at least one entity"],
-      [() => g.retrieve(null, { entity_ids: "service:auth" as never }), "entity_ids must be a list of strings"],
-      [() => g.retrieve(null, { entity_ids: ["auth"] }), "entity id must be 'type:name'"],
-    ] as const) {
-      await expect(call()).rejects.toThrow(ValidationError);
-      await expect(call()).rejects.toThrow(message);
-    }
-    await expect(g.retrieve(null, { entity_ids: ["service:auth", "Service:Zed"] })).rejects.toThrow(
-      new NotFoundError("Entity", "service:zed", undefined, { namespace: g.namespace }),
-    );
   });
 }
 

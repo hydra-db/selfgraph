@@ -4,7 +4,7 @@ import asyncio
 from contextlib import suppress
 
 import pytest
-from helpers import AUTO_COMMIT, cut_store_write, fresh_graph, run
+from helpers import AUTO_COMMIT, WORKS_AT_SPEC, cut_store_write, fresh_graph, run
 
 from selfgraph import ConflictError, ValidationError
 
@@ -13,10 +13,6 @@ concurrent_only = pytest.mark.skipif(AUTO_COMMIT, reason="an auto-commit store h
 TO_CAP = {
     "entities": [{"name": "Person"}, {"name": "Company"}],
     "relations": [{"type": "WORKS_AT", "to": {"types": ["Company"], "max_count": 1}}],
-}
-FROM_CAP = {
-    "entities": [{"name": "Person"}, {"name": "Company"}],
-    "relations": [{"type": "WORKS_AT", "from": {"types": ["Person"], "max_count": 1}}],
 }
 BOTH_CAP = {
     "entities": [{"name": "Person"}, {"name": "Company"}],
@@ -106,7 +102,7 @@ def test_to_side_max_count_holds_under_concurrent_insert_facts():
 
 @concurrent_only
 def test_from_side_max_count_holds_under_concurrent_supersede():
-    g = _seed(FROM_CAP, "from-supersede")
+    g = _seed(WORKS_AT_SPEC, "from-supersede")
     companies = [f"company:c{i}" for i in range(4)]
     run(g.insert.facts({"entities": [{"type": "Company", "name": f"C{i}", "id": c} for i, c in enumerate(companies)]}))
 
@@ -139,7 +135,7 @@ def test_both_endpoints_capped_hold_under_concurrent_supersede():
 
 
 def _employed_at_acme():
-    g = _seed(FROM_CAP, "cut-supersede")
+    g = _seed(WORKS_AT_SPEC, "cut-supersede")
     run(g.insert.facts({"entities": [{"type": "Company", "name": "Globex", "id": "company:globex"}]}))
     run(g.relations.create(PEOPLE[0], "WORKS_AT", "company:acme", event_time="2024-01-01T00:00:00+00:00"))
     return g
@@ -161,9 +157,7 @@ def _move_to_globex(g, via: str):
 
 
 @pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store keeps the writes before a cut")
-def test_a_relation_write_cut_off_at_any_write_never_leaves_two_current_relations_and_a_retry_completes_it(
-    monkeypatch,
-):
+def test_a_relation_write_cut_off_at_any_write_never_leaves_two_current_relations_and_a_retry_completes_it(monkeypatch):
     for via in ("insert", "create", "update"):
         g = _employed_at_acme()
         with cut_store_write(g, monkeypatch) as writes:

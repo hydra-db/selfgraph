@@ -11,7 +11,6 @@ import * as ops from "./ops.js";
 import type { EdgeRow, GraphPrimitives, LLMClient } from "./protocols.js";
 import { decodeEntity } from "./serde.js";
 
-const MAX_RIVALS = 20;
 const SYSTEM =
   "You decide whether a new fact makes older facts about the same subject no longer true. List an older fact " +
   "only when it and the new fact cannot both hold at once, such as a previous employer after a job change or " +
@@ -64,7 +63,7 @@ export async function judgeContradictions(
   saidAt: Date | null = null,
 ): Promise<(at: Date) => Promise<InsertWarning[]>> {
   const byId = new Map(written.filter((r) => r.created_at.getTime() === known.getTime()).map((r) => [r.id, r]));
-  const rivals = await ops.rivalRelations(runner, ns, written, caps, MAX_RIVALS, saidAt);
+  const rivals = await ops.rivalRelations(runner, ns, written, caps, saidAt);
   for (const rid of rivals.keys()) if (!byId.has(rid)) rivals.delete(rid);
   const refs = new Set<string>();
   for (const [rid, edges] of rivals) {

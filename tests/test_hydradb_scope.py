@@ -23,11 +23,7 @@ def test_tenant_scopes_the_database_name_as_hydradb_spells_it():
     [
         ({"tenant": ""}, "tenant", f"HydraDB tenant {BAD_ID}"),
         ({"tenant": "a\x85b"}, "tenant", f"HydraDB tenant {BAD_ID}"),
-        (
-            {"tenant": "a", "sub_tenant": "b\nc"},
-            "sub_tenant",
-            f"HydraDB sub_tenant {BAD_ID}",
-        ),
+        ({"tenant": "a", "sub_tenant": "b\nc"}, "sub_tenant", f"HydraDB sub_tenant {BAD_ID}"),
         ({"tenant": "a\ud800"}, "tenant", f"HydraDB tenant {BAD_ID}"),
         ({"tenant": "a", "sub_tenant": "\udfff"}, "sub_tenant", f"HydraDB sub_tenant {BAD_ID}"),
         ({"sub_tenant": "team-1"}, "sub_tenant", "HydraDB sub_tenant needs a tenant"),
@@ -45,7 +41,7 @@ def test_bad_tenant_is_refused_with_the_option_named(options, field, message):
 
 
 def test_tenant_settings_reach_the_hydradb_store_and_are_ignored_elsewhere():
-    from selfgraph.runtime import GraphSettings, _build_store, ignored_settings
+    from selfgraph.runtime import _build_store, ignored_settings
 
     hydradb = GraphSettings(store="hydradb", uri="bolt://127.0.0.1:1", tenant="acme", sub_tenant="team-1")
     assert _build_store(hydradb)._database == "default.scope1.YWNtZQ.dGVhbS0x"

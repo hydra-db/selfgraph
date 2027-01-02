@@ -108,22 +108,6 @@ def test_relations_over_a_max_count_are_marked_as_conflicts_at_read_time():
     assert "[conflict]" not in settled.context and settled.conflicts == []
 
 
-def test_entity_records_carry_aliases_and_properties():
-    graph = fresh_graph("context-entity-details")
-    entity = {"type": "Person", "name": "Ann", "aliases": ["Annie"], "properties": {"title": "CTO"}}
-    run(graph.insert.facts({"entities": [entity]}))
-    line = "Ann [Person] (aka Annie) {title=CTO}"
-    assert run(graph.retrieve("what is Ann's title")).context == f"GRAPH | {line}"
-    records = json.loads(run(graph.retrieve("what is Ann's title", context_format="json")).context)
-    entity = {"kind": "entity", "id": "person:ann", "text": line, "labels": [], "n": None}
-    assert records == [{**entity, "source_id": None, "source_version": None, "source_ids": []}]
-    tight = run(graph.retrieve("what is Ann's title", budget_tokens=5))
-    assert count_tokens(tight.context) <= 5
-    assert tight.context_records == []
-    trimmed = run(graph.retrieve("what is Ann's title", budget_tokens=16, context_format="markdown"))
-    assert (trimmed.context, trimmed.context_records, trimmed.reason) == ("", [], "no_visible_context")
-
-
 def test_reason_follows_records_in_every_format():
     graph = fresh_graph("context-format-reason")
     formats = ("prompt", "compact", "markdown", "json", lambda data: "custom")

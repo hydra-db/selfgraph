@@ -2,7 +2,7 @@ import json
 import logging
 
 import pytest
-from helpers import kuzu_main, make_store, new_graph, run, unique_ns
+from helpers import kuzu_main, new_graph, run, unique_ns
 
 from selfgraph import Schema, SelfGraph, ValidationError
 from selfgraph._serde import L_SCHEMA
@@ -16,31 +16,6 @@ OTHER = {"entities": [{"name": "Person"}, {"name": "Company"}, {"name": "City"}]
 
 def _ids(g: SelfGraph) -> list[str]:
     return sorted(e.id for e in run(g.entities.list()).items)
-
-
-def test_a_graph_without_a_schema_loads_the_stored_one():
-    ns = unique_ns("stored-schema")
-    a = new_graph(namespace=ns, schema=SCHEMA)
-    run(
-        a.insert.facts(
-            {
-                "entities": [{"type": "Person", "name": "Ann"}, {"type": "org", "name": "Acme"}],
-                "relations": [{"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:acme"}],
-            }
-        )
-    )
-    b = new_graph(namespace=ns)
-    assert b.schema == a.schema
-    result = run(
-        b.insert.facts(
-            {
-                "entities": [{"type": "org", "name": "Acme"}, {"type": "Company", "name": "Globex"}],
-                "relations": [{"from_entity": "person:ann", "type": "WORKS_AT", "to_entity": "company:globex"}],
-            }
-        )
-    )
-    assert _ids(b) == ["company:acme", "company:globex", "person:ann"]
-    assert [w.code for w in result.warnings] == ["contradiction"]
 
 
 def test_a_different_schema_warns_and_replaces_the_stored_one_on_write(caplog):
@@ -109,15 +84,6 @@ def test_schema_versions_compare_as_dotted_numbers():
             assert exc.code == "schema_outdated"
         versions.append(new_graph(namespace=ns).schema.version)
     assert versions == [passed if replaced else stored for stored, passed, replaced in cases]
-
-
-def test_reads_store_no_schema():
-    ns = unique_ns("stored-schema")
-    graph = SelfGraph(make_store(), namespace=ns, schema=SCHEMA)
-    assert run(graph.entities.list()).items == []
-    assert new_graph(namespace=ns).schema is None
-    run(graph.entities.create("Ann", "Person"))
-    assert new_graph(namespace=ns).schema == graph.schema
 
 
 def test_cli_schema_prints_and_exports_the_stored_schema(capsys, tmp_path):

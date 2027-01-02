@@ -9,7 +9,6 @@ test/cli.test.ts
 test/cliOutput.test.ts
 test/closeWrites.test.ts
 test/codeBindings.test.ts
-test/codeCalls.test.ts
 test/codeEndpoints.test.ts
 test/codeFacts.test.ts
 test/codeFiles.test.ts
@@ -28,7 +27,6 @@ test/docsSnippets.test.ts
 test/errorFields.test.ts
 test/glob.test.ts
 test/hydradbScope.test.ts
-test/idCache.test.ts
 test/install.test.ts
 test/jsonDepth.test.ts
 test/kuzuExecution.test.ts

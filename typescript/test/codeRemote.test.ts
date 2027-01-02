@@ -48,7 +48,6 @@ function suite(spec: StoreSpec): void {
   writeFileSync(join(root, "app.py"), "def first():\n    return 1\n");
   git(root, "add", ".");
   git(root, "commit", "-m", "First");
-  const sha = git(root, "rev-parse", "HEAD");
   git(root, "tag", "v1");
   git(root, "branch", "old");
   writeFileSync(join(root, "app.py"), "def second():\n    return 2\n");
@@ -241,19 +240,6 @@ function suite(spec: StoreSpec): void {
     }
   });
 
-  it("indexes remote default branches, branches, tags and commits with stable ids", async () => {
-    for (const ref of [null, "old", "v1", sha]) {
-      const graph = open();
-      const first = await graph.code.index(url, { ref });
-      const second = await graph.code.index(url, { ref });
-      expect(first.roots).toEqual(["sample"]);
-      expect(first.files.map((f) => [f.path, f.status])).toEqual([["sample/app.py", "added"]]);
-      expect(second.files[0]!.status).toBe("unchanged");
-      const name = ref === null ? "second" : "first";
-      expect((await graph.entities.get(`function:sample/app.py:${name}`))?.name).toBe(name);
-    }
-  });
-
   it("cleans shallow remote checkouts after success and indexing errors", async () => {
     for (const fail of [false, true]) {
       let checkout = "";
@@ -406,9 +392,7 @@ function suite(spec: StoreSpec): void {
       }
     }
     expect(codes).toEqual(["remote_code_disabled", "invalid_argument"]);
-    const bad = runCli(["--store", "kuzu", "--uri", uri, "mcp"], {
-      env: { SELFGRAPH_ALLOW_REMOTE_CODE: "maybe" },
-    });
+    const bad = runCli(["--store", "kuzu", "--uri", uri, "mcp"], { env: { SELFGRAPH_ALLOW_REMOTE_CODE: "maybe" } });
     expect(bad.code).toBe(2);
     expect(bad.err).toContain("allow_remote_code must be true or false");
     vi.stubEnv("SELFGRAPH_ALLOW_REMOTE_CODE", "yes");

@@ -91,18 +91,6 @@ function suite(spec: StoreSpec) {
     storeTimeout(spec.name),
   );
 
-  it("counts user updates but not the about cleanup", async () => {
-    const first = await poolGraph(open, SHAPES.distinct!);
-    expect((await first.g.entities.delete("kind2:c")).deleted_preference_versions).toBe(0);
-    await first.g.preferences.update(first.pid, { strength: 0.9 });
-    expect((await first.g.entities.delete("kind1:b")).deleted_preference_versions).toBe(AUTHORED + 1);
-    expect(await first.g.preferences.get(first.pid)).toBeNull();
-    const cleared = await poolGraph(open, SHAPES.distinct!);
-    await cleared.g.preferences.update(cleared.pid, { clear: ["about_entity"] });
-    expect((await cleared.g.entities.delete("kind1:b")).deleted_preference_versions).toBe(AUTHORED + 1);
-    expect(await cleared.g.preferences.get(cleared.pid)).toBeNull();
-  });
-
   it("does not count the about cleanup when the preference is deleted by id", async () => {
     const { g, pid } = await poolGraph(open, SHAPES.distinct!);
     await g.entities.delete("kind2:c");

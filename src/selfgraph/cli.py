@@ -40,18 +40,7 @@ from ._diagram import (
     subgraph_mermaid,
 )
 from ._diff import _field, timeline_view
-from ._human import (
-    COLORS,
-    OUTPUTS,
-    _count,
-    color_on,
-    log_level,
-    moved_name,
-    output_mode,
-    paint,
-    summary,
-    write_note,
-)
+from ._human import COLORS, OUTPUTS, _count, color_on, log_level, moved_name, output_mode, paint, summary, write_note
 from ._install import (
     _ARG_SETTINGS,
     AGENTS,
@@ -486,8 +475,7 @@ def _unknown_option(parser: argparse.ArgumentParser, flag: str) -> ValidationErr
     """
     flags = sorted({name for action in parser._actions for name in action.option_strings if name.startswith("--")})
     return ValidationError(
-        f"unknown option {flag!r}{did_you_mean(suggest_key(flag, flags))}",
-        field=flag.lstrip("-").replace("-", "_"),
+        f"unknown option {flag!r}{did_you_mean(suggest_key(flag, flags))}", field=flag.lstrip("-").replace("-", "_")
     )
 
 
@@ -540,7 +528,6 @@ def _unquote_choices(choices: str) -> str:
 _REQUIRED = "the following arguments are required: "
 _NEGATIVE_NUMBER = re.compile(r"^-\d+$|^-\d*\.\d+$")
 _ARGUMENT_ERROR = re.compile(r"argument (--[\w-]+|[a-z_]+):")
-_ARGUMENT_VALUE = re.compile(r"^(?:argument --[\w-]+: )?(?:invalid \w+ value|invalid choice):? ?")
 _SHORT_FLAGS = {"--quiet": "-q", "--verbose": "-v"}
 _SETTING_FLAGS = frozenset(
     {"--store", "--schema-mode", "--resolver", "--contradiction", "--extraction", "--level", "--max-tier"}
@@ -2198,10 +2185,7 @@ def _add_globals(p: argparse.ArgumentParser, *, nested: bool = False, listed: bo
             "--schema-mode",
             {"choices": get_args(SchemaMode), "help": "default warn; strict needs --schema or a stored schema"},
         ),
-        (
-            "--resolver",
-            {"choices": get_args(ResolverMode), "help": "entity resolution on insert (default: by level)"},
-        ),
+        ("--resolver", {"choices": get_args(ResolverMode), "help": "entity resolution on insert (default: by level)"}),
         ("--contradiction", {"choices": get_args(ContradictionMode), "help": _CONTRADICTION_HELP}),
         ("--extraction", {"choices": LADDERS["extraction"], "help": "text extraction tier (default: by level)"}),
         ("--level", {"choices": LEVELS, "help": "sets every capability's default tier (default balanced)"}),
@@ -2324,7 +2308,6 @@ def build_parser() -> argparse.ArgumentParser:
     mcp.add_argument("--maintenance-every", metavar="INTERVAL", help=_MAINTENANCE_EVERY_HELP)
     mcp.add_argument("--maintenance-prune", metavar="JSON", help=_MAINTENANCE_PRUNE_HELP)
     _add_globals(mcp, nested=True, listed=True)
-    mcp.set_defaults(func=None)
     studio_help = "open SelfGraph Studio, a local web app to browse and repair the graph"
     studio = sub.add_parser("studio", help=studio_help, description=f"{studio_help}; it serves 127.0.0.1 only")
     studio.add_argument("--port", default="4747", help="port on 127.0.0.1 (default 4747)")
@@ -2366,7 +2349,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="drop a setting an earlier install wrote to the entry, such as namespace (repeatable)",
     )
     _add_globals(ins, nested=True, listed=True)
-    ins.set_defaults(func=None)
     analyze_help = "index this folder's code and docs, set up an agent to read the graph, and print a first query"
     an = sub.add_parser(
         "analyze",
@@ -2388,7 +2370,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     enable.add_argument("--global", dest="user", action="store_true", help="update the user-level config")
     enable.add_argument("--dry-run", action="store_true", help="print what would change and install or write nothing")
-    enable.set_defaults(func=None)
     sc = sub.add_parser(
         "schema",
         help="print the active schema, or import or export a Neo4j, Ossie, or OGS one",
@@ -2444,8 +2425,7 @@ def build_parser() -> argparse.ArgumentParser:
         "namespaces", help="list the store's namespaces that hold data, with counts, and the active one"
     ).set_defaults(func=lambda g, a: namespace_listing(g))
     dn = sub.add_parser(
-        "drop-namespace",
-        help="delete everything the active namespace stores, history, tombstones, and schema included",
+        "drop-namespace", help="delete everything the active namespace stores, history, tombstones, and schema included"
     )
     dn.add_argument("--yes", action="store_true", help="confirm the drop, which cannot be undone")
     dn.add_argument("--dry-run", action="store_true", help="count what the drop would delete and write nothing")
@@ -2972,9 +2952,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="extract every file again, even when its text and extraction settings are unchanged",
     )
     sy.add_argument(
-        "--watch",
-        action="store_true",
-        help="keep polling DIRECTORY and sync what changed, until interrupted",
+        "--watch", action="store_true", help="keep polling DIRECTORY and sync what changed, until interrupted"
     )
     sy.add_argument(
         "--watch-interval",
@@ -3104,7 +3082,6 @@ def build_parser() -> argparse.ArgumentParser:
     hi.add_argument("--remove", action="store_true", help="remove the selfgraph lines, and each hook left empty")
     hi.add_argument("--commits", action="store_true", help="also record the roots' commits with code commits")
     _add_globals(hi, nested=True, listed=True)
-    hi.set_defaults(func=None)
     hooks.add_parser(
         "status",
         help="show what the git hooks run in this working tree and how the last run ended",
@@ -3797,8 +3774,7 @@ def _analyze(args: argparse.Namespace, given: dict[str, str], settings: GraphSet
     servers = [
         _opened(
             GraphSettings(
-                read_only=settings.read_only,
-                **{key: entry.get(key) or getattr(settings, key) for key in _ANALYZE_KEYS},
+                read_only=settings.read_only, **{key: entry.get(key) or getattr(settings, key) for key in _ANALYZE_KEYS}
             ),
             cwd,
         )
@@ -4238,7 +4214,7 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     sync_settings_checked = False
     misspelt = None
     try:
-        if args.func is _sync:
+        if args.command == "sync":
             misspelt = misspelt_env(settings.llm_api_key_env, auth_env=settings.auth_env)
             for name, meant in misspelt:
                 print(f"warning: {misspelt_env_text(name, meant)}", file=sys.stderr)
@@ -4279,7 +4255,7 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             args.json = True
         with naming_variable({"output": args.output or output}):
             args.output = output_mode(args.output, output, sys.stdout.isatty())
-        if args.func is _sync:
+        if args.command == "sync":
             if not Path(args.directory).is_dir():
                 raise ValidationError(f"{args.directory!r} is not a directory", field="directory")
             _check_watch(args)
@@ -4339,7 +4315,7 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         command = _command_path(parser, args)
         if isinstance(exc, SelfGraphError):
             print(error_text(exc, command, colored), file=sys.stderr)
-            return 2 if _is_usage_error(exc) else 1
+            return 2 if exc.code in _USAGE_CODES else 1
         if isinstance(exc, FileNotFoundError):
             masked = redact_uris(str(exc), settings.uri, settings.llm_base_url)
             print(f"error: {surface_hint(masked).rstrip()}", file=sys.stderr)
@@ -4375,18 +4351,6 @@ def _checked_sync_settings(settings: GraphSettings, args: argparse.Namespace) ->
     with naming_variable({"log_level": os.environ.get("SELFGRAPH_LOG_LEVEL")}):
         log_level(os.environ.get("SELFGRAPH_LOG_LEVEL"))
     return settings, use_sqlite_fallback
-
-
-def _is_usage_error(exc: BaseException) -> bool:
-    """Whether a failed command was given invalid input or settings, which exits with code 2.
-
-    The code decides, not the class: `invalid_setting` is raised as both ValidationError and StoreError, and both must
-    exit 2 so a script telling "fix your settings" from "the server failed" branches on the code.
-
-    @param exc (BaseException): the error that ended the command.
-    @return (bool): True when the command exits 2.
-    """
-    return isinstance(exc, SelfGraphError) and exc.code in _USAGE_CODES
 
 
 if __name__ == "__main__":

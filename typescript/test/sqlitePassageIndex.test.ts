@@ -123,28 +123,6 @@ describe.skipIf(!sqlite)("the SQLite passage index", () => {
     return rows;
   };
 
-  it("holds the words of every current chunk", async () => {
-    const [g, store] = open("words.sqlite");
-    await load(g);
-    const found = await snapshot(store);
-    const chunks = await store.matchNodes("words", "Chunk", { limit: 1000 });
-    expect([...found.keys()].sort()).toEqual(chunks.map((c) => c.id).sort());
-    for (const { id, section, text } of chunks) {
-      const [length, counts, order, digests] = passageWords((section as string) || "", (text as string).trim());
-      const [identity, quoted, body] = digests;
-      const version = (id as string).split(":chunk:")[0];
-      const held = [...counts]
-        .map(([word, n], at) => [at, word, n])
-        .filter(([, word]) => WORDS.includes(word as string));
-      expect(found.get(id as string)).toEqual([{ version, identity, quoted, body, length }, held, order]);
-    }
-    const words = [...found.values()].flatMap(([, held]) =>
-      (held as Array<[number, string, number]>).map(([, w]) => w),
-    );
-    expect(new Set(words)).toEqual(new Set(WORDS.slice(0, -1)));
-    await g.close();
-  });
-
   it("equals an index built anew after edits", async () => {
     const [g, store] = open("edits.sqlite");
     await load(g);

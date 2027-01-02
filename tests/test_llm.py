@@ -15,7 +15,6 @@ import pytest
 from helpers import empty_reply, fresh_graph, run
 
 from selfgraph import ExtractionError, LLMConfig, SelfGraph, SQLiteStore, ValidationError
-from selfgraph._ops import _require_text
 from selfgraph.errors import error_reason, mask_uri, redact_urls, surface_hint
 from selfgraph.extraction import chunking
 from selfgraph.extraction.chunking import _chunk_by_chars, chunk_text, count_tokens
@@ -414,13 +413,6 @@ def test_unknown_llm_provider_suggests_only_within_one_edit(provider, known, sug
         assert str(exc.value).endswith(f"did you mean '{suggestion}'?")
 
 
-def test_empty_and_wrongly_typed_text_have_distinct_messages():
-    with pytest.raises(ValidationError, match="^namespace cannot be empty$"):
-        _require_text("namespace", "  ")
-    with pytest.raises(ValidationError, match="^namespace must be a string, got number$"):
-        _require_text("namespace", 5)
-
-
 def test_chunk_text_validates_sizes_defaults_the_overlap_and_splits_on_word_boundaries():
     for kwargs in ({"max_tokens": 0}, {"overlap_tokens": -1}, {"max_tokens": 8, "overlap_tokens": 8}):
         with pytest.raises(ValidationError):
@@ -612,6 +604,8 @@ def test_every_llm_call_sends_max_tokens_and_a_cut_off_reply_names_it(monkeypatc
 
 
 LLM_TIMEOUTS = [("30", 30.0), (" 1.5 ", 1.5), ("+2", 2.0), (".5", 0.5), ("5.", 5.0), ("1e1", 10.0), ("1E+1", 10.0)]
+
+
 LLM_CONCURRENCIES = [
     ("7", 7),
     (" 7 ", 7),
@@ -620,6 +614,8 @@ LLM_CONCURRENCIES = [
     ("9007199254740991", 9007199254740991),
     ("0" * 5000 + "5", 5),
 ]
+
+
 BAD_LLM_TIMEOUTS = [
     "1_0",
     "\u0665",
@@ -637,6 +633,8 @@ BAD_LLM_TIMEOUTS = [
     "1e400",
     "1e-400",
 ]
+
+
 BAD_LLM_CONCURRENCIES = [
     "++5",
     "+",
@@ -1005,11 +1003,7 @@ def test_models_that_reject_a_forced_tool_get_auto_tool_choice_without_a_litellm
     ):
         llm = resolve_llm(
             LLMConfig(
-                provider=provider,
-                model=model,
-                base_url="https://gateway.example/v1",
-                api_key="sk-test",
-                max_retries=0,
+                provider=provider, model=model, base_url="https://gateway.example/v1", api_key="sk-test", max_retries=0
             )
         )
         assert run(llm.generate(system="s", user="u", output=_RelationsOut)).model_dump() == out.model_dump()

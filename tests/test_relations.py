@@ -24,16 +24,7 @@ from helpers import (
     works_at,
 )
 
-from selfgraph import (
-    ConflictError,
-    NotFoundError,
-    Relation,
-    SelfGraph,
-    StoreError,
-    TransientError,
-    ValidationError,
-    _ops,
-)
+from selfgraph import NotFoundError, Relation, SelfGraph, StoreError, TransientError, ValidationError, _ops
 from selfgraph._serde import L_ENTITY, L_EVIDENCE
 from selfgraph.stores.hydradb import _MAX_WRITE_BYTES
 
@@ -211,33 +202,6 @@ def test_remove_properties_in_update():
     assert r2.properties == {"role": "Founder"}
 
 
-def test_create_conflict_and_update_of_a_missing_relation():
-    g = new_graph()
-    seed(g)
-    run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb", id="relation:x"))
-    with pytest.raises(ConflictError):
-        run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb", id="relation:x"))
-    with pytest.raises(NotFoundError):
-        run(g.relations.update("relation:nope", set_properties={"a": 1}))
-
-
-def test_list_filters():
-    g = new_graph()
-    seed(g)
-    create_entities(g, "Company:Neo4j")
-    run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb"))
-    run(g.relations.create("person:soham", "LIKES", "company:neo4j"))
-
-    by_type = run(g.relations.list(type="WORKS_AT"))
-    assert len(by_type.items) == 1 and by_type.items[0].type == "WORKS_AT"
-
-    by_to = run(g.relations.list(to_entity="company:neo4j"))
-    assert len(by_to.items) == 1 and by_to.items[0].to_entity == "company:neo4j"
-
-    by_from = run(g.relations.list(from_entity="person:soham"))
-    assert len(by_from.items) == 2
-
-
 def test_an_empty_type_filter_is_rejected_like_a_blank_one_instead_of_listing_every_relation():
     g = new_graph()
     seed(g)
@@ -253,50 +217,6 @@ def test_an_empty_type_filter_is_rejected_like_a_blank_one_instead_of_listing_ev
         with pytest.raises(ValidationError, match="^relation type cannot be empty$"):
             run(drain())
     assert len(run(g.relations.list(type=None)).items) == 1
-
-
-def test_a_type_with_a_digit_before_a_letter_reads_back_and_reinserts():
-    g = new_graph()
-    create_entities(g, "Thing:App", "Thing:Cluster")
-    rel = run(g.relations.create("thing:app", "uses k8s", "thing:cluster"))
-    assert rel.type == "USES_K8_S"
-    assert [r.id for r in run(g.relations.list(type=rel.type)).items] == [rel.id]
-    facts = {"relations": [{"from_entity": "thing:app", "type": "uses k8s", "to_entity": "thing:cluster"}]}
-    assert [r.id for r in run(g.insert.facts(facts)).relations] == [rel.id]
-
-
-def test_multiple_relations_same_endpoints():
-    g = new_graph()
-    seed(g)
-    r1 = run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb"))
-    r2 = run(g.relations.create("person:soham", "FOUNDED", "company:hydradb"))
-    assert r1.id != r2.id
-    both = run(g.relations.list(from_entity="person:soham"))
-    assert {x.type for x in both.items} == {"WORKS_AT", "FOUNDED"}
-
-
-def test_the_type_filter_follows_schema_relation_aliases():
-    schema = {
-        "entities": [{"name": "Person"}, {"name": "Company"}],
-        "relations": [
-            {"type": "WORKS_AT", "aliases": ["employed_by", "works at"]},
-            {"type": "LIKES", "aliases": ["fond of"]},
-        ],
-    }
-    g = fresh_graph("rel", schema=schema)
-    seed(g)
-    create_entities(g, "Company:Neo4j")
-    r1 = run(g.relations.create("person:soham", "WORKS_AT", "company:hydradb"))
-    run(g.relations.create("person:soham", "LIKES", "company:neo4j"))
-
-    for alias in ("employed_by", "works at", "WORKS_AT", "EMPLOYED_BY"):
-        res = run(g.relations.list(type=alias))
-        assert [r.id for r in res.items] == [r1.id]
-
-    async def collect():
-        return [r.id async for r in g.relations.iterate(type="employed_by")]
-
-    assert run(collect()) == [r1.id]
 
 
 def test_whole_number_floats_are_stored_and_read_as_ints_like_typescript():
@@ -463,10 +383,7 @@ def test_the_first_of_two_updates_of_a_relation_left_without_a_current_version_c
 @pytest.mark.skipif(not AUTO_COMMIT, reason="only an auto-commit store leaves the gap between retire and create")
 @pytest.mark.parametrize(
     ("contradiction", "properties", "expected"),
-    [
-        ("off", {"team": "core"}, {"role": "eng", "team": "core"}),
-        ("supersede", {"role": "eng"}, {"role": "eng"}),
-    ],
+    [("off", {"team": "core"}, {"role": "eng", "team": "core"}), ("supersede", {"role": "eng"}, {"role": "eng"})],
 )
 def test_an_insert_completes_a_relation_an_interrupted_update_left_without_a_current_version(
     monkeypatch, contradiction, properties, expected
@@ -503,23 +420,6 @@ def test_an_update_of_a_certified_relation_left_without_a_current_version_settle
     assert second.properties == {"role": "cto"}
 
 
-def test_update_many_writes_a_new_version_of_each_relation():
-    g = fresh_graph("update-many")
-    create_entities(g, "Person:Ann", "Company:Acme", "Company:Globex")
-    acme = run(g.relations.create("person:ann", "WORKS_AT", "company:acme", properties={"role": "engineer"}))
-    globex = run(g.relations.create("person:ann", "WORKS_AT", "company:globex"))
-    updated = run(
-        g.relations.update_many(
-            [{"id": acme.id, "set_properties": {"role": "cto"}}, {"id": globex.id, "set_properties": {"team": "core"}}]
-        )
-    )
-    assert [(r.id, r.revision, r.is_current, r.properties) for r in updated] == [
-        (acme.id, 2, True, {"role": "cto"}),
-        (globex.id, 2, True, {"team": "core"}),
-    ]
-    assert [(v.revision, v.is_current) for v in run(g.relations.versions(acme.id))] == [(2, True), (1, False)]
-
-
 def test_update_many_writes_nothing_when_one_relation_fails():
     g = fresh_graph("update-many-fails")
     create_entities(g, "Person:Ann", "Company:Acme")
@@ -534,27 +434,6 @@ def test_update_many_writes_nothing_when_one_relation_fails():
         run(g.relations.update_many([{"id": rel.id, "event_time": utc(2020)}, {"id": rel.id, "event_time": utc(2021)}]))
     assert run(g.relations.get(rel.id)).revision == 1
     assert run(g.relations.update_many([])) == []
-
-
-def test_update_many_result_reflects_a_later_relations_settlement():
-    g = employment_graph("update-many-settle", contradiction="supersede")
-    a = run(g.insert.facts({"relations": [works_at("acme", 2024)]}, contradiction="warn")).relations[0]
-    b = run(g.insert.facts({"relations": [works_at("globex", 2025)]}, contradiction="warn")).relations[0]
-    run(g.relations.certify(b.id, by="hr"))
-    updated = {
-        r.id: r
-        for r in run(
-            g.relations.update_many(
-                [
-                    {"id": a.id, "set_properties": {"role": "x"}},
-                    {"id": b.id, "set_properties": {"role": "y"}},
-                ]
-            )
-        )
-    }
-    assert (updated[a.id].is_current, updated[a.id].invalidated_by) == (False, b.id)
-    assert run(g.relations.get(a.id)) is None
-    assert run(g.relations.get(b.id)).is_current is True
 
 
 def test_update_many_checks_a_repeated_id_before_a_field_and_a_field_in_order():

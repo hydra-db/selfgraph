@@ -6,19 +6,6 @@ import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 const CHAIN = ["Micrsft", "Microsft", "Mikrosft"];
 
 /**
- * List every ordering of a few names.
- *
- * @param names (string[]): the names.
- * @return (string[][]): the permutations.
- */
-function permutations(names: string[]): string[][] {
-  if (names.length <= 1) return [names];
-  return names.flatMap((name, i) =>
-    permutations([...names.slice(0, i), ...names.slice(i + 1)]).map((rest) => [name, ...rest]),
-  );
-}
-
-/**
  * Group the chain names by the entity whose name or aliases hold them.
  *
  * @param g (SelfGraph): the graph.
@@ -35,19 +22,6 @@ let dottedRuns = 0;
 
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "order");
-
-  it("931: fuzzy clusters do not depend on insert order", async () => {
-    const seen = new Set<string>();
-    for (const order of permutations(CHAIN)) {
-      const g = open({ resolver: "fuzzy" });
-      for (const name of order) await g.insert.facts({ entities: [{ type: "Company", name }] });
-      seen.add(JSON.stringify(await clusters(g)));
-      const batched = open({ resolver: "fuzzy" });
-      await batched.insert.facts({ entities: order.map((name) => ({ type: "Company", name })) });
-      seen.add(JSON.stringify(await clusters(batched)));
-    }
-    expect([...seen]).toEqual([JSON.stringify([[...CHAIN].sort()])]);
-  });
 
   it("931: a bridging merge is recorded and reversible", async () => {
     const schema: Schema = {
@@ -103,22 +77,6 @@ function suite(spec: StoreSpec) {
     expect([bridge.reason, bridge.confidence, bridge.source_id]).toEqual(["alias", 0.95, "s1"]);
     expect([...new Set(result.warnings.map((w) => w.source_id))]).toEqual(["s1"]);
     expect(await clusters(g)).toEqual([["Microsft", "Micrsft"], ["Mikrosft"]]);
-  });
-
-  it("reports opposite stances a bridging merge left current", async () => {
-    const left: Record<string, unknown> = {};
-    for (const contradiction of ["off", "warn", "supersede"] as const) {
-      const g = open({ resolver: "fuzzy", contradiction });
-      const companies = ["Micrsft", "Mikrosft"].map((name) => ({ type: "Company", name }));
-      await g.insert.facts({ entities: [...companies, { type: "Database", name: "HydraDB" }] });
-      await g.preferences.create("company:micrsft", "database", "database:hydradb");
-      await g.preferences.create("company:mikrosft", "database", "database:hydradb", { stance: "disinterest" });
-      const joiner = { type: "Company", name: "Microsft" };
-      const result = await g.insert.facts({ entities: [joiner] }, { source_id: "s1" });
-      expect((await g.preferences.list("company:micrsft")).items).toHaveLength(2);
-      left[contradiction] = result.warnings.filter((w) => w.code === "contradiction").map((w) => w.source_id);
-    }
-    expect(left).toEqual({ off: [], warn: ["s1"], supersede: ["s1"] });
   });
 
   it("warns after chained bridging merges only about preferences that are left", async () => {

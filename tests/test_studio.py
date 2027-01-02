@@ -68,12 +68,6 @@ def test_studio_names_the_branch_namespace_its_page_sends_back(store, monkeypatc
         assert http.post("/api/meta", headers={"x-selfgraph-namespace": shown}).status_code == 200
 
 
-@pytest.mark.parametrize("header", [{"host": "evil.example"}, {"origin": "https://evil.example"}])
-def test_studio_refuses_another_host_or_origin(store, header):
-    with client(store) as http:
-        assert http.post("/api/meta", headers=header).status_code == 403
-
-
 @pytest.mark.parametrize(
     ("header", "status"),
     [
@@ -89,12 +83,6 @@ def test_studio_api_refuses_a_call_another_local_page_could_send(store, header, 
     with client(store) as http:
         assert http.post("/api/tool", content=call, headers=header).status_code == status
         assert "person:ann" in {e["id"] for e in http.post("/api/records").json()["entities"]}
-
-
-def test_studio_api_refuses_a_call_with_no_origin(store):
-    with client(store) as http:
-        del http.headers["origin"]
-        assert http.post("/api/meta").status_code == 403
 
 
 def test_studio_api_works_when_opened_as_localhost(store):

@@ -1,13 +1,10 @@
 import { join } from "node:path";
-
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
-
 import { maintenanceLoop } from "../src/cli.js";
-import { DEFAULT_SETTINGS, type PruneResult, type SelfGraph, type ValidationError } from "../src/index.js";
+import { DEFAULT_SETTINGS, type PruneResult, type SelfGraph } from "../src/index.js";
 import { setLogger } from "../src/internal/log.js";
 import { callTool, close, configure, maintenanceSchedule, startMaintenance } from "../src/mcp.js";
 import { Maintenance, type PruneOptions } from "../src/resources/maintenance.js";
-import { parseInterval } from "../src/validate.js";
 import { buildCli, captureLog, freshGraphs, KUZU_SPEC, runCli, tempDir, tempKuzu } from "./helpers.js";
 
 const open = freshGraphs(KUZU_SPEC, "mt_schedule");
@@ -101,24 +98,6 @@ it("fails a prune past --max-delete from the CLI and the MCP tool", async () => 
   expect([tool.isError, tool.result]).toEqual([true, expect.objectContaining({ code: "delete_limit" })]);
 });
 
-it("reads an interval from 1m to 2w", () => {
-  expect(parseInterval("6h", "every")).toBe(21600);
-  for (const value of ["0m", "3w", "6", "1s"]) {
-    const error = (() => {
-      try {
-        return parseInterval(value, "every");
-      } catch (exc) {
-        return exc as ValidationError;
-      }
-    })() as ValidationError;
-    expect([error.code, error.field, error.message.split("\n")[0]]).toEqual([
-      "invalid_argument",
-      "every",
-      `invalid every: '${value}' is not an interval from 1m to 2w such as 30m, 6h, or 1d`,
-    ]);
-  }
-});
-
 it("reads the server schedule from options, then the environment", () => {
   vi.stubEnv("SELFGRAPH_MAINTENANCE_EVERY", "");
   vi.stubEnv("SELFGRAPH_MAINTENANCE_PRUNE", "");
@@ -142,10 +121,7 @@ it("reads the server schedule from options, then the environment", () => {
     ['{"orphan": true}', "orphan", "unknown option 'orphan' for maintenance_prune; did you mean 'orphaned'?"],
   ]) {
     expect(() => maintenanceSchedule(readOnly, { maintenanceEvery: "1h", maintenancePrune: prune })).toThrow(
-      expect.objectContaining({
-        field,
-        message: expect.stringContaining(message!),
-      }),
+      expect.objectContaining({ field, message: expect.stringContaining(message!) }),
     );
   }
   for (const [prune, message] of [

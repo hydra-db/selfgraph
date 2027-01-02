@@ -7,7 +7,7 @@ import { casefold } from "./internal/casefold.js";
 import { dumps, loads, loadsStored } from "./internal/json.js";
 import { contextPayload } from "./internal/payload.js";
 import { edgePreview } from "./internal/preview.js";
-import { comparePy, cpLen, deepEqual, pyFloatRepr, pyRepr, pySplit, pyStrip } from "./internal/py.js";
+import { comparePy, cpLen, deepEqual, pyFloatRepr, pyRepr, pySplit } from "./internal/py.js";
 import { epochMicros, fromIso, jsonIso, now, sleep, toIso } from "./internal/time.js";
 import { llmAttributes, traced } from "./internal/tracing.js";
 import { DECIMAL_CLASS, LETTER_CLASS, UPPERCASE_CLASS } from "./internal/unicode.js";
@@ -76,6 +76,16 @@ const SCORE_SLACK = 1e-9;
 const DUPLICATE_REASONS = ["external_id", "alias", "similarity"];
 const SCORE_SLICE_MS = 10;
 const GENERATIONAL = new Set(["jr", "sr"]);
+const PREFERENCE_FIELDS = [
+  "subject_entity",
+  "stance",
+  "key",
+  "value_entity",
+  "about_entity",
+  "strength",
+  "properties",
+  "event_time",
+] as const;
 const DETERMINERS = new Set(["the", "a", "an", "this", "that", "these", "those"]);
 const ROMAN = /^x{0,3}(?:ix|iv|v?i{0,3})$/;
 const SYMBOL_WORDS = new Set([
@@ -1204,7 +1214,6 @@ export function requireResolver(value: unknown): void {
  * @return (EntityResolver | null): the resolver, or null for "exact".
  */
 function asResolver(value: EntityResolver | ResolverMode, llm: LLMClient | null): EntityResolver | null {
-  requireResolver(value);
   if (value === "exact") return null;
   if (value === "default") return new DefaultResolver();
   if (value === "fuzzy") return new DefaultResolver({ fuzzy: true });
@@ -1230,8 +1239,8 @@ export function resolverFor(
   llm: LLMClient | null,
   maxTier: Level,
 ): [string, EntityResolver | null] {
-  if (typeof value !== "string") return ["custom", asResolver(value, llm)];
   requireResolver(value);
+  if (typeof value !== "string") return ["custom", asResolver(value, llm)];
   const tier = clamp("resolution", value, maxTier) as ResolverMode;
   return [tier, asResolver(tier, llm)];
 }
@@ -2047,10 +2056,7 @@ export function trimResolution(resolution: Resolution, kept: ParsedExtraction): 
   const merges: PendingMerge[] = [];
   for (const merge of resolution.merges) {
     if (!entities.has(merge.survivor_id)) continue;
-    merges.push({
-      ...merge,
-      rewrites: merge.rewrites.filter((r) => r.dropped || keptByKind[r.kind].has(r.id)),
-    });
+    merges.push({ ...merge, rewrites: merge.rewrites.filter((r) => r.dropped || keptByKind[r.kind].has(r.id)) });
   }
   const warnings = resolution.warnings.filter((w) =>
     [...entities].some((eid) => w.message.includes(`join ${eid} to itself`)),
@@ -2676,18 +2682,6 @@ const pick = <T, K extends keyof T>(obj: T, keys: readonly K[]): Pick<T, K> =>
   Object.fromEntries(keys.map((k) => [k, obj[k]])) as Pick<T, K>;
 
 /**
- * Merge one stored entity into another as a resolver merge would, so unmerge reverses it.
- *
- * @param runner (Runner): the graph runner.
- * @param ns (string): the namespace.
- * @param survivorId (string): the entity that keeps its id, name, type, and values.
- * @param absorbedId (string): the entity folded into it.
- * @param schema (ParsedSchema | null): the active schema, for type compatibility.
- * @param decision ([number, string]): the confidence and reason the merge record keeps.
- * @param sourceId (string | null): the insert that made the merge, which its record and warnings name.
- * @return (InsertResult): the survivor, what moved onto it, the merge record, and its warnings.
- */
-/**
  * Plan the move of each relation of the absorbed entity with no current version onto the survivor, as retype does.
  *
  * A relation keeps its own id where its derived id is taken, and one that would join the two entities stays behind.
@@ -2800,17 +2794,7 @@ async function retiredPreferenceMoves(
       next = pid;
     }
     taken.add(next);
-    const fields = [
-      "subject_entity",
-      "stance",
-      "key",
-      "value_entity",
-      "about_entity",
-      "strength",
-      "properties",
-      "event_time",
-    ] as const;
-    const original = parseOrThrow(PreferenceInput, { ...pick(p, fields), id: pid }, "preference");
+    const original = parseOrThrow(PreferenceInput, { ...pick(p, PREFERENCE_FIELDS), id: pid }, "preference");
     const rewritten = {
       ...original,
       id: next,
@@ -3098,17 +3082,7 @@ export async function mergeEntities(
     preferences: [...prefs.keys()].sort(comparePy).map((pid) => {
       const p = prefs.get(pid)!;
       const id = ownId(p.id, ids.preferenceId(p.subject_entity, p.stance, p.key, p.value_entity));
-      const fields = [
-        "subject_entity",
-        "stance",
-        "key",
-        "value_entity",
-        "about_entity",
-        "strength",
-        "properties",
-        "event_time",
-      ] as const;
-      return parseOrThrow(PreferenceInput, { ...pick(p, fields), id }, "preference");
+      return parseOrThrow(PreferenceInput, { ...pick(p, PREFERENCE_FIELDS), id }, "preference");
     }),
     decisions: traces.map((d) => {
       const steps = d.steps.filter(
@@ -3466,12 +3440,10 @@ async function restoreTaken(
   mergedAt: Date,
 ): Promise<boolean> {
   const original = rw.original.id as string;
-  const relation = rw.kind === "relation";
-  const keep = (type: string) => (relation ? ops.isRelationType(type) : PREFERENCE_EDGE_TYPES.includes(type));
-  let versions = (await runner.listEdgeVersions(ns, original)).filter((e) => keep(e.type));
+  let versions = await storedVersions(runner, ns, rw.kind, original);
   const ends = [absorbedId, ids.profileId(absorbedId)];
   if (original === rw.id) versions = versions.filter((e) => ends.includes(e.from_id) || ends.includes(e.to_id));
-  const decode = relation ? ops.relationOf : ops.preferenceOf;
+  const decode = rw.kind === "relation" ? ops.relationOf : ops.preferenceOf;
   return versions.length > 0 && versions.every((e) => decode(e).created_at > mergedAt);
 }
 
@@ -3708,14 +3680,7 @@ async function keepStated(runner: Runner, ns: string, parted: readonly Parted[],
           (e, i): EdgeWrite => [e.type, e.from_id, e.to_id, { ...e.props, id: part.stayId, revision: i + 1 }],
         ),
       );
-    ops.precheckEdges(runner, ns, label, L_ENTITY, rows);
-    if (!rows.length) continue;
-    await ops.schedule(
-      runner,
-      ns,
-      rows.map(([, , , props]) => props),
-    );
-    await runner.createEdges(ns, label, L_ENTITY, rows);
+    await ops.writeVersions(runner, ns, label, rows);
   }
   for (const part of parts) {
     const relation = part.rw.kind === "relation";
@@ -4547,23 +4512,21 @@ function forward(rw: MergeRewrite, moved: Moved, restored: Map<string, string>, 
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
- * @param mergeId (string): the merge being reverted.
  * @param moved (Moved): each rewrite the unmerge replayed, with its new location.
  * @param restored (Map<string, string>): the relation ids the unmerge deleted, each to the relation it moved them to.
  * @param handed (Set<string>): JSON.stringify([kind, id]) of each object the unmerged merge created and left in place.
+ * @param live (Props[]): the other live merge records.
+ * @param entries (Map<string, Props[]>): their entry rows.
  */
 async function forwardSiblings(
   runner: Runner,
   ns: string,
-  mergeId: string,
   moved: Moved,
   restored: Map<string, string>,
   handed: Set<string>,
-  liveMerges?: Props[] | null,
-  liveEntries?: Map<string, Props[]> | null,
+  live: Props[],
+  entries: Map<string, Props[]>,
 ): Promise<void> {
-  const live = liveMerges ?? (await scanLiveMerges(runner, ns)).filter((props) => props.id !== mergeId);
-  const entries = liveEntries ?? (await loadEntries(runner, ns, live));
   for (const props of live) {
     const own = entries.get(props.id as string) ?? [];
     const sib = decodeMerge(props, own);
@@ -4773,9 +4736,7 @@ export async function unmerge(
     if (versions[0]?.is_current && versions[0].certified_at !== null) {
       throw new ValidationError(
         `relation ${rw.id} is certified by ${pyRepr(versions[0].certified_by)}, and unmerging ${pyRepr(mergeId)} would change it`,
-        {
-          code: "relation_certified",
-        },
+        { code: "relation_certified" },
       );
     }
   }
@@ -4792,9 +4753,7 @@ export async function unmerge(
     if (rel?.is_current && rel.certified_at !== null) {
       throw new ValidationError(
         `relation ${rw.id} is certified by ${pyRepr(rel.certified_by)}, and unmerging ${pyRepr(mergeId)} would change it`,
-        {
-          code: "relation_certified",
-        },
+        { code: "relation_certified" },
       );
     }
   }
@@ -5162,7 +5121,7 @@ export async function unmerge(
   for (const relation of restate) await stateAgain(runner, ns, rec.id, relation, mergedAt, { contradiction, caps });
   const recounted = ops.dedupList([absorbedId, rec.survivor_id, ...restored.values(), ...restored.keys()]);
   entity!.source_count = (await ops.recountSources(runner, ns, recounted)).get(absorbedId)!;
-  if (moved.length) await forwardSiblings(runner, ns, rec.id, moved, deleted, handed, liveMerges, liveEntries);
+  if (moved.length) await forwardSiblings(runner, ns, moved, deleted, handed, liveMerges, liveEntries);
   let survivor: Entity | null = null;
   if (await exists(rec.survivor_id)) {
     const [aliases, remove_aliases, respelled] = await undoAliases(runner, ns, rec);

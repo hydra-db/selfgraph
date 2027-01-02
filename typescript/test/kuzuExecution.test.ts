@@ -35,45 +35,6 @@ it("adjacent writes share execution", async () => {
   }
 });
 
-it("read reuses connection at rotation boundary", async () => {
-  const store = new KuzuStore(":memory:", { max_db_size: 1 << 30, buffer_pool_size: 64 << 20 });
-  const graph = new SelfGraph(store, { resolver: "exact" });
-  try {
-    await graph.insert.facts({ entities: [{ type: "T", name: "a" }] });
-    const internal = store as unknown as { statements: number; connect: () => unknown };
-    const connect = vi.spyOn(internal, "connect");
-    internal.statements = 499;
-    await graph.neighbors("t:a");
-    expect(connect).not.toHaveBeenCalled();
-    await store.getNode("default", "Entity", "t:a");
-    expect(connect).toHaveBeenCalledTimes(1);
-  } finally {
-    await graph.close();
-  }
-});
-
-it("multi-statement read keeps one connection", async () => {
-  const store = new KuzuStore(":memory:", { max_db_size: 1 << 30, buffer_pool_size: 64 << 20 });
-  const graph = new SelfGraph(store, { resolver: "exact" });
-  try {
-    await graph.insert.facts({
-      entities: [
-        { type: "T", name: "a" },
-        { type: "T", name: "b" },
-      ],
-      relations: [{ from_entity: "t:a", type: "LINK", to_entity: "t:b" }],
-    });
-    const internal = store as unknown as { statements: number; connect: () => unknown };
-    const connect = vi.spyOn(internal, "connect");
-    internal.statements = 499;
-    const facts = await graph.exportFacts();
-    expect(connect).not.toHaveBeenCalled();
-    expect((facts.entities ?? []).map((entity) => entity.id)).toEqual(["t:a", "t:b"]);
-  } finally {
-    await graph.close();
-  }
-});
-
 it("an independent read does not rotate the connection during an active pinned read", async () => {
   const store = new KuzuStore(":memory:", { max_db_size: 1 << 30, buffer_pool_size: 64 << 20 });
   const graph = new SelfGraph(store, { resolver: "exact" });

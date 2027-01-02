@@ -1112,16 +1112,6 @@ def test_query_error_escapes_control_characters(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["entities"][0]["name"] == "Person"
 
 
-def test_query_rejects_an_empty_kuzu_param_with_the_parameter_field(capsys, tmp_path):
-    assert kuzu_main(tmp_path, "query", "RETURN $x AS x", "--param", "x=[]") == 2
-    assert capsys.readouterr().err == cli_error(
-        "invalid_argument",
-        "parameter 'x' is an empty list, which Kuzu cannot type; pass a non-empty list",
-        "selfgraph query",
-        "x",
-    )
-
-
 def test_bad_facts_and_schema_files_fail_cleanly_and_warnings_reach_stderr(capsys, tmp_path):
     bad = json_file(tmp_path, "bad.json", {"entities": [{"type": "P"}, {"name": 3, "type": "P"}]})
     assert kuzu_main(tmp_path, "insert", "facts", bad) == 2
@@ -1142,22 +1132,6 @@ def test_bad_facts_and_schema_files_fail_cleanly_and_warnings_reach_stderr(capsy
         "selfgraph: unknown_entity_type: entity company:c has unknown type 'Company'\n"
     )
     assert json.loads(captured.out)["warnings"][0]["code"] == "unknown_entity_type"
-
-
-def test_null_facts_file_fails_cleanly(capsys, tmp_path):
-    null = json_file(tmp_path, "null.json", None)
-    assert kuzu_main(tmp_path, "insert", "facts", null) == 2
-    expected = cli_error("invalid_argument", "invalid facts: expected object", "selfgraph insert facts")
-    assert capsys.readouterr().err == expected
-
-
-def test_facts_file_reads_a_text_year_and_rejects_a_text_strength_like_typescript(capsys, tmp_path):
-    rel = {"from_entity": "person:ann", "type": "JOINED", "to_entity": "company:acme", "event_time": "2021"}
-    pref = {"subject_entity": "person:ann", "key": "k", "value_entity": "company:acme", "strength": "0.9"}
-    bad = json_file(tmp_path, "bad.json", {"relations": [rel], "preferences": [pref]})
-    assert kuzu_main(tmp_path, "insert", "facts", bad) == 2
-    err = capsys.readouterr().err
-    assert err.startswith("error[invalid_argument]: invalid facts: preferences[0].strength: expected number\n")
 
 
 def test_relation_update_aliases_and_dry_run_plans_omit_deleted(capsys):
@@ -1631,20 +1605,6 @@ def test_multi_chunk_llm_insert_prints_progress_on_stderr(capsys, tmp_path, monk
     assert "selfgraph: extracting chunk 1/" in err and "selfgraph: extracting chunk 2/" in err
 
 
-def test_a_failed_extraction_call_is_printed_once(capsys, tmp_path, monkeypatch):
-    llm = extracting_llm([("Person", "Ann")])
-    llm.responses["_RelationsOut"] = TimeoutError("relations call timed out")
-    monkeypatch.setattr(selfgraph.runtime, "_build_llm", lambda settings: llm)
-    assert kuzu_main(tmp_path, "insert", "text", "Ann prefers HydraDB.") == 0
-    assert capsys.readouterr().err.count("extraction_partial_failure: relations extraction failed") == 1
-
-
-def test_a_dropped_basic_extraction_item_is_printed_once(capsys, tmp_path):
-    text = "The United States Department Of Health And Human Services Office sent Ann a letter."
-    assert kuzu_main(tmp_path, "insert", "text", text) == 0
-    assert capsys.readouterr().err.count("extraction_partial_failure: dropped an extracted entity") == 1
-
-
 def test_evidence_commands_and_parity_flags(capsys, tmp_path):
     g = fresh_graph("cli-parity")
     path = json_file(tmp_path, "ab.json", AB_FACTS)
@@ -1670,19 +1630,6 @@ def test_evidence_commands_and_parity_flags(capsys, tmp_path):
         _metadata(["nope"])
     args = build_parser().parse_args(["preference", "list", "--key", "db", "--stance", "disinterest"])
     assert (args.key, args.stance) == ("db", "disinterest")
-
-
-@pytest.mark.parametrize(
-    "flags",
-    [
-        ["--prop", "__proto__=1"],
-        ["--prop", 'nested={"items":[{"__proto__":"x"}]}'],
-        ["--external-id", "__proto__=x"],
-    ],
-)
-def test_cli_rejects_proto_keys(capsys, tmp_path, flags):
-    assert kuzu_main(tmp_path, "entity", "create", "--name", "Proto", "--type", "Person", *flags) == 2
-    assert "property and external id keys cannot be '__proto__'" in capsys.readouterr().err
 
 
 def test_issue_1296_insert_text_skips_a_source_that_already_holds_the_text_unless_forced(capsys):

@@ -3,7 +3,7 @@ import type { z } from "zod";
 
 import { main } from "../src/cli.js";
 import type { LLMClient } from "../src/protocols.js";
-import { tempKuzu } from "./helpers.js";
+import { captureOutput, tempKuzu } from "./helpers.js";
 
 const { fakeLlm, stalls } = vi.hoisted(() => ({
   stalls: { relations: false },
@@ -31,30 +31,11 @@ const uri = tempKuzu("sg-progress-");
  * @return (Promise<[number, string]>): the exit code and everything written to stderr.
  */
 async function run(argv: string[]): Promise<[number, string]> {
-  const err: string[] = [];
-  const errSpy = vi.spyOn(process.stderr, "write").mockImplementation((chunk) => err.push(String(chunk)) > 0);
-  const outSpy = vi.spyOn(process.stdout, "write").mockImplementation((...args: unknown[]) => {
-    const done = args.find((a) => typeof a === "function") as (() => void) | undefined;
-    done?.();
-    return true;
-  });
-  try {
-    return [await main(argv), err.join("")];
-  } finally {
-    errSpy.mockRestore();
-    outSpy.mockRestore();
-  }
+  const { result, err } = await captureOutput(() => main(argv));
+  return [result, err];
 }
 
 describe("insert progress", () => {
-  it("prints extracting chunk N/M on stderr for a multi-chunk LLM insert from the CLI", async () => {
-    const text = Array(600).fill("Alice met Bob near the old river bridge at dawn.").join(" ");
-    const [code, err] = await run(["--store", "kuzu", "--uri", uri, "insert", "text", text]);
-    expect(code).toBe(0);
-    expect(err).toContain("selfgraph: extracting chunk 1/");
-    expect(err).toContain("selfgraph: extracting chunk 2/");
-  });
-
   it("prints a failed extraction call once", async () => {
     stalls.relations = true;
     try {

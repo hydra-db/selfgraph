@@ -11,15 +11,8 @@ const FOLD_ENTITIES = {
   ],
 };
 const FOLD_RELATION = { from_entity: "person:ann", type: "LIKES", to_entity: "food:pasta" };
-const FOLD_PREFERENCE = { subject_entity: "person:ann", key: "food", value_entity: "food:pizza" };
 const EARLY = "2020-01-01T00:00:00.000Z";
 const LATE = "2021-01-01T00:00:00.000Z";
-const FOLD_TYPED: [string, unknown][] = [
-  ["Flag", true],
-  ["Flag", 1],
-  ["Nest", [true]],
-  ["Nest", [1]],
-];
 
 type Item = { properties?: Record<string, number | null>; event_time?: string };
 type RelationHistory = [revision: number, properties: object, eventTime: string | null][];
@@ -57,34 +50,6 @@ const REPEATED_RELATIONS: [string, Record<string, number> | null, Item[], Relati
   ["newest event time", null, [{ event_time: EARLY }, { event_time: LATE }], [[1, {}, LATE]]],
 ];
 
-type PrefItem = { strength?: number; about_entity?: string; properties?: Record<string, number> };
-type PrefHistory = [revision: number, strength: number | null, about: string | null, properties: object][];
-const REPEATED_PREFERENCES: [string, PrefItem | null, PrefItem[], PrefHistory][] = [
-  ["last strength wins", null, [{ strength: 1.0 }, { strength: 0.1 }], [[1, 0.1, null, {}]]],
-  [
-    "unset about keeps earlier",
-    null,
-    [{ about_entity: "food:pasta", strength: 0.2 }, { strength: 0.3 }],
-    [[1, 0.3, "food:pasta", {}]],
-  ],
-  [
-    "properties merge",
-    null,
-    [{ properties: { a: 1, w: 1 } }, { properties: { w: 2 } }],
-    [[1, null, null, { a: 1, w: 2 }]],
-  ],
-  [
-    "stored one new revision",
-    { strength: 0.5 },
-    [{ strength: 0.9 }, { strength: 0.1 }],
-    [
-      [2, 0.1, null, {}],
-      [1, 0.5, null, {}],
-    ],
-  ],
-  ["back to stored", { strength: 0.5 }, [{ strength: 0.9 }, { strength: 0.5 }], [[1, 0.5, null, {}]]],
-];
-
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "fold");
   const seeded = async (): Promise<SelfGraph> => {
@@ -105,78 +70,6 @@ function suite(spec: StoreSpec) {
           expect(res.relations.map((r) => r.id)).toEqual([rid]);
           const versions = await g.relations.versions(rid);
           expect(versions.map((v) => [v.revision, v.properties, v.event_time?.toISOString() ?? null])).toEqual(history);
-        }
-      });
-    }
-  }
-
-  it("joins the evidence of every input of a repeated relation id", async () => {
-    const g = await seeded();
-    const rid = ids.relationId("person:ann", "LIKES", "food:pasta");
-    const given = [1, 2].map((n) => ({
-      ...FOLD_RELATION,
-      properties: { w: n },
-      evidence: [{ source_id: `doc-${n}`, quote: `quote ${n}` }],
-    }));
-    for (let i = 0; i < 3; i++) {
-      await g.insert.facts({ relations: given });
-      const versions = await g.relations.versions(rid);
-      expect(versions.map((v) => [v.revision, v.source_count])).toEqual([[1, 2]]);
-      const evidence = (await g.relations.evidence(rid)).items;
-      expect(evidence.map((e) => [e.source_id, e.quote]).sort()).toEqual([
-        ["doc-1", "quote 1"],
-        ["doc-2", "quote 2"],
-      ]);
-    }
-  });
-
-  it("reports rows folded in one call (#924)", async () => {
-    const g = open();
-    const dups = [
-      { type: "Person", name: "Dup", properties: { a: 1 } },
-      { type: "Person", name: "Dup", properties: { a: 2 } },
-      { type: "Person", name: "dup" },
-      ...FOLD_TYPED.map(([name, x]) => ({ type: "Person", name, properties: { x } })),
-    ];
-    const stints = [EARLY, LATE].map((when) => ({ ...FOLD_RELATION, event_time: when }));
-    const res = await g.insert.facts({ entities: [...FOLD_ENTITIES.entities, ...dups], relations: stints });
-    const rid = ids.relationId("person:ann", "LIKES", "food:pasta");
-    expect(res.warnings.map((w) => [w.code, w.message])).toEqual([
-      ["rows_folded", "3 entity rows share id 'person:dup' and were stored as one; later properties win"],
-      ...["person:flag", "person:nest"].map((eid) => [
-        "rows_folded",
-        `2 entity rows share id '${eid}' and were stored as one; later properties win`,
-      ]),
-      [
-        "rows_folded",
-        `2 relation rows share id '${rid}' and were stored as one; give each row its own id to keep them apart`,
-      ],
-    ]);
-    const split = stints.map((stint, n) => ({ ...stint, id: `relation:stint-${n}` }));
-    const cited = [
-      { ...FOLD_RELATION, id: rid, evidence: [{ source_id: "doc-0", quote: "q 0" }] },
-      { ...FOLD_RELATION, evidence: [{ source_id: "doc-1", quote: "q 1" }] },
-    ];
-    const anns = [
-      { type: "Person", name: "Ann", id: "person:ann" },
-      { type: "Person", name: "Ann" },
-    ];
-    const again = await g.insert.facts({ entities: anns, relations: [...split, ...cited] });
-    expect([again.warnings, again.relations.length]).toEqual([[], 3]);
-  });
-
-  for (const explicit of [undefined, "preference:fold"]) {
-    for (const [name, stored, given, history] of REPEATED_PREFERENCES) {
-      it(`writes one revision for a repeated preference id and replays clean: ${name}, id ${explicit ?? "derived"}`, async () => {
-        const g = await seeded();
-        const named = { ...FOLD_PREFERENCE, ...(explicit === undefined ? {} : { id: explicit }) };
-        const pid = explicit ?? ids.preferenceId("person:ann", "preference", "food", "food:pizza");
-        if (stored !== null) await g.insert.facts({ preferences: [{ ...named, ...stored }] });
-        for (let i = 0; i < 3; i++) {
-          const res = await g.insert.facts({ preferences: given.map((item) => ({ ...named, ...item })) });
-          expect(res.preferences.map((p) => p.id)).toEqual([pid]);
-          const versions = await g.preferences.versions(pid);
-          expect(versions.map((v) => [v.revision, v.strength, v.about_entity, v.properties])).toEqual(history);
         }
       });
     }

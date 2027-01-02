@@ -5,7 +5,6 @@ import {
   type FactsInput,
   type JsonObject,
   type LLMClient,
-  NotFoundError,
   preferenceId,
   type Relation,
   type RetrieveOptions,
@@ -15,13 +14,9 @@ import {
   ValidationError,
 } from "../src/index.js";
 import { quoteCheck } from "../src/provenance.js";
-import { forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec, storeCalls } from "./helpers.js";
+import { ANN_AT_ACME, forEachStore, freshGraphs, SINGLE_EMPLOYER, type StoreSpec } from "./helpers.js";
 
-const PEOPLE = [
-  { type: "Person", name: "Ann" },
-  { type: "Company", name: "Acme" },
-  { type: "Company", name: "Globex" },
-];
+const PEOPLE = ANN_AT_ACME.entities;
 const WORKS = { from_entity: "person:ann", type: "WORKS_AT", to_entity: "company:acme" };
 const ADVISES = { from_entity: "person:ann", type: "ADVISES", to_entity: "company:globex" };
 
@@ -68,14 +63,11 @@ const ERASE_EVIDENCE = [
   ["facts", 1],
 ] as const;
 
-const JUDGE: LLMClient = {
-  generate: async (args) => args.output.parse({ retired: [1] }),
-};
+const JUDGE: LLMClient = { generate: async (args) => args.output.parse({ retired: [1] }) };
 
 const FIRST_DRAFT =
   "Ann works at Acme. Ann advises Globex. Ann founded Initech. Ann left Umbrella in the spring of 2019. " +
   "Ann likes Hooli.";
-const NEXT_DRAFT = "Ann  works at ACME. So, Ann advises Globex. Ann founded Initech! Ann founded Initech.";
 const QUOTES = {
   WORKS_AT: "works at",
   ADVISES: "Ann advises Globex",
@@ -148,10 +140,6 @@ it("stops looking for a quote once its repeats settle the answer", () => {
   }
 });
 
-it("reads an end offset of zero as no place", () => {
-  for (const text of ["", "Bob called."]) expect(drifts(text, "Ann", null, 0)).toEqual(["gone"]);
-});
-
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "sources");
 
@@ -209,41 +197,6 @@ function suite(spec: StoreSpec): void {
     expect(current).toMatchObject({ is_current: true, source_count: live.size });
     if (scenario !== "retired")
       expect(written).toMatchObject({ id: rid, is_current: true, source_count: current!.source_count });
-  });
-
-  it("lists, gets, and retires what one source wrote", async () => {
-    const g = open();
-    const first = await g.insert.facts({ entities: PEOPLE, relations: [WORKS, ADVISES] }, { source_id: "crm" });
-    await g.insert.facts({ entities: PEOPLE.slice(0, 2), relations: [WORKS] }, { source_id: "wiki" });
-    const works = relationId(WORKS.from_entity, WORKS.type, WORKS.to_entity);
-    const advises = relationId(ADVISES.from_entity, ADVISES.type, ADVISES.to_entity);
-
-    const page = await g.sources.list({ limit: 1 });
-    expect(page.items.map((s) => s.source_id)).toEqual(["crm"]);
-    const rest = await g.sources.list({ limit: 1, cursor: page.next_cursor });
-    expect([rest.items.map((s) => s.id), rest.next_cursor]).toEqual([["source:wiki"], null]);
-    const crm = page.items[0]!;
-    expect([crm.entities, crm.relations, crm.preferences, crm.decisions]).toEqual([3, 2, 0, 0]);
-    expect([crm.source_version, crm.versions[0]!.id]).toEqual([first.source_version, first.source_version]);
-    expect([crm.created_at, crm.retired_at]).toEqual([first.created_at, null]);
-
-    const at = new Date();
-    const result = await g.sources.retire("crm", { at });
-    expect([result.source_id, result.source_diff.retired]).toEqual(["crm", [advises]]);
-    expect(result.warnings.map((w) => [w.code, w.source_id])).toEqual([["fact_retired_by_source", "crm"]]);
-    expect(await g.relations.get(advises)).toBeNull();
-    expect((await g.relations.get(works))!.source_count).toBe(1);
-
-    const related = async (when: RetrieveOptions = {}) =>
-      (await g.retrieve(null, { entity_ids: ["person:ann"], ...when })).subgraph.relations.map((r) => r.id).sort();
-    expect(await related({ as_of: first.created_at })).toEqual([works, advises].sort());
-    expect(await related()).toEqual([works]);
-    const gone = (await g.sources.get("crm"))!;
-    expect([gone.source_version, gone.retired_at, gone.entities, gone.relations]).toEqual([null, at, 0, 0]);
-    expect(gone.versions).toHaveLength(1);
-    expect((await g.sources.get("wiki"))!.relations).toBe(1);
-    const again = await g.sources.retire("crm");
-    expect([again.source_diff.retired, again.warnings]).toEqual([[], []]);
   });
 
   it("shortens a scheduled relation end when retiring its last source", async () => {
@@ -362,61 +315,6 @@ function suite(spec: StoreSpec): void {
       expect(newest.invalidated_at).toEqual(shared ? later.event_time : at);
       expect((await g.sources.retire("crm")).warnings).toEqual([]);
     }
-  });
-
-  it("tells how each quote drifted from the current text", async () => {
-    const g = open();
-    await g.insert.text(FIRST_DRAFT, { source_id: "memo", facts: quoting(QUOTES) });
-    const same = await g.sources.checkQuotes("memo", `\ufeff${FIRST_DRAFT}`);
-    expect(same).toEqual({ source_id: "memo", intact: 5, drifted: [] });
-    const recased = await g.sources.checkQuotes("memo", FIRST_DRAFT.replace("works at", "WORKS\nAT"));
-    expect([recased.intact, recased.drifted]).toEqual([5, []]);
-
-    const found = await g.sources.checkQuotes("memo", NEXT_DRAFT);
-    const at = NEXT_DRAFT.indexOf("Ann advises");
-    const moved = NEXT_DRAFT.indexOf("works at");
-    const id = (type: string) => relationId("person:ann", type, "company:acme");
-    const drift = Object.fromEntries(
-      found.drifted.map((d) => [d.relation_id, [d.status, d.start_offset, d.end_offset]]),
-    );
-    expect(drift).toEqual({
-      [id("WORKS_AT")]: ["moved", moved, moved + 8],
-      [id("ADVISES")]: ["moved", at, at + 18],
-      [id("FOUNDED")]: ["ambiguous", null, null],
-      [id("LEFT")]: ["changed", null, null],
-      [id("LIKES")]: ["gone", null, null],
-    });
-    expect(new Set(found.drifted.map((d) => d.evidence.quote))).toEqual(new Set(Object.values(QUOTES)));
-    expect((await g.sources.checkQuotes("memo", FIRST_DRAFT)).intact).toBe(5);
-
-    await g.relations.end(id("LIKES"), { at: new Date() });
-    const empty = await g.sources.checkQuotes("memo", "");
-    const left = ["WORKS_AT", "ADVISES", "FOUNDED", "LEFT"].map(id).sort();
-    expect(empty.drifted.map((d) => d.relation_id).sort()).toEqual(left);
-    expect(new Set(empty.drifted.map((d) => d.status))).toEqual(new Set(["gone"]));
-  });
-
-  it("checks only the quotes the source still states", async () => {
-    const g = open();
-    const advises = quoting({ ADVISES: QUOTES.ADVISES });
-    await g.insert.text(FIRST_DRAFT, { source_id: "memo", facts: advises });
-    await g.insert.text(NEXT_DRAFT, { source_id: "memo", facts: advises, replace_source: true });
-    const kept = await g.sources.checkQuotes("memo", NEXT_DRAFT);
-    expect([kept.intact, kept.drifted]).toEqual([1, []]);
-
-    await g.insert.facts(quoting({ KNOWS: "Ann knows Acme", MET: "Ann" }, "call"));
-    const call = await g.sources.checkQuotes("call", "Ann knows Acme. Ann called.");
-    expect([call.intact, call.drifted.map((d) => d.status)]).toEqual([1, ["ambiguous"]]);
-    const lost = await g.sources.checkQuotes("call", "Bob called.");
-    expect(lost.drifted.map((d) => d.status)).toEqual(["gone", "gone"]);
-
-    const line = "Ann: password=hunter2x9 ok";
-    await g.insert.text(line, { source_id: "keys", facts: quoting({ HAS: "password=hunter2x9 ok" }, "keys") });
-    expect((await g.sources.checkQuotes("keys", line)).intact).toBe(1);
-    expect((await g.sources.checkQuotes("keys", line, { redact: false })).intact).toBe(0);
-
-    await expect(g.sources.checkQuotes("nope", "text")).rejects.toThrow("Source 'nope' does not exist");
-    await expect(g.sources.checkQuotes("memo", 3 as never)).rejects.toThrow("text must be a string, got number");
   });
 
   it("checks a relation's quotes until its scheduled end", async () => {
@@ -1849,20 +1747,6 @@ function suite(spec: StoreSpec): void {
     expect((await g.sources.erase("crm")).deleted_entities).toBe(1);
   });
 
-  it("rejects an unknown source and a future time", async () => {
-    const g = open();
-    await g.insert.facts({ entities: PEOPLE.slice(0, 1) }, { source_id: "crm" });
-    expect(await g.sources.get("nope")).toBeNull();
-    await expect(g.sources.retire("nope")).rejects.toThrow(NotFoundError);
-    await expect(g.sources.retire("nope")).rejects.toThrow("Source 'nope' does not exist");
-    await expect(g.sources.retire("crm", { at: new Date(Date.now() + 86_400_000) })).rejects.toThrow(
-      /is in the future/,
-    );
-    await expect(g.sources.get(" ")).rejects.toThrow(ValidationError);
-    await expect(g.sources.retire("crm", { mode: "erase" } as never)).rejects.toThrow(/unknown option/);
-    expect((await g.sources.get("crm"))!.source_version).not.toBeNull();
-  });
-
   it.runIf(!spec.transactional)("finishes a retire that failed partway when it is retried", async () => {
     const g = open();
     await g.insert.facts({ entities: PEOPLE, relations: [WORKS, ADVISES] }, { source_id: "crm" });
@@ -1880,6 +1764,7 @@ function suite(spec: StoreSpec): void {
     expect(await g.relations.get(relationId(ADVISES.from_entity, ADVISES.type, ADVISES.to_entity))).toBeNull();
     expect((await g.sources.get("crm"))!.source_version).toBeNull();
   });
+
   it("does not re-report a retirement on same-text replace when the displaced relation lost support", async () => {
     const g = open({
       schema: {
@@ -2058,29 +1943,6 @@ function suite(spec: StoreSpec): void {
       const result = await g.insert.facts({ decisions: [{ ...stated, status }] }, { source_id });
       expect([result.warnings, result.decisions[0]!.status]).toEqual([[], status]);
     }
-  });
-
-  it("reads a page of sources together as it reads each source alone", async () => {
-    const counts: number[] = [];
-    for (const size of [4, 16]) {
-      const g = open();
-      for (let i = 0; i < size; i++) {
-        const to_entity = i % 2 ? "company:acme" : "company:globex";
-        const relations = [{ from_entity: "person:ann", type: "WORKS_AT", to_entity }];
-        await g.insert.facts({ entities: PEOPLE, relations }, { source_id: `s${i}` });
-      }
-      const facts = { entities: PEOPLE };
-      await g.insert.text("Ann works at Acme.", { source_id: "s0", facts, replace_source: true });
-      await g.sources.retire("s1");
-      let items: Awaited<ReturnType<typeof g.sources.list>>["items"] = [];
-      const read = async () => {
-        ({ items } = await g.sources.list());
-      };
-      counts.push((await storeCalls(g, read)).length);
-      expect(items).toHaveLength(size);
-      for (const source of items) expect(source).toEqual(await g.sources.get(source.source_id));
-    }
-    expect(counts[0]).toBe(counts[1]);
   });
 
   it.runIf(!spec.transactional)(

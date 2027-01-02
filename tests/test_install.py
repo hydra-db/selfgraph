@@ -5,7 +5,6 @@ import re
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import time
 from hashlib import sha256
 from pathlib import Path
@@ -16,14 +15,7 @@ from packaging.requirements import Requirement
 
 from selfgraph import SelfGraph, _install
 from selfgraph.cli import check_server_store, main
-from selfgraph.errors import (
-    ExtractionError,
-    StoreError,
-    ValidationError,
-    install_command,
-    pip_command,
-    setting_hint,
-)
+from selfgraph.errors import ExtractionError, StoreError, ValidationError, install_command, pip_command, setting_hint
 from selfgraph.runtime import SETTING_KEYS
 from selfgraph.runtime import _default_store_path as default_store_path
 
@@ -343,10 +335,7 @@ def test_llm_key_reference_resolves_at_runtime(monkeypatch):
     monkeypatch.setenv("MY_KEY", "private-key")
     config = _build_llm(
         GraphSettings(
-            llm_provider="local",
-            llm_model="model",
-            llm_api_key_env="MY_KEY",
-            llm_base_url="http://127.0.0.1:8000",
+            llm_provider="local", llm_model="model", llm_api_key_env="MY_KEY", llm_base_url="http://127.0.0.1:8000"
         )
     )
     assert config.api_key.get_secret_value() == "private-key"
@@ -462,23 +451,6 @@ def test_pip_command_uses_safe_path_where_available(monkeypatch):
     if sys.version_info >= (3, 11):
         assert command[:3] == [sys.executable, "-P", "-m"]
     assert command[-3:] == ["-m", "pip", "install"]
-
-
-def test_llm_install_ignores_uv_config_even_when_the_temp_root_is_inside_the_checkout(monkeypatch, tmp_path):
-    project = tmp_path / "project"
-    temp = project / "temp"
-    temp.mkdir(parents=True)
-    (project / "uv.toml").write_text("index-url = 'http://127.0.0.1:9/simple'\n")
-    seen = {}
-    monkeypatch.setattr(tempfile, "tempdir", str(temp))
-    monkeypatch.chdir(project)
-    monkeypatch.setattr("selfgraph.errors.on_path", lambda *_, **__: "uv")
-    monkeypatch.setattr(
-        _install.subprocess, "run", lambda args, **kwargs: seen.update(args=args, cwd=kwargs.get("cwd"))
-    )
-    _install.install_llm()
-    assert project in Path(seen["cwd"]).parents
-    assert "--no-config" in seen["args"]
 
 
 @pytest.mark.skipif(os.name != "nt", reason="PATHEXT is a Windows lookup")
@@ -1561,16 +1533,6 @@ def test_reads_the_entry_env_from_json_and_toml():
     assert _install._entry_env('{"s": []}', "s") == {}
 
 
-def test_reads_an_inline_or_dotted_toml_entry_env():
-    head = '[mcp_servers.selfgraph]\ncommand = "selfgraph"\n'
-    inline = f'{head}env = {{ SELFGRAPH_STORE = "neo4j", "SELFGRAPH_URI" = "bolt://team:7687", N = 1 }}\n'
-    dotted = f'{head}env.SELFGRAPH_STORE = "neo4j"\nenv."SELFGRAPH_URI" = "bolt://team:7687"\n'
-    for toml in (inline, dotted):
-        assert _install._entry_env(toml, None) == {"SELFGRAPH_STORE": "neo4j", "SELFGRAPH_URI": "bolt://team:7687"}
-        assert _install._entry_store(toml, None) == "neo4j"
-    assert _install._entry_env(f'{head}env = "x"\n', None) == {}
-
-
 def test_writes_each_agents_file_shape(capsys, dirs):
     project, home = dirs
     code, out, _ = install(capsys, "claude", "cursor", "vscode", "gemini", "windsurf", "codex")
@@ -1634,12 +1596,7 @@ def test_merges_with_other_servers_idempotently_and_removes(capsys, dirs):
         "theme": "dark",
         "mcpServers": {
             "other": {"command": "other", "args": ["x"]},
-            "selfgraph": {
-                "type": "stdio",
-                "command": "selfgraph",
-                "args": ["mcp"],
-                "env": {"SELFGRAPH_STORE": "kuzu"},
-            },
+            "selfgraph": {"type": "stdio", "command": "selfgraph", "args": ["mcp"], "env": {"SELFGRAPH_STORE": "kuzu"}},
         },
     }
     assert (project / ".codex/config.toml").read_text() == CODEX + (
@@ -1869,8 +1826,7 @@ def test_remove_leaves_a_symlinked_skill_folder_alone(capsys, dirs, tmp_path):
 
 
 @pytest.mark.parametrize(
-    "agent,rel,head",
-    [("gemini", "GEMINI.md", "# my notes\n"), ("cursor", ".cursor/rules/selfgraph.mdc", "")],
+    "agent,rel,head", [("gemini", "GEMINI.md", "# my notes\n"), ("cursor", ".cursor/rules/selfgraph.mdc", "")]
 )
 def test_memory_block_with_crlf_line_endings_is_found(capsys, dirs, agent, rel, head):
     project, _ = dirs

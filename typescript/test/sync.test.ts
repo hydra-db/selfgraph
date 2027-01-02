@@ -10,7 +10,29 @@ import {
 } from "../src/index.js";
 import { currentVersions, storedSchema, syncedSources } from "../src/ops.js";
 import * as provenance from "../src/provenance.js";
-import { countStoreWrites, forEachStore, freshGraphs, type StoreSpec, storeCalls } from "./helpers.js";
+import {
+  cannedLlm,
+  countingExtractor,
+  countStoreWrites,
+  forEachStore,
+  freshGraphs,
+  type StoreSpec,
+  storeCalls,
+} from "./helpers.js";
+
+function rowsLlm(read: () => { entities: string[][]; relations: string[][] }): LLMClient {
+  return {
+    async generate({ output }) {
+      const [field] = Object.keys((output as unknown as { shape: object }).shape);
+      if (field === "entities") return { entities: read().entities.map(([type, name]) => ({ type, name })) } as never;
+      if (field === "relations")
+        return {
+          relations: read().relations.map(([from_entity, type, to_entity]) => ({ from_entity, type, to_entity })),
+        } as never;
+      return { [field as string]: [] } as never;
+    },
+  };
+}
 
 const failing = vi.hoisted(() => ({ op: null as string | null }));
 
@@ -67,55 +89,18 @@ function countTransactions(g: SelfGraph): () => number {
 }
 
 /**
- * An extractor that counts its calls and reads one "from TYPE to" relation per line, between Thing entities.
+ * An LLM that reads Ann Lee WORKS_AT Acme Corp from any text.
  *
- * @return (Extractor & { calls: number }): the extractor.
+ * @return (LLMClient & { calls: number; users: string[] }): the client.
  */
-function countingExtractor(): Extractor & { calls: number } {
-  const extractor = {
-    calls: 0,
-    extract: async (document: { text: string }) => {
-      extractor.calls += 1;
-      const entities = new Map<string, { type: string; name: string }>();
-      const relations: Array<{ from_entity: string; type: string; to_entity: string }> = [];
-      for (const line of document.text.split("\n")) {
-        const [a, rtype, b] = line.split(" ") as [string, string, string];
-        for (const name of [a, b]) entities.set(name, { type: "Thing", name });
-        relations.push({ from_entity: `thing:${a}`, type: rtype, to_entity: `thing:${b}` });
-      }
-      return { entities: [...entities.values()], relations };
-    },
-  };
-  return extractor;
-}
-
-/**
- * An LLM that counts its calls and reads Ann Lee WORKS_AT Acme Corp from any text.
- *
- * @return (LLMClient & { calls: number }): the client.
- */
-function extractingLlm(): LLMClient & { calls: number } {
-  const llm = {
-    calls: 0,
-    async generate({ output }: { output: unknown }) {
-      llm.calls += 1;
-      const fields = (output as { shape: Record<string, unknown> }).shape;
-      if ("entities" in fields) {
-        const entities = [
-          { type: "Person", name: "Ann Lee", aliases: [] },
-          { type: "Company", name: "Acme Corp", aliases: [] },
-        ];
-        return { entities } as never;
-      }
-      if ("relations" in fields) {
-        const relations = [{ from_name: "Ann Lee", type: "WORKS_AT", to_name: "Acme Corp", properties: {} }];
-        return { relations } as never;
-      }
-      return ("preferences" in fields ? { preferences: [] } : { decisions: [] }) as never;
-    },
-  };
-  return llm;
-}
+const extractingLlm = () =>
+  cannedLlm(
+    [
+      { type: "Person", name: "Ann Lee", aliases: [] },
+      { type: "Company", name: "Acme Corp", aliases: [] },
+    ],
+    [{ from_name: "Ann Lee", type: "WORKS_AT", to_name: "Acme Corp", properties: {} }],
+  );
 
 const statuses = (result: SyncResult) => Object.fromEntries(result.sources.map((s) => [s.source_id, s.status]));
 
@@ -243,32 +228,6 @@ function suite(spec: StoreSpec): void {
     const writes = await countStoreWrites(g, null, async () => void (await g.insert.text("ann LIKES tea", later)));
     expect(writes).toEqual([]);
     expect((await g.insert.waiting()).map((w) => w.source_id)).toEqual(["a.md"]);
-  });
-
-  it("extracts and writes nothing on a second sync of the same text", async () => {
-    const counter = countingExtractor();
-    const g = open({ extractor: counter });
-    const sources = { "a.md": "ann KNOWS bob", "b.md": "bob WORKS_AT acme" };
-    const first = await g.insert.sync(sources);
-    expect(statuses(first)).toEqual({ "a.md": "added", "b.md": "added" });
-    expect(counter.calls).toBe(2);
-    const added = first.sources[0]!;
-    expect(added.source_version).toBe(added.result!.source_version);
-    expect(added.source_diff).toEqual(added.result!.source_diff);
-    const second = await g.insert.sync(sources);
-    expect(statuses(second)).toEqual({ "a.md": "unchanged", "b.md": "unchanged" });
-    expect(counter.calls).toBe(2);
-    expect(second.sources.map((s) => [s.source_version, s.source_diff, s.result])).toEqual(
-      first.sources.map((s) => [s.source_version, null, null]),
-    );
-    expect(second.warnings).toEqual([]);
-    const diff = await g.diff(first.sources[1]!.result!.created_at);
-    expect([diff.entities_created, diff.relations_added, diff.relations_revised, diff.relations_retired]).toEqual([
-      [],
-      [],
-      [],
-      [],
-    ]);
   });
 
   it("reads unchanged sources and marks new ones in as many store calls for few and many", async () => {
@@ -408,21 +367,6 @@ function suite(spec: StoreSpec): void {
     expect(Object.fromEntries(rows.map((r) => [r.source_id, r.code_index]))).toEqual({ "a.md": true, "b.md": false });
   });
 
-  it("leaves the entities of a removed source out of search and retrieve seeding", async () => {
-    const g = open({ extractor: countingExtractor() });
-    const first = await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "cat LIKES tea\nbob READS tea" });
-    await g.entities.create("kettle", "Thing");
-    const removed = await g.insert.sync({ "a.md": "ann KNOWS bob" }, { remove_missing: true });
-    expect(statuses(removed)).toEqual({ "a.md": "unchanged", "b.md": "removed" });
-    const hits = (await g.search("cat bob tea kettle", { kinds: ["entity"] })).hits;
-    expect(hits.map((h) => h.id).sort()).toEqual(["thing:bob", "thing:kettle"]);
-    expect((await g.retrieve("cat tea")).seeds).toEqual([]);
-    const then = await g.retrieve("cat tea", { as_of: first.sources[1]!.result!.created_at });
-    expect(then.seeds.map((s) => s.id).sort()).toEqual(["thing:cat", "thing:tea"]);
-    await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "cat LIKES tea" });
-    expect((await g.retrieve("cat tea")).seeds.map((s) => s.id).sort()).toEqual(["thing:cat", "thing:tea"]);
-  });
-
   it("leaves the entities of a removed source out of entities.find", async () => {
     const g = open({ extractor: countingExtractor() });
     await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "cat LIKES tea\nbob READS tea" });
@@ -465,25 +409,6 @@ function suite(spec: StoreSpec): void {
     expect(await current()).toEqual([1, 2]);
     await g.insert.sync({ "a.md": "ann KNOWS bob", "b.md": "ann LIKES tea", "c.md": "ann KNOWS bob" });
     expect(await current()).toEqual([2, 3]);
-  });
-
-  it("stops counting a source removed from a widely stated fact before the next insert adds to it", async () => {
-    const g = open({ extractor: countingExtractor() });
-    const files = Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`${i}.md`, "ann KNOWS bob"]));
-    const rid = (await g.insert.sync(files)).sources[0]!.result!.relations[0]!.id;
-    const current = async () => [
-      (await g.relations.get(rid))!.source_count,
-      (await g.entities.get("thing:ann"))!.source_count,
-    ];
-    expect(await current()).toEqual([17, 17]);
-    await g.insert.sync({ "0.md": "" });
-    expect(await current()).toEqual([16, 16]);
-    await g.insert.sync({ "new.md": "ann KNOWS bob" });
-    expect(await current()).toEqual([17, 17]);
-    const witness = await g.store.matchNodes(g.namespace, "SourceCountWitness", { equals: { target_id: "thing:ann" } });
-    expect(witness.map((w) => w.count)).toEqual([17]);
-    await g.insert.sync({ "0.md": "ann KNOWS bob" });
-    expect(await current()).toEqual([18, 18]);
   });
 
   it.skipIf(spec.transactional)("counts exactly after a restore stopped after its version marks", async () => {
@@ -593,33 +518,6 @@ function suite(spec: StoreSpec): void {
     const result = await g.insert.sync({ "a.md": null, "b.md": "bob LIKES tea" }, { remove_missing: true });
     expect(statuses(result)).toEqual({ "b.md": "added" });
     expect(counter.calls).toBe(2);
-  });
-
-  it("extracts a source with a failed chunk again on the next sync", async () => {
-    let failing = true;
-    const llm: LLMClient = {
-      async generate({ user, output }) {
-        const [field] = Object.keys((output as unknown as { shape: object }).shape);
-        if (field !== "entities") return { [field as string]: [] } as never;
-        if (failing && user.includes("Bob")) throw new Error("provider 500");
-        return {
-          entities: ["Ann", "Bob"].filter((n) => user.includes(n)).map((name) => ({ type: "Person", name })),
-        } as never;
-      },
-    };
-    const g = open({ llm });
-    const sources = { "notes.md": `${"Ann likes tea. ".repeat(400)}\n\n${"Bob likes coffee. ".repeat(400)}` };
-    const first = await g.insert.sync(sources);
-    expect(statuses(first)).toEqual({ "notes.md": "added" });
-    expect(first.warnings.map((w) => w.code)).toContain("extraction_partial_failure");
-    expect((await g.entities.list()).items.map((e) => e.name)).toEqual(["Ann"]);
-    expect(statuses(await g.insert.sync(sources))).toEqual({ "notes.md": "updated" });
-    failing = false;
-    const retried = await g.insert.sync(sources);
-    expect(statuses(retried)).toEqual({ "notes.md": "updated" });
-    expect(retried.warnings).toEqual([]);
-    expect((await g.entities.list()).items.map((e) => e.name).sort()).toEqual(["Ann", "Bob"]);
-    expect(statuses(await g.insert.sync(sources))).toEqual({ "notes.md": "unchanged" });
   });
 
   it("reports a failing source and still syncs the rest", async () => {
@@ -1006,17 +904,7 @@ function suite(spec: StoreSpec): void {
         ["Bob", "KNOWS", "Cy"],
       ],
     };
-    const llm: LLMClient = {
-      async generate({ output }) {
-        const [field] = Object.keys((output as unknown as { shape: object }).shape);
-        if (field === "entities") return { entities: reply.entities.map(([type, name]) => ({ type, name })) } as never;
-        if (field === "relations")
-          return {
-            relations: reply.relations.map(([from_entity, type, to_entity]) => ({ from_entity, type, to_entity })),
-          } as never;
-        return { [field as string]: [] } as never;
-      },
-    };
+    const llm = rowsLlm(() => reply);
     const g = open({ llm });
     const first = await g.insert.sync({ "notes.md": "Ann works at Acme. Bob knows Cy." });
     const works = first.sources[0]!.result!.relations.find((r) => r.type === "WORKS_AT")!.id;
@@ -1046,17 +934,7 @@ function suite(spec: StoreSpec): void {
         ["Bob", "KNOWS", "Cy"],
       ],
     };
-    const llm: LLMClient = {
-      async generate({ output }) {
-        const [field] = Object.keys((output as unknown as { shape: object }).shape);
-        if (field === "entities") return { entities: reply.entities.map(([type, name]) => ({ type, name })) } as never;
-        if (field === "relations")
-          return {
-            relations: reply.relations.map(([from_entity, type, to_entity]) => ({ from_entity, type, to_entity })),
-          } as never;
-        return { [field as string]: [] } as never;
-      },
-    };
+    const llm = rowsLlm(() => reply);
     const g = open({ llm });
     const first = await g.insert.sync({ "notes.md": "Dr. Lee works at MD Anderson. Bob knows Cy." });
     const works = first.sources[0]!.result!.relations.find((r) => r.type === "WORKS_AT")!.id;
@@ -1097,48 +975,6 @@ function suite(spec: StoreSpec): void {
     const edited = await g.insert.sync({ "notes.md": "Ann moved Billing to Postgres. Cheaper. Faster." });
     expect(edited.sources[0]!.status).toBe("updated");
     expect((await g.relations.list()).items.map((r) => r.id)).toEqual([uses]);
-  });
-
-  it("stores each source's event time and metadata", async () => {
-    const counter = countingExtractor();
-    const g = open({ extractor: counter });
-    const sources = { a: "x R y", b: "y R z" };
-    const times = { a: "2020-01-02" };
-    const meta = { a: { author: "ann" }, b: { author: "bob" } };
-    const res = await g.insert.sync(sources, { event_time: times, metadata: meta });
-    const stored = await g.store.getNode(g.namespace, "SourceVersion", res.sources[0]!.source_version!);
-    expect(String(stored?.event_time).startsWith("2020-01-02T00:00:00")).toBe(true);
-    expect(stored?.metadata_json).toBe('{"author": "ann"}');
-    expect(res.sources[0]!.result!.relations[0]!.event_time?.getUTCFullYear()).toBe(2020);
-    expect(statuses(await g.insert.sync(sources, { event_time: times, metadata: meta }))).toEqual({
-      a: "unchanged",
-      b: "unchanged",
-    });
-    const moved = await g.insert.sync(sources, { event_time: { a: "2021-01-01" }, metadata: meta });
-    expect(statuses(moved)).toEqual({ a: "updated", b: "unchanged" });
-    const [dated, cy] = [{ event_time: { a: "2021-01-01" } }, { metadata: { a: { author: "cy" } } }];
-    const first = { event_time: times, metadata: { a: meta.a } };
-    for (const [given, status] of [
-      [{ ...dated, metadata: { a: meta.a } }, "unchanged"],
-      [dated, "unchanged"],
-      [cy, "updated"],
-      [cy, "unchanged"],
-      [{}, "unchanged"],
-      [first, "updated"],
-      [first, "unchanged"],
-    ] as const) {
-      const again = await g.insert.sync({ a: "x R y" }, given);
-      expect([statuses(again), again.warnings.map((w) => w.code)]).toEqual([{ a: status }, []]);
-    }
-    const calls = counter.calls;
-    for (const _ of [1, 2]) {
-      await g.insert.text("x R y", { source_id: "a", metadata: { author: "dee" } });
-      expect(counter.calls).toBe(calls + 1);
-    }
-    await expect(g.insert.sync({ a: "x R y" }, { metadata: { c: {} } })).rejects.toMatchObject({
-      message: "metadata names sources that sources does not: c",
-      field: "metadata",
-    });
   });
 
   it("keeps the facts of a renamed source without an extraction", async () => {

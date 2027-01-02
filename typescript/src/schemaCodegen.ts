@@ -2,7 +2,7 @@ import { version } from "../package.json";
 import { ValidationError } from "./errors.js";
 import { contentHash, normalizeRelType } from "./ids.js";
 import { dumps } from "./internal/json.js";
-import { pyRepr, utf8 } from "./internal/py.js";
+import { utf8 } from "./internal/py.js";
 import type { JsonObject } from "./models.js";
 import { cleanText } from "./ops.js";
 import {

@@ -70,14 +70,7 @@ import {
 } from "./models.js";
 import * as ops from "./ops.js";
 import { resolvePlan } from "./plan.js";
-import {
-  type Embedder,
-  type Extractor,
-  type GraphStore,
-  type Provider,
-  type Reranker,
-  STORE_METHODS,
-} from "./protocols.js";
+import { type Extractor, type GraphStore, type Provider, type Reranker, STORE_METHODS } from "./protocols.js";
 import { type Redact, redactor } from "./redact.js";
 import { type EntityResolver, type ResolverMode, resolverFor } from "./resolution.js";
 import { pageLimit } from "./resources/common.js";

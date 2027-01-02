@@ -75,7 +75,7 @@ it.each(["file", "parent", "opened-parent", "verified-parent"])(
     const outside = join(base, "project-outside");
     fs.mkdirSync(notes, { recursive: true });
     fs.mkdirSync(outside);
-    const text = "inside\r\n" + "é".repeat(40000);
+    const text = `inside\r\n${"é".repeat(40000)}`;
     const name = "note-é.md";
     fs.writeFileSync(join(notes, name), text);
     fs.writeFileSync(join(outside, name), "OUTSIDE_SENTINEL");

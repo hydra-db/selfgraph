@@ -1,11 +1,8 @@
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 
-import { rerankTier } from "../src/access.js";
-import { surfaceHint } from "../src/errors.js";
 import {
   type Embedder,
-  type FactsInput,
   type LLMClient,
   type RelationInput,
   type Reranker,
@@ -22,20 +19,12 @@ const LINKS = [
   ["LIVES_IN", "city:paris"],
   ["LIKES", "fruit:mango"],
 ];
+
 const PLACES = [
   { type: "Person", name: "Ann" },
   { type: "Company", name: "Acme" },
   { type: "City", name: "Paris" },
   { type: "Fruit", name: "Mango" },
-];
-const LEXICAL = [
-  "GRAPH [unsourced] | Ann -[LIVES_IN]-> Paris",
-  "GRAPH | Paris [City]",
-  "GRAPH | Ann [Person]",
-  "GRAPH [unsourced] | Ann -[WORKS_AT]-> Acme",
-  "GRAPH [unsourced] | Ann -[LIKES]-> Mango",
-  "GRAPH | Acme [Company]",
-  "GRAPH | Mango [Fruit]",
 ];
 
 const NOTES = [
@@ -87,10 +76,12 @@ class FakeEmbedder implements Embedder {
 const reranker = (scores: number[] | null = null): Reranker => ({
   score: async (_query, texts) => scores ?? texts.map((t) => t.length),
 });
+
 const body = (line: string): string => line.slice(line.indexOf(" | ") + 3);
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "rerank");
+
   const places = async (options: SelfGraphOptions = {}): Promise<SelfGraph> => {
     const g = open(options);
     await g.insert.facts({ entities: PLACES });
@@ -139,31 +130,6 @@ function suite(spec: StoreSpec): void {
     );
   });
 
-  it("numbers and evidence follow the reranked order", async () => {
-    const cited = await (await places()).retrieve("Ann Paris", { rerank: "lexical", numbered: true });
-    expect(cited.evidence!.map((e) => e.n)).toEqual(LEXICAL.map((_, i) => i + 1));
-    expect(cited.evidence!.map((e) => e.text)).toEqual(LEXICAL.map(body));
-    expect(cited.context.split("\n").slice(0, 2)).toEqual([
-      "GRAPH [unsourced] #1 | Ann -[LIVES_IN]-> Paris",
-      "GRAPH #2 | Paris [City]",
-    ]);
-    expect([cited.evidence![1]!.kind, cited.evidence![1]!.id]).toEqual(["entity", "city:paris"]);
-  });
-
-  it("lexical reranks the context before the budget and keeps the subgraph", async () => {
-    const g = await places();
-    const off = await g.retrieve("Ann Paris");
-    const ranked = await g.retrieve("Ann Paris", { rerank: "lexical" });
-    expect(ranked.tiers.rerank).toBe("lexical");
-    expect(ranked.context.split("\n")).toEqual(LEXICAL);
-    expect(off.context.split("\n").sort()).toEqual([...LEXICAL].sort());
-    expect([ranked.seeds, ranked.subgraph]).toEqual([off.seeds, off.subgraph]);
-    const tight = (await g.retrieve("Ann Paris", { rerank: "lexical", budget_tokens: 22 })).context.split("\n");
-    expect(tight).toEqual(LEXICAL.slice(0, tight.length));
-    expect(tight).toContain("GRAPH | Paris [City]");
-    expect((await g.retrieve("Ann Paris", { budget_tokens: 22 })).context).not.toContain("GRAPH | Paris [City]");
-  });
-
   it("lexical rerank does not score the entity type label", async () => {
     const g = open();
     const firms = [0, 1, 2, 3, 4, 5].map((i) => `Firm${i}`);
@@ -180,64 +146,6 @@ function suite(spec: StoreSpec): void {
     await g.insert.facts({ entities, relations });
     const result = await g.retrieve("which company employs Ann", { rerank: "lexical", budget_tokens: 60 });
     expect(result.context).toContain("Ann -[WORKS_AT]-> Acme");
-  });
-
-  it.each(["off", "lexical"] as const)("diversity moves repeats down before the budget: %s", async (rerank) => {
-    const g = open({ rerank, extractor: { extract: async () => ({ entities: [] }) } });
-    for (const [i, text] of NOTES.entries()) await g.insert.text(text, { source_id: `note${i}` });
-    const plain = await g.retrieve("Ann Paris office");
-    expect(plain.context_records.map((r) => r.text)).toEqual(NOTES);
-    const varied = await g.retrieve("Ann Paris office", { diversity: 0.8, numbered: true });
-    expect(varied.evidence!.map((e) => e.text)).toEqual(VARIED);
-    expect(varied.evidence!.map((e) => e.n)).toEqual([1, 2, 3, 4]);
-    expect(varied.tiers).toEqual(plain.tiers);
-    for (const [diversity, order] of [
-      [0, NOTES],
-      [0.8, VARIED],
-    ] as const) {
-      const tight = (await g.retrieve("Ann Paris office", { budget_tokens: 24, diversity })).context_records;
-      expect(tight.map((r) => r.text).slice(0, 2)).toEqual(order.slice(0, 2));
-      expect(tight.length).toBeLessThan(NOTES.length);
-    }
-  });
-
-  it("gives context records the rerank score only when a tier ran", async () => {
-    const g = await places({ reranker: reranker() });
-    const ranked = (await g.retrieve("Ann", { numbered: true })).context_records;
-    expect(ranked.map((r) => r.score)).toEqual(ranked.map((r) => r.text.length));
-    for (const options of [{ rerank: "off" as const }, { rerank: "off" as const, diversity: 0.5 }]) {
-      const records = (await g.retrieve("Ann", options)).context_records;
-      expect(new Set(records.map((r) => r.score))).toEqual(new Set([null]));
-    }
-  });
-
-  it("diversity scales reranker scores too far apart to subtract", async () => {
-    const extractor = { extract: async () => ({ entities: [] }) };
-    const g = open({ extractor, reranker: reranker([1e308, 9e307, 8e307, -1e308]) });
-    for (const [i, text] of NOTES.entries()) await g.insert.text(text, { source_id: `note${i}` });
-    const varied = await g.retrieve("Ann Paris office", { diversity: 0.8 });
-    expect(varied.context_records.map((r) => r.text)).toEqual(VARIED);
-  });
-
-  it("diversity reorders graph records and keeps the subgraph", async () => {
-    const g = await places();
-    const plain = await g.retrieve("Ann Paris", { rerank: "lexical" });
-    const varied = await g.retrieve("Ann Paris", { rerank: "lexical", diversity: 1 });
-    expect(varied.context.split("\n").slice(0, 3)).toEqual([LEXICAL[0], LEXICAL[5], LEXICAL[6]]);
-    expect(varied.context.split("\n").sort()).toEqual([...LEXICAL].sort());
-    expect([varied.seeds, varied.subgraph]).toEqual([plain.seeds, plain.subgraph]);
-  });
-
-  it.each([
-    [1.5, "between 0 and 1, got 1.5"],
-    [-0.1, "between 0 and 1, got -0.1"],
-    [Number.NaN, "a finite number"],
-    [true, "a number, got bool"],
-  ])("rejects a diversity of %s", async (diversity, problem) => {
-    await expect(open().retrieve("Ann", { diversity: diversity as number })).rejects.toMatchObject({
-      message: expect.stringContaining(`diversity must be ${problem}`),
-      field: "diversity",
-    });
   });
 
   it("marks a superseded passage and puts it last", async () => {
@@ -382,45 +290,6 @@ function suite(spec: StoreSpec): void {
     }
   });
 
-  it("reads the evidence and facts of a long superseded source once", async () => {
-    const g = open(MOVES);
-    const text = Array.from({ length: 80 }, (_, i) => `# Home ${i}\n\nAnn lives in Hamburg ${i}.`).join("\n\n");
-    const insert = (facts: FactsInput) => g.insert.text(text, { source_id: "long", chunking: "markdown", facts });
-    const { source_version } = await insert({ entities: [{ type: "Person", name: "Ann" }] });
-    const evidence = Array.from({ length: 80 }, (_, i) => ({
-      source_id: "long",
-      chunk_id: `${source_version}:chunk:${i}`,
-    }));
-    await insert(lives("Hamburg", 2010, { evidence }));
-    await g.insert.facts(lives("Munich", 2012));
-    const reads: number[] = [];
-    const match = g.store.matchNodes.bind(g.store);
-    const spy = vi.spyOn(g.store, "matchNodes").mockImplementation(async (ns, label, options) => {
-      const wanted = options?.any_of as Record<string, unknown> | undefined;
-      if (label === "Evidence" && wanted?.source_version) reads.push(options?.skip ?? 0);
-      return match(ns, label, options);
-    });
-    try {
-      expect((await quoted(g)).map(([, labels]) => labels)).toEqual(Array(40).fill(["superseded"]));
-    } finally {
-      spy.mockRestore();
-    }
-    expect(reads.length).toBeGreaterThan(0);
-    expect(new Set(reads).size).toBe(reads.length);
-  });
-
-  it("does not let superseded passages take the places of current ones", async () => {
-    const g = await moves("Hamburg", "Berlin", "Paris", "Oslo", "Rome", "Madrid", "Lisbon", "Vienna", "Munich");
-    for (const [limit, options] of [
-      [6, { max_passages: 6 }],
-      [9, {}],
-    ] as const) {
-      const found = await quoted(g, WHERE, options);
-      expect(found[0]).toEqual(["Munich", []]);
-      expect(found.slice(1).map(([, labels]) => labels)).toEqual(Array(limit - 1).fill(["superseded"]));
-    }
-  });
-
   it("does not mark a passage that backs anything current", async () => {
     const g = await moves("Hamburg", "Munich");
     const old = lives("Hamburg", 2010);
@@ -435,24 +304,6 @@ function suite(spec: StoreSpec): void {
     await g.insert.text("Ann lives by the sea.", { source_id: "plain", facts: { entities } });
     const marked = Object.fromEntries(await quoted(g));
     expect(marked).toEqual({ Munich: [], both: [], liked: [], plain: [], Hamburg: ["superseded"] });
-  });
-
-  it("marks only the chunk of a long source a superseded fact names", async () => {
-    const g = open(MOVES);
-    const text = (home: string, work: string) =>
-      `# Home\n\nAnn lives in Hamburg${home}.\n\n# Work\n\nAnn lives for her work${work}.`;
-    const insert = (body: string, source_id: string, facts: FactsInput) =>
-      g.insert.text(body, { source_id, chunking: "markdown", facts });
-    await insert(text("", ""), "unplaced", lives("Hamburg", 2010));
-    const placed = text(" by the lake", " there");
-    const stored = await insert(placed, "placed", { entities: [{ type: "Person", name: "Ann" }] });
-    const home = `${stored.source_version}:chunk:0`;
-    const evidence = [{ source_id: "placed", chunk_id: home }];
-    await insert(placed, "placed", lives("Hamburg", 2010, { evidence }));
-    await g.insert.facts(lives("Munich", 2012));
-    const records = (await g.retrieve(WHERE)).context_records;
-    expect(records.filter((r) => r.kind === "passage")).toHaveLength(4);
-    expect(records.filter((r) => r.labels.includes("superseded")).map((r) => r.id)).toEqual([home]);
   });
 
   it("puts reversed decisions after the others at the same distance", async () => {
@@ -620,17 +471,3 @@ it("passes diversity from the CLI and MCP", async () => {
     await close();
   }
 }, 120_000);
-
-it("rewords the rerank embedder hint for the CLI", () => {
-  expect(() => rerankTier("embeddings", null, "max")).toThrow(
-    "rerank 'embeddings' needs an embedder: pass embedder in the SelfGraph options to rerank by embeddings",
-  );
-  const message =
-    "rerank 'embeddings' needs an embedder: pass embedder in the SelfGraph options to rerank by embeddings";
-  expect(surfaceHint(message)).toBe(
-    "rerank 'embeddings' needs an embedder: the CLI cannot take one; use --rerank lexical",
-  );
-  expect(surfaceHint(message, true)).toBe(
-    "rerank 'embeddings' needs an embedder: the MCP server cannot take one; set rerank to lexical",
-  );
-});

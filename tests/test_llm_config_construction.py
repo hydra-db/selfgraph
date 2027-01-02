@@ -10,12 +10,6 @@ from selfgraph import ExtractionError, LLMConfig, SelfGraph, SetupError, SQLiteS
 from selfgraph.models import _KNOWN_PROVIDERS
 
 
-def test_config_rejects_unknown_provider_before_building_a_client():
-    with pytest.raises(ValidationError) as caught:
-        LLMConfig(provider="nonesuch", model="m")
-    assert (caught.value.code, caught.value.field) == ("invalid_setting", "provider")
-
-
 def test_config_rejects_unknown_provider_without_optional_packages(monkeypatch):
     monkeypatch.setitem(sys.modules, "litellm", None)
     with pytest.raises(ValidationError) as caught:

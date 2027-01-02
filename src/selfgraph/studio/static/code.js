@@ -24,13 +24,9 @@ function placeOf(e, lines) {
   return path ? path + (at ? ":" + at : "") : e.type;
 }
 
-function codeRow(e, detail, count, most) {
+function codeRow(e, detail) {
   const el = A(
-    [
-      div("", h("b", {}, e.name), sub(pixel(codeInk(e.id)), detail)),
-      count &&
-        meter(count[0], most, count[1], codeInk(e.id)),
-    ],
+    [div("", h("b", {}, e.name), sub(pixel(codeInk(e.id)), detail))],
     url("entity", e.id),
     "entity",
   );

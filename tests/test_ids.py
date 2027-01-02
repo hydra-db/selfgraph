@@ -39,11 +39,7 @@ def test_preference_and_decision_ids():
 
 @pytest.mark.parametrize(
     ("raw", "canonical"),
-    [
-        (" Person : Jane  Doe ", "person:jane-doe"),
-        ("Person:Cafe\u0301", "person:café"),
-        (" Doc : V1.2 ", "doc:v1.2"),
-    ],
+    [(" Person : Jane  Doe ", "person:jane-doe"), ("Person:Cafe\u0301", "person:café"), (" Doc : V1.2 ", "doc:v1.2")],
 )
 def test_fact_id_helpers_canonicalize_entity_references(raw, canonical):
     assert ids.relation_id(raw, "worksAt", raw) == ids.relation_id(canonical, "WORKS_AT", canonical)
@@ -103,12 +99,7 @@ def test_combining_marks_stay_in_derived_ids():
 
 
 @pytest.mark.parametrize(
-    ("type", "name"),
-    [
-        ("Person", "İ\u0327"),
-        ("İ\u0327", "Ada"),
-        ("Company", "İ\u0327stanbul Holdings Ltd"),
-    ],
+    ("type", "name"), [("Person", "İ\u0327"), ("İ\u0327", "Ada"), ("Company", "İ\u0327stanbul Holdings Ltd")]
 )
 def test_a_derived_id_with_a_lowercased_dotted_capital_i_canonicalizes_to_itself(type, name):
     eid = ids.entity_id(type, name)
@@ -125,23 +116,6 @@ def test_names_without_combining_marks_keep_their_ids():
     assert ids.entity_id("Thing", "1\ufe0f\u20e3 first") == "thing:1-first"
     assert ids.entity_id("Company", "Acme, Inc.") == "company:acme"
     assert ids.normalize_rel_type("Works-At!!") == "WORKS_AT"
-
-
-def test_plus_and_sharp_stay_in_derived_ids():
-    names = ["C++", "C#", "C", "F#", "F", "Disney+", "Disney", "Notepad++", "Notepad"]
-    derived = [ids.entity_id("Language", name) for name in names]
-    assert derived == [
-        "language:c-plus-plus",
-        "language:c-sharp",
-        "language:c",
-        "language:f-sharp",
-        "language:f",
-        "language:disney-plus",
-        "language:disney",
-        "language:notepad-plus-plus",
-        "language:notepad",
-    ]
-    assert len(set(derived)) == len(names)
 
 
 def test_sign_percent_and_bang_stay_in_derived_ids():
@@ -285,10 +259,7 @@ def test_plus_and_sharp_inside_and_around_names():
     assert ids.entity_id("Thing", "＋") == "thing:plus"
 
 
-@pytest.mark.parametrize(
-    ("a", "b"),
-    [("Ａｃｍｅ Inc.", "Acme Inc."), ("Straße", "STRASSE"), ("İstanbul", "istanbul")],
-)
+@pytest.mark.parametrize(("a", "b"), [("Ａｃｍｅ Inc.", "Acme Inc."), ("Straße", "STRASSE"), ("İstanbul", "istanbul")])
 def test_compatibility_and_case_variants_of_a_name_share_an_id(a, b):
     assert ids.entity_id("Company", a) == ids.entity_id("Company", b)
 

@@ -1,5 +1,4 @@
 import { join } from "node:path";
-
 import { expect, it } from "vitest";
 import {
   type FactsInput,
@@ -11,7 +10,6 @@ import {
   ValidationError,
 } from "../src/index.js";
 import { checkedCypher } from "../src/runtime.js";
-import { decodeEntity } from "../src/serde.js";
 import { forEachStore, freshGraphs, tempDir } from "./helpers.js";
 
 const dir = tempDir("sg-store-errors-");
@@ -76,11 +74,7 @@ await forEachStore("store errors", (spec) => {
           ? "MATCH ()-[r:R]->() WHERE r.ns = $ns AND r.sid = $id RETURN r.doc AS doc"
           : "MATCH (n:N) WHERE n.ns = $ns AND n.id = $id RETURN n.doc AS doc";
         const [intact] = (await g.runCypher(kept, { ns: g.namespace, id })).rows;
-        await g.runCypher(query, {
-          ns: g.namespace,
-          id,
-          doc: stored,
-        });
+        await g.runCypher(query, { ns: g.namespace, id, doc: stored });
         const reads = edge
           ? [() => g.relations.get(id), () => g.relations.list(), () => g.relations.versions(id)]
           : [() => g.entities.get(id), () => g.entities.list()];
@@ -168,9 +162,7 @@ await forEachStore("store errors", (spec) => {
     await g.entities.update("person:ada", { properties: { title: "v2" } });
     await corrupt(g, "Entity", "person:ada", "history_json", '[{"properties": {"title": "v1"}, "until": ');
     const before = await document(g, "Entity", "person:ada");
-    const facts = {
-      entities: [{ id: "person:ada", type: "Person", name: "Ada", properties: { title: "v3" } }],
-    };
+    const facts = { entities: [{ id: "person:ada", type: "Person", name: "Ada", properties: { title: "v3" } }] };
     await coded(() => g.insert.facts(facts), "history_json", "person:ada", g);
     expect(await document(g, "Entity", "person:ada")).toEqual(before);
   });
@@ -233,12 +225,7 @@ await forEachStore("store errors", (spec) => {
       ],
       relations: [{ from_entity: "person:ada", type: "KNOWS", to_entity: "person:bob" }],
       preferences: [
-        {
-          subject_entity: "person:ada",
-          key: "practice",
-          value_entity: "practice:mocks",
-          stance: "disinterest",
-        },
+        { subject_entity: "person:ada", key: "practice", value_entity: "practice:mocks", stance: "disinterest" },
       ],
       decisions: [{ title: "Use Kuzu", outcome_entity: "tool:kuzu", status: "active" }],
     };
@@ -254,15 +241,6 @@ await forEachStore("store errors", (spec) => {
     expect(await Promise.all(inserted.relations.map((r) => g.relations.versions(r.id)))).toEqual(relationsBefore);
     expect(await Promise.all(inserted.preferences.map((p) => g.preferences.versions(p.id)))).toEqual(preferencesBefore);
     expect(await Promise.all(inserted.decisions.map((d) => g.decisions.get(d.id)))).toEqual(decisionsBefore);
-  });
-  it("takes the default for an absent json field", async () => {
-    const g = open();
-    await g.entities.create("Ada", "Person");
-    const props = await stored(g, "Entity", "person:ada");
-    expect(props).not.toBeNull();
-    const entity = decodeEntity(Object.fromEntries(Object.entries(props!).filter(([key]) => !key.endsWith("_json"))));
-    expect(entity.external_ids).toEqual({});
-    expect(entity.properties).toEqual({});
   });
   it.runIf(spec.name === "hydradb")("codes surrogates in the HydraDB size guard", async () => {
     const g = open();

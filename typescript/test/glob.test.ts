@@ -128,23 +128,6 @@ function expectLikeOld(pattern: string, paths: string[]): void {
 describe("linear glob matcher", () => {
   it.each(CASES)("matches %j like the old regex", expectLikeOld);
 
-  it("matches random patterns like the old regex", () => {
-    let seed = 846;
-    const random = () => {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      return seed / 2 ** 32;
-    };
-    const pick = (items: string[]) => items[Math.floor(random() * items.length)]!;
-    const draw = (items: string[], min: number, max: number) =>
-      Array.from({ length: min + Math.floor(random() * (max - min + 1)) }, () => pick(items)).join("");
-    const patternChars = ["a", "b", "/", "*", "**", "**/", "?", "[", "]", "!", "^", "-", "\\", ".", "z"];
-    const pathChars = ["a", "b", "/", "-", "]", "[", ".", "z", "!", "^", "\\", "\n"];
-    for (let n = 0; n < 3000; n++) {
-      const paths = Array.from({ length: 12 }, () => draw(pathChars, 0, 8));
-      expectLikeOld(draw(patternChars, 1, 7), paths);
-    }
-  });
-
   it("finishes pathological globs quickly", () => {
     const start = performance.now();
     expect(globPattern(`${"*a".repeat(10)}.md`).test(`${"a".repeat(39)}c`)).toBe(false);

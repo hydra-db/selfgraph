@@ -49,6 +49,8 @@ from selfgraph.cli import build_parser, dispatch, main
 from selfgraph.runtime import to_jsonable
 
 ANN_ACME = relation_id("person:ann", "WORKS_AT", "company:acme")
+
+
 ANN_GLOBEX = relation_id("person:ann", "WORKS_AT", "company:globex")
 ENTITIES = [{"type": "Person", "name": "Ann"}, {"type": "Company", "name": "Acme"}]
 END = {"kind": "end", "nodes": 0, "edges": 0}
@@ -169,7 +171,6 @@ def test_import_snapshot_rejects_an_edge_whose_endpoint_is_not_a_node_row():
 def test_cli_exports_snapshot_jsonl_that_import_snapshot_restores(capsys, tmp_path):
     g, _ = _filled()
     rows = _rows(g)
-    from selfgraph.cli import build_parser, dispatch
 
     run(dispatch(g, build_parser().parse_args(["export", "snapshot", "--allow-inconsistent"])))
     assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == rows
@@ -562,16 +563,6 @@ def test_a_strict_graph_without_a_schema_takes_the_one_in_the_snapshot():
     with pytest.raises(ValidationError) as caught:
         run(strict.insert.facts({"entities": [{"type": "Planet", "name": "Mars"}]}))
     assert caught.value.code == "schema_violation"
-
-
-def test_a_graph_stores_its_schema_again_after_another_graph_drops_the_namespace():
-    g = _graph()
-    run(g.insert.facts({"entities": ENTITIES}))
-    run(SelfGraph(store=g.store, namespace=g.namespace).drop_namespace())
-    run(g.insert.facts({"entities": ENTITIES}))
-    later = SelfGraph(store=g.store, namespace=g.namespace)
-    run(later.initialize())
-    assert later.schema == g.schema
 
 
 def test_migrate_sends_a_sqlite_source_to_the_local_hydradb_node(capsys, monkeypatch, tmp_path):
@@ -983,13 +974,8 @@ def test_migrate_into_an_empty_sqlite_file_leaves_it_empty_when_the_copy_fails(c
 def test_snapshot_keeps_real_target_labels_when_ids_repeat_across_labels():
     from selfgraph._snapshot import snapshot_rows
 
-    nodes = {
-        "Profile": [{"id": "p", "ns": "sq"}, {"id": "x", "ns": "sq"}],
-        "Source": [{"id": "x", "ns": "sq"}],
-    }
-    edges = [
-        {"type": "KNOWS", "from_id": "p", "to_id": "x", "props": {"id": "e1"}},
-    ]
+    nodes = {"Profile": [{"id": "p", "ns": "sq"}, {"id": "x", "ns": "sq"}], "Source": [{"id": "x", "ns": "sq"}]}
+    edges = [{"type": "KNOWS", "from_id": "p", "to_id": "x", "props": {"id": "e1"}}]
 
     class Reader:
         async def match_nodes(self, ns, label, *, order_by="id", id_gt=None, skip=0, limit=1000, **kw):

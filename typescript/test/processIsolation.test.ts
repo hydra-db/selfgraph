@@ -56,7 +56,6 @@ describe("process isolation warning", () => {
     closing.push(...stores);
     expect(stores.map((s) => s.isolatesProcesses)).toEqual([true, true, true]);
   });
-
   it("warns once at startup only for a store that does not isolate processes", async () => {
     expect(await warnings(new FakeStore(false))).toEqual([`warning: FakeStore ${WARNING}`]);
     expect(await warnings(new FakeStore(true))).toEqual([]);

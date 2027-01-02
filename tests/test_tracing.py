@@ -143,7 +143,7 @@ def test_code_index_emits_a_span(spans, tmp_path):
     (tmp_path / "app.py").write_text("def main():\n    return 1\n")
     g = fresh_graph("trace")
     run(g.code.index(str(tmp_path)))
-    (span,) = [s for s in spans.get_finished_spans() if s.name == "selfgraph.code.index"]
+    (span,) = (s for s in spans.get_finished_spans() if s.name == "selfgraph.code.index")
     assert dict(span.attributes) == {
         "selfgraph.namespace": g.namespace,
         "selfgraph.files": 1,

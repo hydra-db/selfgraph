@@ -729,7 +729,7 @@ def _keep_seed_candidates(
     query_tokens: set[str],
     exact: set[str] | frozenset[str],
     kept: tuple[list[tuple[Entity, tuple[str, list[str]]]], int] | None,
-    query_stems: set[str] | None = None,
+    query_stems: set[str],
 ) -> tuple[list[tuple[Entity, tuple[str, list[str]]]], int] | None:
     """Retain positive-score candidates within the document and full-record budget.
 
@@ -738,13 +738,11 @@ def _keep_seed_candidates(
     @param query_tokens (set[str]): query tokens.
     @param exact (set[str] | frozenset[str]): exact-name query tokens.
     @param kept (tuple | None): candidates and units used, or None after overflow.
-    @param query_stems (set[str] | None): shared query stems, or None to compute for this page.
+    @param query_stems (set[str]): query stems shared across candidate pages.
     @return (tuple | None): bounded candidates and units, or None after overflow.
     """
     if kept is None:
         return None
-    if query_stems is None:
-        query_stems = _stems(query_tokens)
     candidates, units = kept
     for index, entity in enumerate(entities):
         doc = docs[index] if docs is not None else _entity_doc(entity)
@@ -970,15 +968,6 @@ def _bm25_counts(
     return round(score, _SCORE_DIGITS)
 
 
-def _stem_pairs(stems: list[str]) -> list[tuple[str, str]]:
-    """List the distinct pairs of different stems that stand next to each other, in first-occurrence order.
-
-    @param stems (list[str]): the stems in text order.
-    @return (list[tuple[str, str]]): each adjacent pair, first stem first.
-    """
-    return list(dict.fromkeys((a, b) for a, b in zip(stems, stems[1:], strict=False) if a != b))
-
-
 def _text_pairs(text: str) -> list[tuple[str, str]]:
     """List the adjacent stem pairs of a text within each sentence or line, camelCase words split where they stand.
 
@@ -987,7 +976,8 @@ def _text_pairs(text: str) -> list[tuple[str, str]]:
     """
     pairs: dict[tuple[str, str], None] = {}
     for span in _PHRASE_BREAK.split(text):
-        pairs.update(dict.fromkeys(_stem_pairs([stem(t) for t in _token_list(_CASE_BREAK.sub(" ", span))])))
+        stems = [stem(t) for t in _token_list(_CASE_BREAK.sub(" ", span))]
+        pairs.update(dict.fromkeys((a, b) for a, b in zip(stems, stems[1:], strict=False) if a != b))
     return list(pairs)
 
 
@@ -1263,7 +1253,7 @@ async def _scan_seeds(
     first: list[Entity] = []
     first_docs: list[tuple[str, list[str]]] | None = None
     pages_read = 0
-    query_stems: set[str] | None = None
+    query_stems: set[str] = set()
     terms = query_tokens | exact | accented
     async for page in _entity_pages(graph, ns, as_of, valid, keep, terms):
         stats, docs = _seed_corpus(page, query_tokens, stats, retain=kept is not None)
@@ -1394,10 +1384,7 @@ async def _index_at(
 
 
 def _index_scores(
-    entries: list[_SeedDoc],
-    query_tokens: set[str],
-    exact: set[str],
-    keep: Callable[[Entity], bool] | None,
+    entries: list[_SeedDoc], query_tokens: set[str], exact: set[str], keep: Callable[[Entity], bool] | None
 ) -> list[tuple[Entity, float]]:
     """Score the indexed entities as _seed_scores does over the corpus of those keep accepts.
 
@@ -1982,17 +1969,6 @@ def _in_walk_order(relations: Iterable[Relation], dist: Iterable[str], terms: fr
     return sorted(relations, key=rank)
 
 
-def _waves(nodes: list[str], size: int = _NEIGHBOR_PARTS) -> Iterable[list[str]]:
-    """Yield consecutive slices of a list, each at most size items long.
-
-    @param nodes (list[str]): the items to slice.
-    @param size (int): the most items per slice.
-    @return (Iterable[list[str]]): the slices, in order.
-    """
-    for start in range(0, len(nodes), size):
-        yield nodes[start : start + size]
-
-
 async def _induced(graph: SelfGraph, ns: str, nodes: list[str], as_of: AsOf | None = None) -> list[Relation]:
     """Collect the relations whose endpoints both lie among some entities, pairwise paged reads.
 
@@ -2070,7 +2046,7 @@ async def _probe_hubs_current(graph: SelfGraph, ns: str, nodes: list[str]) -> se
     """
     found: set[str] = set()
     out: dict[str, list[Relation]] = {n: [] for n in nodes}
-    for chunk in _waves(nodes, HUB_DEGREE):
+    for chunk in _ops._batches(nodes, HUB_DEGREE):
         if len(chunk) == 1:
             out[chunk[0]] = await _ops.list_relations(
                 graph.store, ns, from_entity=chunk[0], type=None, to_entity=None, skip=0, limit=HUB_DEGREE
@@ -2091,7 +2067,7 @@ async def _probe_hubs_current(graph: SelfGraph, ns: str, nodes: list[str]) -> se
                 out[n] = grouped[n]
             else:
                 uncertain.append(n)
-        for wave in _waves(uncertain):
+        for wave in _ops._batches(uncertain, _NEIGHBOR_PARTS):
             probed = await asyncio.gather(
                 *(
                     _ops.list_relations(
@@ -2139,7 +2115,7 @@ async def _probe_incoming_current(
         """
         return sum(1 for r in inc if r.from_entity != node)
 
-    for chunk in _waves(nodes, HUB_DEGREE):
+    for chunk in _ops._batches(nodes, HUB_DEGREE):
         if len(chunk) == 1:
             n = chunk[0]
             inc = await _ops.list_relations(
@@ -2159,7 +2135,7 @@ async def _probe_incoming_current(
                 found.add(n)
             elif len(rows) == page:
                 uncertain.append(n)
-        for wave in _waves(uncertain):
+        for wave in _ops._batches(uncertain, _NEIGHBOR_PARTS):
             probed = await asyncio.gather(
                 *(
                     _ops.list_relations(
@@ -2190,7 +2166,7 @@ async def _probe_hubs_as_of(graph: SelfGraph, ns: str, nodes: list[str], as_of: 
     @return (set[str]): the nodes with at least HUB_DEGREE incident relations valid at as_of.
     """
     found: set[str] = set()
-    for wave in _waves(nodes):
+    for wave in _ops._batches(nodes, _NEIGHBOR_PARTS):
         flags = await asyncio.gather(*(_degree_as_of(graph, ns, n, as_of) for n in wave))
         found.update(n for n, hit in zip(wave, flags, strict=False) if hit)
     return found
@@ -2212,21 +2188,11 @@ async def _degree_as_of(graph: SelfGraph, ns: str, node: str, as_of: AsOf) -> bo
         while True:
             if side == "from_id":
                 raw = await graph.store.match_edges(
-                    ns,
-                    from_label=L_ENTITY,
-                    to_label=L_ENTITY,
-                    from_id=node,
-                    skip=skip,
-                    limit=HUB_DEGREE,
+                    ns, from_label=L_ENTITY, to_label=L_ENTITY, from_id=node, skip=skip, limit=HUB_DEGREE
                 )
             else:
                 raw = await graph.store.match_edges(
-                    ns,
-                    from_label=L_ENTITY,
-                    to_label=L_ENTITY,
-                    to_id=node,
-                    skip=skip,
-                    limit=HUB_DEGREE,
+                    ns, from_label=L_ENTITY, to_label=L_ENTITY, to_id=node, skip=skip, limit=HUB_DEGREE
                 )
             skip += len(raw)
             rows = carry + raw
@@ -2561,11 +2527,7 @@ def _nearest(d: DecisionTrace, dist: dict[str, int]) -> int:
 
 
 async def _collect_decisions(
-    graph: SelfGraph,
-    ns: str,
-    relation_ids: set[str],
-    dist: dict[str, int],
-    as_of: AsOf | None = None,
+    graph: SelfGraph, ns: str, relation_ids: set[str], dist: dict[str, int], as_of: AsOf | None = None
 ) -> tuple[list[DecisionTrace], set[str]]:
     """Return decision traces that use a collected relation as a step or name a reached entity, nearest first.
 
@@ -2907,10 +2869,7 @@ def _quotable(version: dict | None, as_of: AsOf | None) -> bool:
 
 
 async def _chunk_texts(
-    graph: SelfGraph,
-    ns: str,
-    versions: list[str],
-    read: dict[str, dict] | None = None,
+    graph: SelfGraph, ns: str, versions: list[str], read: dict[str, dict] | None = None
 ) -> dict[str, list[tuple[str, str, str]]]:
     """Read the stripped, non-empty chunk texts of source versions in chunk order, a batch per query.
 
@@ -3612,11 +3571,7 @@ async def _raise_linked(
 
 
 async def _spread_sources(
-    graph: SelfGraph,
-    ns: str,
-    rows: Mapping[int, PassageRow],
-    order: list[int],
-    versions_of: dict[str, dict | None],
+    graph: SelfGraph, ns: str, rows: Mapping[int, PassageRow], order: list[int], versions_of: dict[str, dict | None]
 ) -> list[int]:
     """Keep the best _LINK_KEEP passages first, then put a source's first passage before any source's second.
 
@@ -4703,18 +4658,7 @@ async def retrieve(
     prefetch = cap if walk == "bfs" else pool
     terms = frozenset(_stems(query_tokens))
     dist, relations, hubs, reached = await _traverse(
-        graph,
-        ns,
-        seed_ids,
-        walk,
-        depth,
-        cap,
-        prefetch,
-        as_of,
-        skip_hubs,
-        terms=terms,
-        weak=weak,
-        follow=relation_types,
+        graph, ns, seed_ids, walk, depth, cap, prefetch, as_of, skip_hubs, terms=terms, weak=weak, follow=relation_types
     )
     late = {eid for eid, d in dist.items() if d > depth}
     if strategy == "ppr":
@@ -5141,21 +5085,21 @@ def followed(direction: object, types: list[str] | None, schema: Schema | None) 
 
 
 def _steps(relations: list[Relation], node: str, direction: str, types: frozenset[str] | None):
-    """Yield the relations a walk may follow from one entity, with the entity each leads to and the way it is walked.
+    """Yield the relations a walk may follow from one entity, with the entity each leads to.
 
     @param relations (list[Relation]): the entity's adjacent relations.
     @param node (str): the entity id.
     @param direction (str): "out" follows relations from the entity, "in" relations to it, "both" either.
     @param types (frozenset[str] | None): the relation types to follow, or None for every type.
-    @return (Iterator[tuple[Relation, str, str]]): each relation, the other entity id, and "out" or "in".
+    @return (Iterator[tuple[Relation, str]]): each relation and the other entity id.
     """
     for rel in relations:
         if types is not None and rel.type not in types:
             continue
         if rel.from_entity == node and direction != "in":
-            yield rel, rel.to_entity, "out"
+            yield rel, rel.to_entity
         elif rel.to_entity == node and direction != "out":
-            yield rel, rel.from_entity, "in"
+            yield rel, rel.from_entity
 
 
 async def _endpoint(graph: SelfGraph, ns: str, eid: str, as_of: AsOf | None = None) -> Entity:
@@ -5227,7 +5171,7 @@ async def _bridged(
     links = [
         (rel, other)
         for node in level
-        for rel, other, _ in _steps(adjacency[node], node, direction, frozenset((holds, extends)))
+        for rel, other in _steps(adjacency[node], node, direction, frozenset((holds, extends)))
         if other not in dist
     ]
     await _load(graph, ns, known, [other for _, other in links])
@@ -5290,7 +5234,7 @@ async def _walk(
         adjacency = await _neighbors(graph, ns, level, as_of, direction)
         first: dict[str, Relation] = {}
         for node in level:
-            for rel, other, _ in _steps(adjacency[node], node, direction, types):
+            for rel, other in _steps(adjacency[node], node, direction, types):
                 walked[rel.id] = rel
                 if other not in dist and (other not in first or rel.id < first[other].id):
                     first[other] = rel
@@ -5392,10 +5336,7 @@ async def impact(
 
 
 def _trace(
-    source: str,
-    reached: tuple[dict[str, int], dict[str, int]],
-    relations: dict[str, Relation],
-    direction: str,
+    source: str, reached: tuple[dict[str, int], dict[str, int]], relations: dict[str, Relation], direction: str
 ) -> list[tuple[Relation, str, str]]:
     """Pick the shortest path two meeting searches found, taking the lowest entity id, then relation id, at each step.
 
@@ -5469,7 +5410,7 @@ async def _shortest(
         adjacency = await _neighbors(graph, ns, frontier[side], as_of)
         following = []
         for node in frontier[side]:
-            for rel, nxt, _ in _steps(adjacency[node], node, ways[side], types):
+            for rel, nxt in _steps(adjacency[node], node, ways[side], types):
                 relations[rel.id] = rel
                 if nxt not in seen:
                     seen[nxt] = hops[side]
@@ -5995,62 +5936,6 @@ def _says(form: str, phrases: Mapping[str, list[str]], said: Iterable[list[str]]
     )
 
 
-def _near(start: set[str], adjacency: dict[str, set[str]], hops: int) -> set[str]:
-    """Collect the entities at most hops away from a set of entities.
-
-    @param start (set[str]): the entities to walk from.
-    @param adjacency (dict[str, set[str]]): the undirected neighbours of each entity.
-    @param hops (int): the most hops.
-    @return (set[str]): the start entities and every entity reached.
-    """
-    seen = set(start)
-    level = list(start)
-    for _ in range(hops):
-        if not level:
-            break
-        following = []
-        for node in level:
-            for other in adjacency.get(node, ()):
-                if other not in seen:
-                    seen.add(other)
-                    following.append(other)
-        level = following
-    return seen
-
-
-def _reaches(
-    start: set[str], goal: set[str], adjacency: dict[str, set[str]], depth: int, hubs: Collection[str]
-) -> bool:
-    """Report whether a path of at most depth hops joins two entity sets without passing through a hub.
-
-    @param start (set[str]): the entities to walk from.
-    @param goal (set[str]): the entities to reach.
-    @param adjacency (dict[str, set[str]]): the undirected neighbours of each entity.
-    @param depth (int): the most hops.
-    @param hubs (Collection[str]): entities the path may end at but not pass through.
-    @return (bool): True when goal is reachable.
-    """
-    if start & goal:
-        return True
-    seen = set(start)
-    level = list(start)
-    for _ in range(depth):
-        if not level:
-            break
-        following = []
-        for node in level:
-            if node in hubs and node not in start:
-                continue
-            for other in adjacency.get(node, ()):
-                if other in goal:
-                    return True
-                if other not in seen:
-                    seen.add(other)
-                    following.append(other)
-        level = following
-    return False
-
-
 def _reach_set(start: set[str], adjacency: dict[str, set[str]], depth: int, hubs: Collection[str]) -> dict[str, int]:
     """Collect the entities at most depth hops from a set of entities, without passing through a hub.
 
@@ -6324,7 +6209,7 @@ def answerability(
     hubs = {eid for eid, n in degree.items() if n >= HUB_DEGREE}
     stored = held["relation"]
     if linked:
-        around = _near(set().union(*linked.values()), adjacency, depth - 1)
+        around = _reach_set(set().union(*linked.values()), adjacency, depth - 1, ())
         near = (r.type for r in relations if r.from_entity in around or r.to_entity in around)
         held["relation"] = grounded_terms(schema, (), near)["relation"]
     coverage: list[TermCoverage] = []

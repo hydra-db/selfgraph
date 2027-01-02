@@ -24,12 +24,6 @@
 #moment #moment-tip path {
   fill: #96968f;
 }
-#moment #moment-tip-add path {
-  fill: var(--leaf);
-}
-#moment #moment-tip-hot path {
-  fill: var(--hot);
-}
 #moment .call {
   fill: none;
   stroke: #b4b4ae;

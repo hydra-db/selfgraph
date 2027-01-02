@@ -20,18 +20,17 @@ function loadTypeScript() {
 }
 
 /**
- * List the source files under a root that the code indexer would read.
+ * List the source files under a directory that the code indexer would read.
  *
- * @param root (string): the root directory.
  * @param dir (string): the directory being walked.
  * @param out (string[]): receives the absolute file paths.
  * @return (string[]): the file paths.
  */
-function sources(root, dir = root, out = []) {
+function sources(dir, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (entry.name.startsWith(".") || SKIPPED.has(entry.name)) continue;
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) sources(root, path, out);
+    if (entry.isDirectory()) sources(path, out);
     else if (entry.isFile() && SOURCE.test(entry.name) && !/\.d\.[cm]?ts$/.test(entry.name)) out.push(path);
   }
   return out.sort();

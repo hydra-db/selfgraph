@@ -8,6 +8,10 @@ from selfgraph.models import CypherResult
 from selfgraph.stores.hydradb import _edge_id, _sk
 
 
+async def _owns(store):
+    return await store.match_edges("versions", from_label="Entity", to_label="Entity", type="OWNS", current_only=True)
+
+
 def test_hydradb_version_reads_filter_after_selecting_sources(monkeypatch):
     async def go():
         store = HydraDBStore("bolt://127.0.0.1:1", auth=("neo4j", "unused"))
@@ -268,9 +272,7 @@ def test_create_edges_removes_unset_keys_only_for_edges_that_exist(monkeypatch):
                 "edges",
                 "Entity",
                 "Entity",
-                [
-                    ("LINKS", "x:a", "x:b", {"id": "rel:1", "ns": "edges", "revision": 2, "event_time": None}),
-                ],
+                [("LINKS", "x:a", "x:b", {"id": "rel:1", "ns": "edges", "revision": 2, "event_time": None})],
             )
             query, params = probes[-1]
             assert "NOT (NOT r.sid IN $sids)" in query and "NOT (NOT r.revision IN $revs)" in query
@@ -322,12 +324,7 @@ def test_unanchored_match_edges_seeks_the_edge_type_then_label_then_scan(monkeyp
         monkeypatch.setattr(store, "_exec", execute)
         monkeypatch.setattr(store, "_all_keyed", AsyncMock(return_value=False))
         try:
-            assert (
-                await store.match_edges(
-                    "versions", from_label="Entity", to_label="Entity", type="OWNS", current_only=True
-                )
-                == []
-            )
+            assert await _owns(store) == []
             query, params = execute.call_args.args
             assert "LIMIT $seek_limit" in query and "{`etype`: $seek}" in query
             assert params["seek"] == "OWNS" and params["seek_limit"] == 257
@@ -337,12 +334,7 @@ def test_unanchored_match_edges_seeks_the_edge_type_then_label_then_scan(monkeyp
                 CypherResult(rows=[{"source": 1}, {"source": 1}, {"source": 2}]),
                 CypherResult(rows=[]),
             ]
-            assert (
-                await store.match_edges(
-                    "versions", from_label="Entity", to_label="Entity", type="OWNS", current_only=True
-                )
-                == []
-            )
+            assert await _owns(store) == []
             seeded = execute.await_args_list[1].args
             assert "UNWIND $sources AS __a MATCH (a:Entity {id: __a})" in seeded[0]
             assert seeded[1]["sources"] == [1, 2]
@@ -350,12 +342,7 @@ def test_unanchored_match_edges_seeks_the_edge_type_then_label_then_scan(monkeyp
 
             execute.reset_mock()
             execute.side_effect = [CypherResult(rows=[{"source": i} for i in range(257)]), CypherResult(rows=[])]
-            assert (
-                await store.match_edges(
-                    "versions", from_label="Entity", to_label="Entity", type="OWNS", current_only=True
-                )
-                == []
-            )
+            assert await _owns(store) == []
             fallback = execute.await_args_list[1].args
             assert "(a:Entity {ns: $ns})" in fallback[0] and "sources" not in fallback[1]
             assert "NOT r.`etype` <> $eq1" in fallback[0]

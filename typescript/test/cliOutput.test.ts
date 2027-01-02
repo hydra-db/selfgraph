@@ -1,5 +1,4 @@
 import { join } from "node:path";
-
 import { describe, expect, it } from "vitest";
 import { ValidationError } from "../src/errors.js";
 import { colorOn, outputMode, summary } from "../src/output.js";
@@ -105,14 +104,7 @@ const SOURCE = {
   decisions: 0,
   versions: [],
 };
-const DROPPED = {
-  namespace: "default",
-  dry_run: false,
-  entities: 2,
-  relations: 1,
-  sources: 1,
-  source_versions: 1,
-};
+const DROPPED = { namespace: "default", dry_run: false, entities: 2, relations: 1, sources: 1, source_versions: 1 };
 const DOCTOR = {
   ok: false,
   checks: [

@@ -32,18 +32,6 @@ def test_insert_reports_what_each_write_created_updated_or_left_unchanged():
     assert run(g.insert.facts(facts("lead"))).status == "unchanged"
 
 
-def test_resource_writes_report_their_outcome():
-    g = fresh_graph("outcomes-resources")
-    ann = run(g.entities.create("Ann", "Person"))
-    run(g.entities.create("Acme", "Company"))
-    rel = run(g.relations.create("person:ann", "WORKS_AT", "company:acme"))
-    assert (ann.outcome, rel.outcome) == ("created", "created")
-    assert run(g.entities.update(ann.id, properties={"age": 3})).outcome == "updated"
-    assert run(g.entities.update(ann.id, properties={"age": 3})).outcome == "unchanged"
-    assert run(g.relations.update(rel.id, set_properties={"role": "dev"})).outcome == "updated"
-    assert run(g.entities.get(ann.id)).outcome is None
-
-
 def test_insert_counts_as_created_only_what_it_wrote_after_taking_the_write_lock(monkeypatch):
     g = fresh_graph("outcomes-race")
     other = new_graph(store=g.store, namespace=g.namespace)

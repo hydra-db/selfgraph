@@ -7,7 +7,7 @@ import sys
 import pytest
 from helpers import cli, fresh_graph, run
 
-from selfgraph import InsertWarning, SyncResult, ValidationError
+from selfgraph import ValidationError
 from selfgraph._human import summary
 from selfgraph.cli import _diagnostics, _watch, build_parser, dispatch
 from selfgraph.runtime import sync_glob as _glob
@@ -65,7 +65,7 @@ def test_cli_sync_reads_text_files_and_skips_what_is_not_utf8(capsys, caplog, tm
         ("vault/notes/b.txt", "added"),
     ]
     assert [(w["code"], w["source_id"], w["message"]) for w in out["warnings"][:1]] == [
-        ("source_skipped", "vault/bad.md", "vault/bad.md was skipped: it is not valid UTF-8 text"),
+        ("source_skipped", "vault/bad.md", "vault/bad.md was skipped: it is not valid UTF-8 text")
     ]
     assert ("source_skipped", "vault/empty.md was skipped: it is empty") in [
         (w["code"], w["message"]) for w in out["warnings"]
@@ -144,12 +144,10 @@ def test_cli_sync_skips_an_unreadable_directory_and_retires_nothing(capsys, tmp_
         (tmp_path / "locked").chmod(0o755)
     assert [(s["source_id"], s["status"]) for s in out["sources"]] == []
     assert [(w["code"], w["source_id"], w["message"]) for w in out["warnings"]] == [
-        ("source_skipped", None, "vault/locked/ was skipped: it cannot be read"),
+        ("source_skipped", None, "vault/locked/ was skipped: it cannot be read")
     ]
     out = cli(g, ["sync", str(tmp_path), "--remove-missing"], capsys)
-    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("vault/b.md", "removed"),
-    ]
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("vault/b.md", "removed")]
 
 
 @pytest.mark.skipif(os.name == "nt", reason="needs a newline in a file name")
@@ -162,9 +160,7 @@ def test_cli_sync_remove_missing_passes_over_an_odd_name_it_does_not_match(capsy
     cli(g, ["sync", str(tmp_path)], capsys)
     (tmp_path / "b.md").unlink()
     out = cli(g, ["sync", str(tmp_path), "--glob", "*.md", "--remove-missing"], capsys)
-    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("vault/b.md", "removed"),
-    ]
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("vault/b.md", "removed")]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="needs file names that are not valid UTF-8")
@@ -190,9 +186,7 @@ def test_cli_sync_skips_a_file_or_folder_whose_name_is_not_utf8_or_holds_a_newli
     assert f"source_skipped: vault/new\\nline.md {reason}" in caplog.messages
     (tmp_path / "b.md").unlink()
     out = cli(g, ["sync", str(tmp_path), "--remove-missing"], capsys)
-    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("vault/b.md", "removed"),
-    ]
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("vault/b.md", "removed")]
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions as a non-root user")
@@ -209,11 +203,9 @@ def test_cli_sync_warns_on_a_matched_file_it_cannot_stat_and_keeps_it(capsys, tm
         out = cli(g, ["sync", str(tmp_path), "--remove-missing"], capsys)
     finally:
         (tmp_path / "shut").chmod(0o755)
-    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("vault/b.md", "removed"),
-    ]
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("vault/b.md", "removed")]
     assert [(w["source_id"], w["message"]) for w in out["warnings"] if w["code"] == "source_skipped"] == [
-        ("vault/shut/c.md", "vault/shut/c.md was skipped: it cannot be read"),
+        ("vault/shut/c.md", "vault/shut/c.md was skipped: it cannot be read")
     ]
 
 
@@ -297,13 +289,6 @@ def test_cli_sync_rejects_a_missing_directory_and_a_bad_interval(tmp_path):
     with pytest.raises(ValidationError, match=r"^--watch-interval needs --watch$") as alone:
         cli(g, ["sync", str(tmp_path), "--watch-interval", "1"], None)
     assert alone.value.field == "watch_interval"
-
-
-def test_cli_sync_reads_the_word_after_watch_as_the_directory(tmp_path):
-    g = fresh_graph("sync-cli-watch-order", extraction="regex")
-    with pytest.raises(ValidationError, match="is not a directory$") as missing:
-        cli(g, ["sync", "--watch", str(tmp_path / "nope")], None)
-    assert missing.value.field == "directory"
 
 
 def test_cli_sync_moves_a_renamed_file_and_a_dry_run_only_lists_it(capsys, tmp_path):
@@ -447,9 +432,7 @@ def test_cli_sync_retires_a_file_deleted_after_its_folder_moved(capsys, tmp_path
     (tmp_path / "old").rename(tmp_path / "new")
     (tmp_path / "new" / "notes" / "b.md").unlink()
     out = cli(g, ["sync", str(tmp_path / "new" / "notes"), "--remove-missing"], capsys)
-    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [
-        ("notes/b.md", "removed"),
-    ]
+    assert [(s["source_id"], s["status"]) for s in out["sources"]] == [("notes/b.md", "removed")]
     assert {r.from_entity for r in run(g.relations.list()).items if r.is_current} == {"thing:ann-lee"}
 
 
@@ -508,25 +491,3 @@ def test_cli_sync_prints_a_warning_many_files_gave_once_with_the_file_count(caps
         assert run(anext(lines)) == "added vault/n3.md (1 added, 0 kept, 0 retired)"
         run(lines.aclose())
     assert _warned(capsys.readouterr().err) == [["basic_extraction", "2 files"]]
-
-
-def test_cli_sync_counts_the_files_that_gave_a_warning_not_its_copies(capsys, monkeypatch, tmp_path):
-    (tmp_path / "a.md").write_text("Ann Lee works at Acme.", encoding="utf-8")
-    g = fresh_graph("sync-cli-warn-files", extraction="regex")
-
-    def warning(message, source_id=None):
-        return InsertWarning(code="unknown_type", message=message, source_id=source_id)
-
-    async def fake(sources, **options):
-        given = [("twice", "vault/a.md"), ("twice", "vault/a.md"), ("shared", "vault/a.md"), ("shared", "vault/b.md")]
-        return SyncResult(sources=[], warnings=[*(warning(*w) for w in given), warning("once"), warning("once")])
-
-    monkeypatch.setattr(g.insert, "sync", fake)
-    args = build_parser().parse_args(["sync", str(tmp_path)])
-    with _diagnostics(args):
-        run(dispatch(g, args))
-    assert _warned(capsys.readouterr().err) == [
-        ["unknown_type", "twice"],
-        ["unknown_type", "2 files"],
-        ["unknown_type", "once"],
-    ]

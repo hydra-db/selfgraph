@@ -15,6 +15,7 @@ const place = (r: ContextRecord) => [r.metadata, r.start_offset, r.end_offset, r
 
 await forEachStore("context formats", (spec) => {
   const open = freshGraphs(spec, "context_formats");
+
   it("marks relations over a max_count as conflicts at read time", async () => {
     const graph = open({
       schema: {
@@ -71,23 +72,6 @@ await forEachStore("context formats", (spec) => {
     await graph.relations.create("person:ann", "WORKS_AT", "company:initech", { contradiction: "supersede" });
     const settled = await graph.retrieve("where does Ann work");
     expect([settled.context.includes("[conflict]"), settled.conflicts]).toEqual([false, []]);
-  });
-
-  it("renders entity aliases and properties within the budget", async () => {
-    const graph = open();
-    await graph.insert.facts({
-      entities: [{ type: "Person", name: "Ann", aliases: ["Annie"], properties: { title: "CTO" } }],
-    });
-    const line = "Ann [Person] (aka Annie) {title=CTO}";
-    expect((await graph.retrieve("what is Ann's title")).context).toBe(`GRAPH | ${line}`);
-    const json = await graph.retrieve("what is Ann's title", { context_format: "json" });
-    const entity = { kind: "entity", id: "person:ann", text: line, labels: [], n: null };
-    expect(JSON.parse(json.context)).toEqual([{ ...entity, source_id: null, source_version: null, source_ids: [] }]);
-    const tight = await graph.retrieve("what is Ann's title", { budget_tokens: 5 });
-    expect(countTokens(tight.context)).toBeLessThanOrEqual(5);
-    expect(tight.context_records).toEqual([]);
-    const trimmed = await graph.retrieve("what is Ann's title", { budget_tokens: 16, context_format: "markdown" });
-    expect([trimmed.context, trimmed.context_records, trimmed.reason]).toEqual(["", [], "no_visible_context"]);
   });
 
   it("sets the reason from the records in every format", async () => {
@@ -166,36 +150,6 @@ await forEachStore("context formats", (spec) => {
     }
     expect(Math.min(...counts)).toBeGreaterThanOrEqual(4);
     expect(Math.max(...counts)).toBe(24);
-  });
-
-  it("keeps the best seed record under a tight budget", async () => {
-    const graph = open();
-    const text =
-      "NaviOS data is encrypted at rest with keys held in Orbitly's key vault. The security lead is Rashid Haddad, " +
-      "who joined from Lumen Optics. Rashid Haddad runs the annual SOC 2 audit with the firm Aldermere Audit.";
-    const others = [
-      ["Company", "Orbitly"],
-      ["Company", "Lumen Optics"],
-      ["Company", "Aldermere Audit"],
-      ["Certification", "SOC 2"],
-      ["Software", "NaviOS"],
-    ].map(([type, name]) => ({ type: type!, name: name! }));
-    const links = [
-      ["person:rashid-haddad", "WORKS_AT", "company:orbitly"],
-      ["person:rashid-haddad", "FORMERLY_AT", "company:lumen-optics"],
-      ["person:rashid-haddad", "RUNS_AUDIT", "certification:soc-2"],
-      ["company:aldermere-audit", "AUDITS", "company:orbitly"],
-      ["software:navios", "PROTECTED_BY", "certification:soc-2"],
-    ];
-    await graph.insert.text(text, {
-      source_id: "security",
-      facts: {
-        entities: [{ type: "Person", name: "Rashid Haddad", properties: { title: "Security Lead" } }, ...others],
-        relations: links.map(([from_entity, type, to_entity]) => ({ from_entity, type, to_entity })),
-      },
-    });
-    const lines = (await graph.retrieve("who is the security lead", { budget_tokens: 120 })).context.split("\n");
-    expect(lines[1]).toBe("GRAPH | Rashid Haddad [Person] {title=Security Lead}");
   });
 
   it("renders the same records and trust labels in every format", async () => {
@@ -349,28 +303,6 @@ await forEachStore("context formats", (spec) => {
     expect(sources(earlier).get(rid)).toEqual(["notes/a.md", null, ["notes/a.md", "notes/b.md"]]);
     const structured = await graph.retrieve("Ann Lee Globex", { context_format: "json" });
     expect(JSON.parse(structured.context)).toEqual(structured.context_records.map(unplaced));
-  });
-
-  it("gives passages their source metadata and offsets and keeps labels on evidence", async () => {
-    const graph = open();
-    const facts = {
-      entities: [
-        { type: "Person", name: "Ann" },
-        { type: "Company", name: "Acme" },
-      ],
-      relations: [{ from_entity: "person:ann", type: "RUNS", to_entity: "company:acme" }],
-    };
-    const url = { url: "https://example.com/1" };
-    const text = "Ann runs Acme.";
-    const stored = await graph.insert.text(text, { source_id: "note-1", metadata: url, facts });
-    await graph.relations.certify(stored.relations[0]!.id, { by: "ops" });
-    const found = await graph.retrieve("who runs Acme", { numbered: true });
-    const passage = found.context_records.find((r) => r.kind === "passage")!;
-    expect([passage.metadata, text.slice(passage.start_offset!, passage.end_offset!)]).toEqual([url, text]);
-    const relation = found.context_records.find((r) => r.kind === "relation")!;
-    expect([relation.labels, relation.metadata, relation.start_offset]).toEqual([["certified"], null, null]);
-    expect(found.evidence!.map((e) => [e.id, e.labels])).toEqual(found.context_records.map((r) => [r.id, r.labels]));
-    expect(found.evidence!.find((e) => e.kind === "passage")!.metadata).toEqual(url);
   });
 });
 

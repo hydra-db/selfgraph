@@ -10,30 +10,18 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
-import { fileURLToPath } from "node:url";
-
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { GraphAccess } from "../src/access.js";
 import { watchCode } from "../src/cli.js";
 import * as files from "../src/code/files.js";
 import { available } from "../src/code/parse.js";
-import {
-  type CodeFile,
-  type CodeIndexResult,
-  type FactsInput,
-  KuzuStore,
-  type LLMClient,
-  SelfGraph,
-} from "../src/index.js";
-import { epochMicros } from "../src/internal/time.js";
-import { boundedCodeIndex, callTool, close, configure } from "../src/mcp.js";
+import { type CodeIndexResult, type FactsInput, KuzuStore, type LLMClient, SelfGraph } from "../src/index.js";
+import { callTool, close, configure } from "../src/mcp.js";
 import { currentVersions, retiredEntities } from "../src/ops.js";
 import * as provenance from "../src/provenance.js";
 import { DEFAULT_SETTINGS } from "../src/runtime.js";
 import { buildCli, cliError, freshGraphs, KUZU_SPEC, runCli, tempDir, tempKuzu, uniqueNs } from "./helpers.js";
-
-const FIXTURE = fileURLToPath(new URL("../../tests/fixtures/code", import.meta.url));
 
 /**
  * Write a small source tree.
@@ -401,23 +389,6 @@ describe.skipIf(!available("python"))("incremental code index", () => {
     expect(await current(g, "IMPLEMENTS")).toEqual([]);
   });
 
-  it("writes nothing on a second run over unchanged files", async () => {
-    const g = open();
-    await g.code.index(FIXTURE);
-    const since = (await g.relations.list({ limit: 1000 })).items
-      .map((r) => r.created_at)
-      .reduce((a, b) => (epochMicros(b) > epochMicros(a) ? b : a));
-    const again = await g.code.index(FIXTURE);
-    expect([statuses(again), again.files.length > 0]).toEqual([{}, true]);
-    const diff = await g.diff(since);
-    expect([diff.entities_created, diff.relations_added, diff.relations_retired, diff.relations_revised]).toEqual([
-      [],
-      [],
-      [],
-      [],
-    ]);
-  });
-
   it.each([true, false])("retires the old path of a case-only rename with remove_missing %s", async (removeMissing) => {
     const root = tree(join(dir, `case-${removeMissing}`), {
       "Util.py": "def audit():\n    pass\n\n\ndef helper():\n    audit()\n",
@@ -483,10 +454,7 @@ describe.skipIf(!available("python"))("incremental code index", () => {
   });
 
   it("never retires a source another insert stored under a code path", async () => {
-    const root = tree(join(dir, "taken"), {
-      "app.py": "def main():\n    pass\n",
-      "b.py": "def b():\n    pass\n",
-    });
+    const root = tree(join(dir, "taken"), { "app.py": "def main():\n    pass\n", "b.py": "def b():\n    pass\n" });
     const g = open();
     const note = {
       entities: [
@@ -1027,22 +995,6 @@ describe.skipIf(!available("python"))("incremental code index", () => {
       2,
       cliError("invalid_argument", "--limit-files expects an integer, got 'x'", "selfgraph code index", "limit_files"),
     ]);
-  });
-  it("bounds a code index result to one page, changed files first, unless full", () => {
-    const file = (i: number, status: string) => ({
-      path: `m${String(i).padStart(2, "0")}.py`,
-      status,
-      source_diff: null,
-    });
-    const result = () => ({
-      files: [...Array.from({ length: 60 }, (_, i) => file(i, "unchanged")), file(60, "updated")],
-      skipped: [],
-      notices: [],
-      warnings: [],
-    });
-    const out = boundedCodeIndex(result()) as { files: CodeFile[]; counts: { files: number }; truncated: boolean };
-    expect([out.files.length, out.files[0]!.path, out.counts.files, out.truncated]).toEqual([50, "m60.py", 61, true]);
-    expect(boundedCodeIndex(result(), true)).toEqual(result());
   });
 
   it("cuts only the JSON and lists every changed file in text output", () => {

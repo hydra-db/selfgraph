@@ -684,15 +684,7 @@ async def check_answerable(
     as_of (ISO 8601 or relative such as 7d) judges the graph as it stood then; known_at judges only what the graph
     held at that time, leaving out facts and corrections written later."""
     g = await _graph_handle()
-    return to_jsonable(
-        await g.check_answerable(
-            question,
-            terms=terms,
-            as_of=as_of,
-            known_at=known_at,
-            depth=depth,
-        )
-    )
+    return to_jsonable(await g.check_answerable(question, terms=terms, as_of=as_of, known_at=known_at, depth=depth))
 
 
 _INSERT_RECORDS = ("entities", "relations", "preferences", "decisions", "merges")
@@ -1177,10 +1169,7 @@ async def code_impact(
 
 
 async def code_unused(
-    skip_handlers: bool = False,
-    skip_tests: bool = False,
-    skip_exported: bool = False,
-    limit: PositiveInteger = 500,
+    skip_handlers: bool = False, skip_tests: bool = False, skip_exported: bool = False, limit: PositiveInteger = 500
 ) -> dict[str, Any]:
     """List the functions and methods index_code stored that no CALLS, CONSTRUCTS, or REFERENCES reaches, by id.
     unused lists {entity, unresolved_calls}: unresolved_calls counts the calls of that name the index could not link,
@@ -1272,11 +1261,7 @@ async def entity_merges(id: str, limit: PageLimit = DEFAULT_PAGE_LIMIT, cursor: 
 
 
 async def merge_entities(
-    survivor_id: str,
-    absorbed_id: str,
-    dry_run: StrictBool = False,
-    note: str | None = None,
-    actor: str | None = None,
+    survivor_id: str, absorbed_id: str, dry_run: StrictBool = False, note: str | None = None, actor: str | None = None
 ) -> dict[str, Any]:
     """Merge a stored entity into another as entity resolution would: the survivor keeps its id, name, type, and
     values; the absorbed entity's names become aliases and its relations, preferences, decisions, and evidence move
@@ -1963,13 +1948,7 @@ async def find_path(
     relation types followed. as_of and known_at read the graph at a time, as in retrieve."""
     g = await _graph_handle()
     result = await g.find_path(
-        from_id,
-        to_id,
-        max_depth=max_depth,
-        direction=direction,
-        types=types,
-        as_of=as_of,
-        known_at=known_at,
+        from_id, to_id, max_depth=max_depth, direction=direction, types=types, as_of=as_of, known_at=known_at
     )
     if format == "mermaid":
         return {"diagram": neighbors_mermaid(result), "truncated": result.truncated}
@@ -2063,13 +2042,7 @@ async def maintenance_migrate_attributes(
     g = await _graph_handle()
     return to_jsonable(
         await g.maintenance.migrate_attributes(
-            type,
-            action,
-            from_key=from_key,
-            to_key=to_key,
-            key=key,
-            value=value,
-            dry_run=dry_run,
+            type, action, from_key=from_key, to_key=to_key, key=key, value=value, dry_run=dry_run
         )
     )
 
@@ -2419,7 +2392,7 @@ def _unknown_tool(name: str, read_only: bool, tools: str, pinned: bool) -> Valid
 
 
 def _server_class():
-    """The MCP server class across SDK versions: MCPServer (mcp >= 2) or FastMCP (mcp 1.x).
+    """The MCP SDK's server class, imported on first use because the package is optional.
 
     @return (type): the server class.
     """
@@ -2427,16 +2400,9 @@ def _server_class():
         from mcp.server.mcpserver import MCPServer
 
         return MCPServer
-    except ImportError:
-        pass
-    try:
-        from mcp.server.fastmcp import FastMCP
-
-        return FastMCP
     except ImportError as exc:  # pragma: no cover - optional dep
         raise SelfGraphError(
-            f"the 'mcp' package is required to run the MCP server; {install_command('mcp')}",
-            code="missing_package",
+            f"the 'mcp' package is required to run the MCP server; {install_command('mcp')}", code="missing_package"
         ) from exc
 
 
@@ -2524,7 +2490,7 @@ def build_server(name: str = "selfgraph"):
     """Create an MCP server with the configured profile's tools, only its reads when read-only. Requires selfgraph[mcp].
 
     @param name (str): the server name.
-    @return (MCPServer | FastMCP): the server.
+    @return (MCPServer): the server.
     """
     from .. import __version__
 
@@ -2532,26 +2498,19 @@ def build_server(name: str = "selfgraph"):
     read_only = _switch(settings.read_only)
     instructions = READ_ONLY_INSTRUCTIONS if read_only else INSTRUCTIONS
     server_class = _server_class()
+    from mcp.types import ToolAnnotations
+
     root = logging.getLogger()
     handlers, level = list(root.handlers), root.level
-    if "version" in inspect.signature(server_class).parameters:
-        server = server_class(name, version=__version__, instructions=instructions, log_level="WARNING")
-    else:
-        server = server_class(name, instructions=instructions, log_level="WARNING")
-        server._mcp_server.version = __version__
+    server = server_class(name, version=__version__, instructions=instructions, log_level="WARNING")
     root.handlers[:] = handlers
     root.setLevel(level)
-    options = inspect.signature(server.tool).parameters
     hinted: set[str] = set()
     profile, pinned = _tool_profile(settings.tools), _pinned_namespace(settings)
     remote = _switch(settings.allow_remote_code, "allow_remote_code")
     for fn in _served_tools(read_only, profile, pinned):
-        kwargs: dict[str, Any] = {"structured_output": True} if "structured_output" in options else {}
-        if "annotations" in options:
-            from mcp.types import ToolAnnotations
-
-            kwargs["annotations"] = ToolAnnotations(**_annotations(fn.__name__, profile, remote))
-        server.tool(**kwargs)(_tool(fn, hinted, profile))
+        annotations = ToolAnnotations(**_annotations(fn.__name__, profile, remote))
+        server.tool(structured_output=True, annotations=annotations)(_tool(fn, hinted, profile))
         _check_arguments(server, fn.__name__, hinted)
     _check_tool_name(server, hinted, lambda name: _unknown_tool(name, read_only, profile, pinned))
     lowlevel = getattr(server, "_lowlevel_server", None) or server._mcp_server  # type: ignore[attr-defined]
@@ -2759,12 +2718,12 @@ class _AnsweringReader:
 async def _serve_stdio(server: MCPServer) -> None:
     """Serve over stdio until stdin closes, answering request lines the transport cannot parse instead of dropping them.
 
-    @param server (MCPServer | FastMCP): the server.
+    @param server (MCPServer): the server.
     @return (None): nothing.
     """
     from mcp.server.stdio import stdio_server
 
-    lowlevel = getattr(server, "_lowlevel_server", None) or server._mcp_server  # type: ignore[attr-defined]
+    lowlevel: Any = server._lowlevel_server
     async with stdio_server() as (read, write):
         await lowlevel.run(_AnsweringReader(read, write), write, lowlevel.create_initialization_options())
 

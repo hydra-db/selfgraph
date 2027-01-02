@@ -76,7 +76,7 @@ def possible(root: Path) -> tuple[list[tuple[str, str, str]], list[str]]:
         f.id = f.source.path
         for d in f.declarations:
             d.id = f"{f.source.path.rpartition('/')[2]}:{d.qualified}"
-    edges = resolve(ProjectModel([str(root)], [""], files))
+    edges = resolve(ProjectModel([str(root)], files))
     links = sorted((e.from_id, e.to_id, e.resolution) for e in edges if e.type == "MAY_CALL")
     return links, [n.message for f in files for n in f.notices if n.code == "possible_calls_cut"]
 

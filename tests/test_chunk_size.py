@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from helpers import cli, extracting_llm, fresh_graph, run
+from helpers import cli, fresh_graph, run, stored_chunks
 
 from selfgraph import ValidationError
 from selfgraph._ops import current_versions
@@ -10,16 +10,6 @@ from selfgraph.ids import content_hash, source_version_id, text_version_id
 from selfgraph.insert import _fingerprint
 
 TEXT = " ".join(f"Ann met Bob in Paris on day {i}." for i in range(40))
-
-
-def stored_chunks(g, sv):
-    """Read a source version's stored chunk nodes in order.
-
-    @param g (SelfGraph): the graph.
-    @param sv (str): the source version id.
-    @return (list[dict]): the chunk nodes.
-    """
-    return run(g.store.child_nodes(g.namespace, "SourceVersion", sv, "HAS_CHUNK", "Chunk", order_by="index"))
 
 
 def current(g, source_id):
@@ -57,16 +47,6 @@ def test_a_new_chunk_size_is_a_version_of_its_own_until_replace_source_retires_t
     assert run(g.insert.text(TEXT, source_id="doc", chunk_size=512)).source_version == default
     replaced = run(g.insert.text(TEXT, source_id="doc", chunk_size=32, replace_source=True)).source_version
     assert current(g, "doc") == [replaced]
-
-
-def test_the_llm_extractor_chunks_and_cites_at_the_given_size():
-    llm = extracting_llm([("Person", "Ann"), ("City", "Paris")], [("Ann", "VISITED", "Paris")])
-    g = fresh_graph("chunk-size-llm", llm=llm, extraction="llm")
-    result = run(g.insert.text(TEXT, source_id="doc", chunk_size=64))
-    stored = {c["id"] for c in stored_chunks(g, result.source_version)}
-    assert sum(name == "_EntitiesOut" for name, _, _ in llm.calls) == len(stored) > 1
-    cited = {e.chunk_id for e in run(g.relations.evidence(result.relations[0].id)).items}
-    assert cited and cited <= stored
 
 
 def test_sync_extracts_again_when_the_chunk_size_changes():

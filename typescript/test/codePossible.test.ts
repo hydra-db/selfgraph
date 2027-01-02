@@ -82,7 +82,7 @@ async function possible(root: string): Promise<[string[], string[]]> {
     for (const d of model.declarations) d.id = `${basename(path)}:${d.qualified}`;
     files.push(model);
   }
-  const edges = resolve({ roots: [root], names: [""], files }).filter((e) => e.type === "MAY_CALL");
+  const edges = resolve({ roots: [root], files }).filter((e) => e.type === "MAY_CALL");
   const notices = files.flatMap((f) => f.notices).filter((n) => n.code === "possible_calls_cut");
   return [edges.map((e) => `${e.from_id} -> ${e.to_id} ${e.resolution}`).sort(), notices.map((n) => n.message)];
 }

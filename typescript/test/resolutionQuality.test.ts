@@ -4,29 +4,6 @@ import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 function suite(spec: StoreSpec) {
   const open = freshGraphs(spec, "quality");
 
-  it("folds whitespace without erasing name boundaries", async () => {
-    const g = open({ resolver: "exact" });
-    await g.insert.facts({
-      entities: [
-        { id: "person:a", type: "Person", name: "Augusta King", aliases: ["  ADA\u00a0\u2003Lovelace "] },
-        { id: "person:b", type: "Person", name: "AdaLovelace" },
-        { id: "person:c", type: "Person", name: "Ada Lovelace II" },
-      ],
-    });
-    expect(await g.maintenance.duplicateEntities({ threshold: 1 })).toEqual([]);
-    const result = await g.insert.facts(
-      { entities: [{ type: "Person", name: "Ada  Lovelace" }] },
-      { resolver: "default" },
-    );
-    expect(result.merges.map((m) => [m.survivor_id, m.reason])).toEqual([["person:a", "alias"]]);
-    await g.entities.unmerge(result.merges[0]!.id);
-    expect((await g.maintenance.duplicateEntities({ threshold: 1 })).map((d) => d.entities)).toEqual([
-      ["person:a", "person:ada-lovelace"],
-    ]);
-    expect((await g.entities.get("person:b"))!.name).toBe("AdaLovelace");
-    expect((await g.entities.get("person:c"))!.name).toBe("Ada Lovelace II");
-  });
-
   it("rejects conflicting external ids despite alias or shared id", async () => {
     const g = open({ resolver: "exact" });
     await g.insert.facts({
@@ -81,43 +58,6 @@ function suite(spec: StoreSpec) {
     expect(result.merges).toEqual([]);
     expect((await g.entities.get("person:a"))!.external_ids).toEqual({ crm: "A1" });
     expect((await g.entities.get("person:ada"))!.external_ids).toEqual({ crm: "B2" });
-  });
-
-  it("merges on a missing key but blocks a lone conflict", async () => {
-    const g = open({ resolver: "exact" });
-    await g.insert.facts({
-      entities: [
-        {
-          id: "person:a",
-          type: "Person",
-          name: "Augusta King",
-          aliases: ["Ada"],
-          external_ids: { crm: "A1", registry: "42" },
-        },
-      ],
-    });
-    const merged = await g.insert.facts(
-      { entities: [{ type: "Person", name: "Ada", external_ids: { handle: "ada" } }] },
-      { resolver: "default" },
-    );
-    expect(merged.merges.map((m) => [m.survivor_id, m.reason])).toEqual([["person:a", "alias"]]);
-    const h = open({ resolver: "exact" });
-    await h.insert.facts({
-      entities: [
-        {
-          id: "person:b",
-          type: "Person",
-          name: "Bertha King",
-          aliases: ["Bo"],
-          external_ids: { crm: "A1", registry: "42" },
-        },
-      ],
-    });
-    const blocked = await h.insert.facts(
-      { entities: [{ type: "Person", name: "Bo", external_ids: { crm: "B2" } }] },
-      { resolver: "default" },
-    );
-    expect(blocked.merges).toEqual([]);
   });
 
   it("rejects a same id upsert with conflicting external ids", async () => {

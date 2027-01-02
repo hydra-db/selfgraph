@@ -7,8 +7,6 @@ import { SelfGraph } from "../src/client.js";
 import { KuzuStore } from "../src/stores/kuzu.js";
 import { buildCli, cliError, runCli, tempKuzu } from "./helpers.js";
 
-const KUZU = tempKuzu("selfgraph-kuzu-params-");
-
 /**
  * Run the built CLI against the suite's Kuzu database.
  *
@@ -18,6 +16,8 @@ const KUZU = tempKuzu("selfgraph-kuzu-params-");
 function cli(args: string[]) {
   return runCli(["--store", "kuzu", "--uri", KUZU, ...args]);
 }
+
+const KUZU = tempKuzu("selfgraph-kuzu-params-");
 
 beforeAll(buildCli);
 

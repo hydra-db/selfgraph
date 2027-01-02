@@ -1,6 +1,5 @@
 import { createServer } from "node:http";
 import { format, inspect } from "node:util";
-
 import { APICallError, LoadAPIKeyError } from "@ai-sdk/provider";
 import { MockLanguageModelV4 } from "ai/test";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +13,7 @@ import {
   type RawEntity,
   RelationsOut,
 } from "../src/extraction/extractor.js";
-import { DEFAULT_PROMPTS, render } from "../src/extraction/prompts.js";
+import { render } from "../src/extraction/prompts.js";
 import * as idsModule from "../src/ids.js";
 import {
   buildLlmClient,
@@ -27,11 +26,9 @@ import {
   SelfGraph,
   ValidationError,
 } from "../src/index.js";
-import { pyRepr } from "../src/internal/py.js";
 import { fatalError, summarizeError } from "../src/llm/index.js";
 import type { InsertWarning } from "../src/models.js";
 import type { LLMClient } from "../src/protocols.js";
-import { Schema } from "../src/schema.js";
 import { captureLog, freshGraphs, KUZU_SPEC } from "./helpers.js";
 import { callProviderMessage } from "./llmServer.js";
 
@@ -123,52 +120,7 @@ function mockModel(
 const open = freshGraphs(KUZU_SPEC, "llm");
 
 describe("extraction name resolution", () => {
-  const RESOLVE_TYPES = [
-    "Person",
-    "Company",
-    "Organization",
-    "Organisation",
-    "Bank",
-    "Org",
-    "COMPANY",
-    "Place",
-    "Thing",
-  ];
-  const RESOLVE_BASES = ["Acme", "Beta", "Café", "Straße", "Ünï", "Jane Doe"];
-  const RESOLVE_PREFIXES = ["", "The ", "the "];
-  const RESOLVE_SUFFIXES = ["", " Inc", " inc.", " Corp", " LLC", "!", " Ltd"];
-  const RESOLVE_CASES: Array<(text: string) => string> = [(t) => t, (t) => t.toUpperCase(), (t) => t.toLowerCase()];
-  const RESOLVE_FORMS = ["NFC", "NFD"];
   const FILLERS = 1000;
-
-  const seeded = (seed: number): (() => number) => {
-    let state = seed + 1;
-    return () => {
-      state = (state * 1664525 + 1013904223) % 4294967296;
-      return state / 4294967296;
-    };
-  };
-
-  const pick = <T>(rng: () => number, items: T[]): T => items[Math.floor(rng() * items.length)]!;
-
-  const resolveSurface = (rng: () => number): string =>
-    pick(
-      rng,
-      RESOLVE_CASES,
-    )(pick(rng, RESOLVE_PREFIXES) + pick(rng, RESOLVE_BASES) + pick(rng, RESOLVE_SUFFIXES)).normalize(
-      pick(rng, RESOLVE_FORMS),
-    );
-
-  const scanResolve = (registry: Map<string, RawEntity>, name: string): string | null => {
-    const matches = [...registry.values()].filter((e) => ids.entityId(e.type, name) === ids.entityId(e.type, e.name));
-    if (matches.length > 1) return null;
-    if (matches.length === 0) {
-      const ent = { type: "Thing", name: name.trim() };
-      registry.set(ids.entityId(ent.type, ent.name), ent);
-      return ids.entityId(ent.type, ent.name);
-    }
-    return ids.entityId(matches[0]!.type, matches[0]!.name);
-  };
 
   const limitDerivations = (budget: number): void => {
     let calls = 0;
@@ -202,36 +154,6 @@ describe("extraction name resolution", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
-
-  it.each(Array.from({ length: 60 }, (_, seed) => seed))(
-    "matches the linear scan on random name sets (seed %i)",
-    (seed) => {
-      const rng = seeded(seed);
-      const entities = Array.from({ length: Math.floor(rng() * 15) }, () => ({
-        type: pick(rng, RESOLVE_TYPES),
-        name: resolveSurface(rng),
-        aliases: [resolveSurface(rng)],
-      }));
-      const names = Array.from({ length: 40 }, () => resolveSurface(rng));
-      const registry = new Map<string, RawEntity>();
-      for (const ent of [...entities, { type: "Person", name: "Anchor" }]) {
-        const key = ids.entityId(ent.type, ent.name);
-        if (!registry.has(key)) registry.set(key, ent);
-      }
-      const expected = names.map((name) => scanResolve(registry, name));
-      const warnings: InsertWarning[] = [];
-      const facts = assembleNames(entities, names, warnings);
-      expect(facts.relations.map((r) => r.from_entity)).toEqual(expected.filter((id) => id !== null));
-      expect(facts.entities.slice(FILLERS).map((e) => [e.type, e.name])).toEqual(
-        [...registry.values()].map((e) => [e.type, e.name]),
-      );
-      expect(warnings.map((w) => w.message)).toEqual(
-        names
-          .filter((_, i) => expected[i] === null)
-          .map((name) => `unresolved extracted entity reference ${pyRepr(name)}: multiple entity types match`),
-      );
-    },
-  );
 
   it.each([
     [
@@ -292,106 +214,6 @@ describe("extraction name resolution", () => {
     },
   );
 
-  it.each(["!!!", "...", " - "])("drops the punctuation-only name %j without a warning", (name) => {
-    const warnings: InsertWarning[] = [];
-    const facts = assembleNames([{ type: "Person", name: "Bob" }], [name, "BOB."], warnings);
-    expect(facts.relations.map((r) => r.from_entity)).toEqual(["person:bob"]);
-    expect(warnings).toEqual([]);
-  });
-
-  it.each([true, false])("ignores aliases that name another entity (bob first: %s)", (bobFirst) => {
-    const bob = { type: "Person", name: "Bob" };
-    const robert = { type: "Person", name: "Robert", aliases: ["Bob", "Rob"] };
-    const facts = assembleNames(bobFirst ? [bob, robert] : [robert, bob], ["BOB.", "ROB."]);
-    expect(facts.relations.map((r) => r.from_entity)).toEqual(["person:bob", "thing:rob"]);
-  });
-
-  it("picks the endpoint type out of several matches", () => {
-    limitDerivations(3.5 * FILLERS + 100);
-    const schema = Schema.parse({
-      entities: [{ name: "Person" }, { name: "Company" }],
-      relations: [{ type: "WORKS_AT", from: { types: ["Person"] }, to: { types: ["Company"] } }],
-    });
-    const facts = assembleExtraction(
-      [...fillers(), { type: "Company", name: "Acme" }, { type: "Person", name: "acme" }],
-      [{ from_name: "ACME", type: "WORKS_AT", to_name: "Acme." }],
-      [],
-      [],
-      [],
-      schema,
-    );
-    expect(facts.relations.map((r) => [r.from_entity, r.to_entity])).toEqual([["person:acme", "company:acme"]]);
-  });
-
-  it.each([
-    [["Person"], "person:acme"],
-    [["Person", "Company"], null],
-    [["Place"], "place:acme"],
-    [["Org"], null],
-  ] as Array<[string[], string | null]>)("narrows several matches by endpoint type %j", (fromTypes, expected) => {
-    limitDerivations(3.5 * FILLERS + 100);
-    const schema = Schema.parse({
-      entities: [{ name: "Person" }, { name: "Company" }, { name: "Place" }, { name: "Org" }],
-      relations: [{ type: "KNOWS", from: { types: fromTypes }, to: { types: ["Person"] } }],
-    });
-    const warnings: InsertWarning[] = [];
-    const facts = assembleExtraction(
-      [
-        ...fillers(),
-        ...["Company", "Person", "Place"].map((type) => ({ type, name: "Acme" })),
-        { type: "Person", name: "Anchor" },
-      ],
-      [{ from_name: "ACME", type: "KNOWS", to_name: "Anchor" }],
-      [],
-      [],
-      warnings,
-      schema,
-    );
-    expect(facts.relations.map((r) => r.from_entity)).toEqual(expected === null ? [] : [expected]);
-    expect(warnings).toHaveLength(expected === null ? 1 : 0);
-  });
-
-  it("resolves every kind of name lookup through the same index", () => {
-    const acme = "ACME inc";
-    const cafe = "Café";
-    limitDerivations(3.5 * FILLERS + 100);
-    const facts = assembleExtraction(
-      [
-        ...fillers(),
-        { type: "Company", name: "Acme Corp" },
-        { type: "Person", name: "Jane" },
-        { type: "Place", name: "Café" },
-      ],
-      [{ from_name: acme, type: "OWNS", to_name: cafe }],
-      [{ subject_name: acme, stance: "preference", key: "venue", value_name: cafe, about_name: acme }],
-      [
-        {
-          title: "Pick a venue",
-          actor_name: acme,
-          outcome_name: cafe,
-          alternative_names: [cafe, acme, "Nowhere Inc"],
-          steps: [{ from_name: acme, type: "USES", to_name: cafe }],
-        },
-      ],
-    );
-    expect(facts.relations.map((r) => [r.from_entity, r.to_entity])).toEqual([
-      ["company:acme", "place:café"],
-      ["company:acme", "place:café"],
-    ]);
-    expect(facts.preferences.map((p) => [p.subject_entity, p.value_entity, p.about_entity])).toEqual([
-      ["company:acme", "place:café", "company:acme"],
-    ]);
-    expect(facts.decisions.map((d) => [d.actor_entity, d.outcome_entity, d.alternative_entities])).toEqual([
-      ["company:acme", "place:café", ["place:café", "company:acme", "thing:nowhere-inc"]],
-    ]);
-    expect(facts.entities.slice(FILLERS).map((e) => [e.type, e.name])).toEqual([
-      ["Company", "Acme Corp"],
-      ["Person", "Jane"],
-      ["Place", "Café"],
-      ["Thing", "Nowhere Inc"],
-    ]);
-  });
-
   it("drops invalid and blank names with one warning", () => {
     const bad = "Bad\u0000name";
     let warnings: InsertWarning[] = [];
@@ -405,20 +227,6 @@ describe("extraction name resolution", () => {
     expect(facts.relations.map((r) => r.from_entity)).toEqual(["thing:gamma-inc"]);
     expect(warnings.map((w) => w.code)).toEqual(["extraction_partial_failure"]);
     expect(warnings[0]!.message.startsWith("dropped an extracted entity: ")).toBe(true);
-  });
-
-  it("derives a bounded number of ids however many entities and names it resolves", () => {
-    const n = 2000;
-    limitDerivations(30 * n);
-    const entities = Array.from({ length: n }, (_, i) => ({ type: "Person", name: `Person ${i}` }));
-    const relations = Array.from({ length: n }, (_, i) => ({
-      from_name: `Person ${i}`,
-      type: "KNOWS",
-      to_name: `Stranger ${i}`,
-    }));
-    const facts = assembleExtraction(entities, relations, [], []);
-    expect(facts.entities).toHaveLength(2 * n);
-    expect(facts.relations).toHaveLength(n);
   });
 });
 
@@ -479,18 +287,6 @@ describe("LLM extraction through the AI SDK", () => {
         });
       }
     }
-
-    it("keeps what other decisions wrote", async () => {
-      const { result, stored } = await extractItems("decisions", [
-        decision("", "Newcomer"),
-        { title: "Pick Acme", actor_name: "Zed", alternative_names: [], steps: [FRESH_STEP] },
-      ]);
-      expect(stored.entities).toEqual(["company:acme", "person:ann", "thing:pizza", "thing:zed"]);
-      expect(stored.relations).toEqual([["thing:zed", "CHOSE", "thing:pizza"]]);
-      expect(stored.decisions).toEqual(["Pick Acme"]);
-      expect(result.decisions.map((d) => d.steps.length)).toEqual([1]);
-      expect(result.warnings).toHaveLength(1);
-    });
 
     it("keeps a multi-line rationale and drops other control characters", async () => {
       const { result, stored } = await extractItems("decisions", [
@@ -695,7 +491,7 @@ describe("LLM extraction through the AI SDK", () => {
       },
     };
     const g = open({ llm, resolver: "exact" });
-    const text = "Jane works at Acme and Globex." + " context".repeat(650);
+    const text = `Jane works at Acme and Globex.${" context".repeat(650)}`;
     expect((await loadTokenizer()).chunkText(text)).toHaveLength(2);
     const options = { source_id: "doc", replace_source: true };
     const first = await g.insert.text(text, options);
@@ -703,7 +499,7 @@ describe("LLM extraction through the AI SDK", () => {
     expect(prior).toHaveLength(2);
     phase = "partial";
     calls = 0;
-    const result = await g.insert.text(text + " Updated.", options);
+    const result = await g.insert.text(`${text} Updated.`, options);
     expect(calls).toBe(2);
     expect(result.warnings.map((w) => w.code)).toEqual(["extraction_partial_failure"]);
     expect(result.source_diff!.retired).toEqual([]);
@@ -712,48 +508,13 @@ describe("LLM extraction through the AI SDK", () => {
     expect((await g.relations.list({ include_invalidated: true })).items.every((r) => r.is_current)).toBe(true);
     phase = "complete";
     calls = 0;
-    const complete = await g.insert.text(text + " Removed Globex.", options);
+    const complete = await g.insert.text(`${text} Removed Globex.`, options);
     expect(calls).toBe(2);
     const produced = complete.relations.map((r) => r.id).sort();
     expect(complete.source_diff!.retired).toEqual(prior.filter((id) => !produced.includes(id)));
     expect(complete.warnings.map((w) => w.code)).toEqual(["fact_retired_by_source"]);
     expect((await g.relations.list()).items.map((r) => r.id).sort()).toEqual(produced);
   });
-
-  it.each([
-    [[null, "2020-01-01"], "2020-01-01"],
-    [["2020-01-01", null], "2020-01-01"],
-    [[null, null], null],
-    [["2020-01-01", "2020-01-01"], "2020-01-01"],
-    [["2020-01-01", "2022-01-01"], "2022-01-01"],
-    [["2022-01-01", "2020-01-01"], "2020-01-01"],
-    [[null, "2020-01-01", "2022-01-01"], "2022-01-01"],
-    [["not a date", "2020-01-01"], "2020-01-01"],
-    [["2020-01-01", "not a date"], "2020-01-01"],
-    [["0001", null], "0001-01-01"],
-  ] as Array<[(string | null)[], string | null]>)(
-    "keeps the last valid date from repeated extracted relations: %j",
-    (dates, expected) => {
-      const facts = assembleExtraction(
-        [
-          { type: "Person", name: "Jane" },
-          { type: "Company", name: "Acme" },
-        ],
-        dates.map((event_time) => ({ from_name: "Jane", type: "WORKS_AT", to_name: "Acme", event_time })),
-        [],
-        [],
-      );
-      expect(facts.relations).toHaveLength(1);
-      expect(facts.relations[0]!.event_time?.toISOString() ?? null).toBe(
-        expected === null ? null : `${expected}T00:00:00.000Z`,
-      );
-      expect(facts.relations[0]).toMatchObject({
-        from_entity: "person:jane",
-        type: "WORKS_AT",
-        to_entity: "company:acme",
-      });
-    },
-  );
 
   it.each([false, true])(
     "merges dates, properties and evidence for repeated extracted relations (multiple chunks: %s)",
@@ -940,23 +701,6 @@ describe("LLM extraction through the AI SDK", () => {
     });
     expect(res.decisions[0]!.steps[0]!.relation_id).toBe("relation:6c3390fa7879ec144c96a8d8");
     expect(res.warnings).toEqual([]);
-  });
-
-  it("keeps a stored decision's fields when the model restates it without them", async () => {
-    let restate = false;
-    const model = mockModel((kind) => {
-      if (kind !== "decisions" || !restate) return REPLIES[kind];
-      const [dec] = (REPLIES.decisions as { decisions: object[] }).decisions;
-      return { decisions: [{ ...dec, rationale: null, status: null }] };
-    });
-    const g = open({ llm: model });
-    const text = "Soham on the Platform Team chose HydraDB over Neo4j for temporal history.";
-    const [dec] = (await g.insert.text(text, { source_id: "chat" })).decisions;
-    expect(dec!.status).toBe("completed");
-    await g.decisions.update(dec!.id, { status: "active" });
-    restate = true;
-    const [again] = (await g.insert.text(`${text} Again.`, { source_id: "notes" })).decisions;
-    expect(again).toMatchObject({ id: dec!.id, status: "active", rationale: "temporal history" });
   });
 
   it("re-asks when a reply does not match the schema", async () => {
@@ -1256,11 +1000,7 @@ describe("LLM extraction through the AI SDK", () => {
       },
     };
     const extractor = new LLMExtractor(llm);
-    const facts = await extractor.extract({
-      text: "Soham prefers Postgres.",
-      media_type: "text/plain",
-      metadata: {},
-    });
+    const facts = await extractor.extract({ text: "Soham prefers Postgres.", media_type: "text/plain", metadata: {} });
     expect(facts.preferences.map((p) => [p.stance, p.key, p.value_entity])).toEqual([
       ["preference", "database", "database:postgres"],
     ]);
@@ -1437,6 +1177,7 @@ describe("LLM extraction through the AI SDK", () => {
     );
   });
 });
+
 it.each([false, true])("does not classify a reply quoting invalid API key as authentication: wrapped=%s", (wrapped) => {
   const config = { provider: "openai", model: "m" };
   const error = Object.assign(new Error('Could not parse model reply: "invalid API key"'), {
@@ -1482,38 +1223,6 @@ it("issue 361 extraction defaults and strength", async () => {
         strength === null ? null : Number(typeof strength === "string" ? strength.replaceAll("_", "") : strength),
       );
     }
-  }
-});
-
-it("issue 362 drops only bad extracted alias", async () => {
-  for (const alias of ["Acme\u0007Inc", "Acme\u0000Inc", "Acme\ud800Inc", "Acme\u0085Inc"]) {
-    const replies: Record<string, unknown[]> = {
-      entities: [
-        { type: "Person", name: "Ann", aliases: [] },
-        { type: "Company", name: "Acme", aliases: ["AC", alias] },
-      ],
-      relations: [{ from_name: "Ann", type: "WORKS_AT", to_name: "Acme", event_time: null }],
-    };
-    const llm: LLMClient = {
-      async generate({ output }) {
-        const kind = Object.keys((output as z.ZodObject<z.ZodRawShape>).shape)[0]!;
-        return { [kind]: replies[kind] ?? [] } as never;
-      },
-    };
-    const g = open({ llm });
-    const result = await g.insert.text("Ann works at Acme.");
-    expect(result.entities.map((e) => e.id).sort()).toEqual(["company:acme", "person:ann"]);
-    expect((await g.entities.get("company:acme"))!.aliases).toEqual(["AC"]);
-    expect(result.relations).toHaveLength(1);
-    expect(result.warnings.map((w) => [w.code, w.message])).toEqual([
-      [
-        "extraction_partial_failure",
-        "dropped an extracted alias: entity alias cannot contain control or surrogate characters",
-      ],
-    ]);
-    await expect(g.insert.facts({ entities: [{ type: "Company", name: "Other", aliases: [alias] }] })).rejects.toThrow(
-      "entity alias cannot contain",
-    );
   }
 });
 

@@ -64,7 +64,7 @@ def build(root: str, languages: list[str]) -> ProjectModel:
     real, prefixes = check_roots([root])
     found = walk(real, prefixes, languages=languages, patterns=[], limits=CodeLimits(), available=available)
     models = [model for model in _parse_all(found.files) if model is not None]
-    project = ProjectModel(roots=real, names=prefixes, files=models, configs=found.configs)
+    project = ProjectModel(roots=real, files=models, configs=found.configs)
     assign_ids(project)
     return project
 

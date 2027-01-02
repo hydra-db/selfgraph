@@ -797,9 +797,7 @@ function clearOption(fields: readonly string[]) {
     .choices(fields)
     .argParser((value: string, prev: string[]) => {
       if (!fields.includes(value)) {
-        throw new ValidationError(`--clear got ${pyRepr(value)}; choose from ${fields.join(", ")}`, {
-          field: "clear",
-        });
+        throw new ValidationError(`--clear got ${pyRepr(value)}; choose from ${fields.join(", ")}`, { field: "clear" });
       }
       return [...prev, value];
     })
@@ -2671,9 +2669,7 @@ function eraseSource(graph: SelfGraph, id: string, opts: { yes?: true; dryRun?: 
   if (!opts.dryRun && !opts.yes) {
     throw new ValidationError(
       "source erase needs --yes to erase the source, or --dry-run to list what it would delete",
-      {
-        field: "yes",
-      },
+      { field: "yes" },
     );
   }
   return graph.sources.erase(id, { dry_run: opts.dryRun ?? false });
@@ -3585,11 +3581,7 @@ export function buildParser(): Command<[], GlobalOptions> {
       emit(cmd, async (g) => {
         const facts = await g.exportFacts();
         if (file === undefined || file === "-") return facts;
-        try {
-          writeFileSync(file, `${dumps(facts)}\n`, "utf8");
-        } catch (exc) {
-          throw new ValidationError(`cannot write the facts to ${pyRepr(file)}: ${writeError(exc)}`, { field: "file" });
-        }
+        writeCliFile(file, `${dumps(facts)}\n`, "facts", "file");
         return {
           file,
           ...Object.fromEntries(

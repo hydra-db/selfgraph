@@ -70,14 +70,7 @@
       }
     },
     {
-      "includes": [
-        "src/access.ts",
-        "src/client.ts",
-        "src/diff.ts",
-        "src/export.ts",
-        "src/resources/maintenance.ts",
-        "test/conformanceGraph.test.ts"
-      ],
+      "includes": ["src/access.ts", "src/client.ts", "src/diff.ts", "src/export.ts", "src/resources/maintenance.ts"],
       "linter": {
         "rules": {
           "complexity": {

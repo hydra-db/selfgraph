@@ -1,7 +1,5 @@
 import { join } from "node:path";
-
 import { beforeAll, expect, it } from "vitest";
-
 import { SelfGraph, ValidationError } from "../src/index.js";
 import { L_SCHEMA } from "../src/labels.js";
 import { asSchema, type Schema } from "../src/schema.js";

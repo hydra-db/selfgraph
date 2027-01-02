@@ -756,7 +756,7 @@ export class Code {
     skipped.push(...taken.map(takenSkip));
     const foreign = new Set(taken);
     for (const model of chosen) model.source.context = foreign.has(model.source.source_id);
-    const project = { roots: real, names: prefixes, files: parsed, configs: found.configs };
+    const project = { roots: real, files: parsed, configs: found.configs };
     const kept = new Set([...ids, ...skipped.filter((s) => KEPT_SKIPS.has(s.reason)).map((s) => s.path)]);
     const unreadableDirs = [
       ...notices.filter((n) => n.code === "unreadable_directory"),

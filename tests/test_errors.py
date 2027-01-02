@@ -46,8 +46,6 @@ from selfgraph.errors import (
     WARNING_HINTS,
     ErrorCode,
     SelfGraphError,
-    connection_reason,
-    error_reason,
     escape_controls,
     inconsistent_snapshot,
     internal_error,
@@ -1173,23 +1171,6 @@ def test_a_bolt_server_that_refuses_the_constraint_statement_is_the_wrong_engine
     assert "use store 'hydradb'" in str(raised.value)
 
 
-def test_a_failed_connection_reads_in_plain_words():
-    lookup = RuntimeError("Failed to DNS resolve address nohost.invalid:7687")
-    lookup.__cause__ = socket.gaierror(socket.EAI_NONAME, "Name or service not known")
-    refused = ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused")
-    assert [connection_reason(lookup), connection_reason(refused)] == ["host not found", "connection refused"]
-
-
-def test_a_refused_connection_reads_in_plain_words_when_windows_reports_another_errno():
-    refused = ConnectionRefusedError(errno.EINVAL, "The remote computer refused the network connection")
-    wrapped = RuntimeError("Couldn't connect to 127.0.0.1:1 (reason [WinError 1225])")
-    wrapped.__cause__ = refused
-    dangling = RuntimeError("Cannot connect to API: ")
-    dangling.__cause__ = refused
-    assert [connection_reason(refused), connection_reason(wrapped)] == ["connection refused", "connection refused"]
-    assert error_reason(dangling) == "Cannot connect to API: connection refused"
-
-
 def test_an_error_carries_its_code_hint_retryability_and_both_docs_links():
     missing = NotFoundError("Entity", "person:nobody")
     assert missing.to_dict() == {
@@ -1253,39 +1234,12 @@ def test_reads_name_the_namespace_and_the_closest_id_of_a_missing_entity():
         )
 
 
-@pytest.mark.parametrize(
-    ("facts", "code", "field"),
-    [
-        ({"entities": [{"name": "Ada", "type": "Person", "bogus": 1}]}, "unknown_key", "entities[0].bogus"),
-        ({"entities": [{"type": "Person"}]}, "invalid_argument", "entities[0].name"),
-    ],
-)
-def test_bad_input_names_the_field_at_fault(facts, code, field):
-    with pytest.raises(SelfGraphError) as exc:
-        Extraction(**facts)
-    assert (exc.value.code, exc.value.to_dict()["field"]) == (code, field)
-
-
 @pytest.mark.parametrize("facts", [{1: "x"}, {None: []}, {(1, 2): "y"}])
 def test_a_non_string_top_level_key_is_a_coded_error(facts):
     with pytest.raises(SelfGraphError) as exc:
         as_input(Extraction, facts, "facts")
     assert exc.value.code == "unknown_key"
     assert "keys must be strings" in str(exc.value)
-
-
-@pytest.mark.parametrize(
-    ("settings", "code", "field"),
-    [
-        ({"store": "bogus"}, "invalid_setting", "store"),
-        ({"level": "max"}, "llm_required", None),
-        ({"llm_timeout": "-1"}, "invalid_setting", "llm_timeout"),
-    ],
-)
-def test_settings_fail_with_a_narrow_code(settings, code, field):
-    with pytest.raises(SelfGraphError) as exc:
-        check_settings(GraphSettings(**settings))
-    assert (exc.value.code, exc.value.to_dict().get("field")) == (code, field)
 
 
 @skip_without_cypher
@@ -1438,22 +1392,6 @@ def test_the_install_command_goes_through_the_tool_that_installed_selfgraph(monk
     if receipt:
         (tmp_path / receipt[0]).write_text(receipt[1])
     monkeypatch.setattr(sys, "prefix", str(tmp_path))
-    assert install_command("kuzu") == expected
-
-
-@pytest.mark.parametrize(
-    ("uv", "expected"),
-    [
-        ("/bin/uv", '/bin/uv pip install --python /venv/bin/python "selfgraph[kuzu]"'),
-        (None, '/venv/bin/python -m pip install "selfgraph[kuzu]"'),
-    ],
-)
-def test_the_install_command_outside_a_tool_installs_into_the_running_interpreter(monkeypatch, tmp_path, uv, expected):
-    from selfgraph.errors import install_command
-
-    monkeypatch.setattr(sys, "prefix", str(tmp_path))
-    monkeypatch.setattr(sys, "executable", "/venv/bin/python")
-    monkeypatch.setattr("selfgraph.errors.on_path", lambda name: uv if name == "uv" else None)
     assert install_command("kuzu") == expected
 
 

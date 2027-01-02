@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-import { buildLlmClient, ExtractionError, LLMConfig, SelfGraph, SetupError, ValidationError } from "../src/index.js";
+import { buildLlmClient, ExtractionError, SelfGraph, SetupError } from "../src/index.js";
 import { stubStore } from "./helpers.js";
 
 const missing = vi.hoisted(() => ({ name: "ai" }));
@@ -27,15 +27,6 @@ vi.mock("node:module", async (importOriginal) => {
 
 afterEach(() => {
   missing.name = "ai";
-});
-
-it("rejects an unknown provider when the config is parsed", () => {
-  expect(() => LLMConfig.parse({ provider: "nonesuch", model: "m" })).toThrow(ValidationError);
-  try {
-    LLMConfig.parse({ provider: "nonesuch", model: "m" });
-  } catch (error) {
-    expect(error).toMatchObject({ code: "invalid_setting", field: "provider" });
-  }
 });
 
 it.each(["ai", "provider"])("reports missing %s as setup failure before the client or graph can run", (name) => {

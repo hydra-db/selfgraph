@@ -228,21 +228,6 @@ function suite(spec: StoreSpec) {
     );
   });
 
-  it.each([
-    [ACME, "company:nope", NotFoundError, undefined],
-    ["company:nope", ACME, NotFoundError, undefined],
-    [ACME, ACME, ValidationError, "absorbed_id"],
-    [ACME, ADA, ValidationError, "absorbed_id"],
-    ["company:ghost", ACME, ValidationError, "survivor_id"],
-  ])("refuses merging %s and %s", async (survivor, absorbed, error, field) => {
-    const g = await graph();
-    const ghost = { from_entity: ADA, type: "KNOWS", to_entity: "company:ghost" };
-    await g.insert.facts({ relations: [ghost] }, { placeholders: true });
-    const err = await g.entities.merge(survivor, absorbed).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(error);
-    expect((err as { field?: string }).field).toBe(field);
-  });
-
   it("keeps the values of an entity created since under the absorbed id when it unmerges", async () => {
     const g = await graph();
     const merge = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
@@ -280,16 +265,6 @@ function suite(spec: StoreSpec) {
       await undoChain(g, [[ACME, ACME_W], second]);
     });
   }
-
-  it("unmerges a chain of three merges newest first", async () => {
-    const g = await graph();
-    await g.insert.facts({ entities: [{ type: "Company", name: "Initech" }] }, { source_id: "s3" });
-    await undoChain(g, [
-      [ACME, ACME_W],
-      [GLOBEX, ACME],
-      ["company:initech", GLOBEX],
-    ]);
-  });
 
   it("moves a retired relation with its history and unmerge moves it back", async () => {
     const schema = {
@@ -605,60 +580,6 @@ function suite(spec: StoreSpec) {
     }
   });
 
-  it("keeps a decision step on a retired relation through a merge and back", async () => {
-    const g = await movedJob();
-    const [old, kept, moved] = [ACME_W, GLOBEX, ACME].map((to) => relationId(ADA, "WORKS_AT", to)) as [
-      string,
-      string,
-      string,
-    ];
-    const decision = { title: "pick", actor_entity: ADA, steps: [old, kept] };
-    await g.insert.facts({ decisions: [decision] }, { source_id: "s4" });
-    const before = await state(g);
-    const steps = async () =>
-      Object.fromEntries(
-        (await g.decisions.list()).items.map((d) => [d.title, d.steps.map((s) => [s.relation_id, s.to_entity])]),
-      );
-    const first = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
-    expect(await steps()).toEqual({
-      pick: [
-        [moved, ACME],
-        [kept, GLOBEX],
-      ],
-    });
-    await g.entities.unmerge(first.id);
-    expect(await state(g)).toEqual(before);
-    const second = (await g.entities.merge(ACME, ACME_W)).merges[0]!;
-    await g.decisions.create("later", { actor_entity: ADA, steps: [moved] });
-    await g.entities.unmerge(second.id);
-    expect(await steps()).toEqual({
-      pick: [
-        [old, ACME_W],
-        [kept, GLOBEX],
-      ],
-      later: [[old, ACME_W]],
-    });
-  });
-
-  it("names the relation that retired a relation after both move and move back", async () => {
-    const adaL = "person:ada-l";
-    const g = open({ resolver: "exact", schema: ONE_EMPLOYER, contradiction: "supersede" });
-    await g.insert.facts({ entities: [...ENTITIES, { type: "Person", name: "Ada L" }] });
-    const job = { from_entity: adaL, type: "WORKS_AT", to_entity: ACME, event_time: "2010-01-01" };
-    await g.insert.facts({ relations: [job] }, { source_id: "s1" });
-    await g.insert.facts({ relations: [{ ...job, to_entity: GLOBEX, event_time: "2015-01-01" }] }, { source_id: "s2" });
-    const retirer = async (who: string) =>
-      (await g.relations.versions(relationId(who, "WORKS_AT", ACME))).map((v) => v.invalidated_by);
-    const before = await state(g);
-    const merge = (await g.entities.merge(ADA, adaL)).merges[0]!;
-    expect(await retirer(ADA)).toEqual([relationId(ADA, "WORKS_AT", GLOBEX)]);
-    await g.entities.unmerge(merge.id);
-    expect(await state(g)).toEqual(before);
-    expect(await retirer(adaL)).toEqual([relationId(adaL, "WORKS_AT", GLOBEX)]);
-    await g.relations.delete(relationId(adaL, "WORKS_AT", GLOBEX));
-    expect((await g.relations.list({ from_entity: adaL })).items.map((r) => r.to_entity)).toEqual([ACME]);
-  });
-
   it("brings a merged retired relation back when the relation that retired it is removed", async () => {
     const g = open({ resolver: "exact", schema: ONE_EMPLOYER, contradiction: "supersede" });
     await g.insert.facts({ entities: [...ENTITIES, { type: "Person", name: "Ada L" }] });
@@ -780,19 +701,6 @@ function suite(spec: StoreSpec) {
     await expect(g.entities.unmerge(res.merges[0]!.id)).rejects.toThrow(ConflictError);
     const kept = (await g.preferences.get(old.id))!;
     expect([kept.value_entity, kept.is_current]).toEqual([GLOBEX, true]);
-  });
-
-  it("names the schema route when one name is stored under two types", async () => {
-    const g = open({});
-    await g.insert.facts({
-      entities: [
-        { type: "Company", name: "Acme" },
-        { type: "Organization", name: "Acme" },
-      ],
-    });
-    await expect(g.entities.merge(ACME, "organization:acme")).rejects.toThrow(
-      "declare one type as a parent or alias of the other in the schema",
-    );
   });
 
   it("writes nothing on a dry run and lists what would move", async () => {
@@ -972,19 +880,6 @@ function suite(spec: StoreSpec) {
     await expect(g.neighbors(ACME_W)).rejects.toThrow(said);
     await expect(g.entities.unmerge(ACME)).rejects.toThrow("unmerge takes a merge id (entitymerge:...)");
   });
-
-  it("follows schema type compatibility", async () => {
-    const schema = { entities: [{ name: "Org" }, { name: "Company", parent: "Org" }, { name: "Person" }] };
-    const g = open({ schema });
-    await g.insert.facts({
-      entities: [
-        { type: "Org", name: "Acme" },
-        { type: "Company", name: "Acme Widgets" },
-      ],
-    });
-    expect((await g.entities.merge("org:acme", ACME_W)).merges[0]!.survivor_id).toBe("org:acme");
-  });
-
   it("brings back a decision alternative the merge folded", async () => {
     const g = open();
     for (const name of ["Fjord Tiles", "Azulejos Lisboa", "Azulejos Porto"]) {

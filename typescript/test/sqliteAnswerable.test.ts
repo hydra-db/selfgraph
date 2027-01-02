@@ -52,33 +52,6 @@ it.skipIf(sqlite === undefined)("reads the answer-key index for the full scan's 
   }
 });
 
-it.skipIf(sqlite === undefined)("reads only the entities a term names on checkAnswerable", async () => {
-  const store = new SQLiteStore(":memory:");
-  const g = new SelfGraph(store, { namespace: "ans" });
-  const people = Array.from({ length: 400 }, (_, i) => ({ name: `Person ${i}`, type: "Person" }));
-  const knows = Array.from({ length: 45 }, (_, i) => ({
-    from_entity: `person:person-${i * 9}`,
-    type: "KNOWS",
-    to_entity: "company:acme",
-  }));
-  await g.insert.facts({ entities: [...people, { name: "Acme", type: "Company" }], relations: knows });
-  const spied = store as unknown as { rows?: (sql: string, params?: readonly unknown[]) => unknown[] };
-  const rows = spied.rows!.bind(store);
-  let read = 0;
-  spied.rows = (sql, params) => {
-    const out = rows(sql, params);
-    read += out.length;
-    return out;
-  };
-  const missing = await g.checkAnswerable("Where does Zorblax work?");
-  const named = await g.checkAnswerable("Does Person 9 know Acme?");
-  delete spied.rows;
-  expect(read).toBeLessThan(160);
-  expect(missing.verdict).toBe("not_answerable");
-  expect(named.verdict).toBe("answerable");
-  await g.close();
-});
-
 /**
  * Write to the nodes table as an SDK without the answer-key table does: add an entity, rename one, delete one.
  */

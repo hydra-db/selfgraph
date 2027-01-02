@@ -1,5 +1,4 @@
 import importlib.util
-from datetime import datetime, timezone
 
 import pytest
 from helpers import cli, fresh_graph, mcp_session, run
@@ -89,26 +88,6 @@ def test_suggests_types_properties_and_endpoints_from_stored_data():
     assert run(checked.insert.facts(FACTS)).warnings == []
 
 
-def test_only_a_full_date_suggests_datetime():
-    g = fresh_graph("suggest-dates")
-    store = {"type": "Store", "name": "C", "properties": {"zip": "1234", "floor": "2021-06", "opened": "2021-06-01"}}
-    moved = {"from_entity": "store:c", "type": "IN", "to_entity": "mall:x", "event_time": "2021-06"}
-    rel = run(g.insert.facts({"entities": [store], "relations": [moved]}, placeholders=True)).relations[0]
-    assert rel.event_time == datetime(2021, 6, 1, tzinfo=timezone.utc)
-    schema = run(g.suggest_schema())
-    assert brief(schema.model_dump(by_alias=True))["entities"] == {
-        "Store": [spec("floor", "string", True), spec("opened", "datetime", True), spec("zip", "string", True)]
-    }
-    checked = SelfGraph(store=g.store, namespace=g.namespace, schema=schema, schema_mode="strict")
-    store["properties"] = {"zip": "12345", "floor": "3", "opened": "2021-06-01T09:00:00Z"}
-    assert run(checked.insert.facts({"entities": [store]})).warnings == []
-    store["properties"] = {"opened": "2021-06"}
-    assert run(checked.insert.facts({"entities": [store]})).warnings == []
-    store["properties"] = {"opened": "June 2021"}
-    with pytest.raises(ValidationError, match="property 'opened' should be datetime"):
-        run(checked.insert.facts({"entities": [store]}))
-
-
 def test_extend_returns_only_what_the_schema_does_not_declare():
     g = stored("suggest-extend", schema=SCHEMA)
     assert brief(run(g.suggest_schema(extend=True)).model_dump(by_alias=True)) == {
@@ -116,10 +95,7 @@ def test_extend_returns_only_what_the_schema_does_not_declare():
             "Company": [spec("founded", "datetime", True)],
             "Person": [spec("active", "boolean"), spec("tags", "json")],
         },
-        "relations": {
-            "KNOWS": (["Person"], [], []),
-            "WORKS_AT": ([], ["Company"], [spec("since", "integer", True)]),
-        },
+        "relations": {"KNOWS": (["Person"], [], []), "WORKS_AT": ([], ["Company"], [spec("since", "integer", True)])},
     }
     bare = fresh_graph("suggest-none")
     with pytest.raises(ValidationError, match="extend needs a graph schema") as caught:

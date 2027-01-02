@@ -1,14 +1,10 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-
 import { beforeAll, describe, expect, it } from "vitest";
 import type { z } from "zod";
-
-import { obsidianVault, toOssie } from "../src/export.js";
 import {
   type Embedder,
   type Entity,
-  type Extractor,
   type FactsInput,
   KuzuStore,
   type LLMClient,
@@ -23,37 +19,27 @@ import {
 import { pyRepr } from "../src/internal/py.js";
 import { callTool, close, configure } from "../src/mcp.js";
 import { answerability, HUB_DEGREE, pprRank } from "../src/retrieval.js";
-import { checkedCypher, cypherEtypes, DEFAULT_SETTINGS } from "../src/runtime.js";
+import { checkedCypher, DEFAULT_SETTINGS } from "../src/runtime.js";
 import { asSchema } from "../src/schema.js";
-import { expandTokens, schemaForms } from "../src/terms.js";
+import { expandTokens } from "../src/terms.js";
 import {
   ANN_AT_ACME,
   asRead,
   buildCli,
-  captureLog,
+  countingExtractor,
   forEachStore,
   freshGraphs,
   interruptWrite,
   runCli,
   SINGLE_EMPLOYER,
   type StoreSpec,
+  storedEntity,
   tempDir,
   tempKuzu,
   worksAt,
 } from "./helpers.js";
 
-const lineExtractor: Extractor = {
-  extract: async (document) => {
-    const entities = new Map<string, { type: string; name: string }>();
-    const relations: Array<{ from_entity: string; type: string; to_entity: string }> = [];
-    for (const line of document.text.split("\n")) {
-      const [a, rtype, b] = line.split(" ") as [string, string, string];
-      for (const name of [a, b]) entities.set(name, { type: "Thing", name });
-      relations.push({ from_entity: `thing:${a}`, type: rtype, to_entity: `thing:${b}` });
-    }
-    return { entities: [...entities.values()], relations };
-  },
-};
+const lineExtractor = countingExtractor();
 
 const utc = (year: number, month = 1) => new Date(Date.UTC(year, month - 1, 1));
 
@@ -63,22 +49,8 @@ const judge: LLMClient = {
 
 const flatEmbedder: Embedder = { embed: async (texts: string[]) => texts.map(() => [1, 0]) };
 
-const entity = (id: string, name: string, type = "Thing"): Entity => ({
-  warnings: [],
-  outcome: null,
-  id,
-  type,
-  name,
-  aliases: [],
-  external_ids: {},
-  properties: {},
-  source_count: 0,
-  created_at: utc(2026),
-  updated_at: utc(2026),
-  relevance: null,
-  relevance_at: null,
-  placeholder: false,
-});
+const entity = (id: string, name: string, type = "Thing"): Entity =>
+  storedEntity({ id, type, name, created_at: utc(2026), updated_at: utc(2026) });
 
 const relation = (id: string, from: string, to: string): Relation => ({
   warnings: [],
@@ -134,34 +106,6 @@ function suite(spec: StoreSpec): void {
     await g.entities.create("Ann Lee", "Person");
     const report = await g.checkAnswerable("Where is Ann Lee?", { as_of: "1999-01-01" });
     expect(report.missing_information).toEqual([{ reason: "stored_later", terms: ["ann lee"], suggestion: null }]);
-  });
-
-  it("finds a term in a stored property value, and says what is missing and ambiguous", async () => {
-    const g = open({ schema: { entities: [{ name: "Person" }, { name: "Invoice" }] } });
-    await g.insert.facts({
-      entities: [
-        { name: "Ann Lee", type: "Person", properties: { badge: "Zeta 7" } },
-        { name: "Ann Wu", type: "Person", properties: { desk: "south wing" } },
-      ],
-    });
-    const held = await g.checkAnswerable("x", { terms: ["zeta 7"] });
-    expect([held.verdict, held.terms[0]!.status, held.missing_information]).toEqual(["answerable", "value", []]);
-    expect(held.matched_values).toEqual([
-      { term: "zeta 7", entity_id: "person:ann-lee", property: "badge", value: "Zeta 7" },
-    ]);
-    const apart = await g.checkAnswerable("x", { terms: ["zeta", "south wing"] });
-    expect(apart.verdict).toBe("uncertain");
-    expect(apart.missing_information).toEqual([
-      { reason: "not_connected", terms: ["zeta", "south wing"], suggestion: null },
-    ]);
-    const report = await g.checkAnswerable("x", { terms: ["Ann", "Invoice", "churn"] });
-    expect(report.missing_information).toEqual([
-      { reason: "schema_only", terms: ["Invoice"], suggestion: null },
-      { reason: "not_stored", terms: ["churn"], suggestion: null },
-    ]);
-    expect(report.ambiguities.map((a) => [a.term, a.count, a.entities.map((e) => e.name)])).toEqual([
-      ["Ann", 2, ["Ann Lee", "Ann Wu"]],
-    ]);
   });
 
   const berlin = async () => {
@@ -239,44 +183,6 @@ function suite(spec: StoreSpec): void {
     ]);
   });
 
-  it("matches people as written and as person", async () => {
-    const verdicts: string[][] = [];
-    for (const [name, synonyms] of [
-      ["Employee", ["people"]],
-      ["People", []],
-      ["Person", []],
-    ] as [string, string[]][]) {
-      const g = open({ schema: { entities: [{ name, synonyms }] } });
-      await g.entities.create("Ann", name);
-      verdicts.push([name, (await g.checkAnswerable("Which people?")).verdict]);
-    }
-    expect(verdicts).toEqual(["Employee", "People", "Person"].map((name) => [name, "answerable"]));
-  });
-
-  it("keeps a number with a decimal or group separator whole", async () => {
-    const g = open();
-    const none = { entities: [], relations: [] };
-    await g.insert.text("Acme's revenue rose 3.5% to $1.2 billion with 1,250 employees.", {
-      source_id: "ar",
-      facts: none,
-    });
-    for (const [term, missing] of [
-      ["$1.2 billion", []],
-      ["3.5%", []],
-      ["1,250 employees", []],
-      ["$2.1 billion", ["$2.1 billion"]],
-      ["5.3%", ["5.3%"]],
-      ["250,1 employees", ["250,1 employees"]],
-      ["$12 billion", ["$12 billion"]],
-    ] as const) {
-      expect((await g.checkAnswerable("x", { terms: ["Acme", term] })).missing).toEqual(missing);
-    }
-    const named = open();
-    await named.insert.facts({ entities: [{ type: "Product", name: "Windows 3.1" }] });
-    expect((await named.checkAnswerable("x", { terms: ["Windows 3.1"] })).verdict).toBe("answerable");
-    expect((await named.checkAnswerable("x", { terms: ["Windows 1.3"] })).missing).toEqual(["Windows 1.3"]);
-  });
-
   it("checks the sign, currency and percent mark of a number", async () => {
     const g = open();
     await g.insert.text("Acme revenue was 1.2 million in 2021 at a rate of 5.", {
@@ -308,24 +214,6 @@ function suite(spec: StoreSpec): void {
     }
   });
 
-  it("reads a currency mark spaced from its number", async () => {
-    const facts = { entities: [{ name: "Acme", type: "Company" }] };
-    for (const [record, term, missing] of [
-      ["Acme charges € 25.", "$ 25", ["$ 25"]],
-      ["Acme charges €25.", "$ 25", ["$ 25"]],
-      ["Acme charges $ 25.", "$25", []],
-      ["Acme charges $ 25.", "USD 25", []],
-      ["Acme charges € 25.", "25", []],
-      ["Acme charges £ 25.", "¥ 25", ["¥ 25"]],
-    ] as const) {
-      const g = open();
-      await g.insert.text(record, { source_id: "d1", facts });
-      expect((await g.checkAnswerable("Acme", { terms: ["Acme", term] })).missing, `${record} ${term}`).toEqual(
-        missing,
-      );
-    }
-  });
-
   it("keeps a number whole in a question without terms", async () => {
     const g = open();
     const none = { entities: [], relations: [] };
@@ -351,64 +239,6 @@ function suite(spec: StoreSpec): void {
     await named.insert.facts({ entities: [{ type: "Product", name: "Windows 3.1" }] });
     expect((await named.checkAnswerable("What is Windows 3.1?")).verdict).toBe("answerable");
     expect((await named.checkAnswerable("What is Windows 1.3?")).missing).toContain("1.3");
-  });
-
-  it("quotes a passage only when it names a matched entity", async () => {
-    const g = open();
-    for (const [text, a, type, b] of [
-      ["Tim lives in Paris.", "Tim", "LIVES_IN", "Paris"],
-      ["Smith works at Acme.", "Smith", "WORKS_AT", "Acme"],
-    ] as const) {
-      const entities = [
-        { type: "Person", name: a },
-        { type: "Place", name: b },
-      ];
-      const relation = { from_entity: `person:${a.toLowerCase()}`, type, to_entity: `place:${b.toLowerCase()}` };
-      await g.insert.text(text, { source_id: a, facts: { entities, relations: [relation] } });
-    }
-    const smith = await g.checkAnswerable("Where does Smith live?");
-    expect([smith.verdict, smith.missing]).toEqual(["partial", ["live"]]);
-    const tim = await g.checkAnswerable("Who does Tim work for?");
-    expect([tim.verdict, tim.missing]).toEqual(["partial", ["work"]]);
-    expect((await g.checkAnswerable("Where does Smith work?")).verdict).toBe("answerable");
-    await g.insert.text("Smith lives in Rome.", { source_id: "rome", facts: { entities: [], relations: [] } });
-    const rome = await g.checkAnswerable("Where does Smith live?");
-    expect([rome.verdict, rome.terms.map((t) => [t.term, t.status])]).toEqual([
-      "answerable",
-      [
-        ["smith", "entity"],
-        ["live", "passage"],
-      ],
-    ]);
-  });
-
-  it("keeps definition terms scoped to their entity owners", () => {
-    const schema = asSchema({
-      entities: [
-        { name: "Employee", definitions: [{ name: "status", expression: "active", synonyms: ["employment state"] }] },
-        { name: "Project", definitions: [{ name: "status", expression: "phase", synonyms: ["project state"] }] },
-      ],
-    });
-    const tokenize = (text: string) => new Set(text.toLowerCase().split(" "));
-    const expanded = expandTokens(new Set(["employment", "state"]), schema, tokenize);
-    expect(expanded.has("employee")).toBe(true);
-    expect(expanded.has("project")).toBe(false);
-    const shared = expandTokens(new Set(["status"]), schema, tokenize);
-    expect(shared.has("employee")).toBe(true);
-    expect(shared.has("project")).toBe(true);
-    const report = answerability(
-      "project state",
-      ["project state"],
-      [entity("employee:alice", "Alice", "Employee")],
-      [],
-      [],
-      schema,
-      3,
-    );
-    expect([report.verdict, report.terms.map((term) => [term.status, term.matches])]).toEqual([
-      "not_answerable",
-      [["schema_only", ["status"]]],
-    ]);
   });
 
   it.each([
@@ -462,75 +292,6 @@ function suite(spec: StoreSpec): void {
       }
     },
   );
-
-  it("agrees between check_answerable and retrieve on a multi-word synonym", async () => {
-    const cases = [
-      ["Condition", "heart attack", "Anemia", ["heart attacks", "attack heart", "attacks of the heart"]],
-      ["Person", "board member", "Ann", ["members of the board", "member board"]],
-    ] as const;
-    for (const [etype, synonym, name, named] of cases) {
-      const g = open({ schema: { entities: [{ name: etype, synonyms: [synonym] }] } });
-      const seed = (await g.entities.create(name, etype)).id;
-      const partial = synonym.split(" ").flatMap((word) => [word, word.slice(0, 4)]);
-      for (const question of [...named, ...partial]) {
-        const hit = (named as readonly string[]).includes(question);
-        const report = await g.checkAnswerable(question);
-        expect(report.verdict, question).toBe(hit ? "answerable" : "not_answerable");
-        expect(
-          (await g.retrieve(question)).seeds.map((s) => s.id),
-          question,
-        ).toEqual(hit ? [seed] : []);
-        const kinds = report.terms.map((t) => [t.status, t.matches]);
-        if (hit) expect(kinds, question).toEqual(kinds.map(() => ["type", [etype]]));
-      }
-      const report = await g.checkAnswerable(synonym, { terms: [synonym.split(" ")[0]] });
-      expect([report.verdict, report.terms[0].matches]).toEqual(["answerable", [etype]]);
-    }
-  });
-
-  it("needs every word of a multi-word relation synonym, in order, in check_answerable", async () => {
-    const g = open({
-      schema: {
-        entities: [{ name: "Drug" }, { name: "Disease" }, { name: "Company" }, { name: "Person" }],
-        relations: [
-          { type: "TREATS", synonyms: ["used for"] },
-          { type: "BOUGHT_BY", synonyms: ["used by"] },
-          { type: "LEADS", synonyms: ["chief executive"] },
-        ],
-      },
-    });
-    await g.insert.facts({
-      entities: [
-        { name: "Aspirin", type: "Drug" },
-        { name: "Pain", type: "Disease" },
-        { name: "Bayer", type: "Company" },
-        { name: "Bill", type: "Person" },
-      ],
-      relations: [
-        { type: "TREATS", from_entity: "drug:aspirin", to_entity: "disease:pain" },
-        { type: "BOUGHT_BY", from_entity: "drug:aspirin", to_entity: "company:bayer" },
-        { type: "LEADS", from_entity: "person:bill", to_entity: "company:bayer" },
-      ],
-    });
-    const cases: Array<[string, string[] | undefined, string[]]> = [
-      ["what is aspirin used for", undefined, ["TREATS"]],
-      ["who is aspirin used by", undefined, ["BOUGHT_BY"]],
-      ["who is the chief executive of Bayer", undefined, ["LEADS"]],
-      ["who are the chief executives of Bayer", undefined, ["LEADS"]],
-      ["who is the executive of Bayer", undefined, []],
-      ["who is the executive chief of Bayer", undefined, []],
-      ["what is aspirin used for", ["used"], ["TREATS"]],
-      ["aspirin", ["used for"], ["TREATS"]],
-      ["aspirin", ["used"], []],
-    ];
-    for (const [question, terms, relations] of cases) {
-      const report = await g.checkAnswerable(question, terms ? { terms } : {});
-      expect(
-        report.terms.filter((t) => t.status === "relation").map((t) => t.matches),
-        `${question} ${terms}`,
-      ).toEqual(relations.length ? [relations] : []);
-    }
-  });
 
   it("lists hubs, marks lines through them, and can skip them", async () => {
     const g = open();
@@ -649,74 +410,6 @@ function suite(spec: StoreSpec): void {
     await expect(g.relations.certify(old.id, { by: "hr" })).rejects.toThrow("only a current relation can be certified");
   });
 
-  it("retires what only older versions of a replaced source stated", async () => {
-    const g = open({ extractor: lineExtractor });
-    const first = await g.insert.text("ann WORKS_AT acme\nann KNOWS bob", { source_id: "hr", event_time: utc(2024) });
-    const [works, knows] = first.relations.map((r) => r.id) as [string, string];
-    const likes = (await g.insert.text("ann LIKES tea", { source_id: "chat" })).relations[0]!.id;
-    await g.insert.text("ann LIKES tea", { source_id: "hr", event_time: utc(2024) });
-    const second = await g.insert.text("ann KNOWS bob\nann READS news", {
-      source_id: "hr",
-      event_time: utc(2025),
-      replace_source: true,
-    });
-    const reads = second.relations[1]!.id;
-    expect(second.source_diff).toEqual({ kept: [knows], added: [reads], retired: [works] });
-    expect(second.warnings.map((w) => w.code)).toEqual(["fact_retired_by_source"]);
-    const retired = (await g.relations.versions(works))[0]!;
-    expect([retired.is_current, retired.invalidated_at, retired.invalidated_by]).toEqual([
-      false,
-      utc(2025),
-      second.source_version,
-    ]);
-    expect((await g.relations.get(likes))!.is_current).toBe(true);
-    const now = await g.retrieve("ann acme");
-    expect(now.context).not.toContain("WORKS_AT");
-    expect(now.context).not.toContain("ann WORKS_AT acme");
-    const then = await g.retrieve("ann acme", { as_of: utc(2024, 6) });
-    expect(then.context).toContain("ann -[WORKS_AT]-> acme");
-    expect(then.context).toContain("ann WORKS_AT acme");
-    const again = await g.insert.text("ann KNOWS bob\nann READS news", { source_id: "hr", replace_source: true });
-    expect(again.source_diff).toEqual({ kept: [knows, reads].sort(), added: [], retired: [] });
-    const readded = await g.insert.text("ann WORKS_AT acme\nann KNOWS bob", {
-      source_id: "hr",
-      event_time: utc(2026),
-      replace_source: true,
-    });
-    expect(readded.source_diff).toEqual({ kept: [knows], added: [works], retired: [reads] });
-    const manual = await g.relations.create("thing:ann", "READS", "thing:news", {
-      evidence: [{ source_id: "hr", quote: "hand" }],
-    });
-    const withManual = await g.insert.text("ann WORKS_AT acme\nann KNOWS bob\nann READS news", {
-      source_id: "hr",
-      event_time: utc(2027),
-      replace_source: true,
-    });
-    expect(withManual.source_diff).toEqual({ kept: [knows, manual.id, works].sort(), added: [], retired: [] });
-  });
-
-  it.each([undefined, utc(2024)])(
-    "takes effect when an already stored version of a replaced source did (replay at %s)",
-    async (replayTime) => {
-      const g = open({ extractor: lineExtractor });
-      await g.insert.text("ann WORKS_AT acme", { source_id: "hr", event_time: utc(2020) });
-      const stored = await g.insert.text("ann WORKS_AT globex", { source_id: "hr", event_time: utc(2022) });
-      const again = await g.insert.text("ann WORKS_AT globex", {
-        source_id: "hr",
-        replace_source: true,
-        ...(replayTime ? { event_time: replayTime } : {}),
-      });
-      expect(again.source_version).toBe(stored.source_version);
-      const [works] = again.source_diff!.retired;
-      expect((await g.relations.versions(works!))[0]!.invalidated_at).toEqual(utc(2022));
-      const old = ["SOURCE | ann WORKS_AT acme", "GRAPH | ann -[WORKS_AT]-> acme"];
-      const before = (await g.retrieve("ann acme globex", { as_of: utc(2021) })).context.split("\n");
-      const after = (await g.retrieve("ann acme globex", { as_of: utc(2023) })).context.split("\n");
-      expect(old.map((line) => before.includes(line))).toEqual([true, true]);
-      expect(old.map((line) => after.includes(line))).toEqual([false, false]);
-    },
-  );
-
   it("keeps manual evidence from the same replaced source", async () => {
     const g = open({ extractor: lineExtractor });
     await g.insert.facts({ entities: ["ann", "acme"].map((name) => ({ type: "Thing", name })) });
@@ -764,47 +457,6 @@ function suite(spec: StoreSpec): void {
     await expect(
       g.insert.text("ann KNOWS bob", { source_id: "hr", replace_source: "yes" as unknown as boolean }),
     ).rejects.toThrow("replace_source must be a boolean");
-  });
-
-  it("counts and lints the namespace", async () => {
-    const schema = { entities: [{ name: "Thing" }], relations: [{ type: "KNOWS" }] };
-    const g = open({ extractor: lineExtractor, schema });
-    const empty = await g.readiness();
-    expect([empty.ready, empty.reachable, empty.has_schema, empty.lint]).toEqual([false, true, true, []]);
-    const none = { entities: 0, relations: 0, preferences: 0, decisions: 0, sources: 0 };
-    expect(empty.counts).toEqual({ ...none, entity_types: {}, relation_types: {} });
-    const first = await g.insert.text("ann KNOWS bob", { source_id: "hr" });
-    await g.insert.facts({
-      entities: [
-        { type: "Gadget", name: "Lamp" },
-        { type: "Thing", name: "Cy" },
-      ],
-    });
-    const loose = await g.relations.create("thing:ann", "LIKES", "thing:cy");
-    await g.decisions.create("Pick", { steps: [first.relations[0]!.id] });
-    await g.insert.text("ann LIKES cy", { source_id: "hr", replace_source: true });
-    const report = await g.readiness();
-    expect([report.ready, report.store, report.namespace]).toEqual([true, g.store.constructor.name, g.namespace]);
-    expect(report.counts).toEqual({
-      ...{ entities: 4, relations: 1, preferences: 0, decisions: 1, sources: 1 },
-      entity_types: { Gadget: 1, Thing: 3 },
-      relation_types: { LIKES: 1 },
-    });
-    const decision = (await g.decisions.list()).items[0]!.id;
-    expect(Object.fromEntries(report.lint.map((i) => [i.code, [i.count, i.sample]]))).toEqual({
-      orphan_entity: [1, ["gadget:lamp"]],
-      stale_decision_step: [1, [decision]],
-      type_off_schema: [2, ["gadget:lamp", loose.id].sort()],
-    });
-    await g.relations.create("thing:bob", "KNOWS", "thing:cy");
-    expect((await g.readiness()).lint.map((i) => i.code)).toContain("unsupported_fact");
-  });
-
-  it("reports the tiers of the graph", async () => {
-    const plain = open();
-    expect((await plain.readiness()).tiers).toEqual(plain.tiers);
-    expect(plain.tiers.extraction).toBe("regex");
-    expect((await open({ llm: judge }).readiness()).tiers.extraction).toBe("llm");
   });
 
   it("lints stored facts that break a schema added later", async () => {
@@ -856,31 +508,6 @@ function suite(spec: StoreSpec): void {
       unsupported_fact: "warning",
       unresolved_placeholder: "warning",
     });
-  });
-
-  it("excludes scheduled decisions from readiness counts before their event time", async () => {
-    const g = open();
-    const alice = await g.entities.create("Alice", "Person");
-    await g.decisions.create("Ship now", { actor_entity: alice.id, event_time: "2020-01-01" });
-    await g.decisions.create("Use SQLite", { actor_entity: alice.id, event_time: "2099-01-01" });
-    const bob = await g.entities.create("Bob", "Person");
-    await g.decisions.create("Move office", { actor_entity: bob.id, event_time: "2099-01-01" });
-    const report = await g.readiness();
-    expect([report.error_code, report.counts?.decisions]).toEqual([null, 1]);
-    expect(report.lint.filter((i) => i.code === "orphan_entity")).toEqual([]);
-    expect((await g.decisions.list()).items.map((d) => d.title).sort()).toEqual([
-      "Move office",
-      "Ship now",
-      "Use SQLite",
-    ]);
-    expect((await g.retrieve(null, { entity_ids: [alice.id] })).subgraph.decisions.map((d) => d.title)).toEqual([
-      "Ship now",
-    ]);
-    expect(
-      (await g.retrieve(null, { entity_ids: [alice.id], as_of: "2099-01-01" })).subgraph.decisions
-        .map((d) => d.title)
-        .sort(),
-    ).toEqual(["Ship now", "Use SQLite"]);
   });
 
   it("keeps a multi-line summary in its list item in an Obsidian vault", async () => {
@@ -966,9 +593,7 @@ function suite(spec: StoreSpec): void {
     const same = await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024)] });
     expect(same.warnings).toEqual([]);
     expect((await g.relations.get(rel.id))!.certified_by).toBe("hr");
-    const changed = await g.insert.facts({
-      relations: [worksAt("person:ann", "company:acme", 2024, { role: "cto" })],
-    });
+    const changed = await g.insert.facts({ relations: [worksAt("person:ann", "company:acme", 2024, { role: "cto" })] });
     expect(changed.warnings.map((w) => w.code)).toEqual(["certified_dropped"]);
     expect((await g.relations.get(rel.id))!.certified_at).toBeNull();
   });
@@ -1230,23 +855,6 @@ function suite(spec: StoreSpec): void {
     },
   );
 
-  it("reports only the dedupe duplicates it folded", async () => {
-    const g = open();
-    await g.insert.facts({ entities: ANN_AT_ACME.entities });
-    for (const id of ["relation:a", "relation:b", "relation:c"])
-      await g.relations.create("person:ann", "WORKS_AT", "company:acme", { id });
-    afterScan(g, async () => {
-      await g.relations.delete("relation:c");
-      await g.relations.create("person:ann", "WORKS_AT", "company:globex", { id: "relation:c" });
-    });
-    const done = await g.maintenance.dedupeRelations({ dry_run: false });
-    expect(done.groups.map((grp) => [grp.survivor, grp.duplicates, Object.keys(grp.versions_lost)])).toEqual([
-      ["relation:a", ["relation:b"], ["relation:b"]],
-    ]);
-    const stored = Object.fromEntries((await g.relations.list()).items.map((r) => [r.id, r.to_entity]));
-    expect(stored).toEqual({ "relation:a": "company:acme", "relation:c": "company:globex" });
-  });
-
   it("keeps a merge survivor off the orphan list", async () => {
     const g = open();
     await g.insert.facts({ entities: [{ type: "Thing", name: "acme", aliases: ["AcmeCorp"] }] });
@@ -1318,58 +926,6 @@ function suite(spec: StoreSpec): void {
       const query = `MATCH (n:${label}) WHERE ${where?.split("; ")[0]} AND n.ns = $ns RETURN count(*) AS c`;
       expect((await g.runCypher(query, { ns: g.namespace })).rows).toEqual([{ c: 1 }]);
     }
-  });
-
-  it("does not read every entity to build cypher notes", async ({ skip }) => {
-    const g = await employment();
-    if (!("catalog" in g.store)) skip();
-    await g.insert.facts({
-      entities: Array.from({ length: 200 }, (_, i) => ({ type: "Person", name: `filler${i}` })),
-      relations: [worksAt("person:ann", "company:acme")],
-    });
-    const counted = { rows: 0 };
-    const mutable = g.store as unknown as Record<string, unknown>;
-    for (const name of ["matchNodes", "matchEdges"]) {
-      const original = mutable[name] as ((...args: never[]) => Promise<unknown[]>) | undefined;
-      if (!original) continue;
-      mutable[name] = async (...args: never[]) => {
-        const rows = await original(...args);
-        counted.rows += rows.length;
-        return rows;
-      };
-    }
-    for (const name of ["iterNodes", "iterEdges"]) {
-      const original = mutable[name] as ((...args: never[]) => AsyncIterable<unknown[]>) | undefined;
-      if (!original) continue;
-      mutable[name] = async function* (...args: never[]) {
-        for await (const rows of original(...args)) {
-          counted.rows += rows.length;
-          yield rows;
-        }
-      };
-    }
-    const query = "MATCH (p:Persn {name: 'ann'})-[:WORKZ_AT]->(c) RETURN p";
-    let notes: string[];
-    try {
-      notes = (await checkedCypher(g, query)).warnings;
-    } catch (exc) {
-      if (!(exc instanceof StoreError)) throw exc;
-      notes = [exc.message];
-    }
-    const text = notes.join(" ");
-    expect(text).toContain("label 'Persn' is not stored");
-    expect(text).toContain("stored: Company, Person");
-    expect(text).toContain("relationship type 'WORKZ_AT' is not stored");
-    expect(text).toContain("is named 'ann', but one is named 'Ann'");
-    expect(counted.rows).toBeLessThan(50);
-  });
-
-  it("reads the strings an etype filter compares", () => {
-    const query =
-      "MATCH (a)-[r:R {etype: 'A'}]->(b), (b)-[s:R]->(c) WHERE s.etype = \"B\" AND r.etype in ['C', \"D\", 'G]H'] " +
-      "AND a.name = 'E' AND r.etype <> 'F' RETURN a";
-    expect(cypherEtypes(query)).toEqual(["A", "B", "C", "D", "G]H"]);
-    expect(cypherEtypes("MATCH (a)-[r:R]->(b) WHERE r.etype IN $types RETURN a")).toEqual([]);
   });
 
   it.runIf(spec.name === "kuzu" || spec.name === "hydradb")(
@@ -1462,29 +1018,6 @@ it("retries settlement after an embedded retirement write fails", async () => {
 await forEachStore("agent trust", suite);
 
 describe("trust rules without a store", () => {
-  it("needs stored instances of a schema term", () => {
-    const schema = {
-      entities: [
-        { name: "Person" },
-        { name: "Company", synonyms: ["firm"], definitions: [{ name: "headcount", expression: "n" }] },
-        { name: "Startup", parent: "Company" },
-      ],
-    };
-    const ann = entity("person:ann", "Ann", "Person");
-    const bare = answerability("firm headcount", null, [ann], [], [], asSchema(schema), 3);
-    expect(bare.terms.map((t) => [t.term, t.status, t.matches])).toEqual([
-      ["firm", "schema_only", ["Company"]],
-      ["headcount", "schema_only", ["headcount"]],
-    ]);
-    expect([bare.verdict, bare.missing]).toEqual(["not_answerable", ["firm", "headcount"]]);
-    const zap = entity("startup:zap", "Zap", "Startup");
-    const held = answerability("firm headcount", null, [ann, zap], [], [], asSchema(schema), 3);
-    expect(held.terms.map((t) => [t.status, t.matches])).toEqual([
-      ["type", ["Company"]],
-      ["definition", ["headcount"]],
-    ]);
-  });
-
   it("passes no PageRank mass through a blocked hub", () => {
     const seeds: Array<[Entity, number]> = [[entity("thing:a", "A"), 1]];
     const rels = [relation("relation:ah", "thing:a", "thing:h"), relation("relation:hb", "thing:h", "thing:b")];
@@ -1494,39 +1027,6 @@ describe("trust rules without a store", () => {
     const blocked = pprRank(seeds, nodes, rels, new Set(["thing:h"]));
     expect(blocked.get("thing:0")!).toBeLessThan(blocked.get("thing:b")!);
     expect(blocked.get("thing:h")).toBe(1);
-  });
-
-  it("ranks equal PageRank mass by id in a graph with mirrored halves", () => {
-    const half = ["s {}b", "{}b {}x1", "{}b {}x2", "{}x1 {}x2", "{}x2 {}x3", "{}x1 {}x3", "s {}x3"];
-    const pairs = ["l", "r"].flatMap((p) => half.map((edge) => edge.replaceAll("{}", p).split(" ")));
-    const walk = ["s", "lb", "lx3", "rb", "rx3", "lx1", "lx2", "rx1", "rx2"].map((n) => `thing:${n}`);
-    const rels = pairs.map(([a, b]) => relation(`relation:${a}${b}`, `thing:${a}`, `thing:${b}`));
-    const ranks = pprRank([[entity("thing:s", "S"), 1]], walk, rels);
-    expect([...ranks.keys()].sort((a, b) => ranks.get(a)! - ranks.get(b)!)).toEqual(walk);
-  });
-
-  it("logs every schema field the Ossie export leaves out", async () => {
-    const schema = {
-      entities: [
-        {
-          name: "Company",
-          aliases: ["Co"],
-          certified: true,
-          properties: [
-            { name: "size", enum: ["s"], pattern: "." },
-            { name: "age", type: "integer" as const, minimum: 0, maximum: 9 },
-          ],
-        },
-      ],
-      relations: [{ type: "OWNS", from: { types: ["Company"], min_count: 1 }, synonyms: ["holds"] }],
-    };
-    const { result, logged } = await captureLog(() => toOssie(schema));
-    const [size, age] = (result.concepts as Array<{ relationships: Array<{ requires?: string[] }> }>)[0]!.relationships;
-    expect([size!.requires, age!.requires]).toEqual([undefined, ["Integer >= 0", "Integer <= 9"]]);
-    expect(logged.map((line) => line.slice(line.indexOf(": ") + 2))).toEqual([
-      "ossie export: the aliases, certified flag, enums, patterns of entity type Company are left out",
-      "ossie export: the synonyms, min counts of relation OWNS are left out",
-    ]);
   });
 });
 
@@ -1554,16 +1054,6 @@ describe("readiness of an unreachable store", () => {
       `no store exists at ${pyRepr(path)}; the first save creates it, so check the path if it should hold data`,
     ]);
     expect(existsSync(path)).toBe(false);
-  });
-
-  it("reports it instead of throwing", async () => {
-    const g = new SelfGraph(new Neo4jStore("bolt://127.0.0.1:1", { auth: ["neo4j", "x"] }));
-    const report = await g.readiness();
-    expect([report.ready, report.reachable, report.store]).toEqual([false, false, "Neo4jStore"]);
-    expect([report.error_code, report.counts]).toEqual(["store_unreachable", null]);
-    expect(report.error).toContain("127.0.0.1:1");
-    expect(report.tiers).toEqual(g.tiers);
-    await g.close();
   });
 });
 

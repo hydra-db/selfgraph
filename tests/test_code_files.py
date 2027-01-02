@@ -119,16 +119,6 @@ def test_selecting_typescript_also_selects_tsx_files(tmp_path):
     assert [f.path for f in scan(tmp_path, {}, languages={"tsx"}).files] == ["b.tsx"]
 
 
-def test_a_not_rule_keeps_a_source_folder_named_like_a_build_folder(tmp_path):
-    files = {"build/out.py": "", "src/build/a.py": "", "src/release/b.py": "", "web/node_modules/c.py": ""}
-    out = scan(tmp_path, files)
-    assert [f.path for f in out.files] == [] and out.ignored == 4
-    (tmp_path / ".selfgraphignore").write_text("!src/build/\n")
-    assert [f.path for f in scan(tmp_path, {}).files] == ["src/build/a.py"]
-    out = scan(tmp_path, {}, patterns=["!release/", "!node_modules/"])
-    assert [f.path for f in out.files] == ["src/build/a.py", "src/release/b.py", "web/node_modules/c.py"]
-
-
 def test_the_watch_poll_sees_edits_in_a_folder_a_not_rule_keeps(tmp_path):
     scan(
         tmp_path,

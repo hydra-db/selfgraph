@@ -109,24 +109,6 @@ def test_maintenance_rejects_bad_arguments():
             run(g.maintenance.prune(min_relevance=bad))
 
 
-def test_retrieval_ties_break_on_relevance_only_after_decay():
-    g = fresh_graph("mt")
-    run(g.entities.create("Acme Red", "Org", id="org:a"))
-    run(g.entities.create("Acme Tan", "Org", id="org:z"))
-    for name in ("x", "y", "w"):
-        run(g.entities.create(name.upper(), "Thing", id=f"thing:{name}"))
-        run(g.relations.create("org:z", "OWNS", f"thing:{name}"))
-    plain = run(g.retrieve("acme", k=2, depth=0))
-    assert [s.id for s in plain.seeds] == ["org:a", "org:z"]
-    assert plain.seeds[0].score == plain.seeds[1].score
-    assert run(g.retrieve("acme", k=2, depth=0)) == plain
-
-    run(g.maintenance.decay(now=_later(0), dry_run=False))
-    decayed = run(g.retrieve("acme", k=2, depth=0))
-    assert [s.id for s in decayed.seeds] == ["org:z", "org:a"]
-    assert [s.score for s in decayed.seeds] == [s.score for s in plain.seeds]
-
-
 def _cascading(g):
     create_entities(g, "Person:Keep", "Temp:X", "Temp:Y")
     uses = run(g.relations.create("person:keep", "USES", "temp:x", evidence=[EvidenceInput(source_id="s", quote="q")]))

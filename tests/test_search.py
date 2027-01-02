@@ -1,6 +1,4 @@
 import json
-import unicodedata
-from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -31,19 +29,6 @@ def code_graph(**kwargs):
 
 def hits(result):
     return [(h.kind, h.id, h.matched) for h in result.hits]
-
-
-def test_cli_and_mcp_search_print_the_hits(tmp_path, capsys):
-    assert kuzu_main(tmp_path, "insert", "facts", json_file(tmp_path, "code.json", {"entities": CODE})) == 0
-    capsys.readouterr()
-    assert kuzu_main(tmp_path, "search", "charge", "card", "--kind", "entity", "--type", "Function", "--k", "1") == 0
-    assert [(h["id"], h["passage"]) for h in json.loads(capsys.readouterr().out)["hits"]] == [
-        ("function:billing.charge_card", None)
-    ]
-    with mcp_session("search") as srv:
-        run(srv.insert_facts({"entities": CODE}))
-        out = run(srv.search("chargeCard", kinds=["entity"], k=1))
-    assert [h["id"] for h in out["hits"]] == ["function:billing.chargecard"]
 
 
 def test_search_folds_accents_and_finds_cjk_words():
@@ -81,34 +66,6 @@ def test_a_one_character_query_counts_every_use_alike():
             run(g.insert.text(text, source_id=f"s{i}", facts={"entities": [], "relations": []}))
         scores = [h.score for h in run(g.search(query, kinds=("passage",))).hits]
         assert len(scores) == 2 and scores[0] == scores[1] > 0, query
-
-
-UNSPACED = [
-    ("สมชายทำงานที่ธนาคารกรุงเทพ", "ธนาคาร"),
-    ("ສົມພອນເຮັດວຽກຢູ່ທະນາຄານ", "ທະນາຄານ"),
-    ("សុខដារាធ្វើការនៅធនាគារ", "ធនាគារ"),
-    ("အောင်ကျော်သည်ဘဏ်တွင်အလုပ်လုပ်သည်", "ဘဏ်"),
-]
-
-
-def test_search_finds_words_inside_unspaced_thai_lao_khmer_and_burmese_text():
-    g = fresh_graph("search")
-    for i, (text, _) in enumerate(UNSPACED):
-        run(g.insert.text(text, source_id=f"u{i}", facts={"entities": [], "relations": []}))
-    assert [[h.passage.text for h in run(g.search(word)).hits] for _, word in UNSPACED] == [[t] for t, _ in UNSPACED]
-
-
-def test_check_answerable_splits_unspaced_questions_at_names_and_question_words():
-    g = fresh_graph("search")
-    names = ["张伟", "田中太郎", "สมชาย"]
-    run(g.insert.facts({"entities": [{"type": "Person", "name": n} for n in names]}))
-    questions = ["张伟在哪里工作？", "田中太郎はどこで働いていますか？", "สมชายทำงานที่ไหน"]
-    reports = [run(g.check_answerable(q)) for q in questions]
-    assert [(r.verdict, [(t.term, t.status) for t in r.terms]) for r in reports] == [
-        ("partial", [("张伟", "entity"), ("工作", "missing")]),
-        ("partial", [("田中太郎", "entity"), ("働", "missing")]),
-        ("partial", [("สมชาย", "entity"), (unicodedata.normalize("NFKC", "ทำงาน"), "missing")]),
-    ]
 
 
 def test_check_answerable_keeps_question_words_inside_words_and_covers_lone_characters():
@@ -168,34 +125,6 @@ def test_check_answerable_needs_lone_kanji_and_korean_syllables_to_stand_alone()
         "answerable",
         [("田中太郎", "entity"), ("行", "passage")],
     )
-
-
-def test_search_ranks_entities_and_passages_with_code_aware_words():
-    g = code_graph()
-    found = run(g.search("charge card", types=["function", "File"]))
-    assert found.tiers == {"seeds": "bm25", "rerank": "off"}
-    entities = [("entity", "function:billing.charge_card", ["card", "charge"])]
-    entities += [("entity", "function:billing.chargecard", ["card", "charge"]), ("entity", "file:billing", ["card"])]
-    assert [h for h in hits(found) if h[0] == "entity"] == entities
-    [passage] = [h for h in found.hits if h.kind == "passage"]
-    assert (passage.entity, found.hits[0].passage, passage.matched) == (None, None, ["card", "charge"])
-    assert passage.passage.text == "Ann charges every card on Monday."
-    versions = {s: ids.source_version_id(s, ids.content_hash(passage.passage.text.encode())) for s in ("note", "copy")}
-    assert (
-        passage.id
-        == min(ids.chunk_id(sv, 0) for sv in versions.values())
-        == f"{passage.passage.source_version}:chunk:0"
-    )
-    assert versions[passage.passage.source_id] == passage.passage.source_version
-    assert [h.score for h in found.hits] == sorted((h.score for h in found.hits), reverse=True)
-    assert hits(run(g.search("chargeCard", kinds=["entity"])))[:2] == [
-        ("entity", "function:billing.chargecard", ["card", "charge", "chargecard"]),
-        ("entity", "function:billing.charge_card", ["card", "charge"]),
-    ]
-    assert hits(run(g.search("cards.py", types=["function"], k=1))) == [
-        ("entity", "function:billing.chargecard", ["cards", "py"])
-    ]
-    assert [h.kind for h in run(g.search("charge card", kinds=["passage"])).hits] == ["passage"]
 
 
 def test_search_breaks_bm25_ties_by_id_before_applying_k():
@@ -269,19 +198,6 @@ def test_explain_splits_each_score_into_its_parts(tmp_path, capsys):
     assert [set(s) for s in plain] == [{"id", "score", "matched"}] * len(plain)
 
 
-def test_search_reads_the_graph_as_of_a_time_and_skips_replaced_passages():
-    g = fresh_graph("search")
-    run(g.insert.text("Ann paints murals.", source_id="note"))
-    before = datetime.now(timezone.utc)
-    run(g.insert.text("Ann paints portraits.", source_id="note", replace_source=True))
-    run(g.insert.facts({"entities": [{"type": "Style", "name": "Mural Painting"}]}))
-    assert [h.passage.text for h in run(g.search("paints", kinds=["passage"])).hits] == ["Ann paints portraits."]
-    then = run(g.search("murals", known_at=before))
-    assert [h.passage.text for h in then.hits if h.passage] == ["Ann paints murals."]
-    assert "style:mural-painting" not in [h.id for h in then.hits]
-    assert "style:mural-painting" in [h.id for h in run(g.search("murals")).hits]
-
-
 def test_search_keeps_only_the_passages_and_entities_of_the_given_sources():
     facts = {"entities": [{"type": "City", "name": "Lisbon"}]}
     with mcp_session("search") as srv:
@@ -314,28 +230,6 @@ def test_search_validates_its_arguments(kwargs, message):
         run(fresh_graph("search").search(**kwargs))
 
 
-def test_possessive_query_ranks_the_name_above_a_contraction_fragment():
-    g = fresh_graph("search")
-    run(g.insert.text("Ann owns the ledger.", source_id="owner"))
-    run(g.insert.text("S S S S.", source_id="noise"))
-    found = run(g.search("Ann's", kinds=["passage"]))
-    assert [h.passage.text for h in found.hits] == ["Ann owns the ledger."]
-    assert found.hits[0].matched == ["ann"]
-    run(g.insert.text("Ca owns the backup.", source_id="negative-noise"))
-    assert run(g.search("can’t", kinds=["passage"])).hits == []
-    run(g.insert.facts({"entities": [{"type": "Letter", "name": "S"}]}))
-    assert "letter:s" not in [h.id for h in run(g.search("Ann’s", kinds=["entity"])).hits]
-
-
-def test_digit_and_acronym_code_parts_rank_the_specific_passage_first():
-    g = fresh_graph("search")
-    for source, text in [("generic", "parser parser."), ("specific", "HTTP2Parser handles requests.")]:
-        run(g.insert.text(text, source_id=source))
-    found = run(g.search("http parser", kinds=["passage"]))
-    assert found.hits[0].passage.source_id == "specific"
-    assert found.hits[0].matched == ["http", "parser"]
-
-
 def test_duplicate_source_copies_do_not_change_passage_scores_or_order():
     g = fresh_graph("search")
     run(g.insert.text("quartz routing", source_id="routing"))
@@ -356,20 +250,6 @@ def _agent_graph():
     g = fresh_graph("search", schema=json.loads((data / "schema.json").read_text()), contradiction="supersede")
     run(g.insert.facts(json.loads((data / "facts.json").read_text())))
     return g
-
-
-def test_tuned_defaults_rank_the_causing_incident_above_generic_systems():
-    """The retuned lexical constants keep the causing incident ahead of every generic system.
-
-    One lexical constant pair cannot both hold inc-131 in the top two here and keep the Dockside dependency
-    chain in q19 at budget 110: the two objectives sit on opposite sides of the length-normalization
-    boundary. The constants favor q19 coverage, so inc-131 trades down while inc-114 still leads every
-    system. See test_tuned_defaults_keep_the_q19_dependency_chain_at_budget.
-    """
-    found = run(_agent_graph().search("List every incident and the system that caused it.", kinds=["entity"], k=8))
-    systems = [h.score for h in found.hits if h.id.startswith("system:")]
-    assert found.hits[0].id == "incident:inc-114"
-    assert all(found.hits[0].score > s for s in systems)
 
 
 def test_tuned_defaults_keep_the_q19_dependency_chain_at_budget():

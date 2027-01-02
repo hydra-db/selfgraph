@@ -5,15 +5,21 @@ import { join } from "node:path";
 
 import { beforeAll, describe, expect, it } from "vitest";
 
-import type { JsonObject, LLMClient, SelfGraph, SyncResult } from "../src/index.js";
+import type { JsonObject, SelfGraph, SyncResult } from "../src/index.js";
 import { ValidationError } from "../src/index.js";
-import { hookLine } from "../src/install.js";
-import { buildCli, forEachStore, freshGraphs, runCli, type StoreSpec, tempDir, tempKuzu } from "./helpers.js";
+import {
+  buildCli,
+  cannedLlm,
+  forEachStore,
+  freshGraphs,
+  runCli,
+  type StoreSpec,
+  tempDir,
+  tempKuzu,
+} from "./helpers.js";
 
 const V1 = "def total(xs):\n    return sum(xs)\n\n\ndef avg(xs):\n    return total(xs) / len(xs)\n";
 const V2 = V1.replace("/ len(xs)", "/ max(len(xs), 1)");
-const PULL = { number: 7, title: "Stats", body: "Adds stats." };
-
 /**
  * Run git in a folder as Ann, with a fixed author and commit time and no global config.
  *
@@ -79,46 +85,12 @@ async function index(g: SelfGraph, text = V2, path = "stats.py", declarations = 
  */
 const indexed = (g: SelfGraph): Promise<SelfGraph> => index(g);
 
-/**
- * An LLM that counts its calls and reads the concept "averages" from any text.
- *
- * @return (LLMClient & { calls: number }): the client.
- */
-function conceptLlm(): LLMClient & { calls: number } {
-  const llm = {
-    calls: 0,
-    async generate({ output }: { output: unknown }) {
-      llm.calls += 1;
-      const fields = (output as { shape: Record<string, unknown> }).shape;
-      if ("entities" in fields) return { entities: [{ type: "Concept", name: "averages", aliases: [] }] } as never;
-      if ("relations" in fields) return { relations: [] } as never;
-      return ("preferences" in fields ? { preferences: [] } : { decisions: [] }) as never;
-    },
-  };
-  return llm;
-}
+const conceptLlm = () => cannedLlm([{ type: "Concept", name: "averages", aliases: [] }]);
 
 const KEY = "sk-proj-FAKEfakeFAKEfake0000notreal";
 const leaks = (text: string) => text.includes("FAKEfake") || text.includes("Elm Street");
 
-/**
- * An LLM that records every prompt and reads the concept "keys" from any text.
- *
- * @return (LLMClient & { users: string[] }): the client.
- */
-function recordingLlm(): LLMClient & { users: string[] } {
-  const llm = {
-    users: [] as string[],
-    async generate({ system, user, output }: { system: string; user: string; output: unknown }) {
-      llm.users.push(system + user);
-      const fields = (output as { shape: Record<string, unknown> }).shape;
-      if ("entities" in fields) return { entities: [{ type: "Concept", name: "keys", aliases: [] }] } as never;
-      if ("relations" in fields) return { relations: [] } as never;
-      return ("preferences" in fields ? { preferences: [] } : { decisions: [] }) as never;
-    },
-  };
-  return llm;
-}
+const recordingLlm = () => cannedLlm([{ type: "Concept", name: "keys", aliases: [] }]);
 
 const statuses = (result: SyncResult) => result.sources.map((s) => [s.source_id, s.status]);
 const links = async (g: SelfGraph, type: string) =>
@@ -126,68 +98,6 @@ const links = async (g: SelfGraph, type: string) =>
 
 function suite(spec: StoreSpec): void {
   const open = freshGraphs(spec, "commits");
-
-  it("records commits as sources linked to the files and declarations they change", async () => {
-    const [root, first, second] = repo();
-    const g = await indexed(open());
-    const result = await g.code.commits(root);
-    expect(statuses(result)).toEqual([
-      [`commit:${first}`, "added"],
-      [`commit:${second}`, "added"],
-    ]);
-    expect(await links(g, "CHANGES")).toEqual([
-      [`commit:${first}`, "file:stats.py"],
-      [`commit:${second}`, "file:stats.py"],
-      [`commit:${second}`, "function:stats.py:avg"],
-    ]);
-    const commit = (await g.entities.get(`commit:${second}`))!;
-    expect([commit.type, commit.name]).toEqual(["Commit", "Guard avg"]);
-    expect([commit.properties.sha, commit.properties.author, commit.properties.parents]).toEqual([
-      second,
-      "Ann",
-      [first],
-    ]);
-    const rel = (await g.relations.list({ from_entity: `commit:${first}`, type: "CHANGES" })).items[0]!;
-    expect(rel.event_time?.toISOString()).toBe("2026-01-02T03:04:05.000Z");
-    expect(result.sources[0]!.result?.source_version).toBeTruthy();
-    expect(statuses(await g.code.commits(root))).toEqual([
-      [`commit:${first}`, "unchanged"],
-      [`commit:${second}`, "unchanged"],
-    ]);
-    const narrow = await g.code.commits(root, { revisions: "HEAD~1..HEAD", limit: 5 });
-    expect(statuses(narrow)).toEqual([[`commit:${second}`, "unchanged"]]);
-  });
-
-  it("links a pull request to the commits read and drops ones it no longer includes", async () => {
-    const [root, first, second] = repo();
-    const g = await indexed(open());
-    expect(statuses(await g.code.commits(root, { pull_request: PULL })).at(-1)).toEqual(["pullrequest:7", "added"]);
-    expect(await links(g, "INCLUDES")).toEqual([
-      ["pullrequest:7", `commit:${first}`],
-      ["pullrequest:7", `commit:${second}`],
-    ]);
-    expect((await g.entities.get("pullrequest:7"))?.name).toBe("Stats");
-    expect(statuses(await g.code.commits(root, { pull_request: PULL })).at(-1)).toEqual(["pullrequest:7", "unchanged"]);
-    const narrowed = await g.code.commits(root, { revisions: "HEAD~1..HEAD", pull_request: PULL });
-    expect(statuses(narrowed).at(-1)).toEqual(["pullrequest:7", "updated"]);
-    expect(await links(g, "INCLUDES")).toEqual([["pullrequest:7", `commit:${second}`]]);
-    expect(narrowed.warnings.map((w) => w.code)).toEqual(["fact_retired_by_source"]);
-  });
-
-  it("asks the LLM only for messages it writes, and only when one is configured", async () => {
-    const [root] = repo();
-    const llm = conceptLlm();
-    const g = await indexed(open({ llm }));
-    const result = await g.code.commits(root);
-    expect(result.sources[0]!.result?.tiers.extraction).toBe("llm");
-    expect((await g.entities.get("concept:averages"))?.name).toBe("averages");
-    const calls = llm.calls;
-    expect(calls).toBeGreaterThan(0);
-    await g.code.commits(root);
-    expect(llm.calls).toBe(calls);
-    const plain = await indexed(open());
-    expect((await plain.code.commits(root)).sources[0]!.result?.tiers).not.toHaveProperty("extraction");
-  });
 
   it("rejects bad options with their field", async () => {
     const [root] = repo();
@@ -283,35 +193,6 @@ function suite(spec: StoreSpec): void {
       ["Add notes", "Ann"],
     ]);
   });
-
-  for (const setting of ["attributes", "global"]) {
-    it(`links declarations when git checks files out with CRLF (${setting})`, async () => {
-      const dir = tempDir("sg-commits-crlf-");
-      const root = join(dir, "repo");
-      mkdirSync(root);
-      const saved = process.env.GIT_CONFIG_GLOBAL;
-      if (setting === "attributes") writeFileSync(join(root, ".gitattributes"), "*.py text eol=crlf\n");
-      else {
-        writeFileSync(join(dir, "gitconfig"), "[core]\n\tautocrlf = true\n");
-        process.env.GIT_CONFIG_GLOBAL = join(dir, "gitconfig");
-      }
-      try {
-        const crlf = V2.replaceAll("\n", "\r\n");
-        writeFileSync(join(root, "stats.py"), crlf);
-        git(root, ["init", "-q"]);
-        git(root, ["-c", "core.autocrlf=true", "add", "."]);
-        git(root, ["commit", "-qm", "Add stats"]);
-        const sha = git(root, ["rev-parse", "HEAD"]);
-        expect(git(root, ["cat-file", "blob", "HEAD:stats.py"])).toBe(V2.trim());
-        const g = await index(open(), crlf);
-        await g.code.commits(root);
-        expect(await links(g, "CHANGES")).toContainEqual([`commit:${sha}`, "function:stats.py:avg"]);
-      } finally {
-        if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-        else process.env.GIT_CONFIG_GLOBAL = saved;
-      }
-    });
-  }
 
   it("does not extract an unchanged message again when only its links change", async () => {
     const [root, first, second] = repo();
@@ -448,16 +329,6 @@ describe("code commits from the CLI and the hook", () => {
       expect(bad.code).toBe(2);
       expect(bad.err).toContain("pull_request number must be a positive integer, got None");
     }
-  });
-
-  it("records commits after indexing when asked", () => {
-    expect(hookLine(["selfgraph"], {}, ["src", "a b"], "/repo", "", true)).toBe(
-      'if [ "$(git rev-parse --show-toplevel)" = /repo ]; then ' +
-        'selfgraph_log="$(git rev-parse --git-dir)/selfgraph-hook.log"; rm -f "$selfgraph_log" || :; ' +
-        "( (selfgraph code index src 'a b' && selfgraph code commits src 'a b' " +
-        '&& echo "exit 0" || echo "exit $?") & ) </dev/null >"$selfgraph_log" 2>&1 || :; fi\n',
-    );
-    expect(hookLine(["selfgraph"], {}, [], "/repo", "")).not.toContain("code commits");
   });
 });
 

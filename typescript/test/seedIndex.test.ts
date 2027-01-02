@@ -29,10 +29,7 @@ function name(rng: () => number): string {
 type EntityInput = { type: string; name: string; aliases?: string[]; properties?: Record<string, string | number> };
 
 function entity(rng: () => number, i: number): EntityInput {
-  const out: EntityInput = {
-    type: pick(rng, TYPES),
-    name: rng() < 0.8 ? `${name(rng)} ${i}` : pick(rng, WORDS),
-  };
+  const out: EntityInput = { type: pick(rng, TYPES), name: rng() < 0.8 ? `${name(rng)} ${i}` : pick(rng, WORDS) };
   if (rng() < 0.3) out.aliases = [name(rng)];
   if (rng() < 0.3) out.properties = { note: name(rng), size: 1 + Math.floor(rng() * 9) };
   return out;
@@ -49,12 +46,8 @@ it("matches the entry loop's seed ids and exact scores for random queries and fi
     for (let i = 0; i < 200; i++) {
       const query = tokens(`${name(rng)} ${pick(rng, WORDS)}`);
       const exact = new Set([...query].filter((t) => t.length < 3 && rng() < 0.5));
-      const filters = [
-        null,
-        seedScan.typeKeep((type) => type, new Set([pick(rng, TYPES)])),
-        (e: Entity) => e.name.length % 2 === 0,
-      ];
-      const keep = pick(rng, filters);
+      const type = pick(rng, [null, ...TYPES]);
+      const keep = type === null ? null : (e: Entity) => e.type === type;
       const scores = () => indexScores(entries, query, exact, keep).map(([e, score]) => [e.id, score]);
       const fast = scores();
       expect(lookup.mock.results.at(-1)?.value).toBeTruthy();
@@ -100,6 +93,33 @@ async function compare(g: SelfGraph, rng: () => number): Promise<void> {
   }
 }
 
+function entityScans(g: SelfGraph): string[] {
+  const store = g.store as unknown as Record<string, ((...args: unknown[]) => unknown) | undefined>;
+  const scans: string[] = [];
+  for (const method of ["iterNodes", "matchNodes"]) {
+    const original = store[method]?.bind(g.store);
+    if (original === undefined) continue;
+    store[method] = (...args: unknown[]) => {
+      const options = args[2] as Record<string, unknown> | undefined;
+      if (args[1] === "Entity" && (method === "iterNodes" || (options !== undefined && "id_gt" in options)))
+        scans.push(method);
+      return original(...args);
+    };
+  }
+  return scans;
+}
+
+async function timedReads(g: SelfGraph, before: string): Promise<unknown> {
+  const out: unknown[] = [];
+  for (const at of [before, "2000-01-01", "2999-01-01"]) {
+    out.push(await g.search("ann card", { as_of: at }));
+    out.push(await g.search("billing", { as_of: at, types: ["Person"] }));
+    out.push(await g.search("ann", { known_at: at < "2999" ? at : null }));
+    out.push(await g.retrieve("ann acme", { k: 4, depth: 1, as_of: at, known_at: at < "2999" ? at : null }));
+  }
+  return JSON.parse(JSON.stringify(out));
+}
+
 await forEachStore("seed index", (spec) => {
   const open = freshGraphs(spec, "seedindex");
 
@@ -137,18 +157,7 @@ await forEachStore("seed index", (spec) => {
         { type: "Company", name: "Acme" },
       ],
     });
-    const store = g.store as unknown as Record<string, ((...args: unknown[]) => unknown) | undefined>;
-    const scans: string[] = [];
-    for (const method of ["iterNodes", "matchNodes"]) {
-      const original = store[method]?.bind(g.store);
-      if (original === undefined) continue;
-      store[method] = (...args: unknown[]) => {
-        const options = args[2] as Record<string, unknown> | undefined;
-        if (args[1] === "Entity" && (method === "iterNodes" || (options !== undefined && "id_gt" in options)))
-          scans.push(method);
-        return original(...args);
-      };
-    }
+    const scans = entityScans(g);
     const first = await g.search("ann");
     await g.retrieve("acme");
     await g.search("acme", { types: ["Company"] });
@@ -182,28 +191,8 @@ await forEachStore("seed index", (spec) => {
       },
       { source_id: "two" },
     );
-    const store = g.store as unknown as Record<string, ((...args: unknown[]) => unknown) | undefined>;
-    const scans: string[] = [];
-    for (const method of ["iterNodes", "matchNodes"]) {
-      const original = store[method]?.bind(g.store);
-      if (original === undefined) continue;
-      store[method] = (...args: unknown[]) => {
-        const options = args[2] as Record<string, unknown> | undefined;
-        if (args[1] === "Entity" && (method === "iterNodes" || (options !== undefined && "id_gt" in options)))
-          scans.push(method);
-        return original(...args);
-      };
-    }
-    const timed = async (): Promise<unknown> => {
-      const out: unknown[] = [];
-      for (const at of [before, "2000-01-01", "2999-01-01"]) {
-        out.push(await g.search("ann card", { as_of: at }));
-        out.push(await g.search("billing", { as_of: at, types: ["Person"] }));
-        out.push(await g.search("ann", { known_at: at < "2999" ? at : null }));
-        out.push(await g.retrieve("ann acme", { k: 4, depth: 1, as_of: at, known_at: at < "2999" ? at : null }));
-      }
-      return JSON.parse(JSON.stringify(out));
-    };
+    const scans = entityScans(g);
+    const timed = () => timedReads(g, before);
     expect((await g.search("ann")).hits.map((h) => h.id)).toEqual(["person:ann", "person:ann-card"]);
     const indexed = await timed();
     expect(scans).toHaveLength(1);
@@ -228,16 +217,7 @@ await forEachStore("seed index", (spec) => {
     const before = new Date().toISOString();
     for (let i = 0; i < 4; i++)
       await g.entities.update("person:ann-card", { properties: { note: `billing ${i} ${"é".repeat(200)}` } });
-    const timed = async (): Promise<unknown> => {
-      const out: unknown[] = [];
-      for (const at of [before, "2000-01-01", "2999-01-01"]) {
-        out.push(await g.search("ann card", { as_of: at }));
-        out.push(await g.search("billing", { as_of: at, types: ["Person"] }));
-        out.push(await g.search("ann", { known_at: at < "2999" ? at : null }));
-        out.push(await g.retrieve("ann acme", { k: 4, depth: 1, as_of: at, known_at: at < "2999" ? at : null }));
-      }
-      return JSON.parse(JSON.stringify(out));
-    };
+    const timed = () => timedReads(g, before);
     const index = (g as unknown as { graph: { seedIndex: Map<string, [string, unknown[][]]> } }).graph.seedIndex;
     const histories = () => index.get(g.namespace)![1].map((entry) => entry[5]);
     const kept = await timed();

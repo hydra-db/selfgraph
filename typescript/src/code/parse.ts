@@ -18,14 +18,14 @@ import {
 } from "./languages.js";
 import type { Binding, Declaration, FileModel, Request, Route, SourceFile, Span } from "./model.js";
 import { readEmitters, readPointers } from "./possible.js";
+import { dirname, norm } from "./projects.js";
 import { QUERIES } from "./queries.js";
-import { ARROW, cleanType, closeOf, ELEMS, NULLS, shapeType, splitTop } from "./resolve.js";
+import { ARROW, cleanType, closeOf, ELEMS, NULLS, shapeType, splitTop, TRAILING, WS } from "./resolve.js";
 
 type TreeSitter = typeof import("web-tree-sitter");
 
 const EXITS = ["return_statement", "raise_statement", "throw_statement", "continue_statement", "break_statement"];
 const BLOCKS = ["block", "statement_block"];
-const WS = "[ \\t\\n\\r\\f\\v]";
 const SPREADS = ["spread_element", "list_splat", "dictionary_splat", "keyword_argument"];
 const EXTENDS = new RegExp(
   `^class(?:${WS}+[A-Za-z_$][A-Za-z0-9_$]*)?${WS}+extends${WS}+([A-Za-z_$][A-Za-z0-9_$]*)${WS}*\\{`,
@@ -37,7 +37,6 @@ const NAME_TYPES = ["identifier", "simple_identifier", "type_identifier", "word"
 const DECLARATOR_NAMES = ["identifier", "field_identifier", "operator_name"];
 const DOTS = / ?(\?\.|\.|::|->) ?/g;
 const GENERICS = /<[^<>]*>/g;
-const TRAILING_WS = new RegExp(`[${PY_WS_CLASS}]+$`, "u");
 const QUOTES: Record<string, string> = { '"': '"', "'": "'", "`": "`", "<": ">" };
 const FILE_NOTICES = 20;
 const RUNTIME = DATA.runtime.npm;
@@ -490,7 +489,6 @@ function definitionHead(t: LanguageSpec, rule: HeadRule, node: Node): [Node | nu
 function declaration(t: LanguageSpec, node: Node, text: Text): [string, string, Node | null] | null {
   const elixir = t.elixir;
   if (elixir !== undefined) {
-    if (node.type !== elixir.call) return null;
     const target = node.childForFieldName("target");
     const args = firstOf(node, ["arguments"]);
     const headNode = args !== null ? (namedChildren(args)[0] ?? null) : null;
@@ -534,8 +532,7 @@ function declaration(t: LanguageSpec, node: Node, text: Text): [string, string, 
     name = node;
     for (const field of spec.name.split(".")) name = name?.childForFieldName(field) ?? null;
     if (name?.type === "string") name = namedChildren(name)[0]!;
-  } else if (spec.name_types !== undefined) name = firstOf(node, spec.name_types);
-  else name = identifier(node);
+  } else name = identifier(node);
   return [kind, name !== null ? (spec.prefix ?? "") + text.node(name) : "", call];
 }
 
@@ -980,22 +977,6 @@ function specifier(raw: string): string {
 }
 
 /**
- * Collapse "." and ".." segments of a relative slash-separated path.
- *
- * @param path (string): the path.
- * @return (string): the normalized path, "." when nothing is left.
- */
-function normpath(path: string): string {
-  const parts: string[] = [];
-  for (const part of path.split("/")) {
-    if (part === "" || part === ".") continue;
-    if (part === ".." && parts.length && parts[parts.length - 1] !== "..") parts.pop();
-    else parts.push(part);
-  }
-  return parts.join("/") || ".";
-}
-
-/**
  * Name the module an import refers to: the specifier, or for a relative one the path it leads to from the file.
  *
  * @param directory (string): the importing file's directory, relative to its root.
@@ -1005,13 +986,13 @@ function normpath(path: string): string {
  */
 function moduleName(directory: string, spec: string, relative: boolean): string {
   if (!relative) return spec;
-  if (spec.startsWith("./") || spec.startsWith("../")) return normpath(`${directory}/${spec}`);
+  if (spec.startsWith("./") || spec.startsWith("../")) return norm(`${directory}/${spec}`) || ".";
   if (spec.startsWith(".")) {
     const dots = spec.length - spec.replace(/^\.+/, "").length;
     const rest = spec.slice(dots).replaceAll(".", "/");
-    return normpath(`${directory}/${"../".repeat(dots - 1)}${rest}`);
+    return norm(`${directory}/${"../".repeat(dots - 1)}${rest}`) || ".";
   }
-  return normpath(`${directory}/${spec}`);
+  return norm(`${directory}/${spec}`) || ".";
 }
 
 /**
@@ -1105,17 +1086,6 @@ function syntaxErrors(root: Node, path: string): CodeNotice[] {
     );
   }
   return notices.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
-}
-
-/**
- * The directory part of a slash-separated path, "" for a bare file name.
- *
- * @param path (string): the path.
- * @return (string): the directory.
- */
-function dirname(path: string): string {
-  const slash = path.lastIndexOf("/");
-  return slash < 0 ? "" : path.slice(0, slash);
 }
 
 /**
@@ -1974,7 +1944,6 @@ function tableMapping(language: string, node: Node, text: Text, name: string, ow
     }
   }
   const annotations = namedChildren(node).filter((c) => ["modifiers", "attribute_list"].includes(c.type));
-  let fallback = false;
   let entity: Node | null = null;
   for (const group of annotations) {
     for (const child of namedChildren(group)) {
@@ -1982,7 +1951,6 @@ function tableMapping(language: string, node: Node, text: Text, name: string, ow
       if (language === "java") {
         candidates.push([child, `@Table\\s*\\(\\s*name\\s*=\\s*${literal}\\s*\\)`, "mapped"]);
         if (["@Entity", "@Entity()"].includes(raw)) {
-          fallback = true;
           entity = child;
         }
       } else if (language === "c_sharp") {
@@ -2002,8 +1970,8 @@ function tableMapping(language: string, node: Node, text: Text, name: string, ow
   ).length;
   if (found.length === 1 && declared === 1)
     return { kind: "mapping", name: found[0]![0], value: found[0]![1], span: text.span(found[0]![2]), owner };
-  if (fallback && found.length === 0 && !candidates.some(([c]) => /^@(?:\w+\.)*Table\b/.test(text.node(c)))) {
-    return { kind: "mapping", name, value: "mapped", span: text.span(entity ?? node), owner };
+  if (entity !== null && found.length === 0 && !candidates.some(([c]) => /^@(?:\w+\.)*Table\b/.test(text.node(c)))) {
+    return { kind: "mapping", name, value: "mapped", span: text.span(entity), owner };
   }
   return null;
 }
@@ -2209,7 +2177,7 @@ export async function parseFile(source: SourceFile): Promise<FileModel> {
             parent,
             owner_type: owned,
             span: text.span(node, last),
-            signature: head(body.split("\n", 1)[0]!.replace(TRAILING_WS, ""), LIMITS.signature),
+            signature: head(body.split("\n", 1)[0]!.replace(TRAILING, ""), LIMITS.signature),
             excerpt: head(body, LIMITS.declaration),
             stub: isStub(t, node, text),
             exported: typeof spec === "object" && spec.patterns !== undefined,

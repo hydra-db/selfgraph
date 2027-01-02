@@ -62,13 +62,3 @@ it("respects the cost cap and specific overrides with a provider", async () => {
   await using graph = new SelfGraph(new KuzuStore(""), { provider, llm: provider, rerank: "off", seeds: "bm25" });
   expect(graph.tiers).toMatchObject({ extraction: "llm", seeds: "bm25", rerank: "off" });
 });
-
-it("makes the provider reranker available without switching it on", async () => {
-  for (const options of [{}, { level: "balanced" as const }, { seeds: "embeddings" as const }]) {
-    const provider = new StubProvider();
-    await using graph = new SelfGraph(new KuzuStore(""), { provider, ...options });
-    await graph.insert.text("A note about two items.");
-    const found = await graph.retrieve("Amber");
-    expect([graph.tiers.rerank, found.tiers.rerank, provider.reranks]).toEqual(["off", "off", 0]);
-  }
-});

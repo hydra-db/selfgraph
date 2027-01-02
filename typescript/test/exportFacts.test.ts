@@ -220,10 +220,7 @@ function suite(spec: StoreSpec) {
   it.skipIf(!["sqlite", "kuzu"].includes(spec.name))(
     "keeps what a writer that an old export waited for wrote",
     async () => {
-      const g = open({
-        schema: { relations: [{ type: "LEADS", to: { max_count: 1 } }] },
-        contradiction: "supersede",
-      });
+      const g = open({ schema: { relations: [{ type: "LEADS", to: { max_count: 1 } }] }, contradiction: "supersede" });
       const done = await g.insert.facts({
         entities: [
           { type: "Person", name: "Ann" },
@@ -307,6 +304,7 @@ function suite(spec: StoreSpec) {
 await forEachStore("export facts", suite);
 
 const dir = tempDir("sg-export-cli-");
+
 const cli = (ns: string, args: string[]) =>
   runCli(["--store", "kuzu", "--uri", join(dir, "cli.kuzu"), "--namespace", ns, ...args], {
     env: { SELFGRAPH_STORE: "", SELFGRAPH_URI: undefined },

@@ -351,10 +351,7 @@ def _entry_args(text: str, key: str | None, shown: str = "") -> list[str]:
     """
     args: Any = None
     if key is not None:
-        data = parse_json(text)
-        servers = data.get(key) if isinstance(data, dict) else None
-        entry = servers.get(_SERVER) if isinstance(servers, dict) else None
-        args = entry.get("args") if isinstance(entry, dict) else None
+        args = entry_value(text, key, "args")
     else:
         lines = re.findall(r"[^\n]*\n|[^\n]+$", text)
         headers, _ = _toml_layout(lines, "")
@@ -379,21 +376,13 @@ def _entry_args(text: str, key: str | None, shown: str = "") -> list[str]:
 
 
 def _entry_store(text: str, key: str | None) -> str:
-    """Name the store an entry resolves to: --store and --uri in its args override its env.
+    """Name the store an entry resolves to: --store in its args overrides its env.
 
     @param text (str): the config text.
     @param key (str | None): the object that holds the servers, or None for a TOML file.
     @return (str): the lowercase store name.
     """
-    settings = {k: v for k, v in _entry_env(text, key).items() if k in ("SELFGRAPH_STORE", "SELFGRAPH_URI")}
-    args = _entry_args(text, key)
-    for i, arg in enumerate(args):
-        name, sep, value = arg.partition("=")
-        if name in ("--store", "--uri"):
-            settings[f"SELFGRAPH_{name[2:].upper()}"] = value if sep else (args[i + 1] if i + 1 < len(args) else "")
-    return store_kind(
-        GraphSettings(store=settings.get("SELFGRAPH_STORE") or None, uri=settings.get("SELFGRAPH_URI") or None)
-    )
+    return store_kind(GraphSettings(store=entry_settings(text, key).get("store") or None))
 
 
 _ARG_SETTINGS = ("store", "uri", "database", "tenant", "sub_tenant", "namespace", "namespace_from")
@@ -557,10 +546,7 @@ def _entry_env(text: str, key: str | None) -> dict[str, str]:
     @return (dict[str, str]): each variable name and its value.
     """
     if key is not None:
-        data = parse_json(text)
-        servers = data.get(key) if isinstance(data, dict) else None
-        entry = servers.get(_SERVER) if isinstance(servers, dict) else None
-        env = entry.get("env") if isinstance(entry, dict) else None
+        env = entry_value(text, key, "env")
         return {k: v for k, v in env.items() if isinstance(v, str)} if isinstance(env, dict) else {}
     out: dict[str, str] = {}
     lines = re.findall(r"[^\n]*\n|[^\n]+$", text)

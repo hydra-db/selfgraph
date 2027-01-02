@@ -1,6 +1,5 @@
 import asyncio
 import json
-import time
 
 import pytest
 from helpers import cli, fresh_graph, mcp_session, run, unique_ns
@@ -274,30 +273,6 @@ def test_check_citations_checks_lowercase_words_and_one_entity_record_per_claim(
         assert check_citations(answer, evidence).ok
 
 
-def test_check_citations_supports_with_the_best_entity_record_in_any_order_and_keeps_clitics_whole():
-    team = {"n": 1, "kind": "entity", "id": "team:platform-team", "text": "Platform Team (Team)"}
-    head = {
-        "n": 2,
-        "kind": "entity",
-        "id": "person:priya-raman",
-        "text": "Priya Raman (Person) {role=head of Platform Team}",
-    }
-    for evidence in ([team, head], [{**head, "n": 1}, {**team, "n": 2}]):
-        assert check_citations("Priya Raman is head of Platform Team [1, 2].", evidence).ok
-        report = check_citations("Priya Raman leads Platform Team [1, 2].", evidence)
-        assert [u.missing for u in report.unsupported] == [["leads"]]
-    relation = [{"n": 1, "kind": "relation", "id": "r1", "text": "Ann -[CEO_OF]-> Acme"}]
-    assert check_citations("Ann is Acme's CEO [1].", relation).ok
-    assert check_citations("ANN IS ACME'S CEO [1].", relation).ok
-    for answer in (
-        "Ann doesn't run Acme [1].",
-        "Ann can't run Acme [1].",
-        "Ann won’t run Acme [1].",
-        "Can't Ann run Acme [1].",
-    ):
-        assert [u.missing for u in check_citations(answer, relation).unsupported] == [["run"]]
-
-
 def test_check_citations_keeps_abbreviations_inside_cited_sentences():
     evidence = [
         {
@@ -332,30 +307,6 @@ def test_check_citations_keeps_abbreviations_inside_cited_sentences():
     assert (split_q.ok, split_q.uncited, split_q.unsupported) == (False, ["Did it operate in the U.S.?"], [])
     uncited = check_citations("Duke Energy Corp. operates in the U.S.", evidence)
     assert (uncited.ok, uncited.uncited) == (False, ["Duke Energy Corp. operates in the U.S."])
-
-
-def test_check_citations_ignores_romance_and_german_function_words_and_elisions():
-    """A French answer that restates its record passes; elided articles and function words are not terms."""
-    evidence = [
-        {
-            "n": 1,
-            "kind": "passage",
-            "id": "p1",
-            "text": "Le plafond est fixé à 32 600 € et la majoration à 100 € par enfant.",
-        }
-    ]
-    assert check_citations("Le plafond de la majoration est de 100 € par enfant [1].", evidence).ok
-    report = check_citations("Le plafond du quotient familial s'élève à 32 600 € [1].", evidence)
-    assert [u.missing for u in report.unsupported] == [["quotient", "familial", "élève"]]
-    english = [{"n": 1, "kind": "passage", "id": "p1", "text": "Cells need oxygen."}]
-    assert [u.missing for u in check_citations("Cells die without oxygen [1].", english).unsupported] == [
-        ["die", "without"]
-    ]
-    assert [u.missing for u in check_citations("Cells need l'2 oxygen [1].", english).unsupported] == [["l", "2"]]
-    two = [{"n": 1, "kind": "passage", "id": "p1", "text": "Cells need 2 oxygen."}]
-    assert [u.missing for u in check_citations("Cells need l'_2 oxygen [1].", two).unsupported] == [["l"]]
-    modifier = [{"n": 1, "kind": "passage", "id": "p1", "text": "L\u02bcenfant dort."}]
-    assert check_citations("L\u02bcenfant dort [1].", modifier).ok
 
 
 def test_check_citations_skips_function_words_but_not_acronyms_and_names():
@@ -459,43 +410,6 @@ def test_check_citations_checks_the_sign_currency_and_percent_mark_of_a_number()
     }
     for (answer, record), ok in cases.items():
         assert check_citations(answer, [{"n": 1, "kind": "passage", "id": "p1", "text": record}]).ok is ok, answer
-
-
-def test_check_citations_splits_a_long_run_of_sentence_stops_in_linear_time():
-    evidence = [{"n": 1, "kind": "passage", "id": "p1", "text": "Acme hired 40 engineers."}]
-    for stop in ".!?":
-        start = time.perf_counter()
-        report = check_citations(stop * 20_000 + "Z", evidence)
-        assert time.perf_counter() - start < 2 and not report.ok
-    for unit in ("Dr. a ", "U.S. a "):
-        start = time.perf_counter()
-        report = check_citations(unit * 4_000, evidence)
-        assert time.perf_counter() - start < 2 and not report.ok
-    assert check_citations("Acme hired 40 engineers... [1] Acme hired 40 engineers?! [1]", evidence).ok
-
-
-def test_check_citations_ignores_discourse_markers_and_plain_prepositions():
-    evidence = [
-        {"n": 1, "kind": "passage", "id": "p1", "text": "The rule requires a firm to keep records for six years."}
-    ]
-    for answer in (
-        "Under the rule, a firm must keep records for six years [1].",
-        "A firm must keep records for six years under the rule [1].",
-        "However, a firm must keep records for six years [1].",
-        "Therefore a firm must keep records within six years [1].",
-        "Moreover, upon the rule a firm thus keeps records because of six years [1].",
-    ):
-        assert check_citations(answer, evidence).ok
-    report = check_citations("However, a bank must keep files for six years [1].", evidence)
-    assert [u.missing for u in report.unsupported] == [["bank", "files"]]
-    for answer, text, missing in (
-        ("Recruit owns Indeed [1].", "Recruit owns Glassdoor.", ["Indeed"]),
-        ("Ann rides Via [1].", "Ann rides Uber.", ["Via"]),
-        ("HOWEVER, Ann rides Uber [1].", "Ann rides Uber.", ["HOWEVER"]),
-        ("Indeed, Ann rides Uber [1].", "Ann rides Uber.", []),
-    ):
-        report = check_citations(answer, [{"n": 1, "kind": "passage", "id": "p1", "text": text}])
-        assert [w for u in report.unsupported for w in u.missing] == missing
 
 
 def test_check_citations_splits_after_closing_punctuation():

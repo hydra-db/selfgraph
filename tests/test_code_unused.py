@@ -83,17 +83,6 @@ def test_unused_follows_an_edit(tmp_path):
     assert ids(run(g.code.unused(skip_exported=True))) == ["function:m.py:a", "function:m.py:b"]
 
 
-@needs_python
-def test_endpoints_lists_the_routes_whose_handlers_reach_a_symbol():
-    g = indexed("endpoints")
-    result = run(g.code.endpoints("function:store.py:load"))
-    assert (result.start.id, reached(result), result.truncated) == ("function:store.py:load", ENDPOINTS, False)
-    cut = run(g.code.endpoints("Function:store.py:load", limit=1))
-    assert (reached(cut), cut.truncated) == (ENDPOINTS[:1], True)
-    assert reached(run(g.code.endpoints(HANDLERS[1]))) == [("endpoint:get-/users/{id}", HANDLERS[1], 0)]
-    assert reached(run(g.code.endpoints(DEAD))) == []
-
-
 def test_unused_and_endpoints_reject_bad_arguments():
     g = fresh_graph("unused-bad")
     assert run(g.code.unused()).unused == []

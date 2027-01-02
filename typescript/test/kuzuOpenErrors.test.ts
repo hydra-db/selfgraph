@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { main } from "../src/cli.js";
 import { KuzuStore, SelfGraph, StoreError } from "../src/index.js";
 import { buildStore, DEFAULT_SETTINGS } from "../src/runtime.js";
@@ -12,7 +12,6 @@ import { buildCli, holdKuzuLock, runCli } from "./helpers.js";
 const sqlite = process.getBuiltinModule?.("node:sqlite");
 const root = realpathSync.native(mkdtempSync(join(tmpdir(), "selfgraph-ts-open-")));
 beforeAll(buildCli);
-afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 async function failure(call: () => Promise<unknown>): Promise<StoreError> {
   try {

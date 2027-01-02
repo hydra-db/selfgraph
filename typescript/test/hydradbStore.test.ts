@@ -940,9 +940,7 @@ await other.close();`;
       ).toEqual(["thing:t0", "thing:t519"]);
       expect(
         idsOf(
-          await store.matchNodes(ns3, "Entity", {
-            any_of: { type: Array.from({ length: 520 }, (_, i) => `T${i}`) },
-          }),
+          await store.matchNodes(ns3, "Entity", { any_of: { type: Array.from({ length: 520 }, (_, i) => `T${i}`) } }),
         ),
       ).toEqual(["thing:t0", "thing:t519"]);
       expect(
@@ -1290,15 +1288,10 @@ describe("matchEdges unanchored seek", () => {
     const store = new HydraDBStore("bolt://127.0.0.1:1", { auth: ["neo4j", "unused"] });
     const exec = spyExec(store).mockResolvedValue({ rows: [] });
     vi.spyOn(store as unknown as { allKeyed: () => Promise<boolean> }, "allKeyed").mockResolvedValue(false);
+    const owns = () =>
+      store.matchEdges("versions", { from_label: "Entity", to_label: "Entity", type: "OWNS", current_only: true });
     try {
-      expect(
-        await store.matchEdges("versions", {
-          from_label: "Entity",
-          to_label: "Entity",
-          type: "OWNS",
-          current_only: true,
-        }),
-      ).toEqual([]);
+      expect(await owns()).toEqual([]);
       const [probe] = exec.mock.calls.slice(-1);
       expect(probe![0]).toContain("{`etype`: $seek}");
       expect(probe![0]).toContain("LIMIT $seek_limit");
@@ -1309,14 +1302,7 @@ describe("matchEdges unanchored seek", () => {
       exec
         .mockResolvedValueOnce({ rows: [{ source: 1 }, { source: 1 }, { source: 2 }] })
         .mockResolvedValueOnce({ rows: [] });
-      expect(
-        await store.matchEdges("versions", {
-          from_label: "Entity",
-          to_label: "Entity",
-          type: "OWNS",
-          current_only: true,
-        }),
-      ).toEqual([]);
+      expect(await owns()).toEqual([]);
       const seeded = exec.mock.calls[1]!;
       expect(seeded[0]).toContain("UNWIND $sources AS __a MATCH (a:Entity {id: __a})");
       expect(seeded[0]).toContain("NOT r.`etype` <> $eq1");
@@ -1327,14 +1313,7 @@ describe("matchEdges unanchored seek", () => {
       exec
         .mockResolvedValueOnce({ rows: Array.from({ length: 257 }, (_, i) => ({ source: i })) })
         .mockResolvedValueOnce({ rows: [] });
-      expect(
-        await store.matchEdges("versions", {
-          from_label: "Entity",
-          to_label: "Entity",
-          type: "OWNS",
-          current_only: true,
-        }),
-      ).toEqual([]);
+      expect(await owns()).toEqual([]);
       const fallback = exec.mock.calls[1]!;
       expect(fallback[0]).toContain("(a:Entity {ns: $ns})");
       expect(fallback[1]).not.toHaveProperty("sources");
@@ -1500,12 +1479,7 @@ it("filters version reads after selecting sources", async () => {
     return { rows: [] };
   };
   try {
-    await store.matchEdges("versions", {
-      from_label: "Entity",
-      to_label: "Entity",
-      type: "KNOWS",
-      current_only: true,
-    });
+    await store.matchEdges("versions", { from_label: "Entity", to_label: "Entity", type: "KNOWS", current_only: true });
     await store.matchEdges("versions", { from_label: "Entity", to_label: "Entity", from_in: ["person:a"] });
     await store.getCurrentEdge("versions", "relation:a");
     await store.listEdgeVersions("versions", "relation:a");

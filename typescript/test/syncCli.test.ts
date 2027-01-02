@@ -37,37 +37,35 @@ const hasNativeSqlite = (() => {
   }
 })();
 
+const BILLING = "The billing service moved to Postgres in May.";
+
+function syncProject(name: string) {
+  const project = join(dir, name);
+  rmSync(project, { recursive: true, force: true });
+  const [home, bin, folder] = ["home", "bin", "notes"].map((part) => join(project, part)) as [string, string, string];
+  for (const path of [home, bin, folder]) mkdirSync(path, { recursive: true });
+  writeFileSync(join(folder, "billing.md"), BILLING);
+  const unset = { SELFGRAPH_STORE: undefined, SELFGRAPH_URI: undefined, SELFGRAPH_START_LOCAL: undefined };
+  const projects = join(home, ".selfgraph", "projects");
+  const stores = () => (existsSync(projects) ? readdirSync(projects) : []);
+  return { bin, folder, options: { cwd: project, env: { HOME: home, PATH: bin, ...unset } }, stores };
+}
+
 it.skipIf(!hasNativeSqlite)(
   "uses SQLite for a first sync without a launcher and reuses the graph on later commands",
   () => {
-    const project = join(dir, "first-sync-no-launcher");
-    rmSync(project, { recursive: true, force: true });
-    const home = join(project, "home");
-    const bin = join(project, "bin");
-    const folder = join(project, "notes");
-    mkdirSync(home, { recursive: true });
-    mkdirSync(bin, { recursive: true });
-    const options = {
-      cwd: project,
-      env: {
-        HOME: home,
-        PATH: bin,
-        SELFGRAPH_STORE: undefined,
-        SELFGRAPH_URI: undefined,
-        SELFGRAPH_START_LOCAL: undefined,
-      },
-    };
+    const { folder, options, stores } = syncProject("first-sync-no-launcher");
+    rmSync(folder, { recursive: true });
 
     const missing = runCli(["sync", folder], options);
     expect(missing.code).toBe(2);
     expect(missing.err).toContain("is not a directory");
-    const stores = join(home, ".selfgraph", "projects");
-    expect(existsSync(stores) ? readdirSync(stores) : []).toEqual([]);
+    expect(stores()).toEqual([]);
     const twoErrors = runCli(["--schema", "missing.json", "sync", folder], options);
     expect(twoErrors.code).toBe(2);
     expect(twoErrors.err).toContain("missing.json");
     expect(twoErrors.err).not.toContain("is not a directory");
-    expect(existsSync(stores) ? readdirSync(stores) : []).toEqual([]);
+    expect(stores()).toEqual([]);
     for (const [chunkArgs, message] of [
       [["--chunk-size", "0"], "chunk_size must be at least 1, got 0"],
       [["--chunk-size", "10", "--chunk-overlap", "50"], "chunk_overlap (50) must be smaller than chunk_size (10)"],
@@ -76,11 +74,11 @@ it.skipIf(!hasNativeSqlite)(
       expect(invalidChunks.code).toBe(2);
       expect(invalidChunks.err).toContain(message);
       expect(invalidChunks.err).not.toContain("this sync uses the SQLite store");
-      expect(existsSync(stores) ? readdirSync(stores) : []).toEqual([]);
+      expect(stores()).toEqual([]);
     }
 
     mkdirSync(folder);
-    writeFileSync(join(folder, "billing.md"), "The billing service moved to Postgres in May.");
+    writeFileSync(join(folder, "billing.md"), BILLING);
 
     const first = runCli(["--schema", "-", "--auth-env", "not-a-variable", "sync", folder], {
       ...options,
@@ -100,61 +98,26 @@ it.skipIf(!hasNativeSqlite)(
     expect(second.out).toMatchObject({ sources: [], counts: { unchanged: 1 } });
     const retrieved = runCli(["retrieve", "Postgres", "--context-only"], options);
     expect(retrieved.code).toBe(0);
-    expect(retrieved.out).toContain("The billing service moved to Postgres in May.");
+    expect(retrieved.out).toContain(BILLING);
 
-    const launcherProject = join(dir, "first-sync-with-launcher");
-    const launcherHome = join(launcherProject, "home");
-    const launcherBin = join(launcherProject, "bin");
-    const launcherFolder = join(launcherProject, "notes");
-    mkdirSync(launcherHome, { recursive: true });
-    mkdirSync(launcherBin, { recursive: true });
-    mkdirSync(launcherFolder, { recursive: true });
-    writeFileSync(join(launcherFolder, "billing.md"), "The billing service moved to Postgres in May.");
-    writeFileSync(join(launcherBin, "docker"), "#!/bin/sh\nexit 1\n");
-    chmodSync(join(launcherBin, "docker"), 0o755);
-    const launcherResult = runCli(["sync", launcherFolder], {
-      cwd: launcherProject,
-      env: {
-        HOME: launcherHome,
-        PATH: launcherBin,
-        SELFGRAPH_STORE: undefined,
-        SELFGRAPH_URI: undefined,
-        SELFGRAPH_START_LOCAL: undefined,
-      },
-    });
+    const launcher = syncProject("first-sync-with-launcher");
+    writeFileSync(join(launcher.bin, "docker"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(launcher.bin, "docker"), 0o755);
+    const launcherResult = runCli(["sync", launcher.folder], launcher.options);
     expect(launcherResult.code).toBe(1);
     expect(launcherResult.err).not.toContain("this sync uses the SQLite store");
     expect(launcherResult.err).toContain("store_not_started");
-    const launcherStores = join(launcherHome, ".selfgraph", "projects");
-    expect(
-      (existsSync(launcherStores) ? readdirSync(launcherStores) : []).filter((file) => file.endsWith(".sqlite")),
-    ).toEqual([]);
+    expect(launcher.stores().filter((file) => file.endsWith(".sqlite"))).toEqual([]);
 
-    const explicitProject = join(dir, "first-sync-explicit-hydradb");
-    const explicitHome = join(explicitProject, "home");
-    const explicitBin = join(explicitProject, "bin");
-    const explicitFolder = join(explicitProject, "notes");
-    mkdirSync(explicitHome, { recursive: true });
-    mkdirSync(explicitBin, { recursive: true });
-    mkdirSync(explicitFolder, { recursive: true });
-    writeFileSync(join(explicitFolder, "billing.md"), "The billing service moved to Postgres in May.");
-    const explicitResult = runCli(["--store", "hydradb", "--no-start-local", "sync", explicitFolder], {
-      cwd: explicitProject,
-      env: {
-        HOME: explicitHome,
-        PATH: explicitBin,
-        SELFGRAPH_STORE: undefined,
-        SELFGRAPH_URI: undefined,
-        SELFGRAPH_START_LOCAL: undefined,
-      },
-    });
+    const explicit = syncProject("first-sync-explicit-hydradb");
+    const explicitResult = runCli(
+      ["--store", "hydradb", "--no-start-local", "sync", explicit.folder],
+      explicit.options,
+    );
     expect(explicitResult.code).toBe(1);
     expect(explicitResult.err).not.toContain("this sync uses the SQLite store");
     expect(explicitResult.err).toContain("start_local is off");
-    const explicitStores = join(explicitHome, ".selfgraph", "projects");
-    expect(
-      (existsSync(explicitStores) ? readdirSync(explicitStores) : []).filter((file) => file.endsWith(".sqlite")),
-    ).toEqual([]);
+    expect(explicit.stores().filter((file) => file.endsWith(".sqlite"))).toEqual([]);
   },
 );
 
@@ -164,31 +127,13 @@ it("checks SQLite availability before choosing the first-sync fallback", async (
   expect(sqliteModule.canOpenSqlite()).toBe(hasNativeSqlite);
   if (hasNativeSqlite) return;
 
-  const project = join(dir, "first-sync-no-node-sqlite");
-  const home = join(project, "home");
-  const bin = join(project, "bin");
-  const folder = join(project, "notes");
-  mkdirSync(home, { recursive: true });
-  mkdirSync(bin, { recursive: true });
-  mkdirSync(folder, { recursive: true });
-  writeFileSync(join(folder, "billing.md"), "The billing service moved to Postgres in May.");
-  const result = runCli(["sync", folder], {
-    cwd: project,
-    env: {
-      HOME: home,
-      PATH: bin,
-      SELFGRAPH_STORE: undefined,
-      SELFGRAPH_URI: undefined,
-      SELFGRAPH_START_LOCAL: undefined,
-    },
-  });
+  const { folder, options, stores } = syncProject("first-sync-no-node-sqlite");
+  const result = runCli(["sync", folder], options);
 
   expect(result.code).toBe(1);
   expect(result.err).not.toContain("this sync uses the SQLite store");
   expect(result.err).toContain("store_not_started");
-  const stores = join(home, ".selfgraph", "projects");
-  const files = existsSync(stores) ? readdirSync(stores) : [];
-  expect(files.filter((file) => file.endsWith(".sqlite"))).toEqual([]);
+  expect(stores().filter((file) => file.endsWith(".sqlite"))).toEqual([]);
 });
 
 it("prints a warning many files gave once, with the file count, and so does each watch pass", async () => {

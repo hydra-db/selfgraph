@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-from helpers import fresh_graph, run
+from helpers import fresh_graph, relations, run
 
 from selfgraph import CodeLimits, ValidationError
 from selfgraph.code._parse import available
@@ -78,20 +78,6 @@ def entity_ids(g) -> set[str]:
 
     async def collect():
         return {e.id async for e in g.entities.iterate()}
-
-    return run(collect())
-
-
-def relations(g, **filters) -> list:
-    """List a graph's current relations.
-
-    @param g (SelfGraph): the graph.
-    @param filters (Any): the relations.iterate filters.
-    @return (list[Relation]): the relations.
-    """
-
-    async def collect():
-        return [r async for r in g.relations.iterate(**filters)]
 
     return run(collect())
 
@@ -244,7 +230,7 @@ def test_evidence_quotes_the_lines_it_cites():
         text = (FIXTURE / path).read_text("utf-8")
         entity = run(g.entities.get(target))
         (rel,) = relations(g, to_entity=target, type="CONTAINS")
-        (ev,) = [e for e in run(g.relations.evidence(rel.id)).items if e.quote]
+        (ev,) = (e for e in run(g.relations.evidence(rel.id)).items if e.quote)
         assert ev.source_id == path
         assert text[ev.start_offset : ev.end_offset] == ev.quote
         assert text.count("\n", 0, ev.start_offset) + 1 == entity.properties["line"] == rel.properties["line"]

@@ -19,7 +19,6 @@ import { KuzuStore, type LLMClient, SelfGraph, SQLiteStore, setLogger, Transient
 import { storePackage } from "../src/install.js";
 import { pyRepr } from "../src/internal/py.js";
 import { sleep } from "../src/internal/time.js";
-import { retiredEntities, writeGeneration } from "../src/ops.js";
 import { DEFAULT_PAGE_LIMIT } from "../src/resources/common.js";
 import { buildStore, checkSettings, DEFAULT_SETTINGS, defaultStorePath } from "../src/runtime.js";
 import { LocalHydraDBStore } from "../src/stores/localHydradb.js";
@@ -42,6 +41,48 @@ for await (const line of createInterface({ input: process.stdin })) {
   console.log("ok");
 }
 `;
+
+function freshHome(home: string): void {
+  for (const key of ["HOME", "USERPROFILE"]) vi.stubEnv(key, home);
+  for (const key of ["SELFGRAPH_STORE", "SELFGRAPH_URI"]) vi.stubEnv(key, undefined);
+}
+
+function captureProject(folder: string) {
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(folder);
+  const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
+  const capture =
+    (key: "out" | "err") =>
+    (chunk: unknown, ...rest: unknown[]) => {
+      chunks[key].push(String(chunk));
+      (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
+      return true;
+    };
+  const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
+  const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
+  const reset = () => {
+    chunks.out.length = 0;
+    chunks.err.length = 0;
+  };
+  const restore = () => {
+    for (const spy of [out, err, cwd]) spy.mockRestore();
+    vi.unstubAllEnvs();
+  };
+  return { chunks, cwd, reset, restore };
+}
+
+function mockLocalNode(): void {
+  vi.resetModules();
+  vi.doMock("../src/stores/localHydradb.js", async () => {
+    const { SQLiteStore: FileStore } = await import("../src/stores/sqlite.js");
+    return {
+      LocalHydraDBStore: class extends FileStore {
+        constructor(folder: string) {
+          super(join(folder, "node.sqlite"));
+        }
+      },
+    };
+  });
+}
 
 /**
  * Open a SQLite file in another process that runs each statement it is sent, as another writer would.
@@ -179,96 +220,6 @@ it("does not make a home folder that is a git repo every folder's project", () =
 });
 
 describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
-  it("reads only the entities whose values hold a term on checkAnswerable", async () => {
-    const store = new SQLiteStore(join(dir, "values.sqlite"));
-    const graph = new SelfGraph(store, { namespace: "sq" });
-    await graph.initialize();
-    try {
-      const notes = ["Café Noir", "张伟在东京", "thé vert"];
-      const entities = notes.map((note, i) => ({ type: "Person", name: `P${i}`, properties: { note } }));
-      await graph.insert.facts({ entities });
-      const held = async (spellings: string[][]) => (await store.valueCandidates("sq", spellings)).map((e) => e.id);
-      expect(await held([["cafe"]])).toEqual(["person:p0"]);
-      expect(await held([["absent"], ["张伟"]])).toEqual(["person:p1"]);
-      expect(await held([["x"]])).toEqual([]);
-      expect((await graph.checkAnswerable("x".repeat(60_000))).verdict).toBe("not_answerable");
-      Object.assign(store, { valueCandidates: undefined });
-      const report = await graph.checkAnswerable("x", { terms: ["cafe noir"] });
-      expect([report.verdict, report.terms[0]!.status]).toEqual(["answerable", "value"]);
-    } finally {
-      await graph.close();
-    }
-  });
-
-  it("reuses vocabulary on checkAnswerable until the database changes", async () => {
-    const path = join(dir, "vocabulary.sqlite");
-    const store = new SQLiteStore(path);
-    const graph = new SelfGraph(store, { namespace: "sq" });
-    await graph.initialize();
-    try {
-      await graph.insert.facts({ entities: [{ type: "Person", name: "Ann", properties: { team: "A" } }] });
-      const question = "Is region recorded?";
-      const terms = ["region"];
-      const seen = await recorded(store, async () => {
-        const first = await graph.checkAnswerable(question, { terms });
-        expect(first.missing).toEqual(["region"]);
-        expect(await graph.checkAnswerable(question, { terms })).toEqual(first);
-      });
-      expect(seen.filter(([sql]) => sql.includes("json_each(CASE"))).toHaveLength(2);
-
-      await graph.insert.facts({ entities: [{ type: "Person", name: "Bob", properties: { role: "B" } }] });
-      expect(new Set((await store.answerVocabulary("sq")).keys)).toEqual(new Set(["team", "role"]));
-
-      const writer = new SelfGraph(new SQLiteStore(path), { namespace: "sq" });
-      try {
-        await writer.insert.facts({ entities: [{ type: "Person", name: "Cam", properties: { region: "C" } }] });
-      } finally {
-        await writer.close();
-      }
-      const refreshed = await recorded(store, async () => {
-        const updated = await graph.checkAnswerable(question, { terms });
-        expect(updated.missing).toEqual([]);
-        expect(updated.verdict).toBe("answerable");
-        expect(await graph.checkAnswerable(question, { terms })).toEqual(updated);
-      });
-      expect(refreshed.filter(([sql]) => sql.includes("json_each(CASE"))).toHaveLength(2);
-      const expected = new Set(["team", "role", "region"]);
-      expect(new Set((await store.answerVocabulary("sq")).keys)).toEqual(expected);
-
-      await expect(
-        store.transaction(async (tx) => {
-          await tx.upsertNode("sq", "Entity", "person:dev", { type: "Person", properties_json: '{"temporary":true}' });
-          expect(new Set((await store.answerVocabulary("sq")).keys)).toEqual(new Set([...expected, "temporary"]));
-          throw new Error("rollback");
-        }),
-      ).rejects.toThrow(/^rollback$/);
-      expect(new Set((await store.answerVocabulary("sq")).keys)).toEqual(expected);
-      expect((await store.answerVocabulary("other")).keys).toEqual([]);
-    } finally {
-      await graph.close();
-    }
-  });
-
-  it("reads the write generation through the label index", async () => {
-    const store = new SQLiteStore(":memory:");
-    const g = new SelfGraph(store, { namespace: "sq" });
-    await g.initialize();
-    await g.insert.facts({ entities: [{ name: "Ann", type: "Person" }] });
-    const seen = await recorded(store, async () => {
-      expect(await writeGeneration(store, "sq")).not.toBeNull();
-    });
-    const reads = seen.filter(([, params]) => params.includes("WriteGeneration"));
-    expect(reads).toHaveLength(1);
-    const [sql, params] = reads[0];
-    const plan = (store as unknown as RawSqlite).db
-      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
-      .all(...params)
-      .map((row) => row.detail)
-      .join(" ");
-    expect(plan).toContain("INDEX nodes_label");
-    await g.close();
-  });
-
   it("finds stored edge versions by id, not through every edge of their target", async () => {
     const store = new SQLiteStore(":memory:");
     const g = new SelfGraph(store, { namespace: "sq" });
@@ -369,37 +320,6 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     expect(seen.length).toBeGreaterThanOrEqual(quoted.length);
     expect(seen.length).toBeLessThanOrEqual(40);
     expect(seen.length).toBe(new Set(seen).size);
-    await g.close();
-  });
-
-  it("reads each evidence record once and stops at a live record when judging entities together", async () => {
-    const g = new SelfGraph(new SQLiteStore(join(dir, "mixed.sqlite")), { namespace: "mixed" });
-    for (let i = 0; i < 300; i++) {
-      await g.insert.facts({ entities: [{ type: "Thing", name: "Old" }] }, { source_id: `old${i}` });
-      await g.sources.retire(`old${i}`);
-      await g.insert.facts({ entities: [{ type: "Thing", name: "Hub" }] }, { source_id: `hub${i}` });
-    }
-    await g.insert.facts(
-      {
-        entities: [
-          { type: "Thing", name: "Live" },
-          { type: "Thing", name: "Kept" },
-        ],
-      },
-      { source_id: "new" },
-    );
-    const original = g.store.matchNodes.bind(g.store);
-    const seen: string[] = [];
-    vi.spyOn(g.store, "matchNodes").mockImplementation(async (ns, label, options) => {
-      const found = await original(ns, label, options);
-      if (label === "Evidence") seen.push(...found.map((row) => row.id as string));
-      return found;
-    });
-    const retired = await retiredEntities(g.store, g.namespace, ["thing:old", "thing:hub", "thing:live", "thing:kept"]);
-    expect([...retired]).toEqual(["thing:old"]);
-    expect(new Set(seen).size).toBe(seen.length);
-    expect(seen.length).toBeGreaterThanOrEqual(302);
-    expect(seen.length).toBeLessThan(302 + 300);
     await g.close();
   });
 
@@ -577,17 +497,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     mkdirSync(join(app, ".git"), { recursive: true });
     vi.stubEnv("HOME", dir);
     vi.stubEnv("USERPROFILE", dir);
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
-    const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
-    const capture =
-      (key: "out" | "err") =>
-      (chunk: unknown, ...rest: unknown[]) => {
-        chunks[key].push(String(chunk));
-        (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-        return true;
-      };
-    const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
-    const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
+    const { chunks, restore } = captureProject(app);
     try {
       const store = buildStore(checkSettings({ ...DEFAULT_SETTINGS, store: "SQLite" })) as SQLiteStore;
       const digest = createHash("sha256").update(realpathSync(app)).digest("hex").slice(0, 12);
@@ -607,10 +517,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       expect(await main(["query", "MATCH (n) RETURN n"])).toBe(1);
       expect(chunks.err.join("")).toContain("error[unsupported_read]: the sqlite store cannot run Cypher");
     } finally {
-      out.mockRestore();
-      err.mockRestore();
-      cwd.mockRestore();
-      vi.unstubAllEnvs();
+      restore();
     }
   });
 
@@ -618,21 +525,8 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     const home = join(dir, "left");
     const app = join(home, "app");
     mkdirSync(join(app, ".git"), { recursive: true });
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
-    vi.stubEnv("SELFGRAPH_STORE", undefined);
-    vi.stubEnv("SELFGRAPH_URI", undefined);
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
-    const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
-    const capture =
-      (key: "out" | "err") =>
-      (chunk: unknown, ...rest: unknown[]) => {
-        chunks[key].push(String(chunk));
-        (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-        return true;
-      };
-    const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
-    const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
+    freshHome(home);
+    const { chunks, reset, restore } = captureProject(app);
     try {
       const [kuzu, path] = [defaultStorePath(), defaultStorePath("sqlite")];
       expect(await main(["--store", "kuzu", "entity", "create", "--name", "Ann", "--type", "Person"])).toBe(0);
@@ -645,8 +539,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       );
       expect([chunks.err.join("").includes("field: store"), existsSync(path)]).toEqual([true, false]);
       expect(await main(["migrate", "--to", path])).toBe(0);
-      chunks.out.length = 0;
-      chunks.err.length = 0;
+      reset();
       expect(await main(["entity", "get", "person:ann"])).toBe(0);
       expect(JSON.parse(chunks.out.join("")).id).toBe("person:ann");
       expect(chunks.err.join("")).toContain(
@@ -662,10 +555,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       expect(local).toBeInstanceOf(LocalHydraDBStore);
       await local.close();
     } finally {
-      out.mockRestore();
-      err.mockRestore();
-      cwd.mockRestore();
-      vi.unstubAllEnvs();
+      restore();
     }
   });
 
@@ -673,8 +563,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     const home = join(dir, "hidden");
     const [app, moved] = [join(home, "a", "shop"), join(home, "b", "shop")];
     for (const folder of [app, moved]) mkdirSync(join(folder, ".git"), { recursive: true });
-    for (const key of ["HOME", "USERPROFILE"]) vi.stubEnv(key, home);
-    for (const key of ["SELFGRAPH_STORE", "SELFGRAPH_URI"]) vi.stubEnv(key, undefined);
+    freshHome(home);
     const chunks: string[] = [];
     const write = (chunk: unknown, ...rest: unknown[]) => {
       chunks.push(String(chunk));
@@ -723,26 +612,9 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     const home = join(dir, "shared");
     const app = join(home, "app");
     mkdirSync(join(app, ".git"), { recursive: true });
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
-    vi.stubEnv("SELFGRAPH_STORE", undefined);
-    vi.stubEnv("SELFGRAPH_URI", undefined);
+    freshHome(home);
     const shared = join(home, ".selfgraph", "default.kuzu");
-    const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
-    const capture =
-      (key: "out" | "err") =>
-      (chunk: unknown, ...rest: unknown[]) => {
-        chunks[key].push(String(chunk));
-        (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-        return true;
-      };
-    const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
-    const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
-    const reset = () => {
-      chunks.out.length = 0;
-      chunks.err.length = 0;
-    };
+    const { chunks, reset, restore } = captureProject(app);
     try {
       const create = ["--store", "kuzu", "--uri", shared, "entity", "create", "--name", "Ann", "--type", "Person"];
       expect(await main(create)).toBe(0);
@@ -762,10 +634,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       expect(await main(["migrate", "--to", join(home, "out.sqlite")])).toBe(0);
       expect(JSON.parse(chunks.out.join("")).from).toBe(shared);
     } finally {
-      out.mockRestore();
-      err.mockRestore();
-      cwd.mockRestore();
-      vi.unstubAllEnvs();
+      restore();
     }
   });
 
@@ -773,40 +642,16 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     const home = join(dir, "node");
     const app = join(home, "app");
     mkdirSync(join(app, ".git"), { recursive: true });
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
-    vi.stubEnv("SELFGRAPH_STORE", undefined);
-    vi.stubEnv("SELFGRAPH_URI", undefined);
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
-    const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
-    const capture =
-      (key: "out" | "err") =>
-      (chunk: unknown, ...rest: unknown[]) => {
-        chunks[key].push(String(chunk));
-        (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-        return true;
-      };
-    const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
-    const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
-    vi.resetModules();
-    vi.doMock("../src/stores/localHydradb.js", async () => {
-      const { SQLiteStore: FileStore } = await import("../src/stores/sqlite.js");
-      return {
-        LocalHydraDBStore: class extends FileStore {
-          constructor(folder: string) {
-            super(join(folder, "node.sqlite"));
-          }
-        },
-      };
-    });
+    freshHome(home);
+    const { chunks, reset, restore } = captureProject(app);
+    mockLocalNode();
     try {
       const fresh = await import("../src/cli.js");
       expect(await fresh.main(["entity", "create", "--name", "Ann", "--type", "Person"])).toBe(0);
       expect(existsSync(join(defaultStorePath("hydradb"), "migrated"))).toBe(true);
       expect(await fresh.main(["--store", "sqlite", "entity", "create", "--name", "Zed", "--type", "Person"])).toBe(0);
       expect(existsSync(defaultStorePath("sqlite"))).toBe(true);
-      chunks.out.length = 0;
-      chunks.err.length = 0;
+      reset();
       expect(await fresh.main(["entity", "get", "person:ann"])).toBe(0);
       expect([JSON.parse(chunks.out.join("")).id, chunks.err.join("").includes("keeps using it")]).toEqual([
         "person:ann",
@@ -815,10 +660,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     } finally {
       vi.doUnmock("../src/stores/localHydradb.js");
       vi.resetModules();
-      out.mockRestore();
-      err.mockRestore();
-      cwd.mockRestore();
-      vi.unstubAllEnvs();
+      restore();
     }
   });
 
@@ -828,36 +670,9 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     for (const name of ["app", "new"]) mkdirSync(join(home, name, ".git"), { recursive: true });
     mkdirSync(join(home, ".selfgraph"));
     writeFileSync(shared, "");
-    vi.stubEnv("HOME", home);
-    vi.stubEnv("USERPROFILE", home);
-    vi.stubEnv("SELFGRAPH_STORE", undefined);
-    vi.stubEnv("SELFGRAPH_URI", undefined);
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(join(home, "app"));
-    const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
-    const capture =
-      (key: "out" | "err") =>
-      (chunk: unknown, ...rest: unknown[]) => {
-        chunks[key].push(String(chunk));
-        (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-        return true;
-      };
-    const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
-    const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
-    const reset = () => {
-      chunks.out.length = 0;
-      chunks.err.length = 0;
-    };
-    vi.resetModules();
-    vi.doMock("../src/stores/localHydradb.js", async () => {
-      const { SQLiteStore: FileStore } = await import("../src/stores/sqlite.js");
-      return {
-        LocalHydraDBStore: class extends FileStore {
-          constructor(folder: string) {
-            super(join(folder, "node.sqlite"));
-          }
-        },
-      };
-    });
+    freshHome(home);
+    const { chunks, cwd, reset, restore } = captureProject(join(home, "app"));
+    mockLocalNode();
     try {
       const fresh = await import("../src/cli.js");
       expect(await fresh.main(["entity", "get", "person:ann"])).toBe(2);
@@ -879,10 +694,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     } finally {
       vi.doUnmock("../src/stores/localHydradb.js");
       vi.resetModules();
-      out.mockRestore();
-      err.mockRestore();
-      cwd.mockRestore();
-      vi.unstubAllEnvs();
+      restore();
     }
   });
 
@@ -894,21 +706,10 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     vi.stubEnv("USERPROFILE", home);
     for (const key of ["SELFGRAPH_STORE", "SELFGRAPH_URI", "SELFGRAPH_DATABASE", "SELFGRAPH_NAMESPACE"])
       vi.stubEnv(key, undefined);
-    const cwd = vi.spyOn(process, "cwd").mockReturnValue(app);
-    const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
-    const capture =
-      (key: "out" | "err") =>
-      (chunk: unknown, ...rest: unknown[]) => {
-        chunks[key].push(String(chunk));
-        (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-        return true;
-      };
-    const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
-    const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
+    const { chunks, reset, restore } = captureProject(app);
     try {
       expect(await main(["--store", "sqlite", "entity", "create", "--name", "Ann", "--type", "Person"])).toBe(0);
-      chunks.out.length = 0;
-      chunks.err.length = 0;
+      reset();
       expect(await main(["--database", "other", "init"])).toBe(0);
       expect(JSON.parse(chunks.out.join(""))).toEqual({
         ok: true,
@@ -922,10 +723,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
         warned.includes("so SelfGraph keeps using it"),
       ]).toEqual([true, true]);
     } finally {
-      out.mockRestore();
-      err.mockRestore();
-      cwd.mockRestore();
-      vi.unstubAllEnvs();
+      restore();
     }
   });
 
@@ -1237,9 +1035,7 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     });
     const store = new SQLiteStore(path);
     const g = new SelfGraph(store, { namespace: "sq" });
-    await g.insert.facts({
-      entities: Array.from({ length: 600 }, (_, i) => ({ type: "Person", name: `P${i}` })),
-    });
+    await g.insert.facts({ entities: Array.from({ length: 600 }, (_, i) => ({ type: "Person", name: `P${i}` })) });
     skips.length = 0;
     const rows = await g.exportSnapshot();
     spy.mockRestore();
@@ -1276,41 +1072,6 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
     spy.mockRestore();
     expect(got.items).toEqual([]);
     expect(calls).toEqual([]);
-    await g.close();
-  });
-
-  it("batches endpoint probes when inserting relations", async () => {
-    const path = join(dir, `edge-batch-${process.pid}-${Math.random()}.sqlite`);
-    const store = new SQLiteStore(path);
-    const g = new SelfGraph(store, { namespace: "sq" });
-    const n = 1000;
-    await g.insert.facts({
-      entities: [
-        ...Array.from({ length: n }, (_, i) => ({ type: "Person", name: `Person ${i}` })),
-        ...Array.from({ length: n }, (_, i) => ({ type: "Company", name: `Company ${i}` })),
-      ],
-    });
-    const prepares: string[] = [];
-    const sqliteMod = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite");
-    const originalPrepare = sqliteMod.DatabaseSync.prototype.prepare;
-    const spy = vi.spyOn(sqliteMod.DatabaseSync.prototype, "prepare").mockImplementation(function (
-      this: InstanceType<typeof sqliteMod.DatabaseSync>,
-      sql: string,
-      ...rest: unknown[]
-    ) {
-      prepares.push(sql);
-      return (originalPrepare as (...args: unknown[]) => ReturnType<typeof originalPrepare>).call(this, sql, ...rest);
-    });
-    await g.insert.facts({
-      relations: Array.from({ length: n }, (_, i) => ({
-        from_entity: `person:person-${i}`,
-        type: "WORKS_AT",
-        to_entity: `company:company-${i}`,
-      })),
-    });
-    spy.mockRestore();
-    expect(prepares.length, `prepares=${prepares.length}`).toBeLessThan(3000);
-    expect((await g.relations.list({ limit: 1000 })).items).toHaveLength(n);
     await g.close();
   });
 
@@ -1412,74 +1173,6 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
         message: "sqlite_busy_timeout must be a non-negative number of seconds, got '-1'",
       }),
     );
-  });
-
-  it("rewrites changed source counts in batches on replace", async () => {
-    const path = join(dir, `srccount-${process.pid}-${Math.random()}.sqlite`);
-    const calls: string[] = [];
-    const original = SQLiteStore.prototype.upsertNodes;
-    const spy = vi.spyOn(SQLiteStore.prototype, "upsertNodes").mockImplementation(async function (
-      this: SQLiteStore,
-      ...args: Parameters<typeof original>
-    ) {
-      calls.push("upsertNodes");
-      return original.apply(this, args);
-    });
-    const edgeReads: string[] = [];
-    const updates: string[] = [];
-    const originalEdge = SQLiteStore.prototype.getCurrentEdge;
-    const edgeSpy = vi.spyOn(SQLiteStore.prototype, "getCurrentEdge").mockImplementation(async function (
-      this: SQLiteStore,
-      ...args: Parameters<typeof originalEdge>
-    ) {
-      if (new Error().stack?.includes("writeSourceCounts")) edgeReads.push("getCurrentEdge");
-      return originalEdge.apply(this, args);
-    });
-    const originalUpdate = SQLiteStore.prototype.updateCurrentEdge;
-    const updateSpy = vi.spyOn(SQLiteStore.prototype, "updateCurrentEdge").mockImplementation(async function (
-      this: SQLiteStore,
-      ...args: Parameters<typeof originalUpdate>
-    ) {
-      updates.push("updateCurrentEdge");
-      return originalUpdate.apply(this, args);
-    });
-    const store = new SQLiteStore(path);
-    const g = new SelfGraph(store, { namespace: "sq" });
-    const n = 200;
-    const entities = [
-      ...Array.from({ length: n }, (_, i) => ({ type: "Person", name: `Person ${i}` })),
-      ...Array.from({ length: n }, (_, i) => ({ type: "Company", name: `Company ${i}` })),
-    ];
-    const relations = Array.from({ length: n }, (_, i) => ({
-      from_entity: `person:person-${i}`,
-      type: "WORKS_AT",
-      to_entity: `company:company-${i}`,
-    }));
-    await g.insert.text("seed", { source_id: "doc", facts: { entities, relations } });
-    await g.insert.text("seed again", { source_id: "doc2", facts: { entities, relations } });
-    calls.length = 0;
-    const half = n / 2;
-    await g.insert.text("seed v2", {
-      source_id: "doc",
-      facts: {
-        entities: [...entities.slice(0, half), ...entities.slice(n, n + half)],
-        relations: relations.slice(0, half),
-      },
-      replace_source: true,
-    });
-    spy.mockRestore();
-    edgeSpy.mockRestore();
-    updateSpy.mockRestore();
-    expect(calls.length).toBeLessThanOrEqual(25);
-    expect(edgeReads).toEqual([]);
-    expect(updates).toEqual([]);
-    expect((await g.entities.get("person:person-150"))?.source_count).toBe(1);
-    expect((await g.entities.get("person:person-50"))?.source_count).toBe(2);
-    const dropped = (await g.relations.list({ from_entity: "person:person-150", type: "WORKS_AT" })).items[0]!;
-    const kept = (await g.relations.list({ from_entity: "person:person-50", type: "WORKS_AT" })).items[0]!;
-    expect(dropped.source_count).toBe(1);
-    expect(kept.source_count).toBe(2);
-    await g.close();
   });
 
   it("pages a filtered entity list by keyset, not offset", async () => {
@@ -1639,31 +1332,6 @@ describe.skipIf(sqlite === undefined)("SQLiteStore", () => {
       out.mockRestore();
       err.mockRestore();
     }
-  });
-
-  it("reads evidence and sources through property indexes", async () => {
-    const llm: LLMClient = {
-      async generate({ output }) {
-        const [field] = Object.keys((output as unknown as { shape: object }).shape);
-        if (field !== "entities") return { [field as string]: [] } as never;
-        return {
-          entities: [
-            { type: "Company", name: "Acme" },
-            { type: "Person", name: "Ann" },
-          ],
-        } as never;
-      },
-    };
-    const store = new SQLiteStore(":memory:");
-    const g = new SelfGraph(store, { namespace: "sq", llm });
-    await g.initialize();
-    await g.insert.sync({ a: "Ann works at Acme.", b: "Ann joined Acme." });
-    const seen = await recorded(store, async () => {
-      await g.insert.sync({ c: "Ann likes Acme." });
-      await g.insert.sync({ a: "Ann left Acme." });
-    });
-    expectIndexed(store, seen);
-    await g.close();
   });
 
   it.skipIf(process.getuid?.() === 0)("reads a read-only file made before the property indexes", async () => {

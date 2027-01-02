@@ -7,7 +7,7 @@ import { main } from "../src/cli.js";
 import { KuzuStore, LadybugStore, SelfGraph } from "../src/index.js";
 import { storePackage } from "../src/install.js";
 import { buildStore, checkSettings, DEFAULT_SETTINGS } from "../src/runtime.js";
-import { tempDir } from "./helpers.js";
+import { captureOutput, tempDir } from "./helpers.js";
 
 const ladybug = await import("@ladybugdb/core").then(
   (mod) => mod.default ?? mod,
@@ -34,23 +34,8 @@ const SPEC = {
  * @return (Promise<{ code: number; out: string; err: string }>): the exit code and what it wrote.
  */
 async function cli(argv: string[]): Promise<{ code: number; out: string; err: string }> {
-  const chunks: Record<"out" | "err", string[]> = { out: [], err: [] };
-  const capture =
-    (key: "out" | "err") =>
-    (chunk: unknown, ...rest: unknown[]) => {
-      chunks[key].push(String(chunk));
-      (rest.find((r) => typeof r === "function") as (() => void) | undefined)?.();
-      return true;
-    };
-  const out = vi.spyOn(process.stdout, "write").mockImplementation(capture("out"));
-  const err = vi.spyOn(process.stderr, "write").mockImplementation(capture("err"));
-  try {
-    const code = await main(argv);
-    return { code, out: chunks.out.join(""), err: chunks.err.join("") };
-  } finally {
-    out.mockRestore();
-    err.mockRestore();
-  }
+  const { result: code, out, err } = await captureOutput(() => main(argv));
+  return { code, out, err };
 }
 
 /**
