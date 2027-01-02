@@ -5121,6 +5121,30 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
   const refilled = await roomy.sources.erase("Acme");
   const [pref] = (await g.preferences.list()).items;
   const [decision] = (await g.decisions.list()).items;
+  const dates = new SelfGraph(graph.store, {
+    namespace: `${graph.namespace}_erase_dates`,
+    schema: SUPERSEDE_SCHEMA,
+    contradiction: "supersede",
+  });
+  const moved = move.relations[0]!;
+  for (const [company, rel, source_id, event_time] of [
+    [people[1]!, works, "hr", "2020-01-01"],
+    [people[2]!, moved, "crm", "2022-01-01"],
+    [people[1]!, works, "late", "2025-01-01"],
+  ] as const) {
+    await dates.insert.facts({ entities: [ann, company], relations: [rel] }, { source_id, event_time });
+  }
+  const dated = (await g.store.matchNodes(dates.namespace, "Evidence")).map((row) =>
+    ((row.values_json as string) ?? "").replace(/,\s*"\d{4}-[^"]*"\]/g, ",0]"),
+  );
+  const restarted = await dates.sources.erase("late");
+  const starts: unknown[] = [];
+  for (const rel of [works, moved]) {
+    for (const v of await dates.relations.versions(ids.relationId(rel.from_entity, rel.type, rel.to_entity))) {
+      const times = [v.event_time, v.invalidated_at].map((t) => (t ? jsonIso(t) : null));
+      starts.push([v.revision, v.is_current, v.source_count, ...times]);
+    }
+  }
   const stance = { subject_entity: "person:ann", key: "job", value_entity: "company:acme" };
   for (const [source_id, held, event_time] of [
     ["old", "disinterest", "2010-01-01"],
@@ -5163,6 +5187,7 @@ async function sourcesErase(graph: SelfGraph): Promise<object> {
     joined_values: said,
     preference: [pref!.strength, pref!.about_entity, pref!.properties],
     decision: [decision!.summary, decision!.rationale, decision!.outcome_entity],
+    restarted: [restarted.erased, restarted.restored_relations, dated.sort(), starts],
     stance: (await capped.preferences.versions(back!.id)).map((v) => [
       v.stance,
       v.revision,

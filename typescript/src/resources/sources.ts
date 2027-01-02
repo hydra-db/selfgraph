@@ -122,10 +122,9 @@ export class Sources extends Resource {
     requireStr("source_id", sourceId);
     const dryRun = options.dry_run === undefined ? false : options.dry_run;
     requireBool("dry_run", dryRun);
-    const caps = this.graph.caps();
     const found = dryRun
-      ? await this.graph.read((store, ns) => ops.eraseSource(store, ns, sourceId, caps, true))
-      : await this.graph.write((tx, ns) => ops.eraseSource(tx, ns, sourceId, caps));
+      ? await this.graph.read((store, ns) => ops.eraseSource(store, ns, sourceId, this.graph.caps(), true))
+      : await this.graph.write((tx, ns) => ops.eraseSource(tx, ns, sourceId, this.graph.caps()));
     const { erased, source_versions, passages, evidence, ...deleted } = found;
     return { ...deleted, source_id: sourceId, dry_run: dryRun, erased, source_versions, passages, evidence };
   }

@@ -3834,6 +3834,28 @@ async def sources_erase(graph):
     await roomy.sources.retire("Prior", at="2024-01-01")
     refilled = await roomy.sources.erase("Acme")
     [pref], [decision] = (await g.preferences.list()).items, (await g.decisions.list()).items
+    dates = SelfGraph(
+        store=graph.store,
+        namespace=f"{graph.namespace}_erase_dates",
+        schema=SUPERSEDE_SCHEMA,
+        contradiction="supersede",
+    )
+    moved = move["relations"][0]
+    for company, rel, source, start in (
+        (people[1], works, "hr", "2020-01-01"),
+        (people[2], moved, "crm", "2022-01-01"),
+        (people[1], works, "late", "2025-01-01"),
+    ):
+        facts = {"entities": [ann, company], "relations": [rel]}
+        await dates.insert.facts(facts, source_id=source, event_time=start)
+    rows = await g.store.match_nodes(dates.namespace, "Evidence")
+    dated = sorted(re.sub(r',\s*"\d{4}-[^"]*"\]', ",0]", row.get("values_json") or "") for row in rows)
+    restarted = await dates.sources.erase("late")
+    starts = [
+        [v.revision, v.is_current, v.source_count, json_iso(v.event_time), json_iso(v.invalidated_at)]
+        for rel in (works, moved)
+        for v in await dates.relations.versions(ids.relation_id(**rel))
+    ]
     stance = {"subject_entity": "person:ann", "key": "job", "value_entity": "company:acme"}
     for source, held, start in (("old", "disinterest", "2010-01-01"), ("new", "preference", "2015-01-01")):
         stated = {**stance, "stance": held, "event_time": start}
@@ -3863,6 +3885,7 @@ async def sources_erase(graph):
         "joined_values": said,
         "preference": [pref.strength, pref.about_entity, pref.properties],
         "decision": [decision.summary, decision.rationale, decision.outcome_entity],
+        "restarted": [restarted.erased, restarted.restored_relations, dated, starts],
         "stance": [
             [v.stance, v.revision, v.is_current, json_iso(v.event_time), json_iso(v.invalidated_at)]
             for v in await capped.preferences.versions(back.id)

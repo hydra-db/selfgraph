@@ -1113,7 +1113,8 @@ def is_hand(row: Mapping[str, Any]) -> bool:
     """Whether a stored evidence row names no source: HAND for a target also written without one, ENDED once
     relations.end ended what the hand write stated, which keeps the relation only until that end, KEPT for an
     entity that erase_source kept only because a fact references it, which nobody wrote by hand, or EDITED for the
-    values a hand update gave a preference or decision that only sources state, which does not keep it once they go.
+    values a hand update gave a preference or decision, or the start it gave a relation, that only sources state,
+    which does not keep it once they go.
 
     HAND and ENDED are stored only on an entity or relation that has other evidence too: one with no evidence at all
     was written by hand. No read lists any of them, and they count as no source.
@@ -1148,33 +1149,38 @@ def _hand_record(props: Mapping[str, Any]) -> Evidence:
     return ENDED if props.get("invalidated_at") and not props.get("invalidated_by") else HAND
 
 
-def hand_row(properties: Mapping[str, Any], aliases: Iterable[str] = ()) -> dict[str, Any]:
+def hand_row(
+    properties: Mapping[str, Any], aliases: Iterable[str] = (), event_time: datetime | None = None
+) -> dict[str, Any]:
     """An evidence row, with no id, for the hand write that a target with no evidence implies.
 
     @param properties (Mapping[str, Any]): the target's properties.
     @param aliases (Iterable[str]): an entity's aliases and name.
+    @param event_time (datetime | None): a relation's start.
     @return (dict[str, Any]): the row.
     """
-    return {**HAND.model_dump(), **_values_props(stated_values(properties, aliases))}
+    return {**HAND.model_dump(), **_values_props(stated_values(properties, aliases, event_time))}
 
 
 def _hand_values(props: Mapping[str, Any]) -> dict[str, Any]:
-    """The property values and aliases a hand write gave, read from what the entity or relation it wrote stores.
+    """The property values, aliases, and start a hand write gave, read from what the entity or relation it wrote stores.
 
     @param props (Mapping[str, Any]): the stored entity or relation version.
     @return (dict[str, Any]): the values, as stated_values gives them.
     """
     names = [*(props.get("aliases") or []), props["name"]] if "name" in props else []
-    return stated_values(_stored_json(props, "properties_json", {}, dict), names)
+    return stated_values(_stored_json(props, "properties_json", {}, dict), names, from_iso(props.get("event_time")))
 
 
 async def edit_hand(runner: GraphPrimitives, ns: str, edits: Mapping[str, Mapping[str, Any]]) -> None:
-    """Apply hand updates to the values the record of a hand write keeps, for the targets that have one.
+    """Apply hand updates to the values the record of a hand write keeps, for the targets that have one. A start given
+    to a relation that only sources state goes to an EDITED record.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
-    @param edits (Mapping[str, Mapping[str, Any]]): by target id, the properties and aliases set, and those removed
-        under remove_properties and remove_aliases.
+    @param edits (Mapping[str, Mapping[str, Any]]): by target id, the properties, aliases, and event_time set, and
+        those removed under remove_properties and remove_aliases, with at, the time of the edit, since, when the
+        relation was last written before it, and cited, whether the edit names evidence, which then has its start.
     @return (None): nothing.
     """
     rows = await _nodes_by_id(runner, ns, L_EVIDENCE, [_hand_id(t, record) for t in edits for record in (HAND, ENDED)])
@@ -1183,12 +1189,28 @@ async def edit_hand(runner: GraphPrimitives, ns: str, edits: Mapping[str, Mappin
         edit, had = edits[row["target_id"]], evidence_values(row)
         dropped = set(edit.get("remove_aliases") or ())
         props, removed = edit.get("properties"), edit.get("remove_properties") or ()
-        values = _add_values(had, stated_values(props, edit.get("aliases") or ()))
+        start = None if edit.get("cited") else edit.get("event_time")
+        if start and not _states_anew(had.get("starts", []), row, start, edit["since"]):
+            start = None
+        values = _add_values(had, stated_values(props, edit.get("aliases") or (), event_time=start, at=edit.get("at")))
         values["properties"] = _merge_props(values.get("properties"), props, removed)
         values["aliases"] = [a for a in values.get("aliases", []) if a not in dropped]
         values = {k: v for k, v in values.items() if v}
         if not _json_equal(values, had):
             changed.append((evid, {**row, "values_json": _dumps(values)}))
+    by_hand = {row["target_id"] for row in rows.values()}
+    dated = [t for t, e in edits.items() if e.get("event_time") and not e.get("cited") and t not in by_hand]
+    for tid, support in (await _evidence_of(runner, ns, dated)).items():
+        edited, edit = _hand_id(tid, EDITED), edits[tid]
+        fresh = {
+            **encode_evidence_props(ns=ns, id=edited, target_id=tid, evidence=EDITED),
+            "created_at": to_iso(edit["at"]),
+        }
+        row = next((r for r in support if r["id"] == edited), fresh)
+        had = evidence_values(row)
+        if _states_anew(had.get("starts", []), row, edit["event_time"], edit["since"]):
+            start = stated_values(event_time=edit["event_time"], at=edit["at"])
+            changed.append((edited, {**row, **_values_props(_add_values(had, start))}))
     if changed:
         await runner.upsert_nodes(ns, L_EVIDENCE, changed)
 
@@ -1283,15 +1305,23 @@ def evidence_via(props: dict[str, Any]) -> list[str]:
     return list(props.get("via") or [DIRECT])
 
 
-def stated_values(properties: Mapping[str, Any] | None = None, aliases: Iterable[str] = ()) -> dict[str, Any]:
-    """The property values and aliases one statement gave a target, as its evidence record keeps them.
+def stated_values(
+    properties: Mapping[str, Any] | None = None,
+    aliases: Iterable[str] = (),
+    event_time: datetime | None = None,
+    at: datetime | None = None,
+) -> dict[str, Any]:
+    """The property values, aliases, and start one statement gave a target, as its evidence record keeps them.
 
     @param properties (Mapping[str, Any] | None): the properties stated; a None value clears a key and is left out.
     @param aliases (Iterable[str]): the aliases and surface names stated.
-    @return (dict[str, Any]): properties and aliases, each left out when empty.
+    @param event_time (datetime | None): the start stated for a relation.
+    @param at (datetime | None): when that start was stated, or None for when the evidence record was made.
+    @return (dict[str, Any]): properties, aliases, and starts, [start, at] pairs, each left out when empty.
     """
     kept = _canon_props({k: v for k, v in (properties or {}).items() if v is not None})
-    return _add_values({}, {"properties": kept, "aliases": list(aliases)})
+    starts = [[to_iso(event_time), to_iso(at)]] if event_time else []
+    return _add_values({}, {"properties": kept, "aliases": list(aliases), "starts": starts})
 
 
 def _add_values(held: Mapping[str, Any], more: Mapping[str, Any], at: str | None = None) -> dict[str, Any]:
@@ -1303,12 +1333,14 @@ def _add_values(held: Mapping[str, Any], more: Mapping[str, Any], at: str | None
     stated a property's value over another write's, or "" for a value the target refused, which only wins over
     another refused one. moved marks values from another target. starts has every start stated of a relation, with its
     time (see stated_starts), dropped the times the source stopped stating it with its text
-    unchanged, and returned those it stated it again after its current text dropped it.
+    unchanged, and returned those it stated it again after its current text dropped it. via_starts has the starts
+    that only a merge's rewrite carried to the relation.
 
     @param held (Mapping[str, Any]): the values held.
     @param more (Mapping[str, Any]): the values added.
     @param at (str | None): when the source stated the values added, if the target took them then.
-    @return (dict[str, Any]): properties, aliases, earlier, ended, again, moved, and said, each left out when empty.
+    @return (dict[str, Any]): properties, aliases, earlier, ended, again, moved, said, starts, via_starts, dropped, and
+        returned, each left out when empty.
     """
     if not held and more.keys() <= {"properties", "aliases"}:
         only = {"properties": dict(more.get("properties", {})), "aliases": _dedup_list(more.get("aliases", []))}
@@ -1340,10 +1372,11 @@ def _add_values(held: Mapping[str, Any], more: Mapping[str, Any], at: str | None
         old = said.get(key, [])
         if not old or old[-1][1] < more.get("since", "") or not _json_equal(old[-1][0], new[-1][0]):
             said[key] = [*old, *new]
-    starts = [*held.get("starts", []), *more.get("starts", [])]
-    starts = sorted((s for i, s in enumerate(starts) if s not in starts[:i]), key=lambda s: s[1])
     times = {k: sorted({*held.get(k, []), *more.get(k, [])}) for k in ("dropped", "returned")}
-    out.update(said=said, starts=starts, **times, since="")
+    for k in ("starts", "via_starts"):
+        pairs = [*held.get(k, []), *more.get(k, [])]
+        times[k] = sorted((s for i, s in enumerate(pairs) if s not in pairs[:i]), key=lambda s: s[1] or "")
+    out.update(said=said, **times, since="")
     return {k: v for k, v in out.items() if v}
 
 
@@ -1586,11 +1619,14 @@ def edits_before(rows: Iterable[dict[str, Any]], at: str) -> list[dict[str, Any]
     out = []
     for row in rows:
         if row["source_version"] == EDITED.source_version:
-            said = {k: [s for s in v if s[1] < at] for k, v in evidence_values(row).get("said", {}).items()}
-            if not any(said.values()):
+            values = evidence_values(row)
+            said = {k: [s for s in v if s[1] < at] for k, v in values.get("said", {}).items()}
+            starts = [s for s in values.get("starts", []) if s[1] < at]
+            if not starts and not any(said.values()):
                 continue
             bare = {k: v for k, v in row.items() if k != "ref"}
-            row = {**bare, **_values_props({"said": {k: v for k, v in said.items() if v}})}
+            kept = _add_values({}, {"said": {k: v for k, v in said.items() if v}, "starts": starts})
+            row = {**bare, **_values_props(kept)}
         out.append(row)
     return out
 
@@ -1619,11 +1655,26 @@ async def join_said(runner: GraphPrimitives, ns: str, rows: list[tuple[str, dict
     return out
 
 
+def _stated_starts(rows: Iterable[Mapping[str, Any]]) -> list[tuple[str, str | None]]:
+    """What some evidence rows state of a relation's start, each after the time it was stated.
+
+    @param rows (Iterable[Mapping[str, Any]]): evidence rows.
+    @return (list[tuple[str, str | None]]): (time, start) pairs, oldest first, a None start for one without.
+    """
+    stated = []
+    for row in rows:
+        values = evidence_values(row)
+        starts = [*values.get("starts", []), *values.get("via_starts", [])]
+        stated += [(at or row.get("created_at") or "", s) for s, at in starts]
+    return sorted(stated, key=lambda pair: (pair[0], pair[1] or ""))
+
+
 def evidence_values(props: Mapping[str, Any]) -> dict[str, Any]:
-    """The property values and aliases a stored evidence row's statements gave its target.
+    """The property values, aliases, and start a stored evidence row's statements gave its target.
 
     @param props (Mapping[str, Any]): the stored evidence row.
-    @return (dict[str, Any]): properties, aliases, and earlier property values, empty for a row that recorded none.
+    @return (dict[str, Any]): properties, aliases, earlier property values, and starts, empty for a row that recorded
+        none.
     """
     return _stored_json(props, "values_json", {}, dict)
 
@@ -1632,13 +1683,27 @@ def stated_starts(row: Mapping[str, Any]) -> list[list[Any]]:
     """The starts a source stated of a relation directly, as [start, time stated] pairs, oldest first.
 
     A record keeps them from its first dated or repeated statement on. One that kept none has a single statement with
-    no start, made when it was recorded, unless a merge moved it there.
+    no start, made when it was recorded, unless a merge moved it there or it is the record of a hand write.
 
     @param row (Mapping[str, Any]): the stored evidence row.
-    @return (list[list[Any]]): the pairs, with None as the start of a statement that gave none.
+    @return (list[list[Any]]): the pairs, with None as the start of a statement that gave none, and as the time of one
+        stated when the record was made.
     """
-    first = [[None, row["created_at"]]] if row.get("created_at") and evidence_via(dict(row))[0] == DIRECT else []
+    direct = row.get("created_at") and not is_hand(row) and evidence_via(dict(row))[0] == DIRECT
+    first = [[None, row["created_at"]]] if direct else []
     return evidence_values(row).get("starts") or first
+
+
+def _states_anew(said: list[list[Any]], row: Mapping[str, Any], start: datetime | None, since: str) -> bool:
+    """Whether a statement of a relation's start adds to those its record keeps.
+
+    @param said (list[list[Any]]): the [start, time stated] pairs kept, oldest first.
+    @param row (Mapping[str, Any]): the evidence row that keeps them.
+    @param start (datetime | None): the start stated now, or None for none.
+    @param since (str): when the relation was last written, retired, or dropped by the source.
+    @return (bool): True unless the newest pair has that start and is not older than that.
+    """
+    return not said or said[-1][0] != to_iso(start) or (said[-1][1] or row.get("created_at") or "") < since
 
 
 def _values_props(values: Mapping[str, Any]) -> dict[str, Any]:
@@ -1893,7 +1958,7 @@ async def _plan_evidence(
     stored version has no stored evidence, so targets in new_targets skip both lookups.
     Each record also lists the statements that wrote it (see evidence_via), so an unmerge moves exactly the rows a
     merge carried; a stored record that gains a statement is rewritten with its original created_at. Each record
-    also keeps the property values and aliases its statements gave (see stated_values), so erase_source can take
+    also keeps the property values, aliases, and start its statements gave (see stated_values), so erase_source can take
     back what only one source wrote.
 
     HAND as the evidence is a write without a source. A target with no evidence was written by hand, so nothing is
@@ -1918,7 +1983,7 @@ async def _plan_evidence(
     @param current (Mapping[str, Entity | Relation] | None): the stored targets before the write.
     @param first (bool): the records' source has no stored evidence, so none of them is looked up.
     @param starts (Mapping[str, datetime | None] | None): the start stated of each relation, which its records keep
-        with the time (see stated_starts); a repeated one only when the relation was written since.
+        with the time (see stated_starts); a repeated one only when the relation was written or retired since.
     @param returned (Collection[str]): the ids the source states again after its current text dropped them.
     @return (tuple[list[tuple[str, dict]], dict[str, int]]): the records to write, and the source count of each target
         that gains a source or the record of a hand write, since a retired relation it states again keeps an old one.
@@ -1950,6 +2015,7 @@ async def _plan_evidence(
     if callable(stored_props):
         stored_props = await stored_props() if bare else {}
     stored_props = await _with_hand_ends(runner, ns, bare, stored_props or {})
+    asked = set(pending)
     made = _add_hand_writes(pending, gave, bare, bare | new_targets, stored_props)
     replaced: set[str | None] = set()
     if count and moving:
@@ -1979,12 +2045,15 @@ async def _plan_evidence(
                 given = {**given, "again": {**dict.fromkeys(changed, taken), **again}}
             if said := given.get("starts"):
                 given = {**given, "starts": [*stated_starts(stored[evid]), *said]}
-            elif target in stating and DIRECT in statements and not hand:
-                said, back = stated_starts(stored[evid]), target in returned
-                since = max((to_iso(holds.created_at) if holds else None) or "", had.get("dropped", [""])[-1])
-                last = said[-1] if said else None
-                if back or DIRECT in new_via or not last or last[0] != to_iso(stating[target]) or last[1] < since:
-                    given = {**given, "starts": [*said, [to_iso(stating[target]), to_iso(at)]]}
+            elif target in stating:
+                key = "starts" if hand or DIRECT in statements else "via_starts"
+                said = stated_starts(stored[evid]) if key == "starts" else had.get(key, [])
+                back = key == "starts" and not hand and target in returned
+                times = (holds.created_at, holds.invalidated_known_at) if isinstance(holds, Relation) else ()
+                since = max([*(to_iso(t) or "" for t in times), *had.get("dropped", [])], default="")
+                anew = DIRECT in new_via if key == "starts" else bool(new_via)
+                if back or anew or _states_anew(said, stored[evid], stating[target], since):
+                    given = {**given, key: [*said, [to_iso(stating[target]), to_iso(at)]]}
                     given |= {"returned": [to_iso(at)]} if back else {}
             more = _add_values(given, had) if moving else _add_values(had, given, taken)
             if new_via or not _json_equal(more, had):
@@ -1996,10 +2065,13 @@ async def _plan_evidence(
         props = encode_evidence_props(ns=ns, id=evid, target_id=target, evidence=ev)
         if list(statements) != [DIRECT]:
             props["via"] = list(statements)
-        if target in stating and DIRECT in statements and not hand:
-            first_start = [[to_iso(stating[target]), to_iso(at)]] if stating[target] else []
-            back_at = [to_iso(at)] if target in returned else []
-            gave[evid] = {**gave.get(evid, {}), "starts": first_start, "returned": back_at}
+        if target in stating and evid in asked:
+            key = "starts" if hand or DIRECT in statements else "via_starts"
+            dated = stating[target] is not None or (hand and target not in new_targets)
+            said = [[to_iso(stating[target]), to_iso(at)]] if dated else []
+            back_at = [to_iso(at)] if key == "starts" and not hand and target in returned else []
+            own = gave.get(evid, {})
+            gave[evid] = {**own, key: [*own.get(key, []), *said], "returned": back_at}
         props.update(_values_props(_add_values({}, gave.get(evid, {}))))
         props.update(made.get(evid, {}))
         records.append((evid, props))
@@ -4144,7 +4216,7 @@ def _statements(evidence: Iterable[dict]) -> dict[str, list[dict]]:
     """
     out: dict[str, list[dict]] = {}
     for row in sorted(evidence, key=_evidence_order):
-        if evidence_values(row).keys() - {"starts", "dropped", "returned"}:
+        if evidence_values(row).keys() - {"starts", "via_starts", "dropped", "returned"}:
             kept = {key: row.get(key) for key in ("id", "target_id", "source_id", "created_at", "values_json")}
             out.setdefault(row["target_id"], []).append(kept)
     return out
@@ -6522,7 +6594,7 @@ async def upsert_relations(
         back as they do when its text is saved again.
     @param dry_run (bool): compute relation versions without writing them.
     @param values (list[list[Mapping[str, Any]]] | None): for each input, each evidence record's stated values (see
-        stated_values); None records each input's own properties.
+        stated_values); None records each input's own properties, and its start.
     @param replaces (Mapping[str, str | None] | None): each stored relation the caller is about to delete to the input
         id it moves to, or None when nothing replaces it. One counts toward max_count only when it joins a relation
         that was already current, so the endpoint keeps the place it held.
@@ -6803,16 +6875,17 @@ async def create_relation(
         if prior.is_current or prior.invalidated_at is None:
             raise ConflictError("Relation", rid)
         _require_same_ends(rid, (prior.from_entity, prior.type, prior.to_entity), (from_entity, rtype, to_entity))
+    created_at = now()
+    said = stated_values(None if evidence else properties, event_time=event_time, at=created_at)
     records, counts = await _plan_evidence(
         runner,
         ns,
         [(rid, ev) for ev in evidence or [HAND]],
         new_targets=set() if prior else {rid},
         held={rid: prior.source_count} if prior else None,
-        values=None if evidence else [stated_values(properties)],
+        values=[said] * len(evidence or [HAND]),
         stored_props={rid: newest["props"]} if newest else None,
     )
-    created_at = now()
     props = encode_relation_props(
         ns=ns,
         id=rid,
@@ -6965,13 +7038,18 @@ async def update_relations(
     async def current_props() -> dict[str, dict]:
         return {rid: edge["props"] for rid, edge in (await _relation_states(runner, ns, rids)).items()}
 
-    async def plan() -> tuple[list[tuple[str, dict]], dict[str, int]]:
+    async def plan() -> tuple[tuple[list[tuple[str, dict]], dict[str, int]], datetime]:
+        at = known or now()
         cited = [(rid, ev) for rid, (*_, evidence) in zip(rids, changes, strict=True) for ev in evidence or []]
-        values = [v for _, c in updates for v in c.get("values") or [{}] * len(c.get("evidence") or ())]
+        values = []
+        for (_, change), (*_, when, _) in zip(updates, changes, strict=True):
+            dated = stated_values(event_time=when, at=at)
+            values += change.get("values") or [dated] * len(change.get("evidence") or ())
         moving = any(c.get("values") for _, c in updates)
-        return await _plan_evidence(
+        planned = await _plan_evidence(
             runner, ns, cited, new_targets=set(), stored_props=current_props, values=values, moving=moving
         )
+        return planned, at
 
     stored, planned = await _lock_current_relations(runner, ns, rids, plan)
     currents = {rid: _relation_of(edge) for rid, edge in stored.items()}
@@ -6987,8 +7065,7 @@ async def update_relations(
         ]
         before = [s.model_copy(update={"properties": currents[s.id].properties}) for s in subjects]
         await schema_check(runner, Extraction(relations=subjects), Extraction(relations=before))
-    created_at = known or now()
-    records, counts = await planned()
+    (records, counts), created_at = await planned()
     records = await _write_hand(runner, ns, records, created_at)
     rows: list[tuple[str, str, str, dict]] = []
     written: list[tuple[Relation, dict, datetime | None]] = []
@@ -7064,9 +7141,16 @@ async def update_relations(
             await runner.create_edges(ns, L_ENTITY, L_ENTITY, batch)
     await _write_evidence(runner, ns, records, created_at)
     edits = {
-        rid: {"properties": props, "remove_properties": gone}
-        for (rid, change), (props, gone, *_) in zip(updates, changes, strict=True)
-        if (props or gone) and change.get("values") is None
+        rid: {
+            "properties": props,
+            "remove_properties": gone,
+            "event_time": start,
+            "at": created_at,
+            "since": stored[rid]["props"]["created_at"],
+            "cited": bool(change.get("evidence")),
+        }
+        for (rid, change), (props, gone, start, _) in zip(updates, changes, strict=True)
+        if (props or gone or start) and change.get("values") is None
     }
     await edit_hand(runner, ns, edits)
     settled = False
@@ -9896,6 +9980,105 @@ def _named(rows: Iterable[dict]) -> set[str]:
     return {casefold(_clean_text(a)) for row in rows for a in evidence_values(row).get("aliases", [])}
 
 
+def _erased_starts(edges: list[dict], erased: list[dict], others: list[dict]) -> list[bool]:
+    """Tell which versions of a relation start when only an erased source said so.
+
+    A write stamps its version and the start its evidence states with one time. A version is the erased source's when
+    that source had stated its start by then, unless other evidence states the same start: written with the version
+    or while it was the newest, or earlier, when the version was not the erased source's own write.
+
+    @param edges (list[dict]): the relation's versions, oldest first.
+    @param erased (list[dict]): the erased source's evidence rows of the relation.
+    @param others (list[dict]): its other evidence rows.
+    @return (list[bool]): for each version, True when its start goes.
+    """
+    said, kept = _stated_starts(erased), _stated_starts(others)
+    out: list[bool] = []
+    for i, edge in enumerate(edges):
+        start, written = edge["props"].get("event_time"), edge["props"]["created_at"]
+        until = edges[i + 1]["props"]["created_at"] if i + 1 < len(edges) else None
+        by = [at for at, stated in said if start and stated == start and at <= written]
+        same = [at for at, stated in kept if stated == start]
+        carried = written in by or (i > 0 and out[-1] and edges[i - 1]["props"].get("event_time") == start)
+        during = any(at >= written and (until is None or at < until) for at in same)
+        out.append(bool(by) and not during and (carried or not any(at < written for at in same)))
+    return out
+
+
+def _restarted(edges: list[dict], erased: list[dict], others: list[dict]) -> list[dict]:
+    """Give the versions of a relation that an erased source moved the start they would have without it.
+
+    A version takes the start of the one before it. The first version takes the start of the next one another source
+    or a hand write dated, or the newest start other evidence states. One left with no start keeps the created_at it
+    would then take effect at.
+
+    @param edges (list[dict]): the relation's versions, oldest first.
+    @param erased (list[dict]): the erased source's evidence rows of the relation.
+    @param others (list[dict]): its other evidence rows.
+    @return (list[dict]): the changed edge rows, oldest first.
+    """
+    moved = _erased_starts(edges, erased, others)
+    others = sorted(others, key=lambda r: (r.get("created_at") or "", r["id"]))
+    stated = [s for _, s in _stated_starts(others) if s]
+    out: list[dict] = []
+    for i, edge in enumerate(edges):
+        props = dict(edge["props"])
+        if moved[i] and i == 0:
+            later = next((e["props"] for e, took in zip(edges, moved, strict=True) if not took), None)
+            props["event_time"] = later.get("event_time") if later else stated[-1] if stated else None
+            if props["event_time"] is None:
+                props["created_at"] = (
+                    later["created_at"] if later else max(props["created_at"], others[0]["created_at"])
+                )
+        elif moved[i]:
+            was, before = edges[i - 1]["props"], out[-1]["props"]
+            props["event_time"] = before.get("event_time")
+            if props["event_time"] is None and was.get("event_time") != edge["props"]["event_time"]:
+                props["created_at"] = before["created_at"]
+        out.append({**edge, "props": props})
+    return [new for new, old in zip(out, edges, strict=True) if new["props"] != old["props"]]
+
+
+async def _restart_relations(
+    runner: GraphPrimitives,
+    ns: str,
+    erased: list[dict],
+    others: list[dict],
+    caps: Mapping[str, RelationCap] | None,
+) -> dict[tuple[str, int], str]:
+    """Take the starts only an erased source stated off the relations that stay, in every version. A relation that was
+    ended, or that counts against a max_count limit, keeps its start.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param erased (list[dict]): the erased source's evidence rows.
+    @param others (list[dict]): the other evidence rows of the targets it backs.
+    @param caps (Mapping[str, RelationCap] | None): the schema's max_count limits, or None without a schema.
+    @return (dict[tuple[str, int], str]): when each version it may have changed was written, by relation id and
+        revision, since the change can move its created_at.
+    """
+    said: dict[str, list[dict]] = {}
+    also: dict[str, list[dict]] = {}
+    for held, rows in ((said, erased), (also, others)):
+        for row in rows:
+            held.setdefault(row["target_id"], []).append(row)
+    rids = [t for t in said if t in also and lower(t.partition(":")[0]) == "relation"]
+    writes = []
+    written: dict[tuple[str, int], str] = {}
+    for rid, edges in (await _relation_versions(runner, ns, rids)).items():
+        capped = _cap_slots(caps or {}, edges[0]["type"], edges[0]["from_id"], edges[0]["to_id"])
+        if capped or any(e["props"].get("invalidated_at") for e in edges):
+            continue
+        written.update({(rid, _revision(e)): e["props"]["created_at"] for e in edges})
+        changed = _restarted(sorted(edges, key=_revision), said[rid], also[rid])
+        writes += [(e["type"], e["from_id"], e["to_id"], e["props"]) for e in changed]
+    writes.sort(key=lambda row: bool(row[3]["is_current"]))
+    await schedule(runner, ns, [props for *_, props in writes])
+    for batch in _batches(writes):
+        await runner.create_edges(ns, L_ENTITY, L_ENTITY, batch)
+    return written
+
+
 async def _unstate(
     runner: GraphPrimitives,
     ns: str,
@@ -9904,6 +10087,7 @@ async def _unstate(
     others: list[dict],
     targets: Iterable[str],
     source: Sequence[dict],
+    written: Mapping[tuple[str, int], str],
 ) -> None:
     """Take the property values and aliases only an erased source stated off the entities and relations that stay,
     every relation version and earlier entity property set included.
@@ -9915,6 +10099,7 @@ async def _unstate(
     @param others (list[dict]): the other evidence rows of the targets it backs.
     @param targets (Iterable[str]): the entity and relation ids that stay.
     @param source (Sequence[dict]): the erased source's versions as stored before the erase.
+    @param written (Mapping[tuple[str, int], str]): when relation versions were written, from _restart_relations.
     @return (None): nothing.
     """
     staying = set(targets)
@@ -9932,7 +10117,7 @@ async def _unstate(
     for rid, edges in (await _relation_versions(runner, ns, rids)).items():
         edges = sorted(edges, key=_revision)
         sets = [_stored_json(edge["props"], "properties_json", {}, dict) for edge in edges]
-        starts = [edge["props"]["created_at"] for edge in edges]
+        starts = [written.get((rid, _revision(edge)), edge["props"]["created_at"]) for edge in edges]
         values, also = _stated_until(gone[rid], sets, starts), _stated_until(kept.get(rid, []), sets, starts)
         left = _stated_until(current.get(rid, []), sets, starts)
         stamped = list(zip(map(_parse_iso, starts), sets, strict=True))
@@ -10340,9 +10525,14 @@ async def erase_source(
     heirs = _successors(newest)
     moved = {rid: by for rid, by in heirs.items() if by is not None}
     await repoint_retired(runner, ns, [e for e in newest if e["props"]["id"] in moved], moved, True)
+    written = await _restart_relations(runner, ns, rows, others, caps)
     counts["restored_relations"] += await _resettle_retired(runner, ns, kept, caps, known, stated, ended=True)
     back = await _freed_by(runner, ns, [e for e in newest if heirs.get(e["props"]["id"], "") is None], stated, True)
     counts["restored_relations"] += await resettle_endpoints(runner, ns, [], caps, known, only=stated, back=back)
+    if counts["restored_relations"]:
+        live = await _live_sources(runner, ns, others)
+        rids = {t for t in shared if lower(t.partition(":")[0]) == "relation"}
+        await _write_source_counts(runner, ns, {rid: len(live.get(rid, ())) for rid in sorted(rids)})
     for pid in kinds["preference"]:
         if await _typed_edge_versions(runner, ns, pid, _is_preference_type):
             deleted.append(await delete_preference(runner, ns, pid))
@@ -10357,7 +10547,7 @@ async def erase_source(
     unchanged = await _unchanged_hubs(runner, ns, source_id, rows, hubs)
     unread = await _evidence_of(runner, ns, sorted(hubs.difference(unchanged - counted.keys())))
     others += [row for held_rows in unread.values() for row in held_rows if row["source_id"] != source_id]
-    await _unstate(runner, ns, source_id, rows, others, shared.union(held) - unchanged, stored)
+    await _unstate(runner, ns, source_id, rows, others, shared.union(held) - unchanged, stored, written)
     await _unstate_deleted(runner, ns, source_id)
     await _drop_merges(runner, ns, merges, set(evidence), shared)
     whole, _ = await lock_hubs(runner, ns, shared)
