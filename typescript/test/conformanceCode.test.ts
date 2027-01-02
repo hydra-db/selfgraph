@@ -23,6 +23,8 @@ import {
 } from "./conformance/ts_side.js";
 import { uniqueNs } from "./helpers.js";
 
+type CodeGraph = { relations: [string, string, string, string, { resolution?: string }][] };
+
 describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
   it.skipIf(!live.get("kuzu"))("kuzu: remote code ids, results and evidence match in both languages", async () => {
     const fromTs = await ts("kuzu", uniqueNs("conf_remote_ts"), codeRemoteGraph);
@@ -53,9 +55,7 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
   });
 
   it.skipIf(!live.get("kuzu"))("kuzu: both languages resolve calls, imports, and bases alike", async () => {
-    const fromTs = (await ts("kuzu", uniqueNs("conf_resolve_ts"), (g) => codeGraph(g, RESOLVE_FIXTURE))) as {
-      relations: [string, string, string, string, { resolution?: string }][];
-    };
+    const fromTs = (await ts("kuzu", uniqueNs("conf_resolve_ts"), (g) => codeGraph(g, RESOLVE_FIXTURE))) as CodeGraph;
     expect(fromTs).toEqual(py("code_resolve", "kuzu", uniqueNs("conf_resolve_py")));
     const counts: Record<string, number> = {};
     for (const [, , type, , { resolution }] of fromTs.relations) {
@@ -76,137 +76,49 @@ describe.skipIf(!PY)("cross-language conformance with the Python SDK", () => {
     });
   });
 
-  it.skipIf(!live.get("kuzu"))(
-    "kuzu: both languages resolve a package root's imports of itself and directory imports alike",
-    async () => {
-      const fromTs = (await ts("kuzu", uniqueNs("conf_self_ts"), (g) => codeGraph(g, SELF_FIXTURE))) as {
-        relations: [string, string, string, string, { resolution?: string }][];
-      };
-      expect(fromTs).toEqual(py("code_self", "kuzu", uniqueNs("conf_self_py")));
-      expect(fromTs.relations.filter((r) => r[4].resolution).length).toBe(10);
-    },
-  );
-
-  it.skipIf(!live.get("kuzu"))("kuzu: both languages link the packages of a monorepo alike", async () => {
-    const fromTs = (await ts("kuzu", uniqueNs("conf_workspace_ts"), (g) => codeGraph(g, WORKSPACE_FIXTURE))) as {
-      relations: [string, string, string, string, { resolution?: string }][];
-    };
-    expect(fromTs).toEqual(py("code_workspace", "kuzu", uniqueNs("conf_workspace_py")));
-    expect(fromTs.relations.filter((r) => r[4].resolution).length).toBe(23);
-  });
-
-  it.skipIf(!live.get("kuzu"))("kuzu: both languages resolve receivers through declared types alike", async () => {
-    const fromTs = (await ts("kuzu", uniqueNs("conf_types_ts"), (g) => codeGraph(g, TYPES_FIXTURE))) as {
-      relations: [string, string, string, string, { resolution?: string }][];
-    };
-    expect(fromTs).toEqual(py("code_types", "kuzu", uniqueNs("conf_types_py")));
-    expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(12);
-  });
-
-  it.skipIf(!live.get("kuzu"))(
-    "kuzu: both languages narrow receivers and resolve conditional imports alike",
-    async () => {
-      const fromTs = (await ts("kuzu", uniqueNs("conf_narrow_ts"), (g) => codeGraph(g, NARROW_FIXTURE))) as {
-        relations: [string, string, string, string, { resolution?: string }][];
-      };
-      expect(fromTs).toEqual(py("code_narrow", "kuzu", uniqueNs("conf_narrow_py")));
-      expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(9);
-    },
-  );
-
-  it.skipIf(!live.get("kuzu"))("kuzu: both languages resolve C++ headers, macros, and namespaces alike", async () => {
-    const fromTs = (await ts("kuzu", uniqueNs("conf_cpp_ts"), (g) => codeGraph(g, CPP_FIXTURE))) as {
-      relations: [string, string, string, string, { resolution?: string }][];
-    };
-    expect(fromTs).toEqual(py("code_cpp", "kuzu", uniqueNs("conf_cpp_py")));
-    expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(3);
+  it.skipIf(!live.get("kuzu")).each([
+    ["resolve a package root's imports of itself and directory imports alike", "code_self", SELF_FIXTURE, null, 10],
+    ["link the packages of a monorepo alike", "code_workspace", WORKSPACE_FIXTURE, null, 23],
+    ["resolve receivers through declared types alike", "code_types", TYPES_FIXTURE, "member", 12],
+    ["narrow receivers and resolve conditional imports alike", "code_narrow", NARROW_FIXTURE, "member", 9],
+    ["resolve C++ headers, macros, and namespaces alike", "code_cpp", CPP_FIXTURE, "member", 3],
+    ["resolve Ruby and PHP modules, mixins, and namespaces alike", "code_ruby_php", SCRIPTS_FIXTURE, "member", 6],
+    [
+      "resolve Java and Kotlin packages, overloads, extensions, and local functions alike",
+      "code_jvm",
+      JVM_FIXTURE,
+      "member",
+      11,
+    ],
+    [
+      "resolve Scala packages and C# namespaces, usings, and extensions alike",
+      "code_scala_csharp",
+      SCALA_CSHARP_FIXTURE,
+      "member",
+      5,
+    ],
+    ["resolve Go modules, literals, and embedding alike", "code_go", GO_FIXTURE, "member", 5],
+    ["link Go types to interfaces by their methods alike", "code_go_methods", GO_METHODS_FIXTURE, "methods", 19],
+    ["resolve Rust crates, modules, and trait bounds alike", "code_rust", RUST_FIXTURE, "member", 4],
+    ["type callbacks and destructured names alike", "code_callbacks", CALLBACKS_FIXTURE, "member", 7],
+  ] as const)("kuzu: both languages %s", async (_, mode, fixture, how, count) => {
+    const fromTs = (await ts("kuzu", uniqueNs(`conf_${mode}_ts`), (g) => codeGraph(g, fixture))) as CodeGraph;
+    expect(fromTs).toEqual(py(mode, "kuzu", uniqueNs(`conf_${mode}_py`)));
+    const found = fromTs.relations.filter(([, , , , { resolution }]) => (how ? resolution === how : resolution));
+    expect(found.length).toBe(count);
   });
 
   it.skipIf(!live.get("kuzu"))("kuzu: both languages link possible calls alike", async () => {
-    const fromTs = (await ts("kuzu", uniqueNs("conf_may_call_ts"), (g) => codeGraph(g, MAY_CALL_FIXTURE))) as {
-      relations: [string, string, string, string, { resolution?: string }][];
-    };
+    const fromTs = (await ts("kuzu", uniqueNs("conf_may_call_ts"), (g) => codeGraph(g, MAY_CALL_FIXTURE))) as CodeGraph;
     expect(fromTs).toEqual(py("code_may_call", "kuzu", uniqueNs("conf_may_call_py")));
     const found = fromTs.relations.filter((r) => r[2] === "MAY_CALL").map((r) => r[4].resolution);
     expect(["event", "field"].map((how) => found.filter((one) => one === how).length)).toEqual([19, 18]);
   });
 
-  it.skipIf(!live.get("kuzu"))(
-    "kuzu: both languages resolve Ruby and PHP modules, mixins, and namespaces alike",
-    async () => {
-      const fromTs = (await ts("kuzu", uniqueNs("conf_scripts_ts"), (g) => codeGraph(g, SCRIPTS_FIXTURE))) as {
-        relations: [string, string, string, string, { resolution?: string }][];
-      };
-      expect(fromTs).toEqual(py("code_ruby_php", "kuzu", uniqueNs("conf_scripts_py")));
-      expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(6);
-    },
-  );
-
-  it.skipIf(!live.get("kuzu"))(
-    "kuzu: both languages resolve Java and Kotlin packages, overloads, extensions, and local functions alike",
-    async () => {
-      const fromTs = (await ts("kuzu", uniqueNs("conf_jvm_ts"), (g) => codeGraph(g, JVM_FIXTURE))) as {
-        relations: [string, string, string, string, { resolution?: string }][];
-      };
-      expect(fromTs).toEqual(py("code_jvm", "kuzu", uniqueNs("conf_jvm_py")));
-      expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(11);
-    },
-  );
-
-  it.skipIf(!live.get("kuzu"))(
-    "kuzu: both languages resolve Scala packages and C# namespaces, usings, and extensions alike",
-    async () => {
-      const fromTs = (await ts("kuzu", uniqueNs("conf_scala_csharp_ts"), (g) =>
-        codeGraph(g, SCALA_CSHARP_FIXTURE),
-      )) as {
-        relations: [string, string, string, string, { resolution?: string }][];
-      };
-      expect(fromTs).toEqual(py("code_scala_csharp", "kuzu", uniqueNs("conf_scala_csharp_py")));
-      expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(5);
-    },
-  );
-
-  it.skipIf(!live.get("kuzu"))("kuzu: both languages resolve Go modules, literals, and embedding alike", async () => {
-    const fromTs = (await ts("kuzu", uniqueNs("conf_go_ts"), (g) => codeGraph(g, GO_FIXTURE))) as {
-      relations: [string, string, string, string, { resolution?: string }][];
-    };
-    expect(fromTs).toEqual(py("code_go", "kuzu", uniqueNs("conf_go_py")));
-    expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(5);
-  });
-
-  it.skipIf(!live.get("kuzu"))("kuzu: both languages link Go types to interfaces by their methods alike", async () => {
-    const fromTs = (await ts("kuzu", uniqueNs("conf_go_methods_ts"), (g) => codeGraph(g, GO_METHODS_FIXTURE))) as {
-      relations: [string, string, string, string, { resolution?: string }][];
-    };
-    expect(fromTs).toEqual(py("code_go_methods", "kuzu", uniqueNs("conf_go_methods_py")));
-    expect(fromTs.relations.filter((r) => r[4].resolution === "methods").length).toBe(19);
-  });
-
-  it.skipIf(!live.get("kuzu"))(
-    "kuzu: both languages resolve Rust crates, modules, and trait bounds alike",
-    async () => {
-      const fromTs = (await ts("kuzu", uniqueNs("conf_rust_ts"), (g) => codeGraph(g, RUST_FIXTURE))) as {
-        relations: [string, string, string, string, { resolution?: string }][];
-      };
-      expect(fromTs).toEqual(py("code_rust", "kuzu", uniqueNs("conf_rust_py")));
-      expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(4);
-    },
-  );
-
   it.skipIf(!live.get("kuzu"))("kuzu: both languages take the calls a SCIP index settles alike", async () => {
     const scip = [join(SCIP_FIXTURE, "index.scip")];
-    const fromTs = (await ts("kuzu", uniqueNs("conf_scip_ts"), (g) => codeGraph(g, SCIP_FIXTURE, scip))) as {
-      relations: [string, string, string, string, { resolution?: string }][];
-    };
+    const fromTs = (await ts("kuzu", uniqueNs("conf_scip_ts"), (g) => codeGraph(g, SCIP_FIXTURE, scip))) as CodeGraph;
     expect(fromTs).toEqual(py("code_scip", "kuzu", uniqueNs("conf_scip_py")));
     expect(fromTs.relations.filter((r) => r[4].resolution === "scip").length).toBe(6);
-  });
-
-  it.skipIf(!live.get("kuzu"))("kuzu: both languages type callbacks and destructured names alike", async () => {
-    const fromTs = (await ts("kuzu", uniqueNs("conf_callbacks_ts"), (g) => codeGraph(g, CALLBACKS_FIXTURE))) as {
-      relations: [string, string, string, string, { resolution?: string }][];
-    };
-    expect(fromTs).toEqual(py("code_callbacks", "kuzu", uniqueNs("conf_callbacks_py")));
-    expect(fromTs.relations.filter((r) => r[4].resolution === "member").length).toBe(7);
   });
 });

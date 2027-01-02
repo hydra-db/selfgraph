@@ -174,8 +174,7 @@ def test_sources_retire_restores_only_the_gap_before_scheduled_successor():
         ]
         middle = run(
             g.insert.facts(
-                {"relations": [{**WORKS, "to_entity": "company:globex", "event_time": "2022-01-01"}]},
-                source_id="crm",
+                {"relations": [{**WORKS, "to_entity": "company:globex", "event_time": "2022-01-01"}]}, source_id="crm"
             )
         ).relations[0]
         later = run(g.relations.create("person:ann", "WORKS_AT", "company:initech", event_time="2099-01-01"))
@@ -2545,10 +2544,7 @@ def test_1976_an_unmerge_keeps_a_hand_edit_of_a_preference_stated_again_on_the_s
     def state(source, name, strength):
         tool = {"type": "Tool", "name": name}
         pref = {"subject_entity": "person:ann", "key": "db", "value_entity": f"tool:{name.lower()}"}
-        facts = {
-            "entities": [{"type": "Person", "name": "Ann"}, tool],
-            "preferences": [{**pref, "strength": strength}],
-        }
+        facts = {"entities": [{"type": "Person", "name": "Ann"}, tool], "preferences": [{**pref, "strength": strength}]}
         run(g.insert.facts(facts, source_id=source))
 
     state("z", "Kv", 0.1)
@@ -2955,19 +2951,17 @@ def test_1976_erase_drops_the_merge_that_keeps_a_summary_of_a_decision():
     assert [(d.actor_entity, d.summary) for d in run(g.decisions.list()).items] == [("person:ann", None)]
 
 
+def _replace_with_second(g, entity):
+    facts = {"entities": [{**entity, "properties": {"role": "second"}}]}
+    run(g.insert.text("second", source_id="a", replace_source=True, facts=facts))
+
+
 def test_2310_erase_drops_property_restored_by_resaving_earlier_text():
     e = {"name": "Ada", "type": "Person"}
     g = fresh_graph("src")
     run(g.insert.text("kept", source_id="b", facts={"entities": [e]}))
     run(g.insert.text("first", source_id="a", facts={"entities": [{**e, "properties": {"role": "first"}}]}))
-    run(
-        g.insert.text(
-            "second",
-            source_id="a",
-            replace_source=True,
-            facts={"entities": [{**e, "properties": {"role": "second"}}]},
-        )
-    )
+    _replace_with_second(g, e)
     run(g.insert.text("first", source_id="a", replace_source=True))
     run(g.sources.erase("a"))
 
@@ -2981,14 +2975,7 @@ def test_2310_erase_drops_property_restored_by_resaving_earlier_text():
     g2 = fresh_graph("src")
     run(g2.insert.text("kept", source_id="b", facts={"entities": [{**e, "properties": {"role": "first"}}]}))
     run(g2.insert.text("first", source_id="a", facts={"entities": [{**e, "properties": {"role": "first"}}]}))
-    run(
-        g2.insert.text(
-            "second",
-            source_id="a",
-            replace_source=True,
-            facts={"entities": [{**e, "properties": {"role": "second"}}]},
-        )
-    )
+    _replace_with_second(g2, e)
     run(g2.insert.text("first", source_id="a", replace_source=True))
     run(g2.sources.erase("a"))
     assert run(g2.entities.get("person:ada")).properties == {"role": "first"}
@@ -3054,14 +3041,7 @@ def test_2310_replace_retry_after_evidence_write_failure(monkeypatch):
     g = fresh_graph("src")
     run(g.insert.text("kept", source_id="b", facts={"entities": [e]}))
     run(g.insert.text("first", source_id="a", facts={"entities": [{**e, "properties": {"role": "first"}}]}))
-    run(
-        g.insert.text(
-            "second",
-            source_id="a",
-            replace_source=True,
-            facts={"entities": [{**e, "properties": {"role": "second"}}]},
-        )
-    )
+    _replace_with_second(g, e)
 
     real_upsert = g.store.upsert_nodes
     failed = False
