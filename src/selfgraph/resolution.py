@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from . import _ops
 from . import ids as _ids
-from ._maintenance import _move_evidence, _relation_ids, evidence_at, move_relations, scan_live_merges
+from ._maintenance import _move_evidence, _relation_ids, evidence_at, move_relations, scan_live_merges, scan_splits
 from ._marks import UPPERCASE_CLASS
 from ._payload import context_payload
 from ._preview import EdgePreview
@@ -847,42 +847,14 @@ def _root(parent: dict[str, str], eid: str) -> str:
 async def _split_pairs(runner: GraphPrimitives, ns: str, stored: Collection[str]) -> dict[str, set[str]]:
     """Find the entities each entity was split from by an unmerge, which the finder must not suggest merging again.
 
-    A side that a live merge has since absorbed stands for the entity that holds it now. A split ends when the same two
-    entities are merged again after it.
-
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
     @param stored (Collection[str]): the id of every stored entity.
     @return (dict[str, set[str]]): each entity id to the ids it stays apart from, in both directions.
     """
-    into: dict[str, tuple[datetime, str]] = {}
-    joined: dict[frozenset[str], datetime] = {}
-    splits: list[tuple[str, str, datetime]] = []
-    async for rows in _ops.scan_nodes(runner, ns, L_MERGE):
-        for row in rows:
-            survivor, absorbed = row["survivor_id"], row["absorbed_id"]
-            undone = from_iso(row.get("reverted_at"))
-            if undone is not None:
-                splits.append((survivor, absorbed, undone))
-                continue
-            made = cast(datetime, from_iso(row["created_at"]))
-            pair = frozenset((survivor, absorbed))
-            joined[pair] = max(made, joined.get(pair, made))
-            if absorbed not in stored:
-                into[absorbed] = max((made, survivor), into.get(absorbed, (made, survivor)))
-
-    def holder(eid: str) -> str:
-        passed: set[str] = set()
-        while eid in into and eid not in passed:
-            passed.add(eid)
-            eid = into[eid][1]
-        return eid
-
     apart: dict[str, set[str]] = {}
-    for survivor, absorbed, undone in splits:
-        a, b = holder(survivor), holder(absorbed)
-        merged = [joined[pair] for pair in (frozenset((survivor, absorbed)), frozenset((a, b))) if pair in joined]
-        if a != b and not any(at >= undone for at in merged):
+    for _, a, b, ended in await scan_splits(runner, ns, stored):
+        if a != b and ended is None:
             apart.setdefault(a, set()).add(b)
             apart.setdefault(b, set()).add(a)
     return apart

@@ -8417,6 +8417,8 @@ async def duplicate_groups(graph):
     await split.entities.merge("human:e", "human:d")
     await split.entities.create("d", "Human", id="human:d", aliases=["Nick"])
     splits.append(await split.maintenance.duplicate_entities())
+    await split.maintenance.rename_type("Human", "Member", dry_run=False)
+    splits.append(await split.maintenance.duplicate_entities())
     return to_jsonable(
         {
             "groups": [

@@ -620,7 +620,7 @@ export class Maintenance extends Resource {
   /**
    * Rename an entity or relation type across stored data, moving what has it to the new type and id.
    *
-   * Every entity of type old, ignoring letter case and placeholders included, takes type new and the id new:<name part>. Its relations move with every version, relation, preference, and decision ids derived from it are derived again, and its evidence, profile, decision links, and the merge records it survived follow. With kind "relation", every version of every relation of type old takes type new, its id derived again when it was derived, with its evidence, decision steps, and retirements. A new id that is already stored is a conflict: a dry run lists it, and an apply throws ConflictError before writing. With a schema, a type it does not declare gives an unknown_entity_type or unknown_relation_type warning, or fails in strict mode.
+   * Every entity of type old, ignoring letter case and placeholders included, takes type new and the id new:<name part>. Its relations move with every version, relation, preference, and decision ids derived from it are derived again, and its evidence, profile, decision links, and merge records follow. With kind "relation", every version of every relation of type old takes type new, its id derived again when it was derived, with its evidence, decision steps, and retirements. A new id that is already stored is a conflict: a dry run lists it, and an apply throws ConflictError before writing. With a schema, a type it does not declare gives an unknown_entity_type or unknown_relation_type warning, or fails in strict mode.
    *
    * @param old (string): the type to rename.
    * @param type (string): the new type; with a schema, an alias becomes its type name.

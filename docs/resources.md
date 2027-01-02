@@ -325,7 +325,7 @@ are stored as `ZZ`.
 It moves the entity as [`maintenance.rename_type`](maintenance.md#rename_type)
 moves a whole type: its relations keep every version, derived relation,
 preference, and decision ids are derived again, and its evidence, profile,
-decision links, and the merge records it survived follow. Other entities of the
+decision links, and merge records follow. Other entities of the
 old type stay as they are.
 
 The result holds the moved `entity`, its `old_id` and `old_type`, how many

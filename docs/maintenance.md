@@ -392,6 +392,9 @@ split are never in one group, and take no place in `limit`:
   from the other side too, until that merge is undone.
 - A split lasts through a rename or retype. It ends when the two are merged
   again, by hand or by an insert, or when one of them is deleted.
+- A split can be lost in two rare cases: when one id is merged into the same
+  entity twice with another merge in between, and when a source is erased after
+  nested merges, which can remove the merge record.
 
 Nothing is merged. Review a group, then pass two of its ids to
 [`entities.merge`](resolution.md#merging-stored-entities-by-hand), once per

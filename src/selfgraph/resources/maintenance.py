@@ -608,7 +608,7 @@ class Maintenance(Resource):
 
         Every entity of type old, ignoring letter case and placeholders included, takes type new and the id
         new:<name part>. Its relations move with every version, relation, preference, and decision ids derived from it
-        are derived again, and its evidence, profile, decision links, and the merge records it survived follow. With
+        are derived again, and its evidence, profile, decision links, and merge records follow. With
         kind="relation", every version of every relation of type old takes type new, its id derived again when it was
         derived, with its evidence, decision steps, and retirements. A new id that is already stored is a conflict: a
         dry run lists it, and an apply raises ConflictError before writing. With a schema, a type it does not declare

@@ -1219,8 +1219,66 @@ function movedRewrite(
   return { ...rw, id: at(own, rw.id), original, rewritten: out };
 }
 
+/** An undone merge: its id, the entities that hold its survivor and its absorbed entity, and the live merge that ended the split, or null while it holds. */
+export type Split = [id: string, a: string, b: string, ended: string | null];
+
 /**
- * Point merge records at the new ids of the entities a retype moved. A live record keeps the id it absorbed, which unmerge gives back.
+ * Read every undone merge as the split it left, and the live merge that has since ended the split. A side that a live merge has absorbed stands for the entity that holds it now. A split ends when the same two entities are merged again after it; once a retype gave one of them a new id, rejoined_by names that merge.
+ *
+ * @param runner (GraphPrimitives): the graph runner.
+ * @param ns (string): the namespace.
+ * @param stored (ReadonlySet<string>): the id of every stored entity, or nothing to look up the absorbed ones.
+ * @return (Promise<Split[]>): the splits.
+ */
+export async function scanSplits(runner: GraphPrimitives, ns: string, stored?: ReadonlySet<string>): Promise<Split[]> {
+  const live = new Map<string, [survivor: string, absorbed: string, made: number]>();
+  const undone: Array<[id: string, survivor: string, absorbed: string, at: number, rejoined: string | null]> = [];
+  for await (const rows of ops.scanNodes(runner, ns, L_MERGE)) {
+    for (const row of rows) {
+      const [id, survivor, absorbed] = [row.id as string, row.survivor_id as string, row.absorbed_id as string];
+      if (row.reverted_at != null) {
+        const at = epochMicros(fromIso(row.reverted_at)!);
+        undone.push([id, survivor, absorbed, at, (row.rejoined_by as string | undefined) ?? null]);
+      } else live.set(id, [survivor, absorbed, epochMicros(fromIso(row.created_at)!)]);
+    }
+  }
+  if (!undone.length) return [];
+  const names = (): string[] => [...new Set([...live.values()].map(([, absorbed]) => absorbed))].sort(comparePy);
+  const present = stored ?? (await ops.nodesById(runner, ns, L_ENTITY, names()));
+  const into = new Map<string, [number, string]>();
+  const joined = new Map<string, [number, string]>();
+  const pairOf = (a: string, b: string): string => JSON.stringify([a, b].sort(comparePy));
+  const keepLatest = (of: Map<string, [number, string]>, key: string, made: number, id: string): void => {
+    const last = of.get(key);
+    if (!last || made > last[0] || (made === last[0] && comparePy(id, last[1]) > 0)) of.set(key, [made, id]);
+  };
+  for (const [id, [survivor, absorbed, made]] of live) {
+    keepLatest(joined, pairOf(survivor, absorbed), made, id);
+    if (!present.has(absorbed)) keepLatest(into, absorbed, made, survivor);
+  }
+  const held = new Map<string, string>();
+  const holder = (eid: string): string => {
+    const path: string[] = [];
+    let at = eid;
+    while (into.has(at) && !held.has(at)) {
+      held.set(at, at);
+      path.push(at);
+      at = into.get(at)![1];
+    }
+    const end = held.get(at) ?? at;
+    for (const id of path) held.set(id, end);
+    return end;
+  };
+  return undone.map(([id, survivor, absorbed, at, rejoined]) => {
+    const [a, b] = [holder(survivor), holder(absorbed)];
+    if (rejoined !== null && live.has(rejoined)) return [id, a, b, rejoined];
+    const merged = [joined.get(pairOf(survivor, absorbed)), joined.get(pairOf(a, b))];
+    return [id, a, b, merged.find((last) => last !== undefined && last[0] >= at)?.[1] ?? null];
+  });
+}
+
+/**
+ * Point merge records at the new ids of the entities a retype moved. A live record keeps the id it absorbed, which unmerge gives back, so each split that a live merge ended first names that merge, as their ids may stop matching.
  *
  * @param runner (GraphPrimitives): the graph runner.
  * @param ns (string): the namespace.
@@ -1230,23 +1288,23 @@ function movedRewrite(
 async function moveMerges(runner: GraphPrimitives, ns: string, moved: ReadonlyMap<string, string>): Promise<void> {
   const eids = [...moved.keys()];
   const rows = new Map<string, Props>();
-  for (const row of await ops.nodesWhere(runner, ns, L_MERGE, "survivor_id", eids)) rows.set(row.id as string, row);
-  for (const row of await ops.nodesWhere(runner, ns, L_MERGE, "absorbed_id", eids)) {
-    if (row.reverted_at != null) rows.set(row.id as string, row);
+  for (const side of ["survivor_id", "absorbed_id"]) {
+    for (const row of await ops.nodesWhere(runner, ns, L_MERGE, side, eids)) rows.set(row.id as string, row);
   }
+  if (!rows.size) return;
+  const ended = new Map<string, string>();
+  for (const [mid, , , by] of await scanSplits(runner, ns)) if (by !== null) ended.set(mid, by);
+  const rest = [...ended.keys()].filter((mid) => !rows.has(mid));
+  for (const [mid, row] of await ops.nodesById(runner, ns, L_MERGE, rest)) rows.set(mid, row);
   const swap = (eid: unknown): string => moved.get(eid as string) ?? (eid as string);
-  await runner.upsertNodes(
-    ns,
-    L_MERGE,
-    [...rows].map(([mid, row]) => [
-      mid,
-      {
-        ...row,
-        survivor_id: swap(row.survivor_id),
-        ...(row.reverted_at == null ? {} : { absorbed_id: swap(row.absorbed_id) }),
-      },
-    ]),
-  );
+  const changed: Array<[string, Props]> = [];
+  for (const [mid, row] of rows) {
+    const next: Props = { ...row, survivor_id: swap(row.survivor_id) };
+    if (row.reverted_at != null) next.absorbed_id = swap(row.absorbed_id);
+    if (ended.has(mid)) next.rejoined_by = ended.get(mid)!;
+    if (!deepEqual(next, row)) changed.push([mid, next]);
+  }
+  await runner.upsertNodes(ns, L_MERGE, changed);
 }
 
 /**

@@ -9407,6 +9407,8 @@ async function duplicateGroups(graph: SelfGraph): Promise<unknown> {
   await split.entities.merge("human:e", "human:d");
   await split.entities.create("d", "Human", { id: "human:d", aliases: ["Nick"] });
   splits.push(await split.maintenance.duplicateEntities());
+  await split.maintenance.renameType("Human", "Member", { dry_run: false });
+  splits.push(await split.maintenance.duplicateEntities());
   return toJsonable({
     groups: [
       await finder(),

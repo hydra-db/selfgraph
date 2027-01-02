@@ -23,7 +23,7 @@ import {
   R_CONSIDERED,
 } from "./labels.js";
 import { type LLMArg, resolveLlm } from "./llm/index.js";
-import { evidenceAt, moveEvidence, moveRelations, relationIds, scanLiveMerges } from "./maintenance.js";
+import { evidenceAt, moveEvidence, moveRelations, relationIds, scanLiveMerges, scanSplits } from "./maintenance.js";
 import {
   DEFAULT_STATUS,
   type DecisionTrace,
@@ -995,7 +995,7 @@ function derivedPair(a: Entity, b: Entity): [number, string] | null {
 }
 
 /**
- * Find the entities each entity was split from by an unmerge, which the finder must not suggest merging again. A side that a live merge has since absorbed stands for the entity that holds it now. A split ends when the same two entities are merged again after it.
+ * Find the entities each entity was split from by an unmerge, which the finder must not suggest merging again.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -1003,42 +1003,9 @@ function derivedPair(a: Entity, b: Entity): [number, string] | null {
  * @return (Map<string, Set<string>>): each entity id to the ids it stays apart from, in both directions.
  */
 async function splitPairs(runner: Runner, ns: string, stored: ReadonlySet<string>): Promise<Map<string, Set<string>>> {
-  const into = new Map<string, [number, string]>();
-  const joined = new Map<string, number>();
-  const splits: Array<[string, string, number]> = [];
-  const pairOf = (a: string, b: string): string => JSON.stringify([a, b].sort(comparePy));
-  for await (const rows of ops.scanNodes(runner, ns, L_MERGE)) {
-    for (const row of rows) {
-      const [survivor, absorbed] = [row.survivor_id as string, row.absorbed_id as string];
-      if (row.reverted_at != null) {
-        splits.push([survivor, absorbed, epochMicros(fromIso(row.reverted_at)!)]);
-        continue;
-      }
-      const made = epochMicros(fromIso(row.created_at)!);
-      const pair = pairOf(survivor, absorbed);
-      const last = joined.get(pair);
-      if (last === undefined || made > last) joined.set(pair, made);
-      if (stored.has(absorbed)) continue;
-      const held = into.get(absorbed);
-      if (held === undefined || made > held[0] || (made === held[0] && comparePy(survivor, held[1]) > 0)) {
-        into.set(absorbed, [made, survivor]);
-      }
-    }
-  }
-  const holder = (eid: string): string => {
-    const passed = new Set<string>();
-    let at = eid;
-    while (into.has(at) && !passed.has(at)) {
-      passed.add(at);
-      at = into.get(at)![1];
-    }
-    return at;
-  };
   const apart = new Map<string, Set<string>>();
-  for (const [survivor, absorbed, undone] of splits) {
-    const [a, b] = [holder(survivor), holder(absorbed)];
-    const merged = [joined.get(pairOf(survivor, absorbed)), joined.get(pairOf(a, b))];
-    if (a === b || merged.some((at) => at !== undefined && at >= undone)) continue;
+  for (const [, a, b, ended] of await scanSplits(runner, ns, stored)) {
+    if (a === b || ended !== null) continue;
     apart.set(a, (apart.get(a) ?? new Set()).add(b));
     apart.set(b, (apart.get(b) ?? new Set()).add(a));
   }
@@ -1053,7 +1020,7 @@ async function splitPairs(runner: Runner, ns: string, stored: ReadonlySet<string
  * @param apart (ReadonlyMap<string, ReadonlySet<string>>): each entity id to the ids it stays apart from.
  * @return (Link[]): the pairs that still hold.
  */
-export function keepApart(
+function keepApart(
   links: Link[],
   parent: Map<string, string>,
   apart: ReadonlyMap<string, ReadonlySet<string>>,

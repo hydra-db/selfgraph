@@ -369,7 +369,7 @@ class Entities(Resource):
         """Give one entity a new type and the id type:<name part>, keeping its relations and their history.
 
         Its relations move with every version; relation, preference, and decision ids derived from it are derived
-        again; its evidence, profile, decision links, and the merge records it survived follow, as
+        again; its evidence, profile, decision links, and merge records follow, as
         maintenance.rename_type moves a whole type. A new id that is already stored raises ConflictError before
         writing. Retyping the new id back to old_type undoes it. With a schema, an alias becomes its type name, and
         a type the schema does not declare gives an unknown_entity_type warning, or fails in strict mode; the entity

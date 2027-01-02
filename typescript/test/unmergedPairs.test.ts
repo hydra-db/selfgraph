@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 
 import type { DuplicateEntitiesOptions, EntityInput, SelfGraph } from "../src/index.js";
-import { keepApart } from "../src/resolution.js";
+import { scanSplits } from "../src/maintenance.js";
+import type { GraphPrimitives } from "../src/protocols.js";
 import { forEachStore, freshGraphs, type StoreSpec } from "./helpers.js";
 
 const [JANE, JD] = ["person:jane-doe", "person:jd"];
@@ -144,15 +145,6 @@ function suite(spec: StoreSpec) {
     );
   });
 
-  it("#2376 merging a split pair by hand overrides the split", async () => {
-    const g = await splitByAlias(open());
-    expect(await groups(g)).toEqual([]);
-    await g.entities.merge(JANE, JD);
-    expect(await idsOf(g)).toEqual([JANE]);
-    await g.entities.create("JD", "Person", { id: JD });
-    expect(await groups(g)).toEqual([[[JANE, JD], "alias"]]);
-  });
-
   it("#2376 a pair split again stays apart", async () => {
     const g = await splitByAlias(open());
     await split(g, JANE, JD);
@@ -201,21 +193,47 @@ function suite(spec: StoreSpec) {
     expect(await groups(g)).toEqual([[["human:jane-doe", "human:jd"], "alias"]]);
   });
 
+  const moves: Array<string[] | null> = [null, [JANE, JD], [JD, JANE]];
+  it.each(moves.flatMap((ids) => [JANE, JD].map((absorbed) => ({ ids, absorbed }))))(
+    "#2376 a split that a merge ended stays ended through new types: $ids, $absorbed",
+    async ({ ids, absorbed }) => {
+      const g = await splitByAlias(open());
+      const live = (await g.entities.merge(absorbed === JD ? JANE : JD, absorbed)).merges[0]!;
+      await g.entities.create(absorbed === JANE ? "Jane Doe" : "JD", "Person", {
+        id: absorbed,
+        aliases: absorbed === JANE ? ["JD"] : [],
+      });
+      expect(await groups(g)).toEqual([[[JANE, JD], "alias"]]);
+      for (const [old, type] of [
+        ["person", "human"],
+        ["human", "member"],
+      ] as const) {
+        if (ids === null) await g.maintenance.renameType(old, type, { dry_run: false });
+        else for (const id of ids) await g.entities.retype(id.replace("person", old), type);
+        expect(await groups(g)).toEqual([[[`${type}:jane-doe`, `${type}:jd`], "alias"]]);
+      }
+      await g.entities.unmerge(live.id);
+      expect(await idsOf(g)).toContain(absorbed);
+      expect(await groups(g)).toEqual([]);
+    },
+  );
+
+  it.each(["bc", "cb"])("#2376 a split that its holder ended stays ended through retype: %s", async (order) => {
+    const g = open({ resolver: "exact" });
+    await g.insert.facts({ entities: people(["A", ["Nick"]], ["B", ["Nick"]], ["C", ["Nick"]]) });
+    await split(g, "person:a", "person:b");
+    await g.entities.merge("person:c", "person:a");
+    expect(await groups(g)).toEqual([]);
+    await g.entities.merge("person:b", "person:c");
+    await g.entities.create("C", "Person", { id: "person:c", aliases: ["Nick"] });
+    expect(await groups(g)).toEqual([[["person:b", "person:c"], "alias"]]);
+    for (const name of order) await g.entities.retype(`person:${name}`, "Human");
+    expect(await groups(g)).toEqual([[["human:b", "human:c"], "alias"]]);
+  });
+
   it.each([JANE, JD])("#2376 a split survives retyping each side: %s first", async (eid) => {
     const g = await splitByAlias(open());
     for (const id of [eid, eid === JANE ? JD : JANE]) await g.entities.retype(id, "Human");
-    expect(await groups(g)).toEqual([]);
-  });
-
-  it("#2376 retype leaves a live merge naming the entity it absorbed", async () => {
-    const g = await splitByAlias(open());
-    const live = (await g.entities.merge(JANE, JD)).merges[0]!;
-    await g.entities.create("Other", "Person", { id: JD });
-    await g.entities.retype(JD, "Human");
-    const records = (await g.entities.merges(JANE)).items.filter((m) => m.reverted_at === null);
-    expect(records.map((m) => [m.id, m.absorbed_id])).toEqual([[live.id, JD]]);
-    await g.entities.unmerge(live.id);
-    expect(await idsOf(g)).toEqual(["human:jd", JANE, JD]);
     expect(await groups(g)).toEqual([]);
   });
 
@@ -261,22 +279,19 @@ function suite(spec: StoreSpec) {
 
 await forEachStore("unmerged pairs", suite);
 
-it("#2376 a split outside every group changes nothing", () => {
-  const links: Parameters<typeof keepApart>[0] = [
-    ["a", "b", [0.95, "alias"]],
-    ["c", "d", [1, "external_id"]],
-  ];
-  const parent = new Map([
-    ["b", "a"],
-    ["d", "c"],
-  ]);
-  const apart = new Map([
-    ["a", new Set(["c"])],
-    ["c", new Set(["a"])],
-  ]);
-  expect(keepApart(links, parent, apart)).toBe(links);
-  expect([...parent]).toEqual([
-    ["b", "a"],
-    ["d", "c"],
-  ]);
+it("#2376 a long chain of merges is followed once", async () => {
+  const size = 20_000;
+  const at = "2026-01-01T00:00:00+00:00";
+  const order = Array.from({ length: size }, (_, n) => n);
+  const chain = order.map((n) => ({ id: `m${n}`, survivor_id: `e${n + 1}`, absorbed_id: `e${n}`, created_at: at }));
+  const undone = chain.map((row, n) => ({ ...row, id: `u${n}`, survivor_id: "peer", reverted_at: at }));
+  const runner = {
+    async *iterNodes() {
+      yield [...chain, ...undone];
+    },
+  } as unknown as GraphPrimitives;
+  const began = performance.now();
+  const splits = await scanSplits(runner, "ns", new Set(["peer", `e${size}`]));
+  expect(performance.now() - began).toBeLessThan(5000);
+  expect(splits).toEqual(order.map((n) => [`u${n}`, "peer", `e${size}`, null]));
 });

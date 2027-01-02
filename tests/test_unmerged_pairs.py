@@ -1,4 +1,5 @@
 import random
+import time
 
 import pytest
 from helpers import fresh_graph, run
@@ -131,15 +132,6 @@ def test_2376_a_split_follows_a_side_merged_into_others(absorbed, held, undone):
     assert _groups(g) == [(group, "alias") for group in undone]
 
 
-def test_2376_merging_a_split_pair_by_hand_overrides_the_split():
-    g = _split_by_alias()
-    assert _groups(g) == []
-    run(g.entities.merge(JANE, JD))
-    assert _ids(g) == [JANE]
-    run(g.entities.create("JD", "Person", id=JD))
-    assert _groups(g) == [([JANE, JD], "alias")]
-
-
 def test_2376_a_pair_split_again_stays_apart():
     g = _split_by_alias()
     _split(g, JANE, JD)
@@ -187,23 +179,61 @@ def test_2376_a_split_survives_rename_type_and_its_record_names_the_new_ids():
     assert _groups(g) == [(["human:jane-doe", "human:jd"], "alias")]
 
 
+@pytest.mark.parametrize("moves", ["rename", (JANE, JD), (JD, JANE)])
+@pytest.mark.parametrize("survivor,absorbed", [(JANE, JD), (JD, JANE)])
+def test_2376_a_split_that_a_merge_ended_stays_ended_through_new_types(survivor, absorbed, moves):
+    g = _split_by_alias()
+    live = run(g.entities.merge(survivor, absorbed)).merges[0]
+    name, aliases = ("Jane Doe", ["JD"]) if absorbed == JANE else ("JD", [])
+    run(g.entities.create(name, "Person", id=absorbed, aliases=aliases))
+    assert _groups(g) == [([JANE, JD], "alias")]
+    for old, new in (("person", "human"), ("human", "member")):
+        if moves == "rename":
+            run(g.maintenance.rename_type(old, new, dry_run=False))
+        else:
+            for eid in moves:
+                run(g.entities.retype(eid.replace("person", old), new))
+        assert _groups(g) == [([f"{new}:jane-doe", f"{new}:jd"], "alias")]
+    run(g.entities.unmerge(live.id))
+    assert absorbed in _ids(g)
+    assert _groups(g) == []
+
+
+@pytest.mark.parametrize("order", [("b", "c"), ("c", "b")])
+def test_2376_a_split_that_its_holder_ended_stays_ended_through_retype(order):
+    g = fresh_graph("split", resolver="exact")
+    run(g.insert.facts({"entities": _people(*((n, ["Nick"], {}) for n in "ABC"))}))
+    _split(g, "person:a", "person:b")
+    run(g.entities.merge("person:c", "person:a"))
+    assert _groups(g) == []
+    run(g.entities.merge("person:b", "person:c"))
+    run(g.entities.create("C", "Person", id="person:c", aliases=["Nick"]))
+    assert _groups(g) == [(["person:b", "person:c"], "alias")]
+    for name in order:
+        run(g.entities.retype(f"person:{name}", "Human"))
+    assert _groups(g) == [(["human:b", "human:c"], "alias")]
+
+
+def test_2376_a_long_chain_of_merges_is_followed_once():
+    size, at = 20_000, "2026-01-01T00:00:00+00:00"
+    chain = [{"id": f"m{n}", "survivor_id": f"e{n + 1}", "absorbed_id": f"e{n}", "created_at": at} for n in range(size)]
+    undone = [{**row, "id": f"u{n}", "survivor_id": "peer", "reverted_at": at} for n, row in enumerate(chain)]
+
+    class Runner:
+        async def iter_nodes(self, ns, label, page):
+            yield [*chain, *undone]
+
+    began = time.perf_counter()
+    apart = run(resolution._split_pairs(Runner(), "ns", {"peer", f"e{size}"}))
+    assert time.perf_counter() - began < 5
+    assert apart == {"peer": {f"e{size}"}, f"e{size}": {"peer"}}
+
+
 @pytest.mark.parametrize("order", [(JANE, JD), (JD, JANE)])
 def test_2376_a_split_survives_retyping_each_side(order):
     g = _split_by_alias()
     for eid in order:
         run(g.entities.retype(eid, "Human"))
-    assert _groups(g) == []
-
-
-def test_2376_retype_leaves_a_live_merge_naming_the_entity_it_absorbed():
-    g = _split_by_alias()
-    live = run(g.entities.merge(JANE, JD)).merges[0]
-    run(g.entities.create("Other", "Person", id=JD))
-    run(g.entities.retype(JD, "Human"))
-    [record] = [m for m in run(g.entities.merges(JANE)).items if m.reverted_at is None]
-    assert (record.id, record.absorbed_id) == (live.id, JD)
-    run(g.entities.unmerge(live.id))
-    assert _ids(g) == ["human:jd", JANE, JD]
     assert _groups(g) == []
 
 
@@ -237,10 +267,3 @@ def test_2376_random_splits_never_share_a_group_and_leave_the_rest_as_it_was():
         whole = [d for d in before if not any({a, b} <= set(d[0]) for a, b in pairs)]
         assert [d for d in after if d in whole] == whole
         assert all(any(set(group) <= set(old) for old, _ in before) for group, _ in after)
-
-
-def test_2376_a_split_outside_every_group_changes_nothing():
-    links = [("a", "b", (0.95, "alias")), ("c", "d", (1.0, "external_id"))]
-    parent = {"b": "a", "d": "c"}
-    assert resolution._keep_apart(links, parent, {"a": {"c"}, "c": {"a"}}) is links
-    assert parent == {"b": "a", "d": "c"}

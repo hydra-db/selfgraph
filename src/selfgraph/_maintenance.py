@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from functools import partial
-from typing import Any, Literal, NamedTuple
+from typing import Any, Literal, NamedTuple, cast
 
 from . import _ops
 from . import ids as _ids
@@ -1056,9 +1056,64 @@ def _moved_rewrite(rw: dict, ents: Mapping[str, str], ids: Mapping[str, Mapping[
     return {**rw, "id": own.get(rw["id"], rw["id"]), "original": original, "rewritten": out}
 
 
+async def scan_splits(
+    runner: GraphPrimitives, ns: str, stored: Collection[str] | None = None
+) -> list[tuple[str, str, str, str | None]]:
+    """Read every undone merge as the split it left, and the live merge that has since ended the split.
+
+    A side that a live merge has absorbed stands for the entity that holds it now. A split ends when the same two
+    entities are merged again after it; once a retype gave one of them a new id, rejoined_by names that merge.
+
+    @param runner (GraphPrimitives): graph runner.
+    @param ns (str): namespace.
+    @param stored (Collection[str] | None): the id of every stored entity, or None to look up the absorbed ones.
+    @return (list[tuple[str, str, str, str | None]]): each undone merge's id, the entities that hold its survivor and
+        its absorbed entity, and the id of the live merge that ended the split, or None while it holds.
+    """
+    live: dict[str, tuple[str, str, datetime]] = {}
+    undone: list[tuple[str, str, str, datetime, str | None]] = []
+    async for rows in _ops.scan_nodes(runner, ns, L_MERGE):
+        for row in rows:
+            at = from_iso(row.get("reverted_at"))
+            if at is not None:
+                undone.append((row["id"], row["survivor_id"], row["absorbed_id"], at, row.get("rejoined_by")))
+            else:
+                live[row["id"]] = (row["survivor_id"], row["absorbed_id"], cast(datetime, from_iso(row["created_at"])))
+    if not undone:
+        return []
+    if stored is None:
+        stored = await _ops._nodes_by_id(runner, ns, L_ENTITY, sorted({absorbed for _, absorbed, _ in live.values()}))
+    into: dict[str, tuple[datetime, str]] = {}
+    joined: dict[frozenset[str], tuple[datetime, str]] = {}
+    for mid, (survivor, absorbed, made) in live.items():
+        pair = frozenset((survivor, absorbed))
+        joined[pair] = max((made, mid), joined.get(pair, (made, mid)))
+        if absorbed not in stored:
+            into[absorbed] = max((made, survivor), into.get(absorbed, (made, survivor)))
+    held: dict[str, str] = {}
+
+    def holder(eid: str) -> str:
+        path = []
+        while eid in into and eid not in held:
+            held[eid] = eid
+            path.append(eid)
+            eid = into[eid][1]
+        end = held.get(eid, eid)
+        held.update(dict.fromkeys(path, end))
+        return end
+
+    splits = []
+    for mid, survivor, absorbed, at, rejoined in undone:
+        a, b = holder(survivor), holder(absorbed)
+        merged = [joined[pair] for pair in (frozenset((survivor, absorbed)), frozenset((a, b))) if pair in joined]
+        ended = rejoined if rejoined in live else next((by for made, by in merged if made >= at), None)
+        splits.append((mid, a, b, ended))
+    return splits
+
+
 async def _move_merges(runner: GraphPrimitives, ns: str, moved: Mapping[str, str]) -> None:
     """Point merge records at the new ids of the entities a retype moved. A live record keeps the id it absorbed, which
-    unmerge gives back.
+    unmerge gives back, so each split that a live merge ended first names that merge, as their ids may stop matching.
 
     @param runner (GraphPrimitives): graph runner.
     @param ns (str): namespace.
@@ -1066,14 +1121,23 @@ async def _move_merges(runner: GraphPrimitives, ns: str, moved: Mapping[str, str
     @return (None): nothing.
     """
     eids = list(moved)
-    rows = {row["id"]: row for row in await _ops._nodes_where(runner, ns, L_MERGE, "survivor_id", eids)}
-    for row in await _ops._nodes_where(runner, ns, L_MERGE, "absorbed_id", eids):
-        if row.get("reverted_at") is not None:
-            rows[row["id"]] = row
+    rows = {
+        row["id"]: row
+        for side in ("survivor_id", "absorbed_id")
+        for row in await _ops._nodes_where(runner, ns, L_MERGE, side, eids)
+    }
+    if not rows:
+        return
+    ended = {mid: by for mid, _, _, by in await scan_splits(runner, ns) if by is not None}
+    rows |= await _ops._nodes_by_id(runner, ns, L_MERGE, [mid for mid in ended if mid not in rows])
     changed = []
     for mid, row in rows.items():
         sides = ("survivor_id",) if row.get("reverted_at") is None else ("survivor_id", "absorbed_id")
-        changed.append((mid, {**row, **{side: moved.get(row[side], row[side]) for side in sides}}))
+        new = {**row, **{side: moved.get(row[side], row[side]) for side in sides}}
+        if mid in ended:
+            new["rejoined_by"] = ended[mid]
+        if new != row:
+            changed.append((mid, new))
     await runner.upsert_nodes(ns, L_MERGE, changed)
 
 
