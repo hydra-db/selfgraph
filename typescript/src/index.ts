@@ -136,6 +136,7 @@ export {
   type Neighbor,
   type NeighborsResult,
   type Outcome,
+  type OutdatedSentence,
   type Page,
   type ParsedDecisionTraceInput,
   type ParsedDocument,

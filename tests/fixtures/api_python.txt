@@ -33,6 +33,7 @@ selfgraph.ChangeImpactResult: class(BaseModel)
   .truncated: bool = False
 selfgraph.CitationReport: class(BaseModel)
   .ok: bool
+  .outdated: list[OutdatedSentence] = factory
   .uncited: list[str] = factory
   .unknown: list[int] = factory
   .unsupported: list[UnsupportedSentence] = factory
@@ -865,6 +866,10 @@ selfgraph.NotFoundError: class(SelfGraphError)
   .hint: property
   .retryable: property
   .to_dict(self) -> dict[str, Any]
+selfgraph.OutdatedSentence: class(BaseModel)
+  .cited: list[int]
+  .outdated: list[int]
+  .sentence: str
 selfgraph.Page: class(BaseModel, Generic)
   .items: list[T] = factory
   .next_cursor: str | None = None

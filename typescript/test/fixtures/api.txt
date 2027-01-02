@@ -209,7 +209,7 @@ src/testing.ts scrubTimes(value: unknown): unknown
 src/testing.ts storeContract(factory: StoreFactory): Record<string, () => Promise<void>>
 type unexported AnswerIndex = [owners: Map<string, Map<string, Entity>>, vocabulary: AnswerVocabulary]
 type unexported BoltAuth = string | readonly [string, string] | AuthToken | null | undefined
-type unexported CitationRecord = Pick<ContextEvidence, "n" | "text"> & Partial<Pick<ContextEvidence, "id" | "kind">>
+type unexported CitationRecord = Pick<ContextEvidence, "n" | "text"> & Partial<Pick<ContextEvidence, "id" | "kind" | "labels">>
 type unexported DeepReadonly<T> = T extends Date ? T : T extends readonly (infer U)[] ? readonly DeepReadonly<U>[] : T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]>; } : T
 type unexported Given<T> = { [K in keyof T]?: T[K] | undefined; }
 type unexported GraphOp<T> = (store: GraphPrimitives, ns: string) => Promise<T>

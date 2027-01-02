@@ -3901,13 +3901,16 @@ async def _rerank_scores(graph: SelfGraph, tier: str, query: str, texts: list[st
     return scores
 
 
+_LATE: tuple[ContextLabel, ...] = ("reversed", "superseded")
+
+
 def _late(record: ContextRecord) -> bool:
     """Report whether a record states something no longer current: a superseded passage or a reversed decision.
 
     @param record (ContextRecord): the record.
     @return (bool): True when it is marked superseded or reversed.
     """
-    return "superseded" in record.labels or "reversed" in record.labels
+    return any(label in record.labels for label in _LATE)
 
 
 def _hold_late(records: list[ContextRecord], nearness: Mapping[str, int]) -> list[ContextRecord]:

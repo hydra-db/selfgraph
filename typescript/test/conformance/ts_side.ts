@@ -8528,6 +8528,18 @@ async function citations(graph: SelfGraph): Promise<unknown> {
     "Soft\u00adly, Sales™ rose １０² ㎏ and ½ ｶﾞ５％ [1].",
     "Sales rose １０²⁰ and 1½ to 10⁻³ [1].",
   ];
+  const dated = [
+    { n: 1, kind: "passage", text: "Zoë works at Acme in Oslo.", labels: ["superseded"] },
+    { n: 2, kind: "relation", text: "Zoë -[WORKS_AT]-> Globex", labels: ["certified"] },
+    { n: 3, kind: "entity", text: "Zoë [Person]", labels: "superseded" },
+    { n: 4, kind: "entity", text: "Acme [Company]", labels: null },
+    { n: 5, kind: "decision", text: "Zoë leaves Acme", labels: ["unsourced", "reversed"] },
+  ];
+  const datedAnswers = [
+    "Zoë works at Acme [1]. Zoë works at Globex [1-2]. Zoë works in Paris [1].",
+    "Zoë works at Acme [1, 2]. Zoë Acme [1, 3, 4]. Zoë works and leaves [2, 5, 9].",
+    "Zoë leaves Oslo [1, 5]. Zoë [3, 5]. Acme [4]. It is [5]. Zoë works at Acme.",
+  ];
   return toJsonable({
     numbered: [first, later].map((r) => [r.context, r.evidence]),
     reports: answers.map((a) => checkCitations(a, first)),
@@ -8554,6 +8566,7 @@ async function citations(graph: SelfGraph): Promise<unknown> {
       await g.checkCitations("a [1].", [{ n: 1.0, text: "a" }]),
     ],
     unspaced: unspacedAnswers.map((a) => checkCitations(a, unspaced)),
+    outdated: datedAnswers.map((a) => checkCitations(a, dated)),
   });
 }
 

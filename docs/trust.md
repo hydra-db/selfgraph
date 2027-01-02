@@ -257,7 +257,8 @@ MCP it reads the evidence of the session's numbered `retrieve` calls. With recor
   "uncited": [],
   "unsupported": [
     {"sentence": "Bob lives in Paris [1, 3].", "cited": [1, 3], "missing": ["Paris"], "closest": 3}
-  ]
+  ],
+  "outdated": []
 }
 ```
 
@@ -265,6 +266,9 @@ MCP it reads the evidence of the session's numbered `retrieve` calls. With recor
   with no citation, and `unsupported` the sentences with words no cited record holds.
 - `closest` is the cited record holding the most of the sentence's words, the first on a
   tie, or `null` when none holds any.
+- `outdated` lists the sentences supported only with records marked `[superseded]` or
+  `[reversed]`, as `{sentence, cited, outdated}` with the numbers of those records. It
+  does not change `ok`, since an old record can back a sentence about the past.
 - `[n]`, `[n, m]`, `[n-m]`, `[^n]`, and `【n】` are citations. A range with up to three
   digits on each end cites its ends and the numbers between them the evidence holds, so
   `[2021-2022]` is not a citation.

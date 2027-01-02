@@ -96,7 +96,7 @@ exported name appears on no page, or when a mark here is wrong.
 | `RetrieveOptions`, `Strategy`, `SeedTier`, `RerankTier` (TypeScript) | The options of `retrieve`, and its `strategy`, `seeds`, and `rerank` values ([parameters](../retrieval.md#parameters)). |
 | `Embedder`, `Reranker` | The objects `embedder=` and `reranker=` take ([seeding tiers](../retrieval.md#seeding-tiers), [reranking](../retrieval.md#reranking)). |
 | `ContextFormat`, `ContextRenderer`, `ContextRecord`, `ContextLabel` | The built-in context formats, a renderer of your own, one context record, and its trust labels ([context format](../retrieval.md#context-format)). |
-| `ContextEvidence`, `CitationReport`, `UnsupportedSentence` | A numbered record, the result of `check_citations`, and a sentence it found no support for ([citing the context](../retrieval.md#citing-the-context)). |
+| `ContextEvidence`, `CitationReport`, `UnsupportedSentence`, `OutdatedSentence` | A numbered record, the result of `check_citations`, a sentence it found no support for, and one it found only outdated support for ([citing the context](../retrieval.md#citing-the-context)). |
 | `CitationEvidence` (TypeScript) | What `checkCitations` takes as evidence. |
 | `SearchResult`, `SearchPassage`, `SearchLink` | The result of `search`, a passage in it, and the name that raised a passage ([search](../retrieval.md#search)). |
 | `SearchOptions`, `SearchKind` (TypeScript) | The options of `search` and the kinds of hit. |

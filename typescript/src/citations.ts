@@ -3,7 +3,7 @@ import { FORMAT, normalizeText, wordRuns } from "./ids.js";
 import { MARK_CLASS } from "./internal/marks.js";
 import { PY_WS_CLASS, pyStrip } from "./internal/py.js";
 import { DECIMAL_CLASS, LETTER_CLASS, WORD_CLASS } from "./internal/unicode.js";
-import type { CitationReport, RetrievalResult, UnsupportedSentence } from "./models.js";
+import type { CitationReport, OutdatedSentence, RetrievalResult, UnsupportedSentence } from "./models.js";
 import {
   CLITIC,
   DASHES,
@@ -17,6 +17,7 @@ import {
   groupSearch,
   holdsNumbers,
   IRREGULAR,
+  LATE,
   type NumberMarks,
   numberSpans,
   STOPWORDS,
@@ -28,6 +29,13 @@ import { stem } from "./terms.js";
 import { typeName } from "./validate.js";
 
 type Term = { term: string; key: string | NumberMarks };
+type Cited = {
+  entity: boolean;
+  words: ReadonlySet<string>;
+  text: string;
+  numbers: readonly NumberMarks[];
+  late: boolean;
+};
 
 const WS = `[${PY_WS_CLASS}]`;
 const CITE = `\\^?(?:[0-9]{1,3}${WS}*[-\u2013]${WS}*[0-9]{1,3}|[0-9]+)`;
@@ -74,9 +82,9 @@ const NO_EVIDENCE = "evidence holds no numbered records; check against the resul
  * Read numbered evidence from a retrieve result, its JSON, or its evidence list.
  *
  * @param evidence (unknown): a RetrievalResult, or a list of evidence records.
- * @return (Map<number, [boolean, string]>): whether each record is an entity record, and its text, by its number.
+ * @return (Map<number, [boolean, string, boolean]>): by its number, whether each record is an entity record, its text, and whether it is labeled superseded or reversed.
  */
-function evidenceTexts(evidence: unknown): Map<number, [boolean, string]> {
+function evidenceTexts(evidence: unknown): Map<number, [boolean, string, boolean]> {
   let records = evidence;
   if (records !== null && typeof records === "object" && !Array.isArray(records)) {
     records = (records as { evidence?: unknown }).evidence;
@@ -85,12 +93,13 @@ function evidenceTexts(evidence: unknown): Map<number, [boolean, string]> {
     throw new ValidationError(NO_EVIDENCE, { field: "evidence" });
   }
   if (!Array.isArray(records)) throw new ValidationError(BAD_EVIDENCE, { field: "evidence" });
-  const texts = new Map<number, [boolean, string]>();
+  const texts = new Map<number, [boolean, string, boolean]>();
   for (const record of records) {
-    const { n, kind, text } = (record !== null && typeof record === "object" ? record : {}) as {
+    const { n, kind, text, labels } = (record !== null && typeof record === "object" ? record : {}) as {
       n?: unknown;
       kind?: unknown;
       text?: unknown;
+      labels?: unknown;
     };
     if (typeof n !== "number" || !Number.isInteger(n) || typeof text !== "string") {
       throw new ValidationError(BAD_EVIDENCE, { field: "evidence" });
@@ -101,7 +110,7 @@ function evidenceTexts(evidence: unknown): Map<number, [boolean, string]> {
         { field: "evidence" },
       );
     }
-    texts.set(n, [kind === "entity", text]);
+    texts.set(n, [kind === "entity", text, Array.isArray(labels) && LATE.some((label) => labels.includes(label))]);
   }
   return texts;
 }
@@ -325,6 +334,50 @@ function missingTerms(
 }
 
 /**
+ * Read from a cited record what a sentence's terms are looked up in.
+ *
+ * @param record ([boolean, string, boolean]): whether it is an entity record, its text, and whether it is labeled superseded or reversed.
+ * @return (Cited): its flags, word stems, folded text, and numbers.
+ */
+function citedRecord([entity, text, late]: readonly [boolean, string, boolean]): Cited {
+  const folded = foldEvidence(text);
+  return {
+    entity,
+    words: new Set(figureRuns(folded.replace(ELISION, "").replace(CLITIC, "")).map(stem)),
+    text: plain(folded),
+    numbers: textNumbers(folded),
+    late,
+  };
+}
+
+/**
+ * List the terms that the records a sentence cites do not support. Entity records do not add up: when all are one, only the one holding the most terms supports the sentence.
+ *
+ * @param keyed (readonly Term[]): the sentence's terms.
+ * @param records (readonly Cited[]): at least one cited record.
+ * @return ({ lacking: Term[]; best: number | null }): the terms with their keys, and the index of the record holding the most terms, the first on a tie, or null when none holds any.
+ */
+function lackingTerms(keyed: readonly Term[], records: readonly Cited[]): { lacking: Term[]; best: number | null } {
+  const held = records.map((r) => keyed.length - missingTerms(keyed, [r]).length);
+  const best = held.indexOf(Math.max(...held));
+  const pool = records.every((r) => r.entity) ? [records[best]!] : records;
+  return { lacking: missingTerms(keyed, pool), best: held[best] ? best : null };
+}
+
+/**
+ * Report whether a supported sentence is not supported without the cited records labeled superseded or reversed.
+ *
+ * @param keyed (readonly Term[]): the sentence's terms.
+ * @param records (readonly Cited[]): the cited records.
+ * @return (boolean): true when such a record is cited and the others do not hold every term.
+ */
+function needsLate(keyed: readonly Term[], records: readonly Cited[]): boolean {
+  const current = records.filter((record) => !record.late);
+  if (current.length === records.length) return false;
+  return !current.length || lackingTerms(keyed, current).lacking.length > 0;
+}
+
+/**
  * Read the numbers a sentence cites, from each [n], [^n], or 【n】, and from a range [n-m] its ends and the numbers between them that the evidence holds.
  *
  * @param sentence (string): the sentence.
@@ -349,7 +402,7 @@ function citedNumbers(sentence: string, texts: ReadonlyMap<number, unknown>): nu
  *
  * @param answer (string): the answer, citing context records as [n], [n, m], [n-m], [^n], or 【n】.
  * @param evidence (RetrievalResult | unknown): the numbered RetrievalResult, its JSON, or its evidence list.
- * @return (CitationReport): ok (false for an answer with no words), the cited numbers not in the evidence, the sentences with no citation, and the sentences citing a known record with words that none of their cited records hold, with the cited record holding the most of its words (the first on a tie), or null when none holds any. When every cited record is an entity record, only that one supports it. An uncited sentence with a negation and no word beyond common words and words such as graph, context, and say, as in "I don't know.", is a refusal and passes.
+ * @return (CitationReport): ok (false for an answer with no words), the cited numbers not in the evidence, the sentences with no citation, and the sentences citing a known record with words that none of their cited records hold, with the cited record holding the most of its words (the first on a tie), or null when none holds any. When every cited record is an entity record, only that one supports it. An uncited sentence with a negation and no word beyond common words and words such as graph, context, and say, as in "I don't know.", is a refusal and passes. outdated lists the supported sentences that would not be without the cited records labeled superseded or reversed; it does not change ok.
  */
 export function checkCitations(answer: string, evidence: RetrievalResult | unknown): CitationReport {
   if (typeof answer !== "string") {
@@ -359,6 +412,7 @@ export function checkCitations(answer: string, evidence: RetrievalResult | unkno
   const unknown = new Set<number>();
   const uncited: string[] = [];
   const unsupported: UnsupportedSentence[] = [];
+  const outdated: OutdatedSentence[] = [];
   let answered = false;
   for (const sentence of sentences(answer)) {
     const cited = citedNumbers(sentence, texts);
@@ -373,37 +427,29 @@ export function checkCitations(answer: string, evidence: RetrievalResult | unkno
       continue;
     }
     if (cited.every((n) => !texts.has(n))) continue;
-    const records = cited.flatMap((n) => {
-      const record = texts.get(n);
-      return record
-        ? [
-            {
-              entity: record[0],
-              words: new Set(figureRuns(foldEvidence(record[1]).replace(ELISION, "").replace(CLITIC, "")).map(stem)),
-              text: plain(foldEvidence(record[1])),
-              numbers: textNumbers(foldEvidence(record[1])),
-            },
-          ]
-        : [];
-    });
+    const known = cited.filter((n) => texts.has(n));
+    const records = known.map((n) => citedRecord(texts.get(n)!));
     const keyed = terms(sentence);
-    const held = records.map((r) => keyed.length - missingTerms(keyed, [r]).length);
-    const best = held.indexOf(Math.max(...held));
-    const pool = records.every((r) => r.entity) ? [records[best]!] : records;
-    const lacking = missingTerms(keyed, pool);
+    const { lacking, best } = lackingTerms(keyed, records);
     const wordsMissing = lacking.filter(({ key }) => typeof key === "string").map(({ key }) => key);
     const missing = [
       ...new Set(
         lacking.filter(({ key }) => typeof key === "string" || !wordsMissing.includes(key[2])).map(({ term }) => term),
       ),
     ];
-    const closest = held[best] ? cited.filter((n) => texts.has(n))[best]! : null;
-    if (missing.length) unsupported.push({ sentence, cited, missing, closest });
+    if (missing.length) {
+      unsupported.push({ sentence, cited, missing, closest: best === null ? null : known[best]! });
+      continue;
+    }
+    if (needsLate(keyed, records)) {
+      outdated.push({ sentence, cited, outdated: known.filter((_, i) => records[i]!.late) });
+    }
   }
   return {
     ok: answered && !(unknown.size || uncited.length || unsupported.length),
     unknown: [...unknown].sort((a, b) => a - b),
     uncited,
     unsupported,
+    outdated,
   };
 }
