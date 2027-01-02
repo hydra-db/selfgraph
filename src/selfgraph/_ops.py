@@ -5888,6 +5888,7 @@ async def resettle_endpoints(
     @param only (Callable[[list[str]], Awaitable[Collection[str]]] | None): given the ids that would come back, reads
         those that may, or None for any.
     @param keep (Collection[str]): the ids only turns away that a source still states.
+        When given, a relation that none of the moved ones retired still displaces the others while it held.
     @param kept (bool): the moved relations were retired, not deleted.
     @param back (Iterable[dict]): the newest edge rows of other retired relations to bring back as well.
     @param deleting (str | None): on deletion, the erased source id or empty string. None for moves and retirements.
@@ -5927,6 +5928,7 @@ async def resettle_endpoints(
     if only is not None and stale:
         allowed = await only([e["props"]["id"] for e in stale])
         drop = {e["props"]["id"] for e in stale if e["props"]["id"] not in allowed} - set(keep)
+        drop -= {e["props"]["id"] for e in stale if keep and e["props"]["invalidated_by"] not in ends_at}
         stale = [e for e in stale if e["props"]["id"] in allowed]
     older = _clear_older_pointers(every, found, {e["props"]["id"] for e in moved}) if in_place else []
     if not stale:

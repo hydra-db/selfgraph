@@ -6239,6 +6239,7 @@ async function applyWithdrawals(
  * Settle again each max_count endpoint a deleted or moved relation sat at, as supersede would settle it now.
  *
  * A relation that comes back is a new revision, with a bounded interval when a future rival still displaces it. With inPlace the retired version becomes current again under its own revision, and one another relation still retires keeps its revision with the new pointer. A relation only turns away no longer displaces the others, unless keep names it. With kept, the moved relations stay as retired versions, so one that comes back starts no earlier than the latest end of a moved relation at its slot, or of the moved relation its invalidated_by names.
+ * When keep is given, a relation that none of the moved ones retired still displaces the others while it held.
  *
  * @param runner (Runner): the graph runner.
  * @param ns (string): the namespace.
@@ -6305,8 +6306,8 @@ export async function resettleEndpoints(
   const drop = new Set<string>();
   if (only !== null && stale.length) {
     const allowed = await only(stale.map((edge) => idOf(edge.props)));
-    for (const edge of stale)
-      if (!allowed.has(idOf(edge.props)) && !keep.has(idOf(edge.props))) drop.add(idOf(edge.props));
+    const loose = stale.filter((e) => !keep.size || endsAt.has(e.props.invalidated_by as string));
+    for (const id of loose.map((e) => idOf(e.props))) if (!allowed.has(id) && !keep.has(id)) drop.add(id);
     stale = stale.filter((edge) => allowed.has(idOf(edge.props)));
   }
   const gone = new Set(moved.map((edge) => idOf(edge.props)));

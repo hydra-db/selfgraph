@@ -35,5 +35,6 @@
   ["undated, the date, then facts later", "Acme 17T10:00", "Globex 17T12:00 2026-06-17", "Initech+ 17T14:00", "Initech 17T16:00", {"now": "initech", "17T05:00": "globex", "17T11:00": "globex", "17T13:30": "globex"}],
   ["the date, undated, then facts later", "Acme 17T10:00 2026-06-17", "Globex 17T12:00", "Initech+ 17T14:00", "Initech 17T16:00", {"now": "initech", "17T05:00": "acme", "17T11:00": "acme", "17T13:30": "globex"}],
   ["undated, the date, then facts later for the date", "Acme 17T10:00", "Globex 17T12:00 2026-06-17", "Initech+ 17T14:00 2026-06-17", "Initech 17T16:00 2026-06-17", {"now": "initech", "17T05:00": "initech", "17T11:00": "initech", "17T13:30": "initech"}],
-  ["the date, undated, then facts later for the first", "Acme 17T10:00 2026-06-17", "Globex 17T12:00", "Acme*+ 17T14:00 2026-06-17", "Acme* 17T16:00 2026-06-17", {"now": "acme", "17T05:00": "acme", "17T11:00": "acme", "17T13:30": "acme"}]
+  ["the date, undated, then facts later for the first", "Acme 17T10:00 2026-06-17", "Globex 17T12:00", "Acme*+ 17T14:00 2026-06-17", "Acme* 17T16:00 2026-06-17", {"now": "acme", "17T05:00": "acme", "17T11:00": "acme", "17T13:30": "acme"}],
+  ["the date after a time still ahead, then undated", "Acme 17T10:00", "Globex 17T12:00 2026-06-17T13:00:00Z", "Initech 17T14:00", "Umbrella 17T16:00 2026-06-17", {"now": "initech", "17T05:00": "umbrella", "17T12:30": "umbrella", "17T13:30": "globex", "17T14:30": "initech"}]
 ]
