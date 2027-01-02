@@ -98,21 +98,21 @@ def _span_ends(rows: list[str]) -> dict[int, int]:
     return ends
 
 
-def _visible(row: str, offset: int, end: int, spans: dict[int, int]) -> tuple[str, int]:
-    """Mask from left to right so nested markers stay literal. @param row (str): line. @param offset (int): start.
-    @param end (int): hidden until. @param spans (dict): source ranges. @return (tuple): line and next end."""
+def _visible(row: str, offset: int, end: int, mask: str, spans: dict[int, int]) -> tuple[str, int, str]:
+    """Mask spans across lines. @param row (str): line. @param offset (int): start. @param end (int): hidden until.
+    @param mask (str): NUL for code, else space. @param spans (dict): ranges. @return (tuple): line, end and mask."""
     row = _ESCAPED_PAIRS.sub(lambda m: "\x00" * len(m[0]), row)
     start = pos = max(0, end - offset)
-    pieces = [" " * min(pos, len(row))]
+    pieces = [mask * min(pos, len(row))]
     while token := _MARKER.search(row, pos):
         pos = token.end()
         if token[1] or offset + token.start() not in spans:
             continue
-        end = spans[offset + token.start()]
+        end, mask = spans[offset + token.start()], "\x00" if token[0].startswith("`") else " "
         pieces.append(row[start : token.start()])
         start = pos = min(len(row), end - offset)
-        pieces.append(("\x00" if token[0].startswith("`") else " ") * (pos - token.start()))
-    return "".join(pieces) + row[start:], end
+        pieces.append(mask * (pos - token.start()))
+    return "".join(pieces) + row[start:], end, mask
 
 
 def _serialized(value: str) -> bool:
@@ -137,7 +137,7 @@ def _body(rows: list[str], first: int, exported: bool) -> list[tuple[int, str, b
     @param rows (list): lines. @param first (int): start. @param exported (bool): export. @return (list): blocks."""
     body, block, parents, paragraph = [], [], [], False
     fence = section = ""
-    spans, hidden = _span_ends(rows), 0
+    spans, hidden, mask = _span_ends(rows), 0, " "
     start = offset = sum(len(row) + 1 for row in rows[:first])
     for i, row in enumerate([*rows[first:], ""], first):
         here, offset = offset, offset + len(row) + 1
@@ -187,7 +187,7 @@ def _body(rows: list[str], first: int, exported: bool) -> list[tuple[int, str, b
             parents = parents if paragraph and not boundary else matched
             paragraph = not boundary
         if not fence:
-            row, hidden = _visible(row, here, hidden, spans)
+            row, hidden, mask = _visible(row, here, hidden, mask, spans)
         heading = _HEADING.fullmatch(row)
         continuation = parents and (not following or following.startswith(("  ", "\t")))
         split = _BREAK.fullmatch(row.removesuffix("\r")) or (

@@ -103,21 +103,21 @@ function spanEnds(rows: string[]): Map<number, number> {
   return ends;
 }
 
-/** Mask from left to right so nested markers stay literal. @param row (string): line. @param offset (number): start. @param end (number): hidden until. @param spans (Map): source ranges. @return (tuple): line and next end. */
-function visible(row: string, offset: number, end: number, spans: Map<number, number>): [string, number] {
+/** Mask spans across lines. @param row (string): line. @param offset (number): start. @param end (number): hidden until. @param mask (string): NUL for code, space otherwise. @param spans (Map): ranges. @return (tuple): line, end and mask. */
+function visible(row: string, offset: number, end: number, mask: string, spans: Map<number, number>) {
   row = row.replace(ESCAPED_PAIRS, (s) => "\0".repeat(s.length));
   let pos = Math.max(0, end - offset);
-  let output = " ".repeat(cpLen(row.slice(0, pos)));
+  let output = mask.repeat(cpLen(row.slice(0, pos)));
   MARKER.lastIndex = pos;
   for (let token = MARKER.exec(row); token; token = MARKER.exec(row)) {
     const close = spans.get(offset + token.index);
     if (token[1] || close === undefined) continue;
-    end = close;
+    [end, mask] = [close, token[0].startsWith("`") ? "\0" : " "];
     output += row.slice(pos, token.index);
     pos = MARKER.lastIndex = Math.min(row.length, end - offset);
-    output += (token[0].startsWith("`") ? "\0" : " ").repeat(cpLen(row.slice(token.index, pos)));
+    output += mask.repeat(cpLen(row.slice(token.index, pos)));
   }
-  return [output + row.slice(pos), end > offset + row.length + 1 ? end : 0];
+  return [output + row.slice(pos), end > offset + row.length + 1 ? end : 0, mask] as const;
 }
 
 /** Read exported list items literally. @param rows (string[]): lines. @param first (number): body index. @return (Block[]): items. */
@@ -189,7 +189,7 @@ function scanLine(row: string, next: string, stack: string[], open: string, pros
 /** Group blocks. Deep fences own their padding. Indented code ends only on dedent. @param rows (string[]): lines. @param first (number): body index. @param exported (boolean): sections. @return (array): blocks. */
 function blocks(rows: string[], first: number, exported: boolean): Block[] {
   if (exported) return exportBlocks(rows, first);
-  let [fence, hidden] = ["", 0];
+  let [fence, hidden, mask] = ["", 0, " "];
   const spans = spanEnds(rows);
   let units = rows.slice(0, first).reduce((n, r) => n + r.length + 1, 0);
   const [parents, body, block]: [string[], Block[], [number, string][]] = [[], [], []];
@@ -204,7 +204,7 @@ function blocks(rows: string[], first: number, exported: boolean): Block[] {
     if (!hidden || !paragraph || /^[ >\t]*$/.test(row.replace(TRAIL, "")))
       [fence, code, paragraph, hidden] = scanLine(row.replace(/\r$/, ""), next, parents, fence, paragraph, hidden);
     if (code) continue;
-    if (!fence) [row, hidden] = visible(row, at, hidden, spans);
+    if (!fence) [row, hidden, mask] = visible(row, at, hidden, mask, spans);
     const heading = HEADING.test(row);
     const continuation = parents.length && /^(?: {2}|\t|$)/.test(next);
     const split =

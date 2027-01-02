@@ -2,6 +2,7 @@
   "a/Meeting.md": "[[AI]] owners listed in the team notes 📓 with `` and ``` and ```` before `[[Fake]]` followed by the discussion notes about the database migration from last month and [[UX]]",
   "Indented.md": "Write links like:\n\n    - USES [[Fake]]\n\n> Example\n>\n>     1. [[Fake]]\n\n- Parent\n\n    - USES [[A1]]\n\n          - USES [[Fake]]\n\nSee [[A2]].",
   "Closers.md": "<!-- [[Fake]] --!>[[A1]]\n\nSee <!-- [[Fake]] --!>[[A2]].\n\n<!-- [[Fake]] -->[[A3]]\n\nSee <!-- [[Fake]] -->[[A4]].",
+  "Span.md": "See `one\ntwo\nthree` and [[T]].",
   "Comments.md": "A `span <!--\nhere` [[A1]].\n\n`code\n%% [[Fake]]` [[A2]].\n\nType <!-- to start a comment.\n\n[[A3]]",
   "Blocks.md": "Progress 100%% done.\n\n<pre>[[Fake]]</pre><code>[[Fake]]</code><script>[[Fake]]</script>\n\n| ` | [[A1]] |\n| ` | [[A2]] |\n\n` [[A3]]\n> ` [[A4]]",
   "Foot.md": "[^1]: first\n\n    second [[A1]].\n\n📖 Mſ. See \\\\[[A2]].",
