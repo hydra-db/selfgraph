@@ -59,6 +59,7 @@ from ._install import (
     SHARED_NAMESPACE,
     Change,
     _can_start_node,
+    _has_package,
     _node_holds_data,
     _secret,
     apply_changes,
@@ -78,6 +79,7 @@ from ._install import (
     server_command,
 )
 from ._serde import _dumps, json_iso
+from ._shell import drawable, drawn, installed, settle_now, watch_line, watching
 from ._telemetry import set_entrypoint
 from ._tracing import span
 from .citations import CitationEvidence, check_citations
@@ -89,8 +91,10 @@ from .errors import (
     WARNING_HINTS,
     NotFoundError,
     SelfGraphError,
+    SetupError,
     StoreError,
     ValidationError,
+    install_command,
     internal_error,
     mask_uri,
     redact_uris,
@@ -1780,7 +1784,7 @@ async def _sync(graph, args):
         await _still_current(graph, args, folder, scan)
         return brief.fill(bounded_sync(to_jsonable(result), args.full_result))
     async for line in _watch(graph, args):
-        print(line, flush=True)
+        print(watch_line(line, args), flush=True)
 
 
 def _synced(result: dict[str, Any] | None) -> bool:
@@ -1891,7 +1895,7 @@ async def _code_impact(graph, args):
         "tests": args.tests,
     }
     if args.id is not None:
-        result = await graph.code.impact(args.id, **options)
+        result = args.impact = await graph.code.impact(args.id, **options)
         for notice in result.notices:
             _note(args, notice.message)
         return bounded_impact(to_jsonable(result), args.full_result)
@@ -1935,8 +1939,10 @@ async def _code_index(graph, args):
             _note(args, "code index found no file it can index")
         full = args.full_result or getattr(args, "output", "json") == "text"
         return bounded_code_index(to_jsonable(result), full)
+    if started := watching(", ".join(args.directories), args):
+        print(started, flush=True)
     async for line in _code_watch(graph, args):
-        print(line, flush=True)
+        print(watch_line(line, args), flush=True)
 
 
 def _add_list_paging(p: argparse.ArgumentParser) -> None:
@@ -2332,6 +2338,11 @@ def build_parser() -> argparse.ArgumentParser:
     studio.add_argument("--read-only", action=argparse.BooleanOptionalAction, default=None, help=_STUDIO_READ_ONLY_HELP)
     _add_globals(studio, nested=True, listed=True)
     studio.set_defaults(func=None)
+    tui = sub.add_parser("tui", help="browse, ask, and repair the graph in the terminal")
+    tui.add_argument("--strip", action="store_true", help="show six lines that watch the graph, to keep under an agent")
+    tui.add_argument("--read-only", action="store_true", default=None, help=_STUDIO_READ_ONLY_HELP)
+    _add_globals(tui, nested=True, listed=True)
+    tui.set_defaults(func=None)
     install_help = (
         "add the MCP server and memory instructions to an agent's config; the global options given here go into "
         "its env as SELFGRAPH_* variables"
@@ -3497,13 +3508,33 @@ async def dispatch(graph, args: argparse.Namespace) -> int:
     """
     started = time.monotonic()
     result = await args.func(graph, args)
-    text = _shown(result, args, time.monotonic() - started)
+    text = await _drawn_or_shown(graph, result, args, time.monotonic() - started)
     if text:
         print(text, flush=True)
     if isinstance(result, _Text) and result.sources:
         _note(args, f"Sources:\n{result.sources}")
+    if getattr(args, "drawn", False):
+        await settle_now(graph, result, args)
     passed = getattr(args, "passed", None)
     return 1 if passed is not None and not passed(result) else 0
+
+
+async def _drawn_or_shown(graph: Any, result: Any, args: argparse.Namespace, seconds: float) -> str:
+    """The text a command prints: a drawing on a terminal, else what _shown gives. The command has already run, so a
+    drawing that fails falls back to text rather than failing it.
+
+    @param graph (SelfGraph | None): the open graph.
+    @param result (Any): what the command returned.
+    @param args (argparse.Namespace): the parsed command.
+    @param seconds (float): how long the command ran.
+    @return (str): the text.
+    """
+    try:
+        found = await drawn(graph, result, args)
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger("selfgraph").debug("could not draw the result: %s", summarize_error(exc))
+        found = None
+    return found or _shown(result, args, seconds)
 
 
 def _shown(result: object, args: argparse.Namespace, seconds: float) -> str:
@@ -3698,7 +3729,9 @@ def _apply(args: argparse.Namespace, changes: list[Change], settings: GraphSetti
     @param settings (GraphSettings): the effective settings.
     @return (None): nothing.
     """
-    print("\n".join(apply_changes(changes, dry_run=args.dry_run)), flush=True)
+    lines = apply_changes(changes, dry_run=args.dry_run)
+    drawing = installed(lines, args.color) if args.drawn and args.command == "install" else None
+    print(drawing or "\n".join(lines), flush=True)
     for note in memory_notes(changes):
         print(f"note: {note}", file=sys.stderr)
     remote = getattr(args, "url", None) or settings.auth_env
@@ -4034,6 +4067,27 @@ def _code_hook(args: argparse.Namespace, given: dict[str, str], settings: GraphS
     return 0
 
 
+def _tui(settings: GraphSettings, strip: bool, given: Mapping[str, Any]) -> int:
+    """Open the terminal app, once there is a terminal and the package that draws it.
+
+    @param settings (GraphSettings): the checked settings.
+    @param strip (bool): show the six-line strip instead of the full screen.
+    @param given (Mapping[str, Any]): the settings given as flags, which an install from the app is given too.
+    @return (int): the exit code.
+    """
+    if not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
+        raise ValidationError(
+            "selfgraph tui needs a terminal, with nothing redirected; use retrieve or entity list in a script"
+        )
+    if not _has_package("textual"):
+        raise SetupError(
+            f"selfgraph tui needs the 'textual' package; run `{install_command('tui')}`", code="missing_package"
+        )
+    from .tui.app import run_tui
+
+    return run_tui(settings, strip, given)
+
+
 @contextlib.contextmanager
 def _diagnostics(args: argparse.Namespace) -> Iterator[None]:
     """Show the library's warnings and progress (such as 'extracting chunk 3/12') on stderr while the block runs.
@@ -4216,7 +4270,7 @@ def _main(argv: list[str] | None = None) -> int:
         colored = color_on(_color_flag(typed), os.environ, sys.stderr.isatty())
         print(error_text(exc, _typed(parser, failed or _command_path(parser, None), typed), colored), file=sys.stderr)
         return 2
-    if args.command in ("mcp", "studio"):
+    if args.command in ("mcp", "studio", "tui"):
         return _run(parser, args)
     with span("selfgraph.cli", {"selfgraph.command": _command_path(parser, args)}) as note:
         code = _run(parser, args)
@@ -4277,18 +4331,11 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
         output = os.environ.get("SELFGRAPH_OUTPUT")
         if args.command == "diff" and (args.output or output) == "json":
             args.json = True
+        args.drawn = drawable(os.environ, args.output, args.quiet, args.verbose or 0, sys.stdout.isatty())
         with naming_variable({"output": args.output or output}):
             args.output = output_mode(args.output, output, sys.stdout.isatty())
         if args.func is _sync:
-            if not Path(args.directory).is_dir():
-                raise ValidationError(f"{args.directory!r} is not a directory", field="directory")
-            _check_watch(args)
-            if use_sqlite_fallback and not args.quiet:
-                sqlite_path = _default_store_path("sqlite")
-                write_note(
-                    f"no Docker or graph-node with openssl on PATH; this sync uses the SQLite store at "
-                    f"{sqlite_path!r}; later commands in this project will reuse this graph"
-                )
+            _ready_to_sync(args, use_sqlite_fallback)
         if args.command == "mcp":
             from .mcp.server import run_http, run_stdio
 
@@ -4320,6 +4367,8 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
 
             run_studio(settings, port=args.port, open_browser=not args.no_open)
             return 0
+        if args.command == "tui":
+            return _tui(settings, args.strip, {k: v for k, v in flags.items() if v is not None and k not in ignored})
         given: dict[str, str] = {
             key: ("1" if v else "0") if isinstance(v, bool) else v
             for key, v in flags.items()
@@ -4346,6 +4395,24 @@ def _run(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
             return 2
         print(error_text(internal_error(exc, settings.uri, settings.llm_base_url), command, colored), file=sys.stderr)
         return 1
+
+
+def _ready_to_sync(args: argparse.Namespace, use_sqlite_fallback: bool) -> None:
+    """Check the folder and the watch flags of sync, then say when a first sync picks SQLite.
+
+    @param args (argparse.Namespace): the parsed sync command.
+    @param use_sqlite_fallback (bool): whether sync uses SQLite because no node can start.
+    @return (None): nothing; raises ValidationError for a missing folder or a wrong flag.
+    """
+    if not Path(args.directory).is_dir():
+        raise ValidationError(f"{args.directory!r} is not a directory", field="directory")
+    _check_watch(args)
+    if use_sqlite_fallback:
+        _note(
+            args,
+            "no Docker or graph-node with openssl on PATH; this sync uses the SQLite store at "
+            f"{_default_store_path('sqlite')!r}; later commands in this project will reuse this graph",
+        )
 
 
 def _checked_sync_settings(settings: GraphSettings, args: argparse.Namespace) -> tuple[GraphSettings, bool]:

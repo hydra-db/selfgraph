@@ -20,6 +20,17 @@ def close_stores():
 
 
 @pytest.fixture(autouse=True)
+def plain_output(monkeypatch):
+    """Clear what changes how the CLI prints, so a test gives the same result in any shell; one that needs it sets it.
+
+    @param monkeypatch (MonkeyPatch): pytest's monkeypatch.
+    @return (None): nothing.
+    """
+    for name in ("SELFGRAPH_OUTPUT", "NO_COLOR", "FORCE_COLOR", "COLORTERM"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def throwaway_home(tmp_path_factory, monkeypatch):
     """Point HOME and USERPROFILE at an empty folder, so no test touches the real home on any OS.
 

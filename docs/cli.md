@@ -160,6 +160,13 @@ Text mode summarizes these results, the same way in both CLIs:
 | `retrieve` | The context text, then `N entities, M relations`, with `truncated` when a store cut a read short. |
 | `namespaces` | One line per namespace with its entity and relation counts, the active one marked `(active)`. |
 
+On a terminal at least 72 columns wide, the Python CLI draws some of these
+results when `--output` is `auto`: `retrieve`, `path`, `neighbors`, `readiness`,
+`upsert facts`, `relation list --type`, `sync`, `code impact`, and `install`. A
+fact that disagrees with another is orange. When an `upsert` causes one conflict,
+the drawing asks which fact to keep; `s` leaves both. `--output text`, `-q`, and
+`-v` turn the drawings off.
+
 Any other result, and every result in `json` mode, prints the JSON. `diff`
 prints its summary unless `--json`, `--output json`, or `SELFGRAPH_OUTPUT=json`
 is given. Errors print
@@ -206,6 +213,7 @@ last line break.
 | `completion SHELL` | Prints a completion script for `bash`, `zsh`, or `fish`. |
 | `mcp` | Runs the [MCP](mcp.md) server over stdio with the global flags, or over streamable HTTP with `--transport http`, `--host`, `--port`, `--token`, `--token-file`, `--allowed-host`, and `--access-log` ([over HTTP](mcp.md#over-http)). `--tools` picks the [tool profile](mcp.md#tool-profiles), `--read-only` serves only its read tools, `--pin-namespace` keeps it in one namespace, and `--allow-remote-code` lets `index_code` fetch remote git URLs. |
 | `studio` | Opens [Studio](studio.md), a web app on `127.0.0.1` to browse and repair the graph, with `--port`, `--no-open`, and `--read-only`. Needs the `mcp` extra; Python only. |
+| `tui` | Opens the [terminal app](tui.md) to browse, ask, and repair the graph, with `--read-only`; `--strip` shows six lines that watch it. Needs the `tui` extra; Python only. |
 | `install` | Adds the MCP server to an agent's config. See [`install`](#install). |
 | `analyze` | Indexes this folder's code and docs, sets up an agent, and prints a first query. See [`analyze`](#analyze). |
 | `schema codegen FILE [--check OUT]` | Emits [typed models](schema.md#generating-typed-models) in the CLI's SDK language. `-` reads schema JSON from stdin. `--check OUT` prints nothing and fails when `OUT` is not what it would emit. |
