@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 
 import { beforeAll, describe, expect, it } from "vitest";
-import { graphHtml, subgraphGraphml } from "../src/diagram.js";
+import { type GraphHtmlData, graphHtml, subgraphGraphml } from "../src/diagram.js";
 import {
   type DecisionTrace,
   type Entity,
@@ -110,6 +110,7 @@ interface Drawn {
   tag: string;
   attrs: Record<string, unknown>;
   textContent: string;
+  className?: string;
   onclick?: () => void;
 }
 
@@ -165,6 +166,72 @@ function suite(spec: StoreSpec): void {
     const near = await (await graph()).neighbors("person:ada");
     expect(neighborsMermaid(near)).toBe(NEAR_MERMAID);
     expect(neighborsDot(near)).toBe(NEAR_DOT);
+  });
+
+  it("shows current certification in the graph view and keeps history", async () => {
+    const g = open();
+    await g.insert.facts({
+      entities: FACTS.entities,
+      relations: FACTS.relations.slice(0, 1),
+      preferences: [
+        { subject_entity: "person:ada", stance: "preference", key: "tool", value_entity: "machine:engine" },
+      ],
+      decisions: [{ title: "Ship Engine", actor_entity: "person:ada", status: "reversed" }],
+    });
+    const rid = "relation:built";
+    const inspectGraph = (data: GraphHtmlData) => {
+      const drawn = draw(graphHtml(data));
+      const records = new Map<string, { stroke: unknown; badges: string[]; record: unknown }>();
+      for (const node of drawn.filter((n) => n.attrs.class === "item")) {
+        const before = drawn.length;
+        node.onclick!();
+        const made = drawn.slice(before);
+        const record = JSON.parse(made.find((n) => n.tag === "pre" && n.textContent.startsWith("{"))!.textContent);
+        records.set(record.id, {
+          stroke: node.attrs.stroke,
+          badges: made.filter((n) => n.className === "badge").map((n) => n.textContent),
+          record,
+        });
+      }
+      const others = [...records].filter(([id]) => id !== rid);
+      expect(others.some(([id]) => id.startsWith("preference:"))).toBe(true);
+      expect(others.some(([, value]) => value.badges.includes("reversed"))).toBe(true);
+      expect(records.has("person:ada")).toBe(true);
+      expect(others.every(([, value]) => !value.badges.includes("certified"))).toBe(true);
+      const inspected = records.get(rid)!;
+      return { ...inspected, record: inspected.record as Relation };
+    };
+    const inspect = async (known_at?: Date) => {
+      const result = await g.retrieve(null, { entity_ids: ["person:ada"], known_at });
+      return inspectGraph({ ...result.subgraph, context_records: result.context_records });
+    };
+    const never = await inspect();
+    expect(never.stroke).toBe("#64748b");
+    expect(never.badges).not.toContain("certified");
+    expect(never.record.certifications).toEqual([]);
+    const mark = await g.relations.certify(rid, { by: "reviewer", note: "Checked" });
+    const certified = await inspect();
+    expect(certified.stroke).toBe("#facc15");
+    expect(certified.badges).toContain("certified");
+    expect(certified.record.certifications[0]!.until).toBeNull();
+    const certifiedResult = await g.retrieve(null, { entity_ids: ["person:ada"] });
+    expect(inspectGraph(certifiedResult.subgraph).badges).toContain("certified");
+    await g.relations.uncertify(rid);
+    const uncertified = await inspect();
+    expect(uncertified.stroke).toBe(never.stroke);
+    expect(uncertified.badges).toEqual(never.badges);
+    expect(uncertified.record.certified_at).toBeNull();
+    expect(uncertified.record.certified_by).toBeNull();
+    expect(uncertified.record.certifications).toHaveLength(1);
+    expect(uncertified.record.certifications[0]).toMatchObject({ by: "reviewer", note: "Checked" });
+    expect(uncertified.record.certifications[0]!.until).not.toBeNull();
+    const currentResult = await g.retrieve(null, { entity_ids: ["person:ada"] });
+    const stale = inspectGraph({ ...currentResult.subgraph, context_records: certifiedResult.context_records });
+    expect(stale.stroke).toBe(never.stroke);
+    expect(stale.badges).not.toContain("certified");
+    const historical = await inspect(mark.certified_at!);
+    expect(historical.stroke).toBe("#facc15");
+    expect(historical.badges).toContain("certified");
   });
 
   it("renders a path's steps with the start and end marked", async () => {

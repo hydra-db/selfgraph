@@ -1,3 +1,6 @@
+import json
+import shutil
+import subprocess
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
@@ -305,6 +308,100 @@ def test_html_view_embeds_evidence_and_escapes_script_end_tags(tmp_path):
         and "marksOf" in html
         and "record_evidence" in html
     )
+
+
+VIEW_INSPECT = """
+const html = require("fs").readFileSync(0, "utf8");
+const drawn = [];
+const element = tag => {
+    const node = {tag, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; },
+        append() {}, replaceChildren() {}, addEventListener() {}};
+    drawn.push(node);
+    return node;
+};
+require("vm").runInNewContext(html.split("<script>")[1].split("</script>")[0], {
+    document: {querySelector: () => element("root"), createElement: element,
+        createElementNS: (_, tag) => element(tag)},
+    window: {addEventListener() {}},
+});
+const inspected = {};
+for (const node of drawn.filter(n => n.attrs.class === "item")) {
+    const before = drawn.length;
+    node.onclick();
+    const made = drawn.slice(before);
+    const record = JSON.parse(made.find(n => n.tag === "pre" && n.textContent.startsWith("{")).textContent);
+    inspected[record.id] = {stroke: node.attrs.stroke,
+        badges: made.filter(n => n.className === "badge").map(n => n.textContent), record};
+}
+console.log(JSON.stringify(inspected));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+def test_html_view_shows_current_certification_and_keeps_history(tmp_path):
+    g = fresh_graph("diagram-certification")
+    run(
+        g.insert.facts(
+            {
+                "entities": FACTS["entities"],
+                "relations": FACTS["relations"][:1],
+                "preferences": [
+                    {
+                        "subject_entity": "person:ada",
+                        "stance": "preference",
+                        "key": "tool",
+                        "value_entity": "machine:engine",
+                    }
+                ],
+                "decisions": [{"title": "Ship Engine", "actor_entity": "person:ada", "status": "reversed"}],
+            }
+        )
+    )
+    rid = "relation:built"
+    out = tmp_path / "certification.html"
+
+    def inspect_html(html):
+        done = subprocess.run(
+            ["node", "-e", VIEW_INSPECT],
+            input=html,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        records = json.loads(done.stdout)
+        others = [v for key, v in records.items() if key != rid]
+        assert any(v["record"].get("stance") == "preference" for v in others)
+        assert any("reversed" in v["badges"] for v in others)
+        assert any(v["record"].get("name") == "Ada" for v in others)
+        assert all("certified" not in v["badges"] for v in others)
+        return records[rid]
+
+    def inspect(*flags):
+        run(dispatch(g, build_parser().parse_args(["view", "--entity", "person:ada", "--out", str(out), *flags])))
+        return inspect_html(out.read_text(encoding="utf-8"))
+
+    never = inspect()
+    assert never["stroke"] == "#64748b" and "certified" not in never["badges"]
+    assert never["record"]["certifications"] == []
+    mark = run(g.relations.certify(rid, by="reviewer", note="Checked"))
+    certified = inspect()
+    assert certified["stroke"] == "#facc15" and "certified" in certified["badges"]
+    assert certified["record"]["certifications"][0]["until"] is None
+    certified_result = run(g.retrieve(None, entity_ids=["person:ada"]))
+    assert "certified" in inspect_html(graph_html(certified_result.subgraph.model_dump(mode="json")))["badges"]
+    run(g.relations.uncertify(rid))
+    uncertified = inspect()
+    assert uncertified["stroke"] == never["stroke"] and uncertified["badges"] == never["badges"]
+    assert uncertified["record"]["certified_at"] is None and uncertified["record"]["certified_by"] is None
+    history = uncertified["record"]["certifications"]
+    assert len(history) == 1 and history[0]["by"] == "reviewer" and history[0]["note"] == "Checked"
+    assert history[0]["until"] is not None
+    current_result = run(g.retrieve(None, entity_ids=["person:ada"]))
+    current_data = current_result.subgraph.model_dump(mode="json")
+    current_data["context_records"] = [c.model_dump(mode="json") for c in certified_result.context_records]
+    assert "certified" not in inspect_html(graph_html(current_data))["badges"]
+    historical = inspect("--known-at", mark.certified_at.isoformat())
+    assert historical["stroke"] == "#facc15" and "certified" in historical["badges"]
 
 
 def test_view_excludes_entities_not_yet_known_at_the_requested_time(tmp_path):
